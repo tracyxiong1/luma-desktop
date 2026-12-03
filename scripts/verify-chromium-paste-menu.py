@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Chromium text-field paste with an unfinished Wayland copy."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -170,25 +171,29 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         empty.touch()
         alternate = run / 'sensitive-alternate.txt'
         checks = result['alternate_formats'] = []
-        for content in ('备用剪贴板文本 Luma. '.encode(), '备用剪贴板文本 Luma. '.encode() * 5200):
+        sample = '备用剪贴板文本 Luma. '.encode()
+        for stalled, content in ((False, sample), (False, sample * 5200),
+                                 (True, sample), (True, sample * 5200)):
             alternate.write_bytes(content)
-            generation = publish(empty, plain_fallback=alternate)
+            generation = publish(payload if stalled else empty, plain_fallback=alternate)
             publication = source.state()['source']['generation']
             offset = trace.stat().st_size
             activate(chrome)
             wait(lambda: offered(offset) not in (None, 'nil'), 'the sensitive text representations are offered')
             seed_editor()
-            menu = open_menu(f'alternate-menu-{len(content)}.png')
+            menu = open_menu(f'alternate-menu-{len(content)}-held-{stalled}.png')
             click_paste(menu)
+            started = time.monotonic()
 
             def transfers():
                 return [row for row in source.state()['send']['transfers']
                         if row['source_generation'] == publication]
 
             source.wait(lambda _: any(row['mime'] == MIME and row['active'] for row in transfers()),
-                        'the real browser requests the empty preferred representation', 3)
+                        'the real browser requests the held preferred representation', 3)
             assert not any(row['mime'] == PLAIN for row in transfers())
-            source.command('resume-send')
+            if not stalled:
+                source.command('resume-send')
             marker = f'LUMA_PROBE_LARGE_TEXT {len(content)} {hashlib.sha256(content).hexdigest()}'
 
             def paste_outcome():
@@ -203,13 +208,33 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                         and editor_state(run, 'chromium', editor)['text'] == content.decode()):
                     return 'complete'
 
-            outcome = wait(paste_outcome, 'the original editor processes the alternate-format paste', 4)
+            try:
+                outcome = wait(paste_outcome, 'the original editor processes the alternate-format paste', 4)
+            except AssertionError:
+                if not stalled:
+                    raise
+                outcome = 'pending'
+            elapsed_ms = round((time.monotonic() - started) * 1000)
             sizes = [row['bytes'] for row in transfers() if row['mime'] == PLAIN]
             passed = outcome == 'complete' and len(content) in sizes
-            checks.append(dict(passed=passed, outcome=outcome, bytes=len(content), fallback_transfers=sizes))
+            checks.append(dict(passed=passed, outcome=outcome, bytes=len(content), fallback_transfers=sizes,
+                               primary_stalled=stalled, elapsed_ms=elapsed_ms))
             assert clipboard_generation() == generation and source.state()['source']['offered']
+            if stalled:
+                source.command('resume-send')
+                if outcome == 'pending':
+                    wait(lambda: window('Luma Chromium | ' + text), 'the old read completes when its source resumes')
+                if passed:
+                    send_sizes = source.wait(lambda _: [(row['mime'], row['bytes']) for row in rows]
+                                             if (rows := transfers()) and all(not row['active'] for row in rows)
+                                             else None, 'the original source closes both sends')
+                    send_counts = Counter(send_sizes)
+                    assert (set(send_counts) == {(MIME, 0), (PLAIN, len(content))}
+                            and send_counts[MIME, 0] == send_counts[PLAIN, len(content)]), send_sizes
+                    checks[-1]['source_sends'] = send_sizes
             if passed:
-                record('a sensitive menu paste accepts the nonempty alternate text representation', bytes=len(content))
+                record('a sensitive menu paste accepts the nonempty alternate text representation',
+                       bytes=len(content), primary_stalled=stalled)
         assert all(check['passed'] for check in checks), checks
 
     def exercise_sensitive_menu_finish(menu, publication, offer):

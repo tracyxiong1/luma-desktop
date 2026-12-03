@@ -35,6 +35,7 @@ use crate::{
 
 const MAX_READS: usize = 8;
 const SPLICE_BATCH: usize = 64 * 1024;
+const ALTERNATE_START_WAIT: Duration = Duration::from_secs(1);
 const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
 const SHARED_READER_STALL: Duration = Duration::from_secs(1);
 // Streaming starts at the small-paste limit. Keep a separate, bounded replay
@@ -50,6 +51,7 @@ struct ClipboardRead {
     generation: u64,
     focus_epoch: u64,
     alternate_mime: Option<String>,
+    alternate_after: Instant,
     withdraw_empty_offer: bool,
     phase: ReadPhase,
 }
@@ -280,6 +282,7 @@ impl Luma {
             generation: self.clipboard_generation,
             focus_epoch: self.ime_gate.focus_epoch(),
             alternate_mime,
+            alternate_after: Instant::now() + ALTERNATE_START_WAIT,
             withdraw_empty_offer,
             phase: ReadPhase::Copying {
                 pipe,
@@ -363,7 +366,7 @@ impl Luma {
             match &mut read.phase {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
                 ReadPhase::Copying { pipe, wrote_data } => {
-                    match splice(
+                    let eof = match splice(
                         &*pipe,
                         None,
                         &read.destination,
@@ -371,22 +374,30 @@ impl Luma {
                         SPLICE_BATCH,
                         SpliceFlags::NONBLOCK,
                     ) {
-                        Ok(0) => (),
+                        Ok(0) => true,
                         Ok(_) => {
                             *wrote_data = true;
                             return true;
                         }
+                        Err(Errno::AGAIN)
+                            if !*wrote_data
+                                && read.alternate_mime.is_some()
+                                && now >= read.alternate_after
+                                && source_waiting(pipe) =>
+                        {
+                            false
+                        }
                         Err(Errno::AGAIN | Errno::INTR) => return true,
                         Err(_) => return false,
-                    }
+                    };
                     if *wrote_data || !offer_alive() {
-                        return false;
+                        return !eof;
                     }
                     let current = read.generation == self.clipboard_generation
                         && read.focus_epoch == self.ime_gate.focus_epoch();
                     if current {
-                        // Try the other plain text representation from the same source
-                        // after the requested one reaches EOF without writing any data.
+                        // Try the same source's alternate representation after
+                        // an empty EOF or an initial wait with no bytes ready.
                         let alternate = read.alternate_mime.take().and_then(|mime| {
                             let (reader, writer) = pipe_with(PipeFlags::CLOEXEC).ok()?;
                             request_data_device_client_selection(&self.seat, mime, writer).ok()?;
@@ -399,8 +410,8 @@ impl Luma {
                             return true;
                         }
                     }
-                    if !read.withdraw_empty_offer {
-                        return false;
+                    if !eof || !read.withdraw_empty_offer {
+                        return !eof;
                     }
                     // Finish Chromium's zero-byte read after the recipient
                     // receives the withdrawal and destroys the old offer.
@@ -451,6 +462,13 @@ fn clipboard_pipe(fd: &OwnedFd) -> bool {
     fstat(fd).is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
 }
 
+fn source_waiting(fd: &OwnedFd) -> bool {
+    // A writable destination is not required to establish that the source
+    // already has bytes. Preserve it when splice is blocked on the reader.
+    let mut fds = [PollFd::new(fd, PollFlags::IN)];
+    poll(&mut fds, Some(&Default::default())).is_ok_and(|ready| ready == 0)
+}
+
 fn receiver_closed(fd: &OwnedFd) -> bool {
     let mut fds = [PollFd::new(fd, PollFlags::empty())];
     // A pipe reports that its reader is gone even if the source is idle.
@@ -466,6 +484,22 @@ mod tests {
     use super::*;
     use smithay::reexports::wayland_server::Display;
     use std::{os::unix::net::UnixStream, sync::Arc};
+
+    #[test]
+    fn blocked_destination_does_not_make_buffered_source_idle() {
+        let flags = PipeFlags::CLOEXEC | PipeFlags::NONBLOCK;
+        let (source, writer) = pipe_with(flags).unwrap();
+        let (_reader, destination) = pipe_with(flags).unwrap();
+        while write(&destination, &[0; 4096]).is_ok() {}
+
+        assert!(source_waiting(&source));
+        assert_eq!(write(&writer, b"text").unwrap(), 4);
+        assert_eq!(
+            splice(&source, None, &destination, None, 4, SpliceFlags::NONBLOCK),
+            Err(Errno::AGAIN)
+        );
+        assert!(!source_waiting(&source));
+    }
 
     fn stream(prefix: Vec<u8>) -> (CapturedStream, OwnedFd, Rc<()>) {
         let display = Display::<Luma>::new().unwrap();
