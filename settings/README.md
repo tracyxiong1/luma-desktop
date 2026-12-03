@@ -22,6 +22,8 @@
 
 通过启动参数 `--orca-runtime` 或 `--with-orca-runtime` 登记 Orca 后，可从侧栏打开 **Accessibility**，也可以搜索 **Screen Reader** 直接聚焦复选框。按空格切换当前会话的读屏。语音服务故障时可在原控件重新开启。关闭读屏会回收 Orca 和语音服务，其他应用继续运行。
 
+启用 `--recover-core` 时，合成器故障后的新一代会话沿用最近一次读屏开关选择。手动结束会话后，下一次独立启动按所用启动参数决定读屏初始状态。
+
 ## Sound
 
 选择默认输出设备，拖动滑块调整音量，或使用方向键按 5% 调整。Home 和 End 将音量设为 0% 和 100%。静音可单独开启，解除静音后保留原音量。页面使用会话设置的 PulseAudio 服务，`--audio-socket` 和远程音频模式都能提供该服务。[Sound 验证](../docs/verification/2026-11-22-m2-settings-sound.md)

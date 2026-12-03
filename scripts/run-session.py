@@ -1589,8 +1589,12 @@ def launch_generation(parser, args, core_recovery=None):
         usage_process = (launch(['/usr/bin/python3', 'scripts/usage_time.py'], 'usage-time',
                                 {key: value for key, value in env.items() if key != 'LUMA_CONTROL_TOKEN'})
                          if args.with_usage_time else None)
-        reader = (ScreenReader(runtime, reader_runtime, env, launch, children.remove,
-                               enabled=args.with_orca_runtime is not None) if reader_runtime else None)
+        reader_enabled = args.with_orca_runtime is not None
+        if core_recovery:
+            previous_reader = core_recovery.last_manifest.get('screen_reader', {})
+            reader_enabled = previous_reader.get('requested_enabled', reader_enabled)
+        reader = (ScreenReader(runtime, reader_runtime, env, launch, children.remove, enabled=reader_enabled)
+                  if reader_runtime else None)
         reader_state = reader.state if reader else dict(status='disabled')
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": "wayland" if args.host_wayland is not None else "x11",

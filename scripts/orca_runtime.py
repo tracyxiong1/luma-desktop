@@ -87,7 +87,7 @@ class ScreenReader:
             pulse_socket = host_runtime / 'pulse/native'
             if pulse_socket.is_socket():
                 self.speech_env['PULSE_SERVER'] = f'unix:{pulse_socket}'
-        self.state = dict(status='off', orca_pid=None, speech_dispatcher_pid=None,
+        self.state = dict(status='off', requested_enabled=enabled, orca_pid=None, speech_dispatcher_pid=None,
                           runtime=str(bundle.root), audio_output='pulse' if self.speech_env.get('PULSE_SERVER') else 'alsa')
         self.reader = self.speech = None
         self.deadline = None
@@ -142,8 +142,10 @@ class ScreenReader:
             except OSError:
                 return
             if choice == b'on' and self.state['status'] in ('off', 'failed'):
+                self.state['requested_enabled'] = True
                 self.start()
             elif choice == b'off' and self.state['status'] in ('starting', 'running'):
+                self.state['requested_enabled'] = False
                 self.stop()
         finally:
             with suppress(OSError):
