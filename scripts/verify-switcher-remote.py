@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Healthy RFB cancellation order, real browser focus, and native app outcomes.
+"""Verify RFB switcher cancellation and keyboard layout reconnection.
 
 This does not certify cancellation after a broken stream or exporter backlog.
 """
@@ -64,7 +64,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--layout-reconnect', action='store_true', help='also change layouts in Settings and type after reconnecting')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--layout-reconnect', action='store_true',
+                       help='also change layouts in Chromium and type after reconnecting')
+    modes.add_argument('--firefox-layout-reconnect', action='store_true',
+                       help='verify layout changes and reconnection in headed Firefox')
     args = parser.parse_args()
     product = ROOT
     profile = args.profile
@@ -103,7 +107,12 @@ def main():
                *sorted((ROOT / 'dependencies/remote-exporter').rglob('*.patch')),
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
-    result = dict(scope='healthy, continuously connected RFB cancellation before synthetic keyup',
+    scope = 'browser keyboard input across supervised RFB layout changes'
+    if not args.firefox_layout_reconnect:
+        scope = 'healthy, continuously connected RFB cancellation before synthetic keyup'
+        if args.layout_reconnect:
+            scope += '. Browser keyboard input across supervised layout changes'
+    result = dict(scope=scope,
                   command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py', *sys.argv[1:]],
                   gpu_validation=False, checks=[],
                   unverified=['broken stream cancellation', 'old input already in exporter/kernel queues',
@@ -116,7 +125,9 @@ def main():
     if args.installed_bundle:
         result['installed_bundle'] = dict(name=name, commit=manifest['commit'], profile=profile,
                                           payload_sha256=manifest['payload']['sha256'])
-    if not args.layout_reconnect:
+    if args.firefox_layout_reconnect:
+        result['unverified'].append('Firefox cancellation after native external window blur')
+    elif not args.layout_reconnect:
         result['unverified'].append('non-US layouts')
     process = session = browser = browser_lease = control = fixture = None
     exporter_identity = None
@@ -156,9 +167,10 @@ def main():
             x11.XCloseDisplay(display)
 
     try:
-        build_fixture = runpy.run_path(str(ROOT / 'scripts/verify-switcher-input.py'))['build_fixture']
-        fixture_binary, protocol_sources = build_fixture(build)
-        result.update(fixture_binary_sha256=digest(fixture_binary), protocol_sha256=protocol_sources)
+        if not args.firefox_layout_reconnect:
+            build_fixture = runpy.run_path(str(ROOT / 'scripts/verify-switcher-input.py'))['build_fixture']
+            fixture_binary, protocol_sources = build_fixture(build)
+            result.update(fixture_binary_sha256=digest(fixture_binary), protocol_sha256=protocol_sources)
         process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk', '--with-ime',
                                     '--with-remote', '--output-dir', str(run)], cwd=ROOT,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -214,12 +226,13 @@ def main():
             if (identity := path_identity(path)) is not None:
                 display_paths[path] = identity
         profile = run / 'browser-profile'
-        chromium = child(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
-                          '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
-                          '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
-                          '--window-size=1440,1040', 'about:blank'], 'browser', browser_env)
-        child(['/usr/bin/xmessage', '-title', 'Luma Switcher Focus Target', 'Independent focus target'],
-              'focus-target', browser_env)
+        if not args.firefox_layout_reconnect:
+            chromium = child(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
+                              '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
+                              '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
+                              '--window-size=1440,1040', 'about:blank'], 'browser', browser_env)
+            child(['/usr/bin/xmessage', '-title', 'Luma Switcher Focus Target', 'Independent focus target'],
+                  'focus-target', browser_env)
 
         def focus(title):
             def focused():
@@ -241,11 +254,20 @@ def main():
                 return None
 
         with sync_playwright() as playwright:
-            browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{wait(endpoint, "complete browser endpoint")}', no_defaults=True)
+            viewport = {'width': 1440, 'height': 1040}
+            if args.firefox_layout_reconnect:
+                browser = playwright.firefox.launch(headless=False, env=browser_env | dict(
+                    MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11'))
+                context = browser.new_context(viewport=viewport)
+                page = context.new_page()
+            else:
+                browser = playwright.chromium.connect_over_cdp(
+                    f'http://127.0.0.1:{wait(endpoint, "complete browser endpoint")}', no_defaults=True)
+                context = browser.contexts[0]
+                page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=15000)
+                page.set_viewport_size(viewport)
             result['browser'] = browser.version
-            context = browser.contexts[0]
-            page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=15000)
-            page.set_viewport_size({'width': 1440, 'height': 1040})
+            result['browser_engine'] = browser.browser_type.name
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.on('request', lambda request: requests.append(dict(path=urlsplit(request.url).path, time=time.monotonic()))
                     if request.method == 'POST' else None)
@@ -358,256 +380,260 @@ def main():
                        keys=events, metrics=metrics, browser=observed_browser,
                        before=before_text, after=qt())
 
-            editor()
-            page.keyboard.type('remote-switcher', delay=35)
-            wait(lambda: qt()['text'] == 'remote-switcher', 'initial actual editor input')
-            start, _, preview_state = preview()
-            page.keyboard.up('Meta')
-            wait(lambda: not state()['switcher']['active'] and window(session['gtk_pid'])['active'], 'normal Super release confirms GTK')
-            page.keyboard.type('confirmed', delay=35)
-            wait(lambda: gtk()['text'] == 'confirmed', 'confirmed application receives actual text')
-            assert not any(e['keysym'] == 0xffd5 for e in key_sequence(start))
-            record('normal physical Super keyup confirms the preview and routes text to GTK', keys=key_sequence(start), gtk=gtk(), metrics=clean())
-
-            editor()
-            before_text = qt(); request_start = len(requests)
-            start, before, _ = preview()
-            focus('Luma Switcher Focus Target')
-            wait(lambda: page.evaluate('!document.hasFocus() && !document.hidden'), 'visible real browser blur')
-            cancellation(start, before, before_text, request_start, 'external-window-blur')
-
-            other = context.new_page()
-            other.set_content('<title>Luma Switcher Hidden Target</title><p>Independent browser tab</p>')
-            editor()
-            before_text = qt(); request_start = len(requests)
-            start, before, _ = preview()
-            other.bring_to_front(); focus('Luma Switcher Hidden Target')
-            wait(lambda: page.evaluate('document.hidden'), 'real hidden tab')
-            cancellation(start, before, before_text, request_start, 'hidden-tab')
-
-            editor()
-            page.locator('#ime').click()
-            page.keyboard.type('nihao', delay=90)
-            wait(lambda: qt()['preedit'].replace(' ', '') == 'nihao', 'native Chinese preedit')
-            before_text = qt(); request_start = len(requests)
-            start, before, _ = preview()
-            focus('Luma Switcher Focus Target')
-            cancellation(start, before, before_text, request_start, 'preedit-blur')
-            page.bring_to_front(); focus('Luma Desktop'); page.keyboard.up('Meta')
-            page.keyboard.press('Space')
-            wait(lambda: qt()['text'] == 'remote-switcher你好' and not qt()['preedit'], 'preedit remains usable after cancellation')
-            page.locator('#ime').click()
-            record('cancelled preview leaves Chinese preedit usable for the original Qt editor', qt=qt())
-
-            editor()
-            start, _, _ = preview()
-            page.keyboard.up('Meta')
-            wait(lambda: window(session['gtk_pid'])['active'], 'normal confirmation still works after cancellation')
-            page.keyboard.type('-again', delay=35)
-            wait(lambda: gtk()['text'] == 'confirmed-again', 'normal new target text after repeated cancellations')
-            record('normal keyup still confirms after blur/hidden cancellations', keys=key_sequence(start), gtk=gtk(), metrics=clean())
-
-            # Current /release retires the whole producer lease. It must not
-            # use an independent XTest writer to synthesize old key releases.
-            editor(); preview()
-            held = x_state()['keys']; assert 133 in held
-            active_lease = leases[-1]
-            before_retire = control.request('metrics')['remote_input']
-            assert before_retire['phase'] == 'active' and before_retire['browser_lease'] == active_lease
-            before_retire_text = qt()['text']
-            def post(path, connection_lease):
-                return page.evaluate('''async ({path,lease}) => {
-                  const r = await fetch(path, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lease})});
-                  return {status:r.status,body:await r.json()};
-                }''', dict(path=path, lease=connection_lease))
-            reply = post('/release', active_lease)
-            assert reply['status'] == 202
-            def retired():
-                remote = control.request('metrics')['remote_input']
-                return remote if remote['phase'] == 'fenced' else None
-            after_retire = wait(retired, 'actual exporter terminal fences the released lease')
-            assert after_retire['browser_lease'] == active_lease
-            assert after_retire['lease_generation'] == before_retire['lease_generation']
-            assert after_retire['terminal_count'] == before_retire['expected_terminal']
-            assert not after_retire['marker_down'] and not after_retire['allows_input']
-            assert not state()['switcher']['active'] and not any(w['active'] for w in state()['windows'])
-            assert qt()['text'] == before_retire_text
-            record('release retires the held-Super lease and real exporter terminal fences it before reconnect',
-                   held_before_retire=held, reply=reply, before=before_retire,
-                   after=after_retire, metrics=clean())
-            page.keyboard.up('Meta')
-
-            page.locator('#reconnect').click()
-            page.locator('body[data-state="connected"]').wait_for()
-            assert leases[-1] != active_lease
-            new_remote = control.request('metrics')['remote_input']
-            assert new_remote['browser_lease'] == leases[-1] and new_remote['phase'] == 'active'
-            assert new_remote['previous_terminal'] == after_retire['terminal_count']
-            assert new_remote['lease_generation'] > after_retire['lease_generation']
-            editor(); _, _, current_preview = preview()
-            stale = [post(path, active_lease) for path in ('/release', '/disconnect')]
-            assert all(reply['status'] == 409 for reply in stale)
-            assert state()['switcher']['active'] and state()['switcher']['generation'] == current_preview['generation']
-            page.keyboard.press('Escape'); page.keyboard.up('Meta')
-            wait(lambda: not state()['switcher']['active'], 'current generation explicit Escape')
-            record('stale lease release/disconnect requests cannot cancel a new preview',
-                   responses=stale, remote_input=new_remote, metrics=clean())
-
-            # The existing native protocol fixture creates two independent
-            # roots under one app_id. Actual browser events choose the second;
-            # its wl_keyboard listener records the resulting native focus.
-            def launch_input(command, *args):
-                if command == 'mousemove':
-                    assert args[2:] == ('click', 1)
-                    page.mouse.click(*point(*args[:2]))
-                elif command == 'key':
-                    key, = args
-                    page.keyboard.press({'ctrl+a': 'Control+a', 'Return': 'Enter'}[key])
-                elif command == 'type':
-                    flag, value = args
-                    assert flag == '--clearmodifiers'
-                    page.keyboard.type(value)
-                else:
-                    raise AssertionError(f'Unexpected fixture input {command}')
-
-            fixture = launch_fifo_fixture(control, session, run, launch_input,
-                                          desktop_id='org.luma.SwitcherProbe.desktop', name='Switcher Probe',
-                                          argv=[fixture_binary], app_ids=['org.luma.ModalProtocol'],
-                                          environment={'LUMA_MODAL_PROTOCOL_LOG': run/'protocol.json'})
-            result['fixture_launch'] = fixture.launch
-            result['running_fixture_sha256'] = digest(Path(f'/proc/{fixture.pid}/exe'))
-            assert result['running_fixture_sha256'] == result['fixture_binary_sha256']
-            def native():
-                assert fixture.poll() is None, 'Native fixture has exited'
-                try:
-                    return json.loads((run / 'protocol.json').read_text())
-                except FileNotFoundError:
-                    return {}
-            def root(index):
-                return next((w for w in state()['windows'] if w['pid'] == fixture.pid and
-                             w['title'] == f'Luma Protocol {index}' and w['mapped']), None)
-            wait(lambda: root(0) and native().get('windows'), 'first native root')
-            fixture.stdin.write(b'create 1 -1 0\n'); fixture.stdin.flush()
-            wait(lambda: native().get('sequence') == 1 and root(1), 'second native root')
-            fixture.wait_for_claims(control)
-            wait(lambda: root(0)['application'] == root(1)['application'], 'session-owned two-root application')
-            first, second = root(0), root(1)
-            exposed_left = max(second['x'], first['x'] + first['width'])
-            second_right = second['x'] + second['width']
-            assert exposed_left < second_right, 'the second window has an exposed right edge'
-            page.mouse.click(*point((exposed_left + second_right)/2, second['y'] + second['height']/2))
-            wait(lambda: root(1)['active'] and native()['keyboard'] == 1, 'actual second native root focus')
-            before_native = native()
-            start = len(frames)
-            page.keyboard.down('Meta'); page.keyboard.down('Backquote')
-            grave_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
-                                 'browser same-application preview')
-            assert grave_preview['mode'] == 'windows'
-            assert {entry['window'] for entry in grave_preview['entries']} == {root(0)['id'], root(1)['id']}
-            chosen = next(entry for entry in grave_preview['entries'] if entry['id'] == grave_preview['selected'])
-            assert chosen['window'] == root(0)['id']
-            assert root(1)['active'] and native()['keyboard'] == 1
-            page.keyboard.up('Meta')
-            wait(lambda: not state()['switcher']['active'] and root(0)['active'] and native()['keyboard'] == 0,
-                 'browser Meta release confirms the other native root')
-            page.keyboard.up('Backquote')
-            grave_metrics = clean()
-            assert [w['keys'] for w in native()['windows']] == [w['keys'] for w in before_native['windows']]
-            page.evaluate('0')
-            events = key_sequence(start)
-            assert any(event['keysym'] == 0x60 and event['down'] for event in events), events
-            assert not any(event['keysym'] == 0xffd5 for event in events), events
-            record('real browser Super+grave selects only same-app roots and late grave keyup stays consumed',
-                   preview=grave_preview, before=before_native, after=native(), keys=events, metrics=grave_metrics)
-
-            before_native = native()
-            start = len(frames)
-            page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Tab')
-            reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
-                                   'browser Shift-first application preview')
-            entries = reverse_preview['entries']
-            assert len(entries) >= 3 and reverse_preview['selected'] == entries[-1]['id'], reverse_preview
-            assert entries[0]['application'] == root(0)['application'] and root(0)['active']
-            page.keyboard.up('Shift')
-            wait(lambda: native()['windows'][0]['key_releases'] == before_native['windows'][0]['key_releases'] + 1,
-                 'the original native root receives the browser Shift release during preview')
-            assert state()['switcher']['active'] and root(0)['active']
-            page.keyboard.press('Escape'); page.keyboard.up('Meta')
-            wait(lambda: not state()['switcher']['active'], 'cancel the browser reverse preview')
-            assert root(0)['active'] and native()['keyboard'] == 0
-            assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
-            record('real browser Shift before Super+Tab reverses MRU and pairs Shift at the original root',
-                   preview=reverse_preview, keys=key_sequence(start), metrics=clean())
-
-            before_native = native()
-            start = len(frames)
-            page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Backquote')
-            reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
-                                   'browser Shift-first same-application preview')
-            assert reverse_preview['mode'] == 'windows' and reverse_preview['selected'] == root(1)['id']
-            page.keyboard.up('Meta')
-            wait(lambda: root(1)['active'] and native()['keyboard'] == 1 and not state()['switcher']['active'],
-                 'browser confirms the other root while holding Shift')
-            assert control.request('metrics')['keyboard_pressed_count'] == 1
-            page.keyboard.up('Shift')
-            wait(lambda: native()['windows'][1]['key_releases'] == before_native['windows'][1]['key_releases'] + 1,
-                 'the new native root receives the still-held Shift release')
-            assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
-            assert native()['windows'][1]['keys'] == before_native['windows'][1]['keys']
-            record('real browser Shift before Super+grave changes roots without losing the held modifier',
-                   preview=reverse_preview, keys=key_sequence(start), metrics=clean())
-
-            first_id, second_id = root(0)['id'], root(1)['id']
-            page.keyboard.down('Meta'); page.keyboard.press('Backquote')
-            original = wait(lambda: model if (model := state()['switcher'])['active'] else None,
-                            'browser preview before the real title update')
-            assert original['selected'] == first_id and root(1)['active'], original
-            title = 'Browser-draft-renamed'
-            fixture.stdin.write(f'title 0 {title}\n'.encode()); fixture.stdin.flush()
-            wait(lambda: any(w['id'] == first_id and w['title'] == title for w in state()['windows']),
-                 'the real Wayland root publishes its new title')
-            renamed = wait(lambda: model if (model := state()['switcher'])['active']
-                           and any(entry['window'] == first_id and entry['name'] == title for entry in model['entries'])
-                           else None, 'the browser-invoked switcher updates its selection label')
-            assert renamed['selected'] == first_id and renamed['generation'] == original['generation']
-            assert [entry['id'] for entry in renamed['entries']] == [entry['id'] for entry in original['entries']]
-            assert any(w['id'] == second_id and w['active'] for w in state()['windows'])
-
-            def presented_title():
-                layout = json.loads((run/'shell-state.json').read_text()).get('switcher_ui', {})
-                return (layout.get('generation'), layout.get('selected'), layout.get('name')) == (
-                    original['generation'], first_id, title)
-
-            wait(presented_title, 'the real Shell presents the updated label during the remote preview')
-            page.keyboard.up('Meta')
-            wait(lambda: not state()['switcher']['active'] and native()['keyboard'] == 0
-                 and any(w['id'] == first_id and w['active'] for w in state()['windows']),
-                 'the same renamed window receives the confirmed browser focus')
-            record('browser window cycling keeps the same selected window when its title changes',
-                   before=original, renamed=renamed, metrics=clean())
-
-            def workspace_keys(command, chord):
-                names = dict(Super_L='Meta', Shift_L='Shift', Left='ArrowLeft', Right='ArrowRight', grave='Backquote')
-                key = '+'.join(names.get(part, part) for part in chord.split('+'))
-                {'key': page.keyboard.press, 'keydown': page.keyboard.down, 'keyup': page.keyboard.up}[command](key)
-
             def workspace_click(window, box):
                 scale = state()['outputs'][0]['scale']
                 x = window['x'] - window['geometry_offset']['x'] + box['x'] + box['width']/2
                 y = window['y'] - window['geometry_offset']['y'] + box['y'] + box['height']/2
                 page.mouse.click(*point(x*scale, y*scale))
 
-            def workspace_fixture(command):
-                fixture.stdin.write((command+'\n').encode()); fixture.stdin.flush()
+            def exercise_switcher():
+                nonlocal fixture
+                editor()
+                page.keyboard.type('remote-switcher', delay=35)
+                wait(lambda: qt()['text'] == 'remote-switcher', 'initial actual editor input')
+                start, _, preview_state = preview()
+                page.keyboard.up('Meta')
+                wait(lambda: not state()['switcher']['active'] and window(session['gtk_pid'])['active'], 'normal Super release confirms GTK')
+                page.keyboard.type('confirmed', delay=35)
+                wait(lambda: gtk()['text'] == 'confirmed', 'confirmed application receives actual text')
+                assert not any(e['keysym'] == 0xffd5 for e in key_sequence(start))
+                record('normal physical Super keyup confirms the preview and routes text to GTK', keys=key_sequence(start), gtk=gtk(), metrics=clean())
 
-            desktop = SimpleNamespace(run=run, state=state, send=workspace_keys, click=workspace_click)
-            workspace = cross_workspace_focus(desktop, workspace_fixture, native, first_id, second_id)
-            record('browser cross-desktop confirmation sends focus and real keyboard input only to the selected root',
-                   **workspace, metrics=clean())
+                editor()
+                before_text = qt(); request_start = len(requests)
+                start, before, _ = preview()
+                focus('Luma Switcher Focus Target')
+                wait(lambda: page.evaluate('!document.hasFocus() && !document.hidden'), 'visible real browser blur')
+                cancellation(start, before, before_text, request_start, 'external-window-blur')
 
-            fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
-            assert fixture.wait(timeout=5) == 0
-            if args.layout_reconnect:
+                other = context.new_page()
+                other.set_content('<title>Luma Switcher Hidden Target</title><p>Independent browser tab</p>')
+                editor()
+                before_text = qt(); request_start = len(requests)
+                start, before, _ = preview()
+                other.bring_to_front(); focus('Luma Switcher Hidden Target')
+                wait(lambda: page.evaluate('document.hidden'), 'real hidden tab')
+                cancellation(start, before, before_text, request_start, 'hidden-tab')
+
+                editor()
+                page.locator('#ime').click()
+                page.keyboard.type('nihao', delay=90)
+                wait(lambda: qt()['preedit'].replace(' ', '') == 'nihao', 'native Chinese preedit')
+                before_text = qt(); request_start = len(requests)
+                start, before, _ = preview()
+                focus('Luma Switcher Focus Target')
+                cancellation(start, before, before_text, request_start, 'preedit-blur')
+                page.bring_to_front(); focus('Luma Desktop'); page.keyboard.up('Meta')
+                page.keyboard.press('Space')
+                wait(lambda: qt()['text'] == 'remote-switcher你好' and not qt()['preedit'], 'preedit remains usable after cancellation')
+                page.locator('#ime').click()
+                record('cancelled preview leaves Chinese preedit usable for the original Qt editor', qt=qt())
+
+                editor()
+                start, _, _ = preview()
+                page.keyboard.up('Meta')
+                wait(lambda: window(session['gtk_pid'])['active'], 'normal confirmation still works after cancellation')
+                page.keyboard.type('-again', delay=35)
+                wait(lambda: gtk()['text'] == 'confirmed-again', 'normal new target text after repeated cancellations')
+                record('normal keyup still confirms after blur/hidden cancellations', keys=key_sequence(start), gtk=gtk(), metrics=clean())
+
+                # Current /release retires the whole producer lease. It must not
+                # use an independent XTest writer to synthesize old key releases.
+                editor(); preview()
+                held = x_state()['keys']; assert 133 in held
+                active_lease = leases[-1]
+                before_retire = control.request('metrics')['remote_input']
+                assert before_retire['phase'] == 'active' and before_retire['browser_lease'] == active_lease
+                before_retire_text = qt()['text']
+                def post(path, connection_lease):
+                    return page.evaluate('''async ({path,lease}) => {
+                      const r = await fetch(path, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lease})});
+                      return {status:r.status,body:await r.json()};
+                    }''', dict(path=path, lease=connection_lease))
+                reply = post('/release', active_lease)
+                assert reply['status'] == 202
+                def retired():
+                    remote = control.request('metrics')['remote_input']
+                    return remote if remote['phase'] == 'fenced' else None
+                after_retire = wait(retired, 'actual exporter terminal fences the released lease')
+                assert after_retire['browser_lease'] == active_lease
+                assert after_retire['lease_generation'] == before_retire['lease_generation']
+                assert after_retire['terminal_count'] == before_retire['expected_terminal']
+                assert not after_retire['marker_down'] and not after_retire['allows_input']
+                assert not state()['switcher']['active'] and not any(w['active'] for w in state()['windows'])
+                assert qt()['text'] == before_retire_text
+                record('release retires the held-Super lease and real exporter terminal fences it before reconnect',
+                       held_before_retire=held, reply=reply, before=before_retire,
+                       after=after_retire, metrics=clean())
+                page.keyboard.up('Meta')
+
+                page.locator('#reconnect').click()
+                page.locator('body[data-state="connected"]').wait_for()
+                assert leases[-1] != active_lease
+                new_remote = control.request('metrics')['remote_input']
+                assert new_remote['browser_lease'] == leases[-1] and new_remote['phase'] == 'active'
+                assert new_remote['previous_terminal'] == after_retire['terminal_count']
+                assert new_remote['lease_generation'] > after_retire['lease_generation']
+                editor(); _, _, current_preview = preview()
+                stale = [post(path, active_lease) for path in ('/release', '/disconnect')]
+                assert all(reply['status'] == 409 for reply in stale)
+                assert state()['switcher']['active'] and state()['switcher']['generation'] == current_preview['generation']
+                page.keyboard.press('Escape'); page.keyboard.up('Meta')
+                wait(lambda: not state()['switcher']['active'], 'current generation explicit Escape')
+                record('stale lease release/disconnect requests cannot cancel a new preview',
+                       responses=stale, remote_input=new_remote, metrics=clean())
+
+                # The existing native protocol fixture creates two independent
+                # roots under one app_id. Actual browser events choose the second;
+                # its wl_keyboard listener records the resulting native focus.
+                def launch_input(command, *args):
+                    if command == 'mousemove':
+                        assert args[2:] == ('click', 1)
+                        page.mouse.click(*point(*args[:2]))
+                    elif command == 'key':
+                        key, = args
+                        page.keyboard.press({'ctrl+a': 'Control+a', 'Return': 'Enter'}[key])
+                    elif command == 'type':
+                        flag, value = args
+                        assert flag == '--clearmodifiers'
+                        page.keyboard.type(value)
+                    else:
+                        raise AssertionError(f'Unexpected fixture input {command}')
+
+                fixture = launch_fifo_fixture(control, session, run, launch_input,
+                                              desktop_id='org.luma.SwitcherProbe.desktop', name='Switcher Probe',
+                                              argv=[fixture_binary], app_ids=['org.luma.ModalProtocol'],
+                                              environment={'LUMA_MODAL_PROTOCOL_LOG': run/'protocol.json'})
+                result['fixture_launch'] = fixture.launch
+                result['running_fixture_sha256'] = digest(Path(f'/proc/{fixture.pid}/exe'))
+                assert result['running_fixture_sha256'] == result['fixture_binary_sha256']
+                def native():
+                    assert fixture.poll() is None, 'Native fixture has exited'
+                    try:
+                        return json.loads((run / 'protocol.json').read_text())
+                    except FileNotFoundError:
+                        return {}
+                def root(index):
+                    return next((w for w in state()['windows'] if w['pid'] == fixture.pid and
+                                 w['title'] == f'Luma Protocol {index}' and w['mapped']), None)
+                wait(lambda: root(0) and native().get('windows'), 'first native root')
+                fixture.stdin.write(b'create 1 -1 0\n'); fixture.stdin.flush()
+                wait(lambda: native().get('sequence') == 1 and root(1), 'second native root')
+                fixture.wait_for_claims(control)
+                wait(lambda: root(0)['application'] == root(1)['application'], 'session-owned two-root application')
+                first, second = root(0), root(1)
+                exposed_left = max(second['x'], first['x'] + first['width'])
+                second_right = second['x'] + second['width']
+                assert exposed_left < second_right, 'the second window has an exposed right edge'
+                page.mouse.click(*point((exposed_left + second_right)/2, second['y'] + second['height']/2))
+                wait(lambda: root(1)['active'] and native()['keyboard'] == 1, 'actual second native root focus')
+                before_native = native()
+                start = len(frames)
+                page.keyboard.down('Meta'); page.keyboard.down('Backquote')
+                grave_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                     'browser same-application preview')
+                assert grave_preview['mode'] == 'windows'
+                assert {entry['window'] for entry in grave_preview['entries']} == {root(0)['id'], root(1)['id']}
+                chosen = next(entry for entry in grave_preview['entries'] if entry['id'] == grave_preview['selected'])
+                assert chosen['window'] == root(0)['id']
+                assert root(1)['active'] and native()['keyboard'] == 1
+                page.keyboard.up('Meta')
+                wait(lambda: not state()['switcher']['active'] and root(0)['active'] and native()['keyboard'] == 0,
+                     'browser Meta release confirms the other native root')
+                page.keyboard.up('Backquote')
+                grave_metrics = clean()
+                assert [w['keys'] for w in native()['windows']] == [w['keys'] for w in before_native['windows']]
+                page.evaluate('0')
+                events = key_sequence(start)
+                assert any(event['keysym'] == 0x60 and event['down'] for event in events), events
+                assert not any(event['keysym'] == 0xffd5 for event in events), events
+                record('real browser Super+grave selects only same-app roots and late grave keyup stays consumed',
+                       preview=grave_preview, before=before_native, after=native(), keys=events, metrics=grave_metrics)
+
+                before_native = native()
+                start = len(frames)
+                page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Tab')
+                reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                       'browser Shift-first application preview')
+                entries = reverse_preview['entries']
+                assert len(entries) >= 3 and reverse_preview['selected'] == entries[-1]['id'], reverse_preview
+                assert entries[0]['application'] == root(0)['application'] and root(0)['active']
+                page.keyboard.up('Shift')
+                wait(lambda: native()['windows'][0]['key_releases'] == before_native['windows'][0]['key_releases'] + 1,
+                     'the original native root receives the browser Shift release during preview')
+                assert state()['switcher']['active'] and root(0)['active']
+                page.keyboard.press('Escape'); page.keyboard.up('Meta')
+                wait(lambda: not state()['switcher']['active'], 'cancel the browser reverse preview')
+                assert root(0)['active'] and native()['keyboard'] == 0
+                assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
+                record('real browser Shift before Super+Tab reverses MRU and pairs Shift at the original root',
+                       preview=reverse_preview, keys=key_sequence(start), metrics=clean())
+
+                before_native = native()
+                start = len(frames)
+                page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Backquote')
+                reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                       'browser Shift-first same-application preview')
+                assert reverse_preview['mode'] == 'windows' and reverse_preview['selected'] == root(1)['id']
+                page.keyboard.up('Meta')
+                wait(lambda: root(1)['active'] and native()['keyboard'] == 1 and not state()['switcher']['active'],
+                     'browser confirms the other root while holding Shift')
+                assert control.request('metrics')['keyboard_pressed_count'] == 1
+                page.keyboard.up('Shift')
+                wait(lambda: native()['windows'][1]['key_releases'] == before_native['windows'][1]['key_releases'] + 1,
+                     'the new native root receives the still-held Shift release')
+                assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
+                assert native()['windows'][1]['keys'] == before_native['windows'][1]['keys']
+                record('real browser Shift before Super+grave changes roots without losing the held modifier',
+                       preview=reverse_preview, keys=key_sequence(start), metrics=clean())
+
+                first_id, second_id = root(0)['id'], root(1)['id']
+                page.keyboard.down('Meta'); page.keyboard.press('Backquote')
+                original = wait(lambda: model if (model := state()['switcher'])['active'] else None,
+                                'browser preview before the real title update')
+                assert original['selected'] == first_id and root(1)['active'], original
+                title = 'Browser-draft-renamed'
+                fixture.stdin.write(f'title 0 {title}\n'.encode()); fixture.stdin.flush()
+                wait(lambda: any(w['id'] == first_id and w['title'] == title for w in state()['windows']),
+                     'the real Wayland root publishes its new title')
+                renamed = wait(lambda: model if (model := state()['switcher'])['active']
+                               and any(entry['window'] == first_id and entry['name'] == title for entry in model['entries'])
+                               else None, 'the browser-invoked switcher updates its selection label')
+                assert renamed['selected'] == first_id and renamed['generation'] == original['generation']
+                assert [entry['id'] for entry in renamed['entries']] == [entry['id'] for entry in original['entries']]
+                assert any(w['id'] == second_id and w['active'] for w in state()['windows'])
+
+                def presented_title():
+                    layout = json.loads((run/'shell-state.json').read_text()).get('switcher_ui', {})
+                    return (layout.get('generation'), layout.get('selected'), layout.get('name')) == (
+                        original['generation'], first_id, title)
+
+                wait(presented_title, 'the real Shell presents the updated label during the remote preview')
+                page.keyboard.up('Meta')
+                wait(lambda: not state()['switcher']['active'] and native()['keyboard'] == 0
+                     and any(w['id'] == first_id and w['active'] for w in state()['windows']),
+                     'the same renamed window receives the confirmed browser focus')
+                record('browser window cycling keeps the same selected window when its title changes',
+                       before=original, renamed=renamed, metrics=clean())
+
+                def workspace_keys(command, chord):
+                    names = dict(Super_L='Meta', Shift_L='Shift', Left='ArrowLeft', Right='ArrowRight', grave='Backquote')
+                    key = '+'.join(names.get(part, part) for part in chord.split('+'))
+                    {'key': page.keyboard.press, 'keydown': page.keyboard.down, 'keyup': page.keyboard.up}[command](key)
+
+                def workspace_fixture(command):
+                    fixture.stdin.write((command+'\n').encode()); fixture.stdin.flush()
+
+                desktop = SimpleNamespace(run=run, state=state, send=workspace_keys, click=workspace_click)
+                workspace = cross_workspace_focus(desktop, workspace_fixture, native, first_id, second_id)
+                record('browser cross-desktop confirmation sends focus and real keyboard input only to the selected root',
+                       **workspace, metrics=clean())
+
+                fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
+                assert fixture.wait(timeout=5) == 0
+
+            def exercise_layout_reconnect():
+                nonlocal session
                 native_input = runpy.run_path(str(ROOT / 'scripts/verify-remote-input.py'))['Input']
 
                 def shell_ui():
@@ -664,11 +690,12 @@ def main():
                 layout_rows = {'': 0, **{entry['value']: index for index, entry in enumerate(layouts, 1)}}
                 us = layouts[layout_rows['us'] - 1]
                 dvorak = next(index for index, entry in enumerate(us['variants'], 1) if entry['value'] == 'dvorak')
-                original_ids = {pid: window(pid)['id'] for pid in (session['demo_pid'], session['gtk_pid'])}
+                pids = (session['demo_pid'], session['gtk_pid'])
+                original_ids = {pid: wait(lambda: window(pid), 'mapped original application')['id'] for pid in pids}
                 base_keys = [(29,), (52,), (34,)]
                 base_codes = ['KeyY', 'KeyZ', 'BracketLeft']
                 initial = type_from_browser('us', '', base_keys, base_codes, 'yz[')
-                record('physical US keys in Chromium reach the original Notes before changing layout', **initial)
+                record('physical US keys in the browser reach the original Notes before changing layout', **initial)
 
                 launch = wait(lambda: shell_ui().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
                               'presented application launcher')
@@ -733,9 +760,19 @@ def main():
                     assert window(settings['pid'])['id'] == settings['id']
                     session = next_session
                     typed = type_from_browser(layout or 'us', variant, keys, codes, suffix)
-                    record('Settings applies layout and the original Chromium page reconnects and types in Notes',
+                    record('Settings applies layout and the original browser page reconnects and types in Notes',
                            revision=revision, layout=layout, variant=variant, terminal_count=after['terminal_count'],
                            same_page=True, same_cookie=True, same_compositor=True, **typed)
+                    if layout == 'de':
+                        mixed = type_from_browser('us', '', base_keys + [(50, 11)],
+                                                  base_codes + ['ShiftLeft', 'Digit2'], 'yz[@')
+                        record('the US browser keyboard types through the German remote layout',
+                               revision=revision, layout=layout, variant=variant, **mixed)
+
+            if not args.firefox_layout_reconnect:
+                exercise_switcher()
+            if args.layout_reconnect or args.firefox_layout_reconnect:
+                exercise_layout_reconnect()
             result['lifecycle'] = page.evaluate('inputLifecycle')
             result['errors'] = errors
             assert not errors
