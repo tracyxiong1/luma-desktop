@@ -34,6 +34,7 @@ pub enum SelectionOwner {
     Xwayland { xwm: XwmId, generation: u64 },
     History(u64),
     Remote(u64),
+    Snapshot(u64),
 }
 
 struct Entry {
@@ -561,12 +562,19 @@ impl Luma {
         mime: &str,
         write: OwnedFd,
     ) -> Result<(), &'static str> {
-        let owner = data_device::current_data_device_selection_userdata(&self.seat);
-        if let Some(SelectionOwner::Xwayland { xwm, .. }) = owner.as_deref() {
+        let owner = data_device::current_data_device_selection_userdata(&self.seat)
+            .as_deref()
+            .cloned();
+        if let Some(SelectionOwner::Snapshot(generation)) = owner {
+            return self
+                .deliver_clipboard_snapshot(generation, mime, write)
+                .map_or(Ok(()), |_| Err("clipboard_unavailable"));
+        }
+        if let Some(SelectionOwner::Xwayland { xwm, .. }) = owner {
             let xwm = self
                 .xwm
                 .as_mut()
-                .filter(|state| state.id() == *xwm)
+                .filter(|state| state.id() == xwm)
                 .ok_or("clipboard_unavailable")?;
             xwm.send_selection(
                 SelectionTarget::Clipboard,

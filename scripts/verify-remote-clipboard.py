@@ -366,11 +366,11 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         assert selection_data(MIME, 'edited-plain.txt') == b'edited plain text'
         record('editing formatted clipboard text sends only the updated plain-text representation')
 
-        def offer(text, *markers):
+        def offer(text, *markers, key='Shift'):
             desk.focus_window('org.luma.SelectionProtocol')
             focused = fixture.wait(lambda v:v if v.get('keyboard_focus') else None,
                                    'focused Wayland foreground clipboard owner')
-            page.keyboard.press('Shift')
+            page.keyboard.press(key)
             fixture.wait(lambda v:v.get('input_serial') not in (0, focused['input_serial']),
                          'fresh RFB input serial for clipboard owner')
             item = run/'wayland-source.txt'
@@ -461,6 +461,43 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         page.keyboard.press('Control+v')
         wait(lambda: notes() == 'native clipboard survives reconnect', 'ordinary clipboard still pastes')
         record('new browser lease cannot read the earlier native selection, which still pastes inside the desktop')
+
+        selected = 'Prepared text stays with the original browser lease'
+        offer(selected, key='Control+c')
+        wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1, 'the text snapshot is ready')
+        fixture.command('retire-source')
+        fixture.command('sync')
+        assert desk.receive_text() == selected
+        desk.close_panel()
+        record('the original browser lease can receive the completed text after its source retires')
+
+        for delayed in (False, True):
+            if delayed:
+                fixture.command('hold-send', MIME)
+            offer(selected, key='Control+c')
+            if delayed:
+                fixture.wait(lambda v: v['send']['active'], 'snapshot is waiting for the paused producer')
+            else:
+                wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1, 'snapshot is ready')
+            earlier = desk.leases[-1]
+            page.locator('#disconnect').click()
+            wait(lambda: desk.owner()['phase'] == 'fenced', 'previous browser lease disconnected')
+            page.locator('#reconnect').click()
+            desk.ready()
+            assert desk.leases[-1] != earlier
+            if delayed:
+                fixture.command('resume-send')
+                wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1,
+                     'paused source completes its copy after reconnection')
+            fixture.command('retire-source')
+            fixture.command('sync')
+            assert desk.receive_text('没有可传输') == ''
+            desk.close_panel()
+            focus_notes()
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Control+v')
+            wait(lambda: notes() == selected, 'retained clipboard is still available inside the desktop')
+        record('new browser leases cannot export an earlier prepared or delayed copy after source retirement')
 
     assert not desk.errors, desk.errors
 
@@ -742,6 +779,7 @@ def main():
     print(base, flush=True)
     source_paths = (
         'crates/luma-compositor/src/clipboard_history.rs',
+        'crates/luma-compositor/src/clipboard_snapshot.rs',
         'crates/luma-compositor/src/handlers/mod.rs',
         'crates/luma-compositor/src/remote_clipboard.rs',
         'crates/luma-compositor/src/xwayland.rs',

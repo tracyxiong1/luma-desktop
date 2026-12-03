@@ -235,6 +235,10 @@
     {
       "path": "dependencies/smithay/0058-defer-client-clipboard-offers.patch",
       "sha256": "c7919e48c4fc9148bcedde4a8599b3aea4dba2e079edc181262541ce76a480ff"
+    },
+    {
+      "path": "dependencies/smithay/0059-replace-destroyed-clipboard-source.patch",
+      "sha256": "8a924220c40adcda30ffad7b39c9d1172977a1dd46ac8f19d919afb3797df46e"
     }
   ]
 }

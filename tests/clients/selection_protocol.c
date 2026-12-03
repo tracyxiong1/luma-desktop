@@ -465,6 +465,11 @@ static void command(char *line) {
     } else if (!strcmp(words[0], "abort-send") && count == 1) {
         for (int i = 0; i < MAX_SENDS; i++)
             if (sends[i].active) send_close(&sends[i], false);
+    } else if (!strcmp(words[0], "clear-selection") && count == 1) {
+        if (!keyboard_focus || !input_serial)
+            snprintf(command_error, sizeof command_error, "clear requires a real focused key/button press");
+        else
+            wl_data_device_set_selection(device, NULL, input_serial);
     } else if (!strcmp(words[0], "retire-source") && count == 1) {
         struct source *source = current_source;
         if (!source || !source->object)

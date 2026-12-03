@@ -3,19 +3,23 @@ use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
 use smithay::{
     reexports::wayland_server::backend::ObjectId,
     wayland::selection::{
-        current_selection_mime_types, finish_deferred_clipboard_selection, SelectionHandler,
-        SelectionSource, SelectionTarget,
+        current_selection_mime_types, data_device, finish_deferred_clipboard_selection,
+        replace_destroyed_clipboard_selection, SelectionHandler, SelectionSource, SelectionTarget,
     },
 };
 
 use crate::{
-    clipboard_history::{clipboard_formats_allowed, ClipboardCapture, MAX_BYTES, TEXT_TYPES},
+    clipboard_history::{
+        clipboard_formats_allowed, ClipboardCapture, SelectionOwner, MAX_BYTES, TEXT_TYPES,
+    },
+    remote_input::InputSource,
     Luma,
 };
 
 pub(crate) struct ClipboardSnapshot {
     generation: u64,
     source: ObjectId,
+    input_source: Option<InputSource>,
     queued: bool,
     deferred: bool,
     reading: Vec<(String, ClipboardCapture)>,
@@ -23,6 +27,45 @@ pub(crate) struct ClipboardSnapshot {
 }
 
 impl Luma {
+    pub(crate) fn retain_clipboard_snapshot(&mut self, source: &SelectionSource) -> bool {
+        if self.session_locked() {
+            return false;
+        }
+        let Some(snapshot) = self.clipboard_snapshot.as_mut().filter(|snapshot| {
+            snapshot.generation == self.clipboard_generation
+                && snapshot.source == source.id()
+                && !snapshot.text.is_empty()
+        }) else {
+            return false;
+        };
+        if !clipboard_formats_allowed(&source.mime_types()) {
+            return false;
+        }
+        let mimes: Vec<_> = snapshot.text.iter().map(|(mime, _)| mime.clone()).collect();
+        let generation = self.clipboard_generation + 1;
+        if !replace_destroyed_clipboard_selection(
+            &self.display_handle,
+            &self.seat,
+            source,
+            mimes.clone(),
+            SelectionOwner::Snapshot(generation),
+        ) {
+            return false;
+        }
+        snapshot.generation = generation;
+        snapshot.deferred = false;
+        snapshot.reading.clear();
+        self.clipboard_copy = self
+            .clipboard_copy
+            .take_if(|copy| copy.retired_own_source(source, self.clipboard_generation));
+        self.clipboard_generation = generation;
+        self.clipboard_retired_generation = None;
+        // The same copy is still current. Keep any cached bytes already on their way to a reader.
+        self.retain_remote_clipboard_text(&mimes);
+        self.publish_xwayland_selection(SelectionTarget::Clipboard, Some(mimes));
+        true
+    }
+
     pub(crate) fn clipboard_snapshot_queued_for(&self, source: &SelectionSource) -> bool {
         self.clipboard_snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.queued
@@ -54,6 +97,7 @@ impl Luma {
         self.clipboard_snapshot = Some(ClipboardSnapshot {
             generation,
             source: source.id(),
+            input_source: self.remote_input.input_source(),
             queued: true,
             deferred: true,
             reading: Vec::new(),
@@ -106,18 +150,20 @@ impl Luma {
             if snapshot.reading.is_empty() {
                 if snapshot.deferred {
                     snapshot.deferred = false;
-                    ready = Some(snapshot.source.clone());
+                    ready = Some((snapshot.source.clone(), snapshot.input_source));
                 }
                 if snapshot.text.is_empty() {
                     self.clipboard_snapshot = None;
                 }
             }
         }
-        if let Some(source) = ready {
+        if let Some((source, input_source)) = ready {
             if finish_deferred_clipboard_selection(&self.display_handle, &self.seat, &source, true)
             {
                 let mimes = current_selection_mime_types(&self.seat, SelectionTarget::Clipboard);
-                self.observe_remote_clipboard_selection(mimes.as_deref());
+                if input_source == self.remote_input.input_source() {
+                    self.observe_remote_clipboard_selection(mimes.as_deref());
+                }
                 self.publish_xwayland_selection(SelectionTarget::Clipboard, mimes);
             } else {
                 self.clipboard_snapshot = None;
@@ -130,14 +176,22 @@ impl Luma {
 
     pub(crate) fn discard_clipboard_snapshot(&mut self) {
         if let Some(snapshot) = self.clipboard_snapshot.take() {
-            if snapshot.generation == self.clipboard_generation
-                && snapshot.deferred
-                && finish_deferred_clipboard_selection(
-                    &self.display_handle,
-                    &self.seat,
-                    &snapshot.source,
-                    false,
-                )
+            if snapshot.generation != self.clipboard_generation {
+                return;
+            }
+            let retained = data_device::current_data_device_selection_userdata(&self.seat)
+                .is_some_and(|owner| matches!(&*owner, SelectionOwner::Snapshot(generation) if *generation == snapshot.generation));
+            if retained {
+                data_device::clear_data_device_selection(&self.display_handle, &self.seat);
+            }
+            if retained
+                || (snapshot.deferred
+                    && finish_deferred_clipboard_selection(
+                        &self.display_handle,
+                        &self.seat,
+                        &snapshot.source,
+                        false,
+                    ))
             {
                 self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
                 self.clipboard_retired_generation = Some(self.clipboard_generation);
@@ -152,14 +206,34 @@ impl Luma {
         fd: OwnedFd,
     ) -> Option<OwnedFd> {
         self.refresh_clipboard_snapshot();
+        if self
+            .clipboard_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.source == source.id())
+        {
+            self.deliver_clipboard_snapshot(self.clipboard_generation, mime, fd)
+        } else {
+            Some(fd)
+        }
+    }
+
+    pub(crate) fn deliver_clipboard_snapshot(
+        &mut self,
+        generation: u64,
+        mime: &str,
+        fd: OwnedFd,
+    ) -> Option<OwnedFd> {
         let text = self
             .clipboard_snapshot
             .as_ref()
-            .filter(|snapshot| snapshot.source == source.id())
-            .and_then(|snapshot| snapshot.text.iter().find(|(kind, _)| kind == mime))
-            .map(|(_, text)| text.clone());
-        if let Some(text) = text {
-            self.try_queue_clipboard_text(fd, text, Instant::now())
+            .filter(|snapshot| {
+                generation == snapshot.generation
+                    && generation == self.clipboard_generation
+                    && !self.session_locked()
+            })
+            .and_then(|snapshot| snapshot.text.iter().find(|(kind, _)| kind == mime));
+        if let Some((_, text)) = text {
+            self.try_queue_clipboard_text(fd, text.clone(), Instant::now())
         } else {
             Some(fd)
         }

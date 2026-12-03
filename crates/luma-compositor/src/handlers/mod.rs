@@ -123,6 +123,9 @@ impl SelectionHandler for Luma {
     }
 
     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {
+        if target == SelectionTarget::Clipboard && self.retain_clipboard_snapshot(&source) {
+            return;
+        }
         let seat = self.seat.clone();
         if clear_destroyed_client_selection(&self.display_handle, &seat, target, &source) {
             let copy = if target == SelectionTarget::Clipboard {
@@ -175,7 +178,12 @@ impl SelectionHandler for Luma {
             SelectionOwner::Remote(id) if target == SelectionTarget::Clipboard => {
                 self.deliver_remote_clipboard(*id, &mime_type, fd);
             }
-            SelectionOwner::History(_) | SelectionOwner::Remote(_) => {}
+            SelectionOwner::Snapshot(generation) if target == SelectionTarget::Clipboard => {
+                let _ = self.deliver_clipboard_snapshot(*generation, &mime_type, fd);
+            }
+            SelectionOwner::History(_)
+            | SelectionOwner::Remote(_)
+            | SelectionOwner::Snapshot(_) => {}
         }
     }
 

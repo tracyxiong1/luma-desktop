@@ -42,6 +42,8 @@ parser.add_argument('--gtk-paste-source-exit', action='store_true',
                     help='after the compatibility checks, exit GTK during a pending Chromium paste')
 parser.add_argument('--require-gtk-paste-snapshot', action='store_true',
                     help='require a completed clipboard snapshot in the GTK source-exit check')
+parser.add_argument('--require-retained-gtk-copy', action='store_true',
+                    help='require a second successful paste after the prepared GTK source exits')
 parser.add_argument('--clipboard-retire-before-eof', action='store_true',
                     help='retire the Wayland offer while its pending Chromium paste pipe remains open')
 parser.add_argument('--require-clipboard-paste-guard', action='store_true',
@@ -65,6 +67,8 @@ if args.gtk_paste_source_exit and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
 if args.require_gtk_paste_snapshot and not args.gtk_paste_source_exit:
     parser.error('--require-gtk-paste-snapshot requires --gtk-paste-source-exit')
+if args.require_retained_gtk_copy and not args.require_gtk_paste_snapshot:
+    parser.error('--require-retained-gtk-copy requires --require-gtk-paste-snapshot')
 if args.clipboard_retire_before_eof and (not args.gtk_paste_trace or args.gtk_paste_source_exit):
     parser.error('--clipboard-retire-before-eof requires --gtk-paste-trace and its own clipboard session')
 if args.require_clipboard_paste_guard and not args.clipboard_retire_before_eof:
@@ -832,14 +836,16 @@ try:
                                                 lambda: ev('key', 'ctrl+a', 'ctrl+v'), lost_text,
                                                 exit_source=True)
             wait(lambda: all(w['id'] != source_id for w in windows()), 'the original GTK window is retired')
-            cleared = wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
-                           else None, 'the dead GTK selection is retired')
-            wait(lambda: any('wl_data_device' in line and '.selection(nil)' in line
-                             for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])),
-                 'the original Chromium client receives selection removal')
+            retired = wait(lambda: metrics if (metrics := control.request('metrics'))['clipboard_generation'] > generation
+                           else None, 'the dead GTK selection changes ownership')
+            retained = bool(retired.get('clipboard_snapshot_formats'))
+            assert retained or not args.require_retained_gtk_copy
+            selections = wait(lambda: CHROME_SELECTION.findall('\n'.join(
+                trace_lines('chromium', delayed['before_exit_chromium_offset']))),
+                'the original Chromium client receives the new selection state')
+            assert ('nil' not in selections) if retained else selections[-1] == 'nil'
             from_snapshot = delayed['delivered_while_stopped']
             assert not args.require_gtk_paste_snapshot or from_snapshot
-            assert not control.request('metrics').get('clipboard_snapshot_formats', 0)
             ev('key', 'End')
             marker = 'Echo'
             type_text(marker, paced=True)
@@ -855,6 +861,11 @@ try:
                 assert any(event['type'] == 'input' and event['target'] == 'entry' and event.get('value') == ''
                            for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])
                            if (event := dom_event(line))), 'verify Chromium cleared the selected text on empty paste'
+
+            if retained:
+                ev('key', 'ctrl+a', 'ctrl+v')
+                pasted = wait(lambda: window(title_prefix + lost_text), 'the original editor pastes again after GTK exits')
+                assert pasted['title'] == title_prefix + lost_text and pasted['id'] == chromium_identity[0]
 
             paste_progress['step'] = 'paste a new native selection into the original Chromium window'
             activate(qt)
@@ -872,9 +883,11 @@ try:
                      if from_snapshot else
                      'GTK exits during an actual pending Chromium paste and a fresh selection succeeds')
             record(check,
-                   requested_formats=delayed['requests'], selection_generations=[generation, cleared, published],
+                   requested_formats=delayed['requests'],
+                   selection_generations=[generation, retired['clipboard_generation'], published],
                    chromium_window=actual['id'], selected_text_preserved=preserved,
                    delivered_while_stopped=from_snapshot, snapshot_formats_before_stop=snapshot_formats,
+                   retained_after_exit=retained,
                    replacement=replacement)
             paste_progress = None
         result['windows'] = windows()

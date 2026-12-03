@@ -708,18 +708,25 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
 
     legacy = wait(lambda: next((w for w in desk.state()['windows']
                                 if w['title'] == 'Luma X11 Probe' and w['visible']), None), 'XWayland GTK')
-    activate_window_menu(control, run, legacy['id'], desk.send)
-    wait(lambda: any(w['id'] == legacy['id'] and w['active'] for w in desk.state()['windows']),
-         'real XWayland focus')
-    x11 = X11Selection(s['xwayland_display'], s['xwayland_authority'])
-    try:
-        requester = x11.create('Clipboard History paste')
-        x11.convert(requester, 'UTF8_STRING')
-        reply = wait(lambda: x11.take(31, lambda e: e.requestor == requester and
-                                                e.target == x11.atom('UTF8_STRING')), 'XWayland paste response')
-        assert reply.property and x11.property_value(requester, reply.property)[2] == ALPHA.encode()
-    finally:
-        x11.close()
+
+    def x11_paste(expected):
+        activate_window_menu(control, run, legacy['id'], desk.send)
+        wait(lambda: any(w['id'] == legacy['id'] and w['active'] for w in desk.state()['windows']),
+             'real XWayland focus')
+        x11 = X11Selection(s['xwayland_display'], s['xwayland_authority'])
+        try:
+            requester = x11.create('Luma clipboard paste')
+            x11.convert(requester, 'UTF8_STRING')
+            reply = wait(lambda: x11.take(31, lambda e: e.requestor == requester and
+                                                    e.target == x11.atom('UTF8_STRING')), 'XWayland paste response')
+            if expected is None:
+                assert not reply.property
+            else:
+                assert reply.property and x11.property_value(requester, reply.property)[2] == expected
+        finally:
+            x11.close()
+
+    x11_paste(ALPHA.encode())
     record('replayed text can be pasted through the existing XWayland selection bridge')
 
     with SelectionFixture(selection_binary, s, run, name='history-source') as fixture:
@@ -741,11 +748,11 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         assert received.read_bytes() == b''
         record('Clear History revokes a replayed clipboard offer even for a client that retained it')
 
-        def offer(payload, *marker):
+        def offer(payload, *marker, shortcut='Shift_L'):
             file = base/f'selection-{generation()}.txt'
             file.write_bytes(payload)
             activate_window_menu(control, run, native['id'], desk.send)
-            desk.send('key', 'Shift_L')
+            desk.send('key', shortcut)
             fixture.wait(lambda v: v.get('keyboard_focus') and v.get('input_serial'), 'real clipboard input serial')
             previous = generation()
             fixture.command('offer', MIME, file, *marker)
@@ -753,12 +760,18 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
             fixture.command('sync')
             return fixture.state()
 
-        offer(b'Marked confidential', 'x-kde-passwordManagerHint')
+        offer(b'Marked confidential', 'x-kde-passwordManagerHint', shortcut='ctrl+c')
         ui.open()
         ui.expect(count=0)
         ui.close()
         paste_text('Marked confidential')
         record('a password-manager marker suppresses recording without suppressing ordinary paste')
+        before = generation()
+        fixture.command('retire-source')
+        fixture.command('sync')
+        assert generation() > before
+        x11_paste(None)
+        record('destroying a sensitive clipboard source leaves no retained data')
 
         large = offer(b'Z'*(64*1024+1))['source']['generation']
         fixture.wait(lambda v: any(job['source_generation'] == large and job['done']
@@ -783,7 +796,15 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         ui.close()
         record('turning history off clears data and later opt-in starts empty')
 
-    copy_text('Clear at lock')
+        retained = b'Clear the retained copy at lock'
+        offer(retained, shortcut='ctrl+c')
+        wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1, 'ordinary copy is prepared')
+        before = generation()
+        assert fixture.close() == 0
+        wait(lambda: generation() > before, 'source exit changes clipboard ownership')
+        x11_paste(retained)
+        record('XWayland reads the exact prepared text after its Wayland producer exits')
+
     ui.open()
     ui.expect(count=1)
     ui.close()
@@ -796,7 +817,9 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
     ui.open()
     ui.expect(enabled=True, count=0)
     ui.close()
-    record('locking purges history while the original opt-in applies again after unlock')
+    x11_paste(None)
+    assert control.request('metrics')['clipboard_snapshot_formats'] == 0
+    record('locking purges history and the retained current copy while history remains enabled')
 
 
 def main():

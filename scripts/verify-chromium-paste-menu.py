@@ -26,7 +26,7 @@ POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 
 
-def exercise(desk, source, result, exposed_control, late_copy):
+def exercise(desk, source, result, exposed_control, late_copy, retirement_control):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -68,6 +68,20 @@ def exercise(desk, source, result, exposed_control, late_copy):
                                       for job in s['send']['transfers']),
                         'compositor starts reading the new clipboard', 3)
         return generation
+
+    def publish_ready():
+        generation = publish('ctrl+c')
+        source.command('resume-send')
+        offset = trace.stat().st_size
+        activate(chrome)
+        offer = wait(lambda: (selected := offered(offset)) not in (None, 'nil') and selected,
+                     'an available copy is advertised before the menu opens')
+        return generation, offer
+
+    def seed_editor():
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', original)
+        wait(lambda: window('Luma Chromium | ' + original), 'the editor has a fresh selection for the next paste')
 
     def open_menu(screenshot):
         offset = trace.stat().st_size
@@ -165,30 +179,49 @@ def exercise(desk, source, result, exposed_control, late_copy):
     assert window('Luma Chromium | ' + text)['active']
     record('withdrawing an incomplete copy leaves pasted text intact on a later menu click')
 
-    publish('ctrl+c')
-    source.command('resume-send')
-    offset = trace.stat().st_size
-    activate(chrome)
-    wait(lambda: (offer := offered(offset)) is not None and offer != 'nil',
-         'an available copy is advertised before the menu opens')
+    seed_editor()
+    generation, old_offer = publish_ready()
     menu = open_menu('menu-before-withdrawal.png')
     source.command('retire-source')
     source.command('sync')
-    wait(lambda: offered(menu[0]) == 'nil', 'the advertised copy is withdrawn with its menu open')
+    assert clipboard_generation() > generation
+    if retirement_control:
+        wait(lambda: offered(menu[0]) == 'nil', 'the advertised copy is withdrawn with its menu open')
+    else:
+        wait(lambda: offered(menu[0]) not in (None, 'nil', old_offer),
+             'the compositor takes over the selection with no empty offer')
+        assert 'nil' not in OFFER.findall(events(menu[0]))
     click_paste(menu)
     close_menu(menu)
-    end_offset = trace.stat().st_size
-    desk.send('key', 'End')
-    wait(lambda: '"key":"End"' in events(end_offset), 'the editor handles input after the menu click', 3)
-    current = window('Luma Chromium |')
+    expected = 'Luma Chromium |' if retirement_control else 'Luma Chromium | ' + text
+    current = wait(lambda: (editor := window('Luma Chromium |')) and editor['title'] == expected and editor,
+                   'the original editor receives the paste outcome after the source retires')
     assert current['id'] == chrome['id']
-    record('Paste in a menu already open when the source retires',
-           selected_text_preserved=editor_state(run, 'chromium', current)['text'] == text)
+    if retirement_control:
+        record('the existing menu clears selected text after the advertised source retires')
+        return
+    assert editor_state(run, 'chromium', current)['text'] == text
+    record('the existing menu pastes the completed copy after the source retires')
+
+    activate(probe)
+    desk.send('key', 'F6')
+    source.wait(lambda s: s['input_serial'], 'fixture receives a key before clearing the selection', 3)
+    generation = clipboard_generation()
+    source.command('clear-selection')
+    source.command('sync')
+    assert clipboard_generation() > generation
+    offset = trace.stat().st_size
+    activate(chrome)
+    wait(lambda: offered(offset) == 'nil', 'an explicit clear discards the retained copy')
+    seed_editor()
+    menu = open_menu('explicit-clear-menu.png')
+    click_paste(menu)
+    close_menu(menu)
+    assert not REQUEST.search(events(menu[0]))
+    assert editor_state(run, 'chromium', window('Luma Chromium |'))['text'] == original
+    record('explicitly clearing the clipboard removes the completed copy')
 
     if late_copy:
-        desk.send('key', 'ctrl+a')
-        desk.send('type', '--clearmodifiers', original)
-        wait(lambda: window('Luma Chromium | ' + original), 'the editor has a fresh selection for the next paste')
         stale = publish('ctrl+c')
         stale_source = source.state()['source']['generation']
         time.sleep(1.25)
@@ -212,6 +245,20 @@ def exercise(desk, source, result, exposed_control, late_copy):
         assert updated['id'] == chrome['id'] and clipboard_generation() == current_generation
         record('a new copy supersedes a source still paused after the former deadline')
 
+    seed_editor()
+    generation, old_offer = publish_ready()
+    menu = open_menu('menu-before-exit.png')
+    assert source.close() == 0
+    wait(lambda: not window('Luma Selection Probe'), 'the copy source process and window have exited')
+    wait(lambda: offered(menu[0]) not in (None, 'nil', old_offer),
+         'the completed copy remains advertised after the process exits')
+    assert clipboard_generation() > generation and 'nil' not in OFFER.findall(events(menu[0]))
+    click_paste(menu)
+    close_menu(menu)
+    current = wait(lambda: window('Luma Chromium | ' + text), 'Paste inserts the completed copy after process exit')
+    assert current['id'] == chrome['id'] and editor_state(run, 'chromium', current)['text'] == text
+    record('the original browser menu can paste the completed copy after the source process exits')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -222,6 +269,8 @@ def main():
                         help='reproduce the unprepared paste on an older build')
     parser.add_argument('--late-copy', action='store_true',
                         help='keep the source paused past the former one-second snapshot deadline')
+    parser.add_argument('--retirement-control', action='store_true',
+                        help='reproduce empty Paste after source retirement on an older build')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -243,7 +292,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, result,
-                             args.exposed_control, args.late_copy)
+                             args.exposed_control, args.late_copy, args.retirement_control)
                 finally:
                     if remote:
                         remote.close(control)

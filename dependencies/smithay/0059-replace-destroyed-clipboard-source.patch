@@ -1,0 +1,40 @@
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -113,6 +113,37 @@
+         SelectionTarget::Clipboard => state.set_clipboard_selection::<D>(dh, None),
+         SelectionTarget::Primary => state.set_primary_selection::<D>(dh, None),
+     }
++    true
++}
++
++/// Replace this exact destroyed client clipboard source without publishing an empty offer.
++pub fn replace_destroyed_clipboard_selection<D>(
++    dh: &wayland_server::DisplayHandle,
++    seat: &Seat<D>,
++    source: &SelectionSource,
++    mime_types: Vec<String>,
++    user_data: D::SelectionUserData,
++) -> bool
++where
++    D: SelectionHandler + 'static,
++{
++    use crate::utils::IsAlive;
++    use std::cell::RefCell;
++    let Some(data) = seat.user_data().get::<RefCell<seat_data::SeatData<D::SelectionUserData>>>() else {
++        return false;
++    };
++    let mut state = data.borrow_mut();
++    if !matches!(state.get_clipboard_selection(),
++        Some(offer::OfferReplySource::Client(current)) if current == &source.provider && !current.alive())
++    {
++        return false;
++    }
++    let replacement = source::CompositorSelectionProvider {
++        ty: SelectionTarget::Clipboard,
++        mime_types,
++        user_data,
++    };
++    state.set_clipboard_selection::<D>(dh, Some(offer::OfferReplySource::Compositor(replacement)));
+     true
+ }
+ 

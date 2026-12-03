@@ -567,16 +567,19 @@ impl XwmHandler for Luma {
                 self.deliver_remote_clipboard(id, &mime_type, fd);
                 return;
             }
-            let history =
-                data_device::current_data_device_selection_userdata(&self.seat).and_then(|owner| {
-                    match &*owner {
-                        SelectionOwner::History(id) => Some(*id),
-                        SelectionOwner::Xwayland { .. } | SelectionOwner::Remote(_) => None,
-                    }
-                });
-            if let Some(id) = history {
-                self.deliver_history_entry(id, &mime_type, fd);
-                return;
+            let owner = data_device::current_data_device_selection_userdata(&self.seat)
+                .as_deref()
+                .cloned();
+            match owner {
+                Some(SelectionOwner::History(id)) => {
+                    self.deliver_history_entry(id, &mime_type, fd);
+                    return;
+                }
+                Some(SelectionOwner::Snapshot(generation)) => {
+                    let _ = self.deliver_clipboard_snapshot(generation, &mime_type, fd);
+                    return;
+                }
+                _ => {}
             }
         }
         let result = match target {

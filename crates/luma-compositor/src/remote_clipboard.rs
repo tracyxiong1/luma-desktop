@@ -167,6 +167,17 @@ impl Luma {
         self.cancel_clipboard_deliveries();
     }
 
+    pub(crate) fn retain_remote_clipboard_text(&mut self, mimes: &[String]) {
+        self.remote_clipboard.export = None;
+        self.remote_clipboard.png.clear(&self.loop_handle);
+        // Keep the lease of the original publication. A newer browser can't inherit this copy.
+        if let Some(selection) = &mut self.remote_clipboard.native {
+            selection.text = clipboard_text_mime(mimes).map(str::to_owned);
+            selection.html = None;
+            selection.png = None;
+        }
+    }
+
     pub(crate) fn revoke_remote_clipboard(&mut self) {
         if !self.remote_clipboard.enabled {
             return;
