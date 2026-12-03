@@ -8,10 +8,11 @@
 </style>
 <p>Use the trackpad to zoom this page.</p>
 <script>
+  const documentNumber = Number(new URL(location.href).searchParams.get('luma-case') ?? 0);
   let keys = 0;
   function report() {
-    const { scale, pageLeft, pageTop } = visualViewport;
-    document.title = `Luma pinch ${scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys} ${pageLeft.toFixed(3)} ${pageTop.toFixed(3)}`;
+    const { scale, pageLeft, pageTop, offsetLeft, offsetTop } = visualViewport;
+    document.title = `Luma pinch ${scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys} ${pageLeft.toFixed(3)} ${pageTop.toFixed(3)} ${documentNumber} ${scrollX.toFixed(3)} ${scrollY.toFixed(3)} ${offsetLeft.toFixed(3)} ${offsetTop.toFixed(3)}`;
   }
   visualViewport.addEventListener('resize', report);
   visualViewport.addEventListener('scroll', report);
@@ -23,6 +24,10 @@
         keys++;
         report();
       }));
+    } else if (event.key === 'r') {
+      const next = new URL(location.href);
+      next.searchParams.set('luma-case', documentNumber + 1);
+      location.replace(next);
     }
   });
   report();

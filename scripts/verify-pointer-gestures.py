@@ -714,7 +714,8 @@ def browser_pinch_command(binary, home, engine):
             '--disable-component-update', '--window-size=640,480', f'--user-data-dir={profile}', '--app='+page]
 
 
-def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record):
+def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record, *,
+                           matrix=False, split_cancel=False):
     def read_state(file):
         try:
             return json.loads((run/file).read_text())
@@ -757,21 +758,27 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         engine=engine, browser_sha256=digest(binary),
         version=subprocess.check_output([binary, '--version'], text=True, timeout=5).strip(),
         window=original['id'], pid=original['pid'], trace=str(trace.relative_to(run.parent)),
-        samples=[], rollback_cases=[])
+        samples=[], rollback_cases=[], matched_start_matrix=matrix, split_cancel=split_cancel)
     record('the normal Launcher maps the selected Wayland browser with its Dock identity')
 
-    def viewport(expected_scale=None, *, presses=0):
+    def viewport(expected_scale=None, *, presses=0, document=0):
         def current():
             owner = owned()
             if owner:
                 window = owner[0]
                 assert (window['id'], window['pid']) == identity
-                scale, dpr, count, page_left, page_top = window['title'].split()[2:7]
+                fields = window['title'].split()[2:12]
+                if len(fields) < 10:
+                    return None
+                scale, dpr, count, page_left, page_top, number, scroll_x, scroll_y, offset_x, offset_y = fields
                 scale = float(scale)
-                if int(count) == presses and (expected_scale is None or abs(scale-expected_scale) < .02):
+                if (int(count) == presses and int(number) == document
+                        and (expected_scale is None or abs(scale-expected_scale) < .02)):
                     return dict(scale=scale, dpr=float(dpr), presses=presses,
-                                page_left=float(page_left), page_top=float(page_top))
-        sample = wait(current, f'the original browser reports expected scale {expected_scale} and {presses} keys')
+                                page_left=float(page_left), page_top=float(page_top), document=document,
+                                scroll_x=float(scroll_x), scroll_y=float(scroll_y),
+                                offset_x=float(offset_x), offset_y=float(offset_y))
+        sample = wait(current, f'browser document {document} reports scale {expected_scale} and {presses} keys')
         proof['samples'].append(sample)
         return sample
 
@@ -815,16 +822,24 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
     before = viewport(1.5)
     record('the browser follows absolute pinch scale and reverses direction within the same gesture')
 
-    for trigger in ('pointer_leave', 'host_cancel'):
+    def verify_cancel(trigger, before, next_scale):
+        document = before['document']
+        presses = before['presses']
         offset = len(trace.read_text(errors='replace'))
         send('begin', kind='pinch', fingers=2)
         pinch(1.25)
-        during = viewport(before['scale']*1.25, presses=before['presses'])
+        during = viewport(before['scale']*1.25, presses=presses, document=document)
         assert abs(before['page_top']-during['page_top']) > 2, (before, during)
+        before_end = None
         if trigger == 'pointer_leave':
             move(*leave_point)
             wait(lambda: not over_browser(), 'pointer leaves the original browser during the pinch')
         else:
+            if split_cancel:
+                pinch(1)
+                keys('key', 'k')
+                presses += 1
+                before_end = viewport(presses=presses, document=document)
             send('end', kind='pinch', cancelled=True)
         wait(lambda: any(kind == 'end' and fields.endswith(', 1') for kind, fields in events(offset)),
              f'{trigger} delivers a protocol cancellation')
@@ -834,7 +849,7 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
             move(x, y)
         wait(over_browser, 'pointer is over the original browser')
         keys('key', 'k')
-        after = viewport(presses=before['presses']+1)
+        after = viewport(presses=presses+1, document=document)
         cancelled_events = events(offset)
         kinds = [kind for kind, _ in cancelled_events]
         assert kinds in (['begin', 'update', 'end'], ['begin', 'update', 'update', 'end']), cancelled_events
@@ -848,20 +863,59 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
             proof['scale_after_cancel'] = after['scale']
         restored = abs(after['scale']-before['scale']) < .02 and all(
             abs(after[axis]-before[axis]) <= 2 for axis in ('page_left', 'page_top'))
-        proof['rollback_cases'].append(dict(trigger=trigger, before=before, during=during, after=after,
-                                            events=cancelled_events, reset_update=len(kinds) == 4, passed=restored))
+        case = dict(trigger=trigger, before=before, during=during, after=after, events=cancelled_events,
+                    reset_update=len(kinds) == 4, passed=restored)
+        if before_end is not None:
+            case['after_reset_before_end'] = before_end
+        proof['rollback_cases'].append(case)
         record(f'{trigger} cancels the original browser pinch and suppresses its stale update and end')
 
-        # Firefox can snap a zoom close to 1x back to its default on commit.
-        next_scale = .75 if trigger == 'pointer_leave' else 1.25
         send('begin', kind='pinch', fingers=2)
         pinch(next_scale)
         send('end', kind='pinch', cancelled=False)
-        viewport(after['scale'] * next_scale, presses=after['presses'])
+        try:
+            viewport(after['scale'] * next_scale, presses=after['presses'], document=document)
+        except AssertionError as error:
+            if not matrix:
+                raise
+            case['next_pinch_error'] = str(error)
+            return None
         # Read the settled viewport after a regular gesture has committed.
         keys('key', 'k')
-        before = viewport(after['scale'] * next_scale, presses=after['presses']+1)
+        settled = viewport(after['scale'] * next_scale, presses=after['presses']+1, document=document)
         record('the original browser page accepts a key and a new pinch after cancellation')
+        return settled
+
+    if matrix:
+        document = 0
+        for start in (1.5, 1.125):
+            reference = None
+            for trigger in ('pointer_leave', 'host_cancel'):
+                document += 1
+                keys('key', 'r')
+                initial = viewport(1, document=document)
+                assert initial['page_left'] == initial['page_top'] == 0, initial
+                send('begin', kind='pinch', fingers=2)
+                pinch(1.5)
+                send('end', kind='pinch', cancelled=False)
+                viewport(1.5, document=document)
+                if start == 1.125:
+                    send('begin', kind='pinch', fingers=2)
+                    pinch(.75)
+                    send('end', kind='pinch', cancelled=False)
+                    viewport(start, document=document)
+                keys('key', 'k')
+                before = viewport(start, presses=1, document=document)
+                coordinates = tuple(before[name] for name in ('scale', 'page_left', 'page_top'))
+                if reference is None:
+                    reference = coordinates
+                else:
+                    assert coordinates == reference, (reference, coordinates)
+                verify_cancel(trigger, before, 1.25)
+    else:
+        # Firefox can snap a zoom close to 1x back to its default on commit.
+        before = verify_cancel('pointer_leave', before, .75)
+        verify_cancel('host_cancel', before, 1.25)
 
     proof['rollback_passed'] = all(case['passed'] for case in proof['rollback_cases'])
 
@@ -971,6 +1025,10 @@ def main():
                         help='also verify pinch zoom in a real Wayland browser executable')
     parser.add_argument('--browser-pinch-engine', choices=('chromium', 'firefox'), default='chromium',
                         help='choose the browser launch arguments for --browser-pinch')
+    parser.add_argument('--browser-pinch-matrix', action='store_true',
+                        help='compare cancellation triggers from matching initial viewports')
+    parser.add_argument('--browser-pinch-split-cancel', action='store_true',
+                        help='sample the viewport between a neutral pinch update and host cancellation')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
@@ -982,8 +1040,9 @@ def main():
         parser.error('run scroll and direct touch probes separately')
     if args.browser_pinch and args.touch:
         parser.error('run browser pinch and the session-lock touch probe separately')
-    if args.require_browser_pinch_rollback and not args.browser_pinch:
-        parser.error('--require-browser-pinch-rollback requires --browser-pinch')
+    if (args.require_browser_pinch_rollback or args.browser_pinch_matrix or args.browser_pinch_split_cancel
+            ) and not args.browser_pinch:
+        parser.error('browser pinch diagnostics require --browser-pinch')
     if args.browser_pinch_engine == 'firefox' and not args.browser_pinch:
         parser.error('--browser-pinch-engine firefox requires --browser-pinch')
     if args.browser_pinch:
@@ -1849,7 +1908,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
 
             if args.browser_pinch:
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
-                                       session_path, move, native_click, native_keyboard, send, result, record)
+                                       session_path, move, native_click, native_keyboard, send, result, record,
+                                       matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel)
 
             if args.scroll_lock:
                 assert guest_control.state()['state']['outputs'][0]['scale'] == 1
@@ -2090,9 +2150,14 @@ def verify(args, product, launcher, build_profile, bundle=None):
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']
             assert all(row['passed'] for row in locked_scroll), locked_scroll
+        if args.browser_pinch_matrix:
+            rollback = result['browser_pinch']['rollback_cases']
+            assert len(rollback) == 4, rollback
+            next_failures = [case['next_pinch_error'] for case in rollback if 'next_pinch_error' in case]
+            assert not next_failures, f'new pinch failed after cancellation: {", ".join(next_failures)}'
         if args.require_browser_pinch_rollback:
             rollback = result['browser_pinch']['rollback_cases']
-            failed = [case['trigger'] for case in rollback if not case['passed']]
+            failed = [f"{case['trigger']} from {case['before']['scale']}x" for case in rollback if not case['passed']]
             assert not failed, f'browser did not restore the viewport after {", ".join(failed)}'
         result['passed'] = True
     except Exception as error:
