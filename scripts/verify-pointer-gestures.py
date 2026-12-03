@@ -715,7 +715,7 @@ def browser_pinch_command(binary, home, engine):
 
 
 def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record, *,
-                           matrix=False, split_cancel=False):
+                           matrix=False, split_cancel=False, cancel_boundaries=False):
     def read_state(file):
         try:
             return json.loads((run/file).read_text())
@@ -918,6 +918,48 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         verify_cancel('host_cancel', before, 1.25)
 
     proof['rollback_passed'] = all(case['passed'] for case in proof['rollback_cases'])
+    if cancel_boundaries:
+        cancel = dict(operation='end', kind='pinch', cancelled=True)
+        document = proof['samples'][-1]['document']
+        boundaries = proof['cancel_boundaries'] = []
+        for boundary in ('pointer_leave', 'next_begin'):
+            document += 1
+            keys('key', 'r')
+            viewport(1, document=document)
+            offset = len(trace.read_text(errors='replace'))
+            send('begin', kind='pinch', fingers=2)
+            pinch(1.5)
+            viewport(1.5, document=document)
+            if boundary == 'pointer_leave':
+                move(*leave_point, before=cancel)
+                wait(lambda: not over_browser(), 'pointer exits while the cancelled end is pending')
+                pinch(2.5)
+                send('end', kind='pinch', cancelled=False)
+                expected = ['begin', 'update', 'update', 'end']
+            else:
+                send('begin', kind='pinch', fingers=2, before=cancel)
+                send('end', kind='pinch', cancelled=False)
+                expected = ['begin', 'update', 'update', 'end', 'begin', 'end']
+            # Allow time for the original deferred end to fire if it leaked.
+            time.sleep(.16)
+            wire = events(offset)
+            assert [kind for kind, _ in wire] == expected, (boundary, wire)
+            assert wire[3][1].endswith(', 1'), wire
+            reset_time, dx, dy, scale, rotation = map(float, wire[2][1].split(', '))
+            assert (dx, dy, scale, rotation) == (0, 0, 1, 0), wire
+            finish_time = int(wire[3][1].split(', ')[1])
+            elapsed = (finish_time - int(reset_time)) % 2**32
+            assert elapsed < 100, (boundary, elapsed, wire)
+            if boundary == 'next_begin':
+                assert wire[-1][1].endswith(', 0'), wire
+            else:
+                serial = wire[3][1].split(', ')[0]
+                assert re.search(rf'wl_pointer[#@]\d+\.leave\({serial},',
+                                 trace.read_text(errors='replace')[offset:]), wire
+                move(x, y)
+                wait(over_browser, 'pointer returns after the deferred end was sent')
+            boundaries.append(dict(boundary=boundary, interval_ms=elapsed, events=wire))
+            record(f'{boundary} sends the pending Firefox cancellation once before continuing')
 
 
 def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
@@ -1029,6 +1071,8 @@ def main():
                         help='compare cancellation triggers from matching initial viewports')
     parser.add_argument('--browser-pinch-split-cancel', action='store_true',
                         help='sample the viewport between a neutral pinch update and host cancellation')
+    parser.add_argument('--firefox-pinch-cancel-boundaries', action='store_true',
+                        help='exercise pointer leave and a new pinch while Firefox cancellation is pending')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
@@ -1045,6 +1089,8 @@ def main():
         parser.error('browser pinch diagnostics require --browser-pinch')
     if args.browser_pinch_engine == 'firefox' and not args.browser_pinch:
         parser.error('--browser-pinch-engine firefox requires --browser-pinch')
+    if args.firefox_pinch_cancel_boundaries and args.browser_pinch_engine != 'firefox':
+        parser.error('--firefox-pinch-cancel-boundaries requires --browser-pinch-engine firefox')
     if args.browser_pinch:
         args.browser_pinch = args.browser_pinch.resolve(strict=True)
     if args.installed_bundle:
@@ -1176,16 +1222,19 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert state()['active'] == '1' and len(state()['entries']) == 3
             sequence = 0
 
-            def send(operation, **fields):
+            def send(operation, *, before=None, **fields):
                 nonlocal sequence
-                sequence += 1
-                outer.stdin.write((json.dumps(dict(operation=operation, **fields))+'\n').encode())
+                commands = [dict(operation=operation, **fields)]
+                if before is not None:
+                    commands.insert(0, before)
+                sequence += len(commands)
+                outer.stdin.write(''.join(json.dumps(command) + '\n' for command in commands).encode())
                 outer.stdin.flush()
                 wait(lambda: host_log.read_text().count('GESTURE_TEST_ACK') >= sequence, operation+' host dispatch')
 
-            def move(x, y):
+            def move(x, y, *, before=None):
                 offset = host_target['geometry_offset']
-                send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y)
+                send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y, before=before)
 
             def native_keyboard(*keys):
                 subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
@@ -1909,7 +1958,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
             if args.browser_pinch:
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
                                        session_path, move, native_click, native_keyboard, send, result, record,
-                                       matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel)
+                                       matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel,
+                                       cancel_boundaries=args.firefox_pinch_cancel_boundaries)
 
             if args.scroll_lock:
                 assert guest_control.state()['state']['outputs'][0]['scale'] == 1

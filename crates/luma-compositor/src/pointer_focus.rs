@@ -264,6 +264,7 @@ impl PointerTarget<Luma> for PointerFocus {
     }
 
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial, time: u32) {
+        data.finish_deferred_pinch_end(Some((&self.surface, serial)));
         self.finish_browser_pinch(seat, data, time, true);
         data.interrupt_finger_scroll_for_surface(&self.surface);
         PointerTarget::<Luma>::leave(&self.surface, seat, data, serial, time);

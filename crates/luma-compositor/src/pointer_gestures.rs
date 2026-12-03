@@ -1,4 +1,6 @@
 //! Route a native host gesture to the pointer client or a desktop action.
+use std::time::{Duration, Instant};
+
 use smithay::{
     backend::winit::{
         WaylandGestureKind as Kind, WaylandGesturePhase as Phase, WaylandPointerGesture,
@@ -6,11 +8,17 @@ use smithay::{
     input::pointer::{
         GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
-        GestureSwipeUpdateEvent,
+        GestureSwipeUpdateEvent, PointerHandle, PointerTarget,
     },
     output::Output,
-    reexports::wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
-    utils::{Logical, Point, Transform, SERIAL_COUNTER},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
+        wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
+    },
+    utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         compositor::{get_parent, with_states},
         shell::xdg::XdgToplevelSurfaceData,
@@ -24,6 +32,7 @@ pub(crate) mod test_host;
 
 const WORKSPACE_DISTANCE: f64 = 80.0;
 const HORIZONTAL_DOMINANCE: f64 = 1.25;
+const FIREFOX_CANCEL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) struct ActiveHostGesture {
     pointer: u32,
@@ -40,9 +49,17 @@ struct WorkspaceSwipe {
 
 pub(crate) struct BrowserPinch {
     surface: ObjectId,
+    firefox: bool,
     delta: Point<f64, Logical>,
     scale: f64,
     rotation: f64,
+}
+
+pub(crate) struct DeferredPinchEnd {
+    surface: WlSurface,
+    reset_time: u32,
+    started: Instant,
+    timer: Option<RegistrationToken>,
 }
 
 impl BrowserPinch {
@@ -51,20 +68,20 @@ impl BrowserPinch {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        let browser = with_states(&root, |states| {
-            states
+        let firefox = with_states(&root, |states| {
+            let data = states
                 .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .is_some_and(|data| {
-                    data.lock().unwrap().app_id.as_deref().is_some_and(|id| {
-                        crate::ime_gate::chromium_app_id(id)
-                            || matches!(id, "firefox" | "firefox-esr" | "org.mozilla.firefox")
-                            || id.starts_with("firefox-")
-                    })
-                })
-        });
-        browser.then(|| Self {
+                .get::<XdgToplevelSurfaceData>()?
+                .lock()
+                .unwrap();
+            let id = data.app_id.as_deref()?;
+            let firefox = matches!(id, "firefox" | "firefox-esr" | "org.mozilla.firefox")
+                || id.starts_with("firefox-");
+            (firefox || crate::ime_gate::chromium_app_id(id)).then_some(firefox)
+        })?;
+        Some(Self {
             surface: surface.id(),
+            firefox,
             delta: (0.0, 0.0).into(),
             scale: 1.0,
             rotation: 0.0,
@@ -214,7 +231,7 @@ impl Luma {
                     );
                 }
             }
-            Phase::End { cancelled } => self.finish_host_pointer_gesture(cancelled),
+            Phase::End { cancelled } => self.finish_host_pointer_gesture(cancelled, true),
             _ => {}
         }
     }
@@ -283,7 +300,8 @@ impl Luma {
     }
 
     pub(crate) fn cancel_host_pointer_gesture(&mut self) {
-        self.finish_host_pointer_gesture(true);
+        self.finish_deferred_pinch_end(None);
+        self.finish_host_pointer_gesture(true, false);
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
@@ -291,7 +309,81 @@ impl Luma {
         self.interrupt_finger_scroll();
     }
 
-    fn finish_host_pointer_gesture(&mut self, cancelled: bool) {
+    pub(crate) fn finish_deferred_pinch_end(&mut self, leave: Option<(&WlSurface, Serial)>) {
+        let Some(pending) = self
+            .deferred_pinch_end
+            .take_if(|pending| leave.is_none_or(|(surface, _)| surface == &pending.surface))
+        else {
+            return;
+        };
+        if let Some(timer) = pending.timer {
+            self.loop_handle.remove(timer);
+        }
+        if pending.surface.is_alive() {
+            let seat = self.seat.clone();
+            let time = pending
+                .reset_time
+                .wrapping_add(pending.started.elapsed().as_millis() as u32);
+            PointerTarget::<Luma>::gesture_pinch_end(
+                &pending.surface,
+                &seat,
+                self,
+                &GesturePinchEndEvent {
+                    serial: leave
+                        .map_or_else(|| SERIAL_COUNTER.next_serial(), |(_, serial)| serial),
+                    time,
+                    cancelled: true,
+                },
+            );
+        }
+    }
+
+    fn defer_firefox_host_cancel(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
+        let Some(focus) = pointer.current_focus() else {
+            return false;
+        };
+        let Some(reset) = self
+            .browser_pinch
+            .take_if(|pinch| pinch.firefox && pinch.matches(&focus.surface))
+            .and_then(|pinch| pinch.reset(time))
+        else {
+            return false;
+        };
+        let seat = self.seat.clone();
+        PointerTarget::<Luma>::gesture_pinch_update(&focus.surface, &seat, self, &reset);
+        let started = Instant::now();
+        // Firefox can ignore the reset when the cancelled end immediately follows it.
+        // The tested interval gives its async zoom controller time to handle the update.
+        let timer = self
+            .loop_handle
+            .insert_source(
+                Timer::from_deadline(started + FIREFOX_CANCEL_INTERVAL),
+                move |_, _, state| {
+                    if let Some(pending) = state
+                        .deferred_pinch_end
+                        .as_mut()
+                        .filter(|pending| pending.started == started)
+                    {
+                        pending.timer = None;
+                        state.finish_deferred_pinch_end(None);
+                    }
+                    TimeoutAction::Drop
+                },
+            )
+            .ok();
+        self.deferred_pinch_end = Some(DeferredPinchEnd {
+            surface: focus.surface,
+            reset_time: time,
+            started,
+            timer,
+        });
+        if timer.is_none() {
+            self.finish_deferred_pinch_end(None);
+        }
+        true
+    }
+
+    fn finish_host_pointer_gesture(&mut self, cancelled: bool, host_end: bool) {
         let Some(active) = self.host_pointer_gesture.take() else {
             return;
         };
@@ -309,8 +401,15 @@ impl Luma {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
-        let serial = SERIAL_COUNTER.next_serial();
         let time = active.time;
+        if active.kind == Kind::Pinch
+            && host_end
+            && cancelled
+            && self.defer_firefox_host_cancel(&pointer, time)
+        {
+            return;
+        }
+        let serial = SERIAL_COUNTER.next_serial();
         match active.kind {
             Kind::Swipe => pointer.gesture_swipe_end(
                 self,
@@ -348,6 +447,7 @@ mod tests {
     fn browser_cancellation_resets_absolute_scale_and_reverses_incremental_motion() {
         let mut pinch = BrowserPinch {
             surface: ObjectId::null(),
+            firefox: false,
             delta: (0.0, 0.0).into(),
             scale: 1.0,
             rotation: 0.0,
