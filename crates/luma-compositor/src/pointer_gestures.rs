@@ -96,6 +96,10 @@ impl BrowserPinch {
         self.surface == surface.id()
     }
 
+    fn delays_cancellation(&self) -> bool {
+        self.firefox || self.scale >= CHROMIUM_STAGED_RESET_MIN_SCALE
+    }
+
     pub(crate) fn update(&mut self, event: &GesturePinchUpdateEvent) {
         self.delta += event.delta;
         self.scale = event.scale;
@@ -313,17 +317,13 @@ impl Luma {
         self.interrupt_finger_scroll();
     }
 
-    pub(crate) fn defer_chromium_pinch_motion(
+    pub(crate) fn defer_browser_pinch_motion(
         &mut self,
         pointer: &PointerHandle<Self>,
         focus: Option<&PointerFocus>,
         event: &MotionEvent,
     ) -> bool {
-        if self
-            .deferred_pinch_end
-            .as_ref()
-            .is_some_and(|pending| pending.pointer_motion)
-        {
+        if self.has_deferred_pointer_motion() {
             pointer.set_location(event.location);
             self.needs_redraw = true;
             return true;
@@ -333,35 +333,36 @@ impl Luma {
             .as_ref()
             .is_some_and(|gesture| gesture.kind == Kind::Pinch)
             || !self.browser_pinch.as_ref().is_some_and(|pinch| {
-                !pinch.firefox
-                    && pinch.scale >= CHROMIUM_STAGED_RESET_MIN_SCALE
+                pinch.delays_cancellation()
                     && focus.is_none_or(|focus| !pinch.matches(&focus.surface))
             })
             || pointer.is_grabbed()
         {
             return false;
         }
-        if !self.defer_browser_host_cancel(pointer, event.time) {
+        if !self.defer_browser_pinch_end(pointer, event.time) {
             return false;
         }
         self.host_pointer_gesture = None;
         let Some(pending) = self.deferred_pinch_end.as_mut() else {
             return false;
         };
-        // Keep the cursor at the hardware position. Chromium still needs its
-        // original Wayland target for the second viewport restoration frame.
+        // Keep the cursor at the hardware position while the original
+        // Wayland target finishes restoring its viewport.
         pending.pointer_motion = true;
         pointer.set_location(event.location);
         self.needs_redraw = true;
         true
     }
 
-    pub(crate) fn finish_deferred_pointer_motion(&mut self) {
-        if self
-            .deferred_pinch_end
+    pub(crate) fn has_deferred_pointer_motion(&self) -> bool {
+        self.deferred_pinch_end
             .as_ref()
             .is_some_and(|pending| pending.pointer_motion)
-        {
+    }
+
+    pub(crate) fn finish_deferred_pointer_motion(&mut self) {
+        if self.has_deferred_pointer_motion() {
             self.finish_deferred_pinch_end(None);
         }
     }
@@ -421,14 +422,14 @@ impl Luma {
         }
     }
 
-    fn defer_browser_host_cancel(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
+    fn defer_browser_pinch_end(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
         let Some(focus) = pointer.current_focus() else {
             return false;
         };
-        let Some(pinch) = self.browser_pinch.take_if(|pinch| {
-            pinch.matches(&focus.surface)
-                && (pinch.firefox || pinch.scale >= CHROMIUM_STAGED_RESET_MIN_SCALE)
-        }) else {
+        let Some(pinch) = self
+            .browser_pinch
+            .take_if(|pinch| pinch.matches(&focus.surface) && pinch.delays_cancellation())
+        else {
             return false;
         };
         let firefox = pinch.firefox;
@@ -507,7 +508,7 @@ impl Luma {
         if active.kind == Kind::Pinch
             && host_end
             && cancelled
-            && self.defer_browser_host_cancel(&pointer, time)
+            && self.defer_browser_pinch_end(&pointer, time)
         {
             return;
         }

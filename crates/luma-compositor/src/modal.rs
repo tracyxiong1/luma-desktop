@@ -243,6 +243,11 @@ impl Luma {
         if !self.remote_input.allows_input() {
             return;
         }
+        // Surface commits can refresh hit testing during the rollback. The
+        // pinch timer will resolve focus again at the latest cursor position.
+        if self.has_deferred_pointer_motion() {
+            return;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

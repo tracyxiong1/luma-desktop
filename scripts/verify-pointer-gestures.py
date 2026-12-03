@@ -788,6 +788,23 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
         return re.findall(r'zwp_pointer_gesture_pinch_v1[#@]\d+\.(begin|update|end)\(([^\n]*)\)',
                           trace.read_text(errors='replace')[offset:])
 
+    staged_delay = 100 if engine == 'firefox' else 50
+    cancelled_kinds = ['begin', 'update', 'update', 'end']
+    if engine == 'chromium':
+        cancelled_kinds.insert(-1, 'update')
+
+    def restore_interval(wire):
+        first_reset = int(wire[2][1].split(', ')[0])
+        finish = int(wire[len(cancelled_kinds)-1][1].split(', ')[1])
+        return (finish - first_reset) % 2**32
+
+    def cancel_before_leave(offset):
+        wire = trace.read_text(errors='replace')[offset:]
+        end = re.search(r'zwp_pointer_gesture_pinch_v1[#@]\d+\.end\([^\n]+, 1\)', wire)
+        leave = re.search(r'wl_pointer[#@]\d+\.leave\(', wire)
+        assert end and leave and end.end() < leave.start(), wire[-4000:]
+        return wire
+
     def pinch(scale):
         send('pinch', x=0, y=0, scale=scale, rotation=0)
 
@@ -889,6 +906,12 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
             abs(after[axis]-before[axis]) <= 2 for axis in ('page_left', 'page_top'))
         case = dict(trigger=trigger, before=before, during=during, after=after, events=cancelled_events,
                     reset_update=len(kinds) >= 4, passed=restored)
+        if cancel_boundaries and trigger == 'pointer_leave':
+            assert kinds == cancelled_kinds, cancelled_events
+            interval = restore_interval(cancelled_events)
+            assert interval >= staged_delay, (interval, cancelled_events)
+            cancel_before_leave(offset)
+            case['staged_leave_interval_ms'] = interval
         if check_clock:
             # Wayland times wrap at 32 bits. Compare the timestamp of each
             # event with the monotonic interval observed by this verifier.
@@ -982,11 +1005,8 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
             send('begin', kind='pinch', fingers=2)
             pinch(1.5)
             viewport(1.5, document=document)
-            expected = ['begin', 'update', 'update']
-            if engine == 'chromium':
-                expected.append('update')
-            end_index = len(expected)
-            expected.append('end')
+            expected = cancelled_kinds.copy()
+            end_index = len(expected) - 1
             if boundary == 'pointer_leave':
                 move(*leave_point, before=(cancel,))
                 wait(lambda: not over_browser(), 'pointer exits while the cancelled end is pending')
@@ -1003,10 +1023,8 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
             assert wire[end_index][1].endswith(', 1'), wire
             _, dx, dy, scale, rotation = map(float, wire[end_index-1][1].split(', '))
             assert (dx, dy, scale, rotation) == (0, 0, 1, 0), wire
-            first_reset_time = int(wire[2][1].split(', ')[0])
-            finish_time = int(wire[end_index][1].split(', ')[1])
-            elapsed = (finish_time - first_reset_time) % 2**32
-            assert elapsed < 100, (boundary, elapsed, wire)
+            elapsed = restore_interval(wire)
+            assert elapsed < staged_delay, (boundary, elapsed, wire)
             if boundary == 'next_begin':
                 assert wire[-1][1].endswith(', 0'), wire
             else:
@@ -1018,54 +1036,57 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
             boundaries.append(dict(boundary=boundary, interval_ms=elapsed, events=wire))
             record(f'{boundary} sends the pending browser cancellation once before continuing')
 
-        if engine == 'chromium':
-            document += 1
-            keys('key', 'r')
-            viewport(1, document=document)
-            target, target_log = launch_click_probe()
+        document += 1
+        keys('key', 'r')
+        before_click = viewport(1, document=document)
+        target, target_log = launch_click_probe()
 
-            def dock_input(*actions):
-                if actions[0] == 'mousemove':
-                    assert actions[3:] == ('click', 1), actions
-                    click(*actions[1:3])
-                else:
-                    keys(*actions)
-
-            activate_window(control, run, target['id'], dock_input, overflow='keyboard')
-            point = (target['x']+target['width']/2, target['y']+target['height']/2)
-            move(*point)
-            wait(lambda: pointer_window() == target['id'], 'pointer hits the Wayland click probe')
-            for px, py in ((.25, .5), (.75, .5), (.5, .25), (.5, .8)):
-                move(original['x']+original['width']*px, original['y']+original['height']*py)
-                try:
-                    wait(over_browser, 'pointer hits the browser beside the probe', .3)
-                    break
-                except AssertionError:
-                    continue
+        def dock_input(*actions):
+            if actions[0] == 'mousemove':
+                assert actions[3:] == ('click', 1), actions
+                click(*actions[1:3])
             else:
-                raise AssertionError('the click probe must leave some of the browser exposed')
-            offset = len(trace.read_text(errors='replace'))
-            send('begin', kind='pinch', fingers=2)
-            pinch(1.5)
-            viewport(1.5, document=document)
-            probe_offset = len(target_log.read_text())
-            move(*point, after=tuple(dict(operation='button', pressed=pressed) for pressed in (True, False)))
-            buttons = wait(lambda: lines if len(lines := re.findall(
-                r'^button .+$', target_log.read_text()[probe_offset:], re.MULTILINE)) >= 2 else None,
-                'the Wayland probe receives both edges immediately after moving')
-            assert buttons == ['button 272 1', 'button 272 0'], buttons
-            time.sleep(.12)
-            wire = events(offset)
-            assert [kind for kind, _ in wire] == ['begin', 'update', 'update', 'update', 'end'], wire
-            assert wire[-1][1].endswith(', 1'), wire
-            elapsed = (int(wire[-1][1].split(', ')[1]) - int(wire[2][1].split(', ')[0])) % 2**32
-            assert elapsed < 50, (elapsed, wire)
-            browser_trace = trace.read_text(errors='replace')[offset:]
-            assert re.search(r'\.end\([^\n]+, 1\).*wl_pointer[#@]\d+\.leave\(', browser_trace, re.DOTALL)
-            assert not re.search(r'wl_pointer[#@]\d+\.button\(', browser_trace)
-            boundaries.append(dict(boundary='click_after_pointer_leave', interval_ms=elapsed, events=wire,
-                                   probe=str(target_log.relative_to(run.parent)), buttons=buttons))
-            record('a click before the Chromium reset timer ends goes to the new Wayland client')
+                keys(*actions)
+
+        activate_window(control, run, target['id'], dock_input, overflow='keyboard')
+        point = (target['x']+target['width']/2, target['y']+target['height']/2)
+        move(*point)
+        wait(lambda: pointer_window() == target['id'], 'pointer hits the Wayland click probe')
+        for px, py in ((.25, .5), (.75, .5), (.5, .25), (.5, .8)):
+            browser_point = (original['x']+original['width']*px, original['y']+original['height']*py)
+            move(*browser_point)
+            try:
+                wait(over_browser, 'pointer hits the browser beside the probe', .3)
+                break
+            except AssertionError:
+                continue
+        else:
+            raise AssertionError('the click probe must leave some of the browser exposed')
+        offset = len(trace.read_text(errors='replace'))
+        send('begin', kind='pinch', fingers=2)
+        pinch(1.5)
+        viewport(1.5, document=document)
+        probe_offset = len(target_log.read_text())
+        move(*point, after=tuple(dict(operation='button', pressed=pressed) for pressed in (True, False)))
+        buttons = wait(lambda: lines if len(lines := re.findall(
+            r'^button .+$', target_log.read_text()[probe_offset:], re.MULTILINE)) >= 2 else None,
+            'the Wayland probe receives both edges immediately after moving')
+        assert buttons == ['button 272 1', 'button 272 0'], buttons
+        time.sleep(.12)
+        wire = events(offset)
+        assert [kind for kind, _ in wire] == cancelled_kinds, wire
+        assert wire[-1][1].endswith(', 1'), wire
+        elapsed = restore_interval(wire)
+        assert elapsed < staged_delay, (elapsed, wire)
+        browser_trace = cancel_before_leave(offset)
+        assert not re.search(r'wl_pointer[#@]\d+\.button\(', browser_trace)
+        click(*browser_point)
+        keys('key', 'k')
+        after_click = viewport(presses=1, document=document)
+        boundaries.append(dict(boundary='click_after_pointer_leave', interval_ms=elapsed, events=wire,
+                               probe=str(target_log.relative_to(run.parent)), buttons=buttons,
+                               before_click=before_click, after_click=after_click))
+        record('a click before the browser reset timer ends goes to the new Wayland client')
 
 
 def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
@@ -1178,7 +1199,7 @@ def main():
     parser.add_argument('--browser-pinch-split-cancel', action='store_true',
                         help='sample the viewport between a neutral pinch update and host cancellation')
     parser.add_argument('--browser-pinch-cancel-boundaries', '--firefox-pinch-cancel-boundaries', action='store_true',
-                        help='exercise pointer leave and a new pinch while browser cancellation is pending')
+                        help='verify staged pointer leave and interruption by a move, new pinch or click')
     parser.add_argument('--browser-pinch-clock', action='store_true',
                         help='require pinch protocol timestamps to match the local monotonic clock')
     parser.add_argument('--chromium-pinch-clamp-probe', action='store_true',

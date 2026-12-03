@@ -166,7 +166,7 @@ impl Luma {
                     serial,
                     time: event.time_msec(),
                 };
-                if !self.defer_chromium_pinch_motion(
+                if !self.defer_browser_pinch_motion(
                     &pointer,
                     under.as_ref().map(|(focus, _)| focus),
                     &motion,
