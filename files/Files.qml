@@ -385,6 +385,9 @@ ApplicationWindow {
             function onPathChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
             }
+            function onFavoritesChanged() {
+                if (area.destinationKind === "favorite") area.resetDrag()
+            }
         }
         onEntered: drag => updateTarget(drag, true)
         onPositionChanged: drag => updateTarget(drag, false)
@@ -2172,7 +2175,7 @@ ApplicationWindow {
                         Layout.preferredHeight: Math.min(contentHeight, Math.max(44, sidebar.height / 3))
                         visible: count > 0
                         clip: true
-                        model: browser.favorites
+                        model: browser.favoriteModel
                         keyNavigationEnabled: false
                         Accessible.name: "Favorite folders"
                         function focusRow(index, remove = false, reason = Qt.OtherFocusReason) {
@@ -2194,99 +2197,105 @@ ApplicationWindow {
                                 event.accepted = true
                             }
                         }
-                        delegate: RowLayout {
+                        // Keep the focused button when ListView refocuses a moved row.
+                        delegate: FocusScope {
                             id: favoriteRow
                             objectName: "favorite-row-" + index
                             required property int index
-                            required property var modelData
+                            required property var favoriteEntry
                             readonly property alias openButton: openFavorite
                             readonly property alias removeButton: removeFavorite
                             readonly property string dropMode: openFavorite.dropMode
                             width: ListView.view.width
-                            spacing: 0
+                            height: favoriteButtons.implicitHeight
+                            RowLayout {
+                                id: favoriteButtons
+                                anchors.fill: parent
+                                spacing: 0
 
-                            ItemDelegate {
-                                id: openFavorite
-                                readonly property string dropMode: favoriteDrop.showingTarget ? favoriteDrop.mode : ""
-                                objectName: "open-favorite-" + favoriteRow.index
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: favoriteRow.modelData.label
-                                Accessible.name: "Open favorite " + text
-                                Accessible.description: favoriteRow.modelData.path
-                                highlighted: browser.path === favoriteRow.modelData.path
-                                contentItem: Label {
-                                    text: openFavorite.text
-                                    textFormat: Text.PlainText
-                                    color: theme.tokens.colors.text
-                                    elide: Text.ElideRight
-                                    rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
-                                }
-                                background: Rectangle {
-                                    color: openFavorite.highlighted ? theme.tokens.colors.selection
-                                        : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
-                                    border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
-                                    border.color: theme.tokens.colors.focus
-                                }
-                                onActiveFocusChanged: if (activeFocus) {
-                                    favoriteList.currentIndex = favoriteRow.index
-                                    favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
-                                }
-                                Keys.onReturnPressed: clicked()
-                                Keys.onTabPressed: removeFavorite.forceActiveFocus(Qt.TabFocusReason)
-                                Keys.onBacktabPressed: event => {
-                                    if (favoriteRow.index > 0) {
-                                        event.accepted = favoriteList.focusRow(favoriteRow.index - 1, true, Qt.BacktabFocusReason)
-                                    } else if (favoriteToggle.enabled) {
-                                        favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
-                                    } else {
-                                        event.accepted = placesDrawer.opened && sidebar.focusLast()
+                                ItemDelegate {
+                                    id: openFavorite
+                                    readonly property string dropMode: favoriteDrop.showingTarget ? favoriteDrop.mode : ""
+                                    objectName: "open-favorite-" + favoriteRow.index
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: favoriteRow.favoriteEntry.label
+                                    Accessible.name: "Open favorite " + text
+                                    Accessible.description: favoriteRow.favoriteEntry.path
+                                    highlighted: browser.path === favoriteRow.favoriteEntry.path
+                                    contentItem: Label {
+                                        text: openFavorite.text
+                                        textFormat: Text.PlainText
+                                        color: theme.tokens.colors.text
+                                        elide: Text.ElideRight
+                                        rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
+                                    }
+                                    background: Rectangle {
+                                        color: openFavorite.highlighted ? theme.tokens.colors.selection
+                                            : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                        border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
+                                        border.color: theme.tokens.colors.focus
+                                    }
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        favoriteList.currentIndex = favoriteRow.index
+                                        favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
+                                    }
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onTabPressed: removeFavorite.forceActiveFocus(Qt.TabFocusReason)
+                                    Keys.onBacktabPressed: event => {
+                                        if (favoriteRow.index > 0) {
+                                            event.accepted = favoriteList.focusRow(favoriteRow.index - 1, true, Qt.BacktabFocusReason)
+                                        } else if (favoriteToggle.enabled) {
+                                            favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                                        } else {
+                                            event.accepted = placesDrawer.opened && sidebar.focusLast()
+                                        }
+                                    }
+                                    onClicked: {
+                                        browser.openFavorite(favoriteRow.favoriteEntry.key)
+                                        root.returnFromPlaces()
+                                    }
+                                    Label {
+                                        id: moveBadge
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.rightMargin: 4
+                                        visible: openFavorite.dropMode === "move"
+                                        text: "Move"
+                                        font.pixelSize: theme.tokens.font.caption
+                                        color: theme.tokens.colors.text
+                                        background: Rectangle { color: theme.tokens.colors.surface }
+                                    }
+                                    FileDropArea {
+                                        id: favoriteDrop
+                                        anchors.fill: parent
+                                        destinationKind: "favorite"
+                                        destinationIndex: favoriteRow.index
                                     }
                                 }
-                                onClicked: {
-                                    browser.openFavorite(favoriteRow.modelData.key)
-                                    root.returnFromPlaces()
-                                }
-                                Label {
-                                    id: moveBadge
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    anchors.rightMargin: 4
-                                    visible: openFavorite.dropMode === "move"
-                                    text: "Move"
-                                    font.pixelSize: theme.tokens.font.caption
-                                    color: theme.tokens.colors.text
-                                    background: Rectangle { color: theme.tokens.colors.surface }
-                                }
-                                FileDropArea {
-                                    id: favoriteDrop
-                                    anchors.fill: parent
-                                    destinationKind: "favorite"
-                                    destinationIndex: favoriteRow.index
-                                }
-                            }
-                            ToolButton {
-                                id: removeFavorite
-                                text: "×"
-                                Accessible.name: "Remove favorite " + favoriteRow.modelData.label
-                                Accessible.description: favoriteRow.modelData.path
-                                ToolTip.visible: hovered
-                                ToolTip.text: Accessible.name
-                                onActiveFocusChanged: if (activeFocus) {
-                                    favoriteList.currentIndex = favoriteRow.index
-                                    favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
-                                }
-                                Keys.onReturnPressed: clicked()
-                                Keys.onBacktabPressed: openFavorite.forceActiveFocus(Qt.BacktabFocusReason)
-                                Keys.onTabPressed: event => {
-                                    const next = favoriteRow.index + 1
-                                    event.accepted = next < favoriteList.count
-                                        ? favoriteList.focusRow(next, false, Qt.TabFocusReason)
-                                        : places.focusLocation(0, 1) || (placesDrawer.opened && sidebar.focusFirst())
-                                }
-                                onClicked: {
-                                    Qt.callLater(root.focusAfterFavoriteRemoval)
-                                    browser.removeFavorite(favoriteRow.modelData.key)
+                                ToolButton {
+                                    id: removeFavorite
+                                    text: "×"
+                                    Accessible.name: "Remove favorite " + favoriteRow.favoriteEntry.label
+                                    Accessible.description: favoriteRow.favoriteEntry.path
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: Accessible.name
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        favoriteList.currentIndex = favoriteRow.index
+                                        favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
+                                    }
+                                    Keys.onReturnPressed: clicked()
+                                    Keys.onBacktabPressed: openFavorite.forceActiveFocus(Qt.BacktabFocusReason)
+                                    Keys.onTabPressed: event => {
+                                        const next = favoriteRow.index + 1
+                                        event.accepted = next < favoriteList.count
+                                            ? favoriteList.focusRow(next, false, Qt.TabFocusReason)
+                                            : places.focusLocation(0, 1) || (placesDrawer.opened && sidebar.focusFirst())
+                                    }
+                                    onClicked: {
+                                        Qt.callLater(root.focusAfterFavoriteRemoval)
+                                        browser.removeFavorite(favoriteRow.favoriteEntry.key)
+                                    }
                                 }
                             }
                         }
@@ -3020,7 +3029,7 @@ ApplicationWindow {
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("favorite-row-") === 0)
-                    favoriteRows.push({path: item.modelData.path, open: box(item.openButton),
+                    favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
             for (let item of places.contentItem.children) {

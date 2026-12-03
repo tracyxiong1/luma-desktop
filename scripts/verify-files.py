@@ -178,7 +178,7 @@ def main():
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
                        or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
-                       or args.tab_accessibility or args.folder_new_tab else None)
+                       or args.tab_accessibility or args.folder_new_tab or args.favorites else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -2207,8 +2207,45 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                 from profile_record import write_private_json
                 readonly = fixture/'Readonly'
-                write_private_json(saved, dict(version=1, paths=[str(alpha), str(empty), str(readonly)]))
-                wait(lambda: favorite_paths(files()) == [str(alpha), str(empty), str(readonly)], 'the running UI reads a replaced profile record')
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                favorite_probe = run/'favorite-atspi'
+                favorite_probe.mkdir()
+                actor = accessibility(session, favorite_probe)
+                try:
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for Favorites')
+                    star = actor.node('Add current folder to favorites')
+                    assert actor.request('focus', path=star['path'])
+                    wait(lambda: files()['ui']['favoriteToggle']['focused'], 'the sidebar star has focus')
+                    ev('key', 'Tab')
+                    name = 'Open favorite Alpha'
+                    original_favorite = actor.node(name, focused=True)
+                    updates = result['favorite_updates'] = []
+                    for order in ([readonly, alpha, empty], [empty, alpha, readonly],
+                                  [empty, alpha], [alpha, empty, readonly]):
+                        paths = list(map(str, order))
+                        before = actor.request('events')[-1]['sequence']
+                        write_private_json(saved, dict(version=1, paths=paths))
+                        wait(lambda: favorite_paths(files()) == paths, 'Files reads the replaced profile record')
+                        favorite = actor.node(name)
+                        events = [event for event in actor.request('events', after=before)
+                                  if event['sender'] == original_favorite['service']]
+                        focus_changes = [event['args'][1] for event in events
+                                         if event['path'] == original_favorite['path']
+                                         and event['member'] == 'StateChanged' and event['args'][0] == 'focused']
+                        updates.append(dict(paths=paths, accessible_object=favorite['path'],
+                                            focused='focused' in favorite['states'],
+                                            events=len(events), focus_changes=focus_changes))
+                        assert favorite['path'] == original_favorite['path'], (favorite, original_favorite)
+                        assert 'focused' in favorite['states'], favorite
+                        assert not focus_changes, focus_changes
+                    ev('key', 'Return')
+                    loaded(alpha)
+                    ev('key', 'alt+Left')
+                    loaded(fixture)
+                finally:
+                    actor.close()
+                record('external favorite insertion, removal and reorder retain the original accessible button and keyboard target',
+                       accessible_object=original_favorite['path'])
                 saved_before = saved.read_bytes()
                 with saved.with_suffix('.lock').open('rb+') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

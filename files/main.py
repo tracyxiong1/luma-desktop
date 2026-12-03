@@ -134,6 +134,48 @@ class TabModel(QAbstractListModel):
         self.endMoveRows()
 
 
+class FavoriteModel(QAbstractListModel):
+    EntryRole = int(Qt.UserRole) + 1
+
+    def __init__(self, entries, parent):
+        super().__init__(parent)
+        self.entries = entries
+
+    def roleNames(self):
+        return {self.EntryRole: b'favoriteEntry'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.entries)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.entries):
+            return self.entries[index.row()]
+        return None
+
+    def update(self, entries):
+        # The encoded path is the identity. Its label and display path are
+        # immutable, so reordering a favorite can keep its original delegate.
+        wanted = {entry['key'] for entry in entries}
+        root = QModelIndex()
+        for row in range(len(self.entries) - 1, -1, -1):
+            if self.entries[row]['key'] not in wanted:
+                self.beginRemoveRows(root, row, row)
+                self.entries.pop(row)
+                self.endRemoveRows()
+        for row, entry in enumerate(entries):
+            if row < len(self.entries) and self.entries[row] == entry:
+                continue
+            if entry in self.entries:
+                source = self.entries.index(entry, row + 1)
+                self.beginMoveRows(root, source, source, root, row)
+                self.entries.insert(row, self.entries.pop(source))
+                self.endMoveRows()
+            else:
+                self.beginInsertRows(root, row, row)
+                self.entries.insert(row, entry)
+                self.endInsertRows()
+
+
 class Browser(QAbstractListModel):
     changed = Signal()
     renderScaleChanged = Signal()
@@ -181,6 +223,7 @@ class Browser(QAbstractListModel):
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
         self._favorites = favorites
+        self._favorite_model = FavoriteModel(self.favorites, self)
         self._favorite_error = ''
         if favorites is not None:
             favorites.changed.connect(self.update_favorites)
@@ -330,12 +373,16 @@ class Browser(QAbstractListModel):
     def place_by_index(self, index):
         return self._places[index] if 0 <= index < len(self._places) else None
 
-    @Property('QVariantList', notify=favoritesChanged)
+    @property
     def favorites(self):
         if self._favorites is None:
             return []
         return [dict(key=os.fsencode(path).hex(), path=display(path), label=display(Path(path).name or '/'))
                 for path in self._favorites.paths]
+
+    @Property(QObject, constant=True)
+    def favoriteModel(self):
+        return self._favorite_model
 
     @Property(bool, notify=changed)
     def currentFavorite(self):
@@ -359,7 +406,9 @@ class Browser(QAbstractListModel):
     @Slot()
     def update_favorites(self):
         self.cancel_favorite_probe()
+        # Drop feedback belongs to the old indexes until the view updates.
         self.favoritesChanged.emit()
+        self._favorite_model.update(self.favorites)
         self.publish()
 
     def favorite_path(self, key):
