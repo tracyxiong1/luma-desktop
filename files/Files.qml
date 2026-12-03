@@ -2826,7 +2826,7 @@ ApplicationWindow {
                             border.color: theme.tokens.colors.focus
                         }
                         contentItem: RowLayout {
-                            // The row exposes this metadata as one accessible item.
+                            // Text draws the metadata while the row publishes its accessible strings.
                             spacing: 10
                             Item {
                                 Layout.preferredWidth: 25
@@ -2836,26 +2836,69 @@ ApplicationWindow {
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
                                     Accessible.ignored: true
                                 }
-                                Label {
+                                Rectangle {
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     visible: row.entryInfo.link
-                                    text: row.entryInfo.unavailable ? "!" : "↗"
-                                    font.bold: true
-                                    color: theme.tokens.colors.text
-                                    background: Rectangle { color: theme.tokens.colors.surface; radius: 3 }
-                                    Accessible.ignored: true
+                                    width: linkBadge.implicitWidth
+                                    height: linkBadge.implicitHeight
+                                    color: theme.tokens.colors.surface
+                                    radius: 3
+                                    Text {
+                                        id: linkBadge
+                                        text: row.entryInfo.unavailable ? "!" : "↗"
+                                        font.family: row.font.family
+                                        font.pixelSize: row.font.pixelSize
+                                        font.bold: true
+                                        color: theme.tokens.colors.text
+                                        Accessible.ignored: true
+                                    }
                                 }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
-                                Label { id: fileName; Layout.fillWidth: true; text: row.entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
-                                Label { text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible" : (row.entryInfo.read_only ? " · Read-only" : "")); font.pixelSize: theme.tokens.font.caption; color: theme.tokens.colors.muted; Accessible.ignored: true }
+                                Text {
+                                    id: fileName
+                                    Layout.fillWidth: true
+                                    text: row.entryInfo.name
+                                    textFormat: Text.PlainText
+                                    font: row.font
+                                    elide: Text.ElideMiddle
+                                    color: theme.tokens.colors.text
+                                    Accessible.ignored: true
+                                }
+                                Text {
+                                    text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible"
+                                        : (row.entryInfo.read_only ? " · Read-only" : ""))
+                                    font.family: row.font.family
+                                    font.pixelSize: theme.tokens.font.caption
+                                    color: theme.tokens.colors.muted
+                                    Accessible.ignored: true
+                                }
                             }
-                            Label { visible: root.width >= 760; text: row.entryInfo.modified_label; color: theme.tokens.colors.muted; Accessible.ignored: true }
-                            Label { visible: row.moveTarget; text: "Move"; color: theme.tokens.colors.text; Accessible.ignored: true }
-                            Label { Layout.preferredWidth: 70; text: row.entryInfo.size_label; horizontalAlignment: Text.AlignRight; color: theme.tokens.colors.muted; Accessible.ignored: true }
+                            Text {
+                                visible: root.width >= 760
+                                text: row.entryInfo.modified_label
+                                font: row.font
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
+                            }
+                            Text {
+                                visible: row.moveTarget
+                                text: "Move"
+                                font: row.font
+                                color: theme.tokens.colors.text
+                                Accessible.ignored: true
+                            }
+                            Text {
+                                Layout.preferredWidth: 70
+                                text: row.entryInfo.size_label
+                                font: row.font
+                                horizontalAlignment: Text.AlignRight
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
+                            }
                         }
                     }
                     Label {

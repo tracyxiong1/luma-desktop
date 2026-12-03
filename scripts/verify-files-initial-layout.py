@@ -154,10 +154,14 @@ def exercise_address_submission(desk, window, initial, destination, result):
                             if event['sender'] == listing['service'] and event['member'] == 'PropertyChange'
                             and event['args'][0] == 'accessible-name' and event['args'][3] in chrome]
             assert sorted(name_changes) == sorted((path, name) for name, path in chrome.items()), name_changes
+            decoration_names = [(event['path'], event['args'][3]) for event in events
+                                if event['sender'] == listing['service'] and event['member'] == 'PropertyChange'
+                                and event['args'][0] == 'accessible-name' and event['args'][3] in ('↗', '0 B')]
             row = dict(address=address, target=str(target), typed_caret_events=len(typing),
                        submitted_carets=[event['args'][1] for event in carets(before)],
-                       chrome_name_changes=name_changes)
+                       chrome_name_changes=name_changes, row_decoration_names=decoration_names)
             result.setdefault('address_submissions', []).append(row)
+            assert not decoration_names, decoration_names
             return row['submitted_carets']
 
         canonical = submit(str(destination), destination)
@@ -181,7 +185,7 @@ def exercise_address_submission(desk, window, initial, destination, result):
         assert item['description'] == 'Modified ' + entry['modified_label'], item
         assert not item['children'], item
         result['file_row_accessibility'] = item
-        result['checks'].append('the file row exposes its name, type, size and modification date once')
+        result['checks'].append('the file row exposes its metadata once without separate names from decorations')
     finally:
         actor.close()
 
