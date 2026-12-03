@@ -540,12 +540,12 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         return [transfer for transfer in source.state()['send']['transfers']
                 if transfer['source_generation'] == generation]
 
-    def publish(preferred=payload, *, alternate=None):
+    def publish(preferred=payload, *, alternate=None, held_mime=MIME):
         activate(probe)
         last = source.wait(lambda s: s if s['keyboard_focus'] else None, 'Wayland source has focus', 3)
         desk.send('key', 'Tab')
         source.wait(lambda s: s['input_serial'] != last['input_serial'], 'source receives a real key', 3)
-        source.command('hold-send', MIME)
+        source.command('hold-send', held_mime)
         formats = (PLAIN, alternate) if alternate is not None else ()
         generation = source.command('offer', MIME, preferred, marker, payload, *formats)['source']['generation']
         source.command('sync')
@@ -832,10 +832,44 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     expect_text('v')
     assert not REQUEST.search(events(offset))
     record('a shortcut with two empty formats preserves the original selection')
+
+    format_timeouts = result['shortcut_format_timeouts'] = []
+    for held_mime, ready_mime, expected in (
+        (PLAIN, MIME, copied),
+        (MIME, PLAIN, alternate_text),
+    ):
+        generation = publish(alternate=alternate, held_mime=held_mime)
+        started = time.monotonic()
+        offset = paste(generation, 'ctrl+v')
+        source.wait(lambda _: any(item['mime'] == ready_mime and item['done']
+                                  and item['bytes'] == len(expected.encode())
+                                  for item in transfers(generation)),
+                    'one complete representation is ready while its peer is held')
+        delivered = False
+        try:
+            delivered = editor_state(desk.run, 'chromium', expect_text(expected))['text'] == expected
+        except AssertionError:
+            expect_text(original)
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        source.command('resume-send')
+        source.wait(lambda _: len(items := transfers(generation)) == 2
+                    and all(not item['active'] for item in items),
+                    'both original sends terminate after the timeout')
+        sends = sorted((item['mime'], item['bytes']) for item in transfers(generation))
+        passed = (delivered and bool(REQUEST.search(events(offset)))
+                  and sends == sorted([(held_mime, 0), (ready_mime, len(expected.encode()))]))
+        format_timeouts.append(dict(held_mime=held_mime, ready_mime=ready_mime, elapsed_ms=elapsed_ms,
+                                    delivered=delivered, sends=sends, passed=passed))
+        if passed:
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            record('a stalled representation leaves the completed text usable at the capture deadline',
+                   held_mime=held_mime, elapsed_ms=elapsed_ms)
+
     assert all(check['passed'] for check in checks), checks
     assert all(check['passed'] for check in invalid_checks), invalid_checks
     assert all(check['passed'] for check in one_shot_cases), one_shot_cases
     assert all(check['passed'] for check in streamed_once), streamed_once
+    assert all(check['passed'] for check in format_timeouts), format_timeouts
 
 
 def main():

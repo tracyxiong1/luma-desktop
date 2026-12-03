@@ -74,10 +74,13 @@ enum PasteFormat {
 }
 
 impl PasteFormat {
-    fn poll(self, now: Instant) -> Self {
+    fn poll(self, now: Instant, acquisition_expired: bool) -> Self {
         let Self::Reading(mut capture) = self else {
             return self;
         };
+        if acquisition_expired {
+            return Self::Unusable;
+        }
         match capture.ready_paste_text(now) {
             Ok(None) => Self::Reading(capture),
             Ok(Some(text)) if !text.is_empty() => Self::Text(text.into()),
@@ -171,17 +174,20 @@ impl Luma {
             return;
         };
         let now = Instant::now();
-        if !self.protected_paste_is_current(&paste)
-            || now.duration_since(paste.replayed.unwrap_or(paste.started)) >= PASTE_TIMEOUT
-        {
+        if !self.protected_paste_is_current(&paste) {
             return;
         }
-        if paste.replayed.is_some() {
-            self.protected_paste = Some(paste);
+        if let Some(replayed) = paste.replayed {
+            if now.duration_since(replayed) < PASTE_TIMEOUT {
+                self.protected_paste = Some(paste);
+            }
             return;
         }
+        let acquisition_expired = now.duration_since(paste.started) >= PASTE_TIMEOUT;
+        // At the deadline, fall back to text captured before it. A stalled
+        // representation must not discard the other completed one.
         for (_, format) in &mut paste.formats {
-            *format = std::mem::replace(format, PasteFormat::Unusable).poll(now);
+            *format = std::mem::replace(format, PasteFormat::Unusable).poll(now, acquisition_expired);
         }
         if matches!(paste.formats.first(), Some((_, PasteFormat::Stream { .. }))) {
             // A producer can send formats in sequence. Let the preferred
@@ -199,7 +205,9 @@ impl Luma {
             .any(|(_, format)| matches!(format, PasteFormat::Reading(_)))
             || keyboard.pressed_keys().contains(&paste.key)
         {
-            self.protected_paste = Some(paste);
+            if !acquisition_expired {
+                self.protected_paste = Some(paste);
+            }
             return;
         }
         if !paste.formats.iter().any(|(_, format)| format.usable()) {
