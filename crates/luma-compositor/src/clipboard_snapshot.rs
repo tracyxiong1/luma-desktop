@@ -91,10 +91,11 @@ impl Luma {
             if snapshot.queued {
                 return;
             }
-            let now = Instant::now();
+            // The sole current generation owns these size-bounded reads. Keep waiting
+            // for a slow source until it writes, is replaced, retires, or the seat locks.
             snapshot
                 .reading
-                .retain_mut(|(mime, capture)| match capture.ready(now) {
+                .retain_mut(|(mime, capture)| match capture.poll_text() {
                     Ok(Some(text)) => {
                         snapshot.text.push((mime.clone(), text.into()));
                         false

@@ -8,12 +8,14 @@ import re
 import runpy
 import subprocess
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
 from validation_dock import activate_window
+from validation_ime import editor_state
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +26,7 @@ POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 
 
-def exercise(desk, source, result, exposed_control):
+def exercise(desk, source, result, exposed_control, late_copy):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -51,18 +53,20 @@ def exercise(desk, source, result, exposed_control):
     def clipboard_generation():
         return control.request('metrics')['clipboard_generation']
 
-    def publish(shortcut):
+    def publish(shortcut, contents=payload):
         activate(probe)
         focused = source.wait(lambda s: s if s['keyboard_focus'] else None, 'source has keyboard focus', 3)
         desk.send('key', shortcut)
         source.wait(lambda s: s['input_serial'] != focused['input_serial'], 'copy receives a real keyboard serial', 3)
         before = clipboard_generation()
         source.command('hold-send', MIME)
-        source.command('offer', MIME, payload)
+        publication = source.command('offer', MIME, contents)['source']['generation']
         generation = wait(lambda: current if (current := clipboard_generation()) > before else None,
                           'current source is accepted')
         if shortcut == 'ctrl+c':
-            source.wait(lambda s: s['send']['active'], 'compositor starts reading the new clipboard', 3)
+            source.wait(lambda s: any(job['source_generation'] == publication and job['active']
+                                      for job in s['send']['transfers']),
+                        'compositor starts reading the new clipboard', 3)
         return generation
 
     def open_menu(screenshot):
@@ -106,6 +110,11 @@ def exercise(desk, source, result, exposed_control):
     offset = trace.stat().st_size
     activate(chrome)
     before = wait(lambda: offered(offset), 'browser sees the selection state before opening its menu')
+    if late_copy:
+        assert before == 'nil', before
+        time.sleep(1.25)
+        before = offered(offset)
+        assert clipboard_generation() == generation
     menu = open_menu('pending-menu.png')
     click_paste(menu)
     if exposed_control:
@@ -141,6 +150,10 @@ def exercise(desk, source, result, exposed_control):
     offset = trace.stat().st_size
     activate(chrome)
     wait(lambda: offered(offset) == 'nil', 'the replacement remains private while it is incomplete')
+    if late_copy:
+        time.sleep(1.25)
+        assert offered(offset) == 'nil'
+        assert clipboard_generation() == generation
     source.command('retire-source')
     source.command('sync')
     source.command('abort-send')
@@ -164,11 +177,40 @@ def exercise(desk, source, result, exposed_control):
     wait(lambda: offered(menu[0]) == 'nil', 'the advertised copy is withdrawn with its menu open')
     click_paste(menu)
     close_menu(menu)
+    end_offset = trace.stat().st_size
     desk.send('key', 'End')
+    wait(lambda: '"key":"End"' in events(end_offset), 'the editor handles input after the menu click', 3)
     current = window('Luma Chromium |')
     assert current['id'] == chrome['id']
     record('Paste in a menu already open when the source retires',
-           selected_text_preserved=current['title'] == 'Luma Chromium | ' + text)
+           selected_text_preserved=editor_state(run, 'chromium', current)['text'] == text)
+
+    if late_copy:
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', original)
+        wait(lambda: window('Luma Chromium | ' + original), 'the editor has a fresh selection for the next paste')
+        stale = publish('ctrl+c')
+        stale_source = source.state()['source']['generation']
+        time.sleep(1.25)
+        replacement = run / 'replacement.txt'
+        newer_text = 'New copy replaces the paused source'
+        replacement.write_text(newer_text)
+        current_generation = publish('ctrl+c', replacement)
+        assert current_generation > stale
+        source.command('resume-send')
+        source.wait(lambda s: any(job['source_generation'] == stale_source and not job['active']
+                                  and job['bytes'] == 0 for job in s['send']['transfers']),
+                    'the previous capture closes without transferring bytes', 3)
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: (offer := offered(offset)) is not None and offer != 'nil',
+             'the replacement copy is advertised')
+        menu = open_menu('replacement-menu.png')
+        click_paste(menu)
+        updated = wait(lambda: window('Luma Chromium | ' + newer_text), 'Paste inserts only the new copy')
+        close_menu(menu)
+        assert updated['id'] == chrome['id'] and clipboard_generation() == current_generation
+        record('a new copy supersedes a source still paused after the former deadline')
 
 
 def main():
@@ -178,6 +220,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--exposed-control', action='store_true',
                         help='reproduce the unprepared paste on an older build')
+    parser.add_argument('--late-copy', action='store_true',
+                        help='keep the source paused past the former one-second snapshot deadline')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -199,7 +243,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, result,
-                             args.exposed_control)
+                             args.exposed_control, args.late_copy)
                 finally:
                     if remote:
                         remote.close(control)

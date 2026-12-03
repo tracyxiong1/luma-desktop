@@ -285,11 +285,19 @@ impl ClipboardCapture {
         self.ready_bytes(now)?.map(clipboard_text).transpose()
     }
 
+    pub(crate) fn poll_text(&mut self) -> Result<Option<String>, ()> {
+        self.poll_bytes()?.map(clipboard_text).transpose()
+    }
+
     fn ready_bytes(&mut self, now: Instant) -> Result<Option<Vec<u8>>, ()> {
-        let mut block = [0u8; 4096];
         if self.expired(now) {
             return Err(());
         }
+        self.poll_bytes()
+    }
+
+    fn poll_bytes(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        let mut block = [0u8; 4096];
         for _ in 0..TRANSFER_BATCH / block.len() {
             match fd_io::read(&self.fd, &mut block) {
                 Ok(0) => return Ok(Some(std::mem::take(&mut self.data))),
