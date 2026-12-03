@@ -230,16 +230,6 @@ impl Luma {
         self.finish_host_pointer_gesture(true);
     }
 
-    pub(crate) fn cancel_workspace_swipe(&mut self) {
-        if self
-            .host_pointer_gesture
-            .as_ref()
-            .is_some_and(|gesture| gesture.workspace.is_some())
-        {
-            self.cancel_host_pointer_gesture();
-        }
-    }
-
     fn finish_host_pointer_gesture(&mut self, cancelled: bool) {
         let Some(active) = self.host_pointer_gesture.take() else {
             return;

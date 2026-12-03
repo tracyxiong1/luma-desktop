@@ -155,7 +155,7 @@ impl Luma {
             self.cancel_window_interactions_for_output_change(window);
         }
 
-        self.cancel_workspace_swipe();
+        self.cancel_host_pointer_gesture();
         self.cancel_touch_sequence();
         self.output_preview = None;
         let secondary = self.virtual_secondary.as_mut().unwrap();

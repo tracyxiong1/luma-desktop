@@ -127,7 +127,7 @@ impl Luma {
         self.output_preview = None;
         let scale_changed = output.current_scale().fractional_scale() != scale;
         if scale_changed {
-            self.cancel_workspace_swipe();
+            self.cancel_host_pointer_gesture();
         }
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
         self.refresh_output_surfaces();

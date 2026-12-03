@@ -880,6 +880,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     swipe_checks = result['workspace_swipe_cancellation'] = []
     scale_checks = result['workspace_swipe_scaling'] = []
     app_gesture_checks = result['application_gesture_coordinates'] = []
+    app_layout_checks = result['application_gesture_layout'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -1115,6 +1116,39 @@ def verify(args, product, launcher, build_profile, bundle=None):
             check_app_gesture(second_log, 'swipe and pinch use client translation on a 1.5x output', 1.5)
             response = guest_control.request('set_scale', scale=1.0)
             assert response['status'] == 'accepted', response
+
+            destination(second)
+            gesture_log_start = len(second_log.read_text())
+            begin('pinch', 2)
+            send('pinch', x=3, y=1, scale=1.125, rotation=0)
+            first_update = 'pinch update 3.000 1.000 1.125 0.000'
+            expect(second_log, 'pinch begin 2', first_update)
+            response = guest_control.request('set_scale', scale=1.0)
+            assert response['status'] == 'accepted', response
+            send('pinch', x=4, y=2, scale=1.25, rotation=0)
+            unchanged_update = 'pinch update 4.000 2.000 1.250 0.000'
+            expect(second_log, 'pinch begin 2', first_update, unchanged_update)
+            record('reapplying the same guest scale keeps the active application pinch')
+
+            for scale in (1.25, 1.0):
+                response = guest_control.request('set_scale', scale=scale)
+                assert response['status'] == 'accepted', response
+                wait(lambda: guest_control.state()['state']['outputs'][0]['scale'] == scale,
+                     'the active application output receives the requested scale')
+            assert guest_control.request('metrics')['pointer_window'] == second['id']
+            send('pinch', x=99, y=0, scale=2, rotation=0)
+            end('pinch')
+            begin('pinch', 2)
+            send('pinch', x=-5, y=2, scale=.75, rotation=-4.5)
+            end('pinch')
+            fresh = ['pinch begin 2', 'pinch update -5.000 2.000 0.750 -4.500', 'pinch end 0']
+            expect(second_log, *fresh)
+            observed = second_log.read_text()[gesture_log_start:].splitlines()
+            expected = ['pinch begin 2', first_update, unchanged_update, 'pinch end 1', *fresh]
+            name = 'changing and restoring the scale cancels the old pinch and permits a fresh application pinch'
+            app_layout_checks.append(dict(name=name, expected=expected, observed=observed, passed=observed == expected))
+            if observed == expected:
+                record(name)
 
             if args.touch:
                 def switch_desktop(target):
@@ -1526,6 +1560,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in swipe_checks), swipe_checks
         assert all(row['passed'] for row in scale_checks), scale_checks
         assert all(row['passed'] for row in app_gesture_checks), app_gesture_checks
+        assert all(row['passed'] for row in app_layout_checks), app_layout_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
