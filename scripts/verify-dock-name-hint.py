@@ -38,6 +38,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     def entry(identity):
         return next((row for row in ui().get('dock_buttons', []) if row['desktop_id'] == identity), None)
 
+    def current_menu():
+        dock_id = int(entry(LONG[0])['key'].split(':')[1])
+        return next((menu for menu in ui().get('window_menus', []) if menu['dock_id'] == dock_id), {})
+
     def dock():
         return next((window for window in desk.state()['windows']
                      if window['shell_panel'] == 'dock' and window['visible'] and window['buffer']), None)
@@ -73,9 +77,11 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         right = min(box['x']+box['width'], viewport['x']+viewport['width'])
         bottom = min(box['y']+box['height'], viewport['y']+viewport['height'])
         assert right > left and bottom > top, (box, viewport)
-        move(panel['x']-offset['x']+(left+right)/2, panel['y']-offset['y']+(top+bottom)/2)
+        point = (panel['x']-offset['x']+(left+right)/2, panel['y']-offset['y']+(top+bottom)/2)
+        move(*point)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
              'the actual pointer reaches the Dock')
+        return point
 
     def frame(path=None):
         return capture(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
@@ -157,6 +163,20 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         with_hint = frame()
         assert with_hint.size == (round(width*scale), round(height*scale))
         with_hint.save(report/'dock-pointer-hint-after-resize.png')
+        openings = []
+        for _ in range(2):
+            desk.send('click', 3)
+            menu = wait(lambda: opened if (opened := current_menu()).get('native_focused')
+                        and opened.get('opening') and opened['opening'] not in openings and not hint() else None,
+                        'right click opens a fresh menu for the original app on the widened output')
+            openings.append(menu['opening'])
+            desk.send('key', 'Escape')
+            wait(lambda: not current_menu().get('visible')
+                 and (metrics := desk.control.request('metrics'))['pointer_window'] == panel['id']
+                 and not metrics['pointer_grabbed'],
+                 'Escape closes the menu and returns the stationary pointer to the Dock')
+        record('right clicks after widening open two distinct menus without moving the pointer',
+               configuration=output['presented_configuration_id'], openings=openings)
         notes = desk.window(NOTES)
         move(notes['x']+100, notes['y']+106)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
@@ -187,13 +207,10 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
         assert sample_logical(short) != crop
         record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
-    hover(LONG[0])
+    original_point = hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
+    scroll_before_menu = ui()['dock_scroll']['position']
     desk.send('click', 3)
-
-    def current_menu():
-        return next((menu for menu in ui().get('window_menus', []) if menu['dock_id'] ==
-                    int(entry(LONG[0])['key'].split(':')[1])), {})
 
     wait(lambda: current_menu().get('native_focused') and not hint(), 'the real Dock menu replaces the passive hint')
     desk.send('key', 'Escape')
@@ -205,8 +222,17 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
     record('right click opens the standard menu and leaving the Dock restores the original app context')
 
-    hover(LONG[0])
-    wait(lambda: hint().get('text') == LONG[1], 'the hint is visible before entering the Dock by keyboard')
+    def returned_hint():
+        layout = ui()
+        scroll = layout['dock_scroll']['position']
+        assert scroll == scroll_before_menu, (scroll_before_menu, scroll)
+        shown = layout['dock_name_hint']
+        return shown if shown.get('text') == LONG[1] and shown.get('source') == 'pointer' else None
+
+    move(*original_point)
+    returned = wait(returned_hint, 're-entering at the original coordinates restores the pointer hint')
+    record('closing the pointer menu preserves the scroll position and original hover target',
+           scroll=scroll_before_menu, point=original_point, geometry=returned)
 
     def focus_control(key):
         return next((control for control in ui().get('dock_controls', [])

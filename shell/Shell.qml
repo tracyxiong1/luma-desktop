@@ -242,8 +242,12 @@ ApplicationWindow {
         dockApplications.scrollTo(position)
     }
     function revealFocusedDockEntry() {
-        if (desktop.rootFocused && !switcherState.active)
-            revealDockEntry(dockControls().find(control => control.activeFocus))
+        if (!desktop.rootFocused || switcherState.active) return
+        // A pointer menu can briefly return Qt focus to its Dock button.
+        // Only keyboard focus should move the application strip.
+        const control = dockControls().find(item => item.activeFocus)
+        if (control && (desktop.dockKeyboard.active || control.visualFocus))
+            revealDockEntry(control)
     }
     property string pendingUnpinRow: ""
     property int removedDockIndex: -1
