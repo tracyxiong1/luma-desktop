@@ -40,6 +40,8 @@ parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
                     help='hold GTK stopped for this long after Chromium requests clipboard data')
 parser.add_argument('--gtk-paste-source-exit', action='store_true',
                     help='after the compatibility checks, exit GTK during a pending Chromium paste')
+parser.add_argument('--clipboard-retire-before-eof', action='store_true',
+                    help='retire the Wayland offer while its pending Chromium paste pipe remains open')
 parser.add_argument('--gtk-copy-on-switch', action='store_true',
                     help='finish a GTK copy or cut after focus switches to Chromium')
 args = parser.parse_args()
@@ -57,6 +59,8 @@ if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
 if args.gtk_paste_source_exit and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
+if args.clipboard_retire_before_eof and (not args.gtk_paste_trace or args.gtk_paste_source_exit):
+    parser.error('--clipboard-retire-before-eof requires --gtk-paste-trace and its own clipboard session')
 if args.gtk_copy_on_switch and not args.gtk_paste_trace:
     parser.error('--gtk-copy-on-switch requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
@@ -614,6 +618,94 @@ try:
             denied = subprocess.run(['xdpyinfo'], env=bad_env, capture_output=True, timeout=5)
             assert denied.returncode != 0, 'X11 accepted a connection without the private cookie'
             record('X11 rejects connections without the session cookie')
+        if args.clipboard_retire_before_eof:
+            from selection_fixture import SelectionFixture, build_client
+
+            build = run / 'selection-build'
+            binary = build_client(build)
+            result['clipboard_fixture'] = json.loads((build / 'selection-build.json').read_text())
+            prefix = 'Luma Chromium | '
+            mime = 'text/plain;charset=utf-8'
+            payload = run / 'pending-clipboard.txt'
+            payload.write_text('Clipboard from the controlled source')
+            def begin_held_paste(source, probe, text):
+                activate(probe)
+                focused = source.wait(lambda value: value if value['keyboard_focus'] else None,
+                                      'the selection fixture receives keyboard focus')
+                ev('key', 'Tab')
+                source.wait(lambda value: value['input_serial'] != focused['input_serial'],
+                            'the selection fixture receives a new input serial')
+                previous = control.request('metrics')['clipboard_generation']
+                source.command('hold-send', mime)
+                source.command('offer', mime, payload)
+                wait(lambda: control.request('metrics')['clipboard_generation'] > previous, 'the clipboard changes')
+                activate(window(prefix + text))
+                offset = (run/'chromium.log').stat().st_size
+                ev('key', 'ctrl+a', 'ctrl+v')
+                pending = source.wait(lambda value: value['send']['active'], 'Chromium requests the held MIME')
+                assert all(job['bytes'] == 0 for job in source.state()['send']['transfers'] if job['active'])
+                assert window(prefix + text)['active']
+                return offset, pending
+
+            original = payload.read_text()
+            with SelectionFixture(binary, session, run, name='clipboard-retirement', debug=True) as source:
+                probe = wait(lambda: window('Luma Selection Probe'), 'the selection fixture maps')
+                paste_progress = dict(step='complete-send', offsets={'chromium': (run/'chromium.log').stat().st_size})
+                begin_held_paste(source, probe, 'Chromium-to-Qt')
+                source.command('resume-send')
+                wait(lambda: window(prefix + original), 'Chromium inserts the completed transfer')
+                record('Chromium pastes the matching text once the held pipe delivers it')
+
+                paste_progress = dict(step='retire-before-eof', offsets={'chromium': (run/'chromium.log').stat().st_size})
+                offset, pending = begin_held_paste(source, probe, original)
+                published = control.request('metrics')['clipboard_generation']
+                offer = wait(lambda: next((match[1] for line in trace_lines('chromium', offset)
+                                           if (match := RECEIVE_SELECTION.search(line)) and match[2] == mime),
+                                          None), 'the held transfer identifies its Chromium offer')
+                source.command('retire-source')
+                source.command('sync')
+                assert control.request('metrics')['clipboard_generation'] > published
+                retired = time.monotonic()
+
+                def selection_removed():
+                    return any(match.group(1) == 'nil' for line in trace_lines('chromium', offset)
+                               if (match := CHROME_SELECTION.search(line)))
+
+                try:
+                    wait(selection_removed, 'Chromium receives selection(nil) with the pipe open', 1)
+                except AssertionError:
+                    pass
+                nil_before_eof = selection_removed()
+                if nil_before_eof:
+                    time.sleep(.3)
+                destroyed_before_eof = any(f'wl_data_offer{offer}.destroy()' in line
+                                            for line in trace_lines('chromium', offset))
+                send = source.state()['send']
+                assert send['active'] == pending
+                assert all(job['bytes'] == 0 for job in send['transfers'] if job['active'])
+                assert window(prefix + original)['active']
+                held_after_retire_ms = round((time.monotonic() - retired) * 1000)
+
+            wait(selection_removed, 'Chromium receives the revoked offer by the end of the transfer')
+            wait(lambda: any(event['type'] == 'keyup' and event.get('code') == 'KeyV'
+                             for line in trace_lines('chromium', offset) if (event := dom_event(line))),
+                 'Chromium drains the clipboard shortcut')
+            ev('key', 'End')
+            marker = 'Echo'
+            type_text(marker, paced=True)
+            recovered = wait(lambda: window(prefix + original + marker) or window(prefix + marker),
+                             'the same Chromium editor receives typing after EOF')
+            assert (recovered['id'], recovered['pid'], recovered['window_generation']) == chromium_identity
+            preserved = recovered['title'] == prefix + original + marker
+            if not preserved:
+                assert any(event['type'] == 'input' and event['target'] == 'entry' and event.get('value') == ''
+                           for line in trace_lines('chromium', offset) if (event := dom_event(line)))
+            record('Chromium finishes a paste whose selection was retired with an open pipe',
+                   selection_nil_before_eof=nil_before_eof, held_after_retire_ms=held_after_retire_ms,
+                   chromium_offer_destroyed_before_eof=destroyed_before_eof,
+                   bytes_before_eof=sum(job['bytes'] for job in send['transfers'] if job['active']),
+                   selected_text_preserved=preserved)
+            paste_progress = None
         if args.gtk_paste_source_exit:
             paste_progress = dict(step='copy selection from the GTK source before it exits',
                                   offsets={name: (run/f'{name}.log').stat().st_size for name in ('gtk', 'chromium')})

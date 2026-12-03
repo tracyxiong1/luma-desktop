@@ -462,6 +462,17 @@ static void command(char *line) {
         strcpy(held_send_mime, words[1]);
     } else if (!strcmp(words[0], "resume-send") && count == 1) {
         held_send_mime[0] = 0;
+    } else if (!strcmp(words[0], "retire-source") && count == 1) {
+        struct source *source = current_source;
+        if (!source || !source->object)
+            snprintf(command_error, sizeof command_error, "no current clipboard source");
+        else {
+            /* An already received send descriptor outlives its Wayland source. */
+            wl_data_source_destroy(source->object);
+            source->object = NULL;
+            source->cancelled = true;
+            source_release(source);
+        }
     } else if (!strcmp(words[0], "watch-primary") && count == 1) {
         if (primary_manager) watch_primary();
         else snprintf(command_error, sizeof command_error, "primary selection unavailable");
