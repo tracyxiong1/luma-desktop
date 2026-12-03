@@ -702,7 +702,10 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
         result['places_after_expansion'] = {key: view[key] for key in ('compactWidth', 'compactPlacesOpen', 'places',
                                                                       'listing', 'listingFocused', 'focusItem')}
         frame = dict(x=0, y=0, width=restored['width'], height=restored['height'])
-        if not view.get('compactWidth') and not view.get('compactPlacesOpen') and inside(view['places'], frame):
+        places = view['places']
+        # The drawer can be closing while its sidebar is still over the list.
+        if (not view['compactWidth'] and not view['compactPlacesOpen'] and inside(places, frame)
+                and places['x'] + places['width'] <= view['listing']['x']):
             return restored
 
     restored = wait(expanded, 'the same Files window and wide toolbar return after expansion')
