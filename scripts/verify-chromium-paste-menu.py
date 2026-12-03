@@ -368,10 +368,12 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                     sends = [row for row in source.state()['send']['transfers']
                              if row['source_generation'] == publication]
                     result['menu_one_shot'] = dict(bytes=len(content), sha256=digest, sends=sends,
+                                                   browser_requests=len(REQUEST.findall(events(menu[0]))),
                                                    editor_digest_matches=marker in events(menu[0]),
                                                    generation_preserved=clipboard_generation() == large_generation)
             if sensitive_menu_one_shot:
                 assert len(sends) == 1 and sends[0]['done'] and sends[0]['bytes'] == len(content), sends
+                assert result['menu_one_shot']['browser_requests'] >= 2, result['menu_one_shot']
             assert window('Luma Chromium |')['id'] == chrome['id']
             record('a sensitive menu paste streams beyond the clipboard snapshot size without losing bytes',
                    bytes=len(content))
