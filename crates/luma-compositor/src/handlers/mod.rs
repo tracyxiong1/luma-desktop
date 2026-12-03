@@ -14,7 +14,10 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::protocol::{
     wl_data_source::WlDataSource, wl_surface::WlSurface,
 };
-use smithay::reexports::wayland_server::{backend::ObjectId, Resource};
+use smithay::reexports::wayland_server::{
+    backend::{ClientId, ObjectId},
+    Resource,
+};
 use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
@@ -95,6 +98,7 @@ impl SelectionHandler for Luma {
         match target {
             SelectionTarget::Clipboard => {
                 self.clipboard_copy = None;
+                self.protected_paste = None;
                 self.clipboard_snapshot = None;
                 self.clipboard_retired_generation = None;
                 self.clipboard_generation += 1;
@@ -186,11 +190,13 @@ impl SelectionHandler for Luma {
     fn send_client_clipboard(
         &mut self,
         source: &SelectionSource,
+        recipient: &ClientId,
         mime_type: &str,
         fd: std::os::fd::OwnedFd,
         seat: Seat<Self>,
     ) -> Option<std::os::fd::OwnedFd> {
         if seat == self.seat {
+            let fd = self.deliver_protected_paste(source, recipient, mime_type, fd)?;
             self.send_clipboard_snapshot(source, mime_type, fd)
         } else {
             Some(fd)

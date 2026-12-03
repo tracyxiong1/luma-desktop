@@ -145,6 +145,11 @@ pub(crate) struct ClipboardCapture {
     limit: usize,
 }
 
+pub(crate) enum ClipboardReadError {
+    Unavailable,
+    TooLarge,
+}
+
 struct HistoryCapture {
     primary: Option<(CaptureKind, ClipboardCapture)>,
     pending_formats: Vec<(&'static str, ClipboardCapture)>,
@@ -172,18 +177,23 @@ pub(crate) struct ClipboardHistory {
     deliveries: Vec<Delivery>,
 }
 
+pub(crate) fn sensitive_clipboard_marker(mime: &str) -> bool {
+    [
+        "x-kde-passwordmanagerhint",
+        "application/x-kde-passwordmanagerhint",
+        "application/x-luma-sensitive",
+        "application/x-keepassxc",
+    ]
+    .iter()
+    .any(|kind| mime.trim().eq_ignore_ascii_case(kind))
+}
+
 pub(crate) fn clipboard_formats_allowed(mimes: &[String]) -> bool {
     !mimes.iter().any(|mime| {
-        let mime = mime.trim().to_ascii_lowercase();
-        matches!(
-            mime.as_str(),
-            "x-kde-passwordmanagerhint"
-                | "application/x-kde-passwordmanagerhint"
-                | "application/x-luma-sensitive"
-                | "application/x-keepassxc"
-                | "text/uri-list"
-                | "x-special/gnome-copied-files"
-        )
+        sensitive_clipboard_marker(mime)
+            || ["text/uri-list", "x-special/gnome-copied-files"]
+                .iter()
+                .any(|kind| mime.trim().eq_ignore_ascii_case(kind))
     })
 }
 
@@ -287,7 +297,8 @@ impl ClipboardCapture {
     }
 
     pub(crate) fn poll_text(&mut self) -> Result<Option<String>, ()> {
-        self.poll_bytes()?
+        self.poll_bytes()
+            .map_err(|_| ())?
             .map(|bytes| {
                 if bytes.is_empty() {
                     Ok(String::new())
@@ -302,10 +313,22 @@ impl ClipboardCapture {
         if self.expired(now) {
             return Err(());
         }
-        self.poll_bytes()
+        self.poll_bytes().map_err(|_| ())
     }
 
-    fn poll_bytes(&mut self) -> Result<Option<Vec<u8>>, ()> {
+    pub(crate) fn ready_paste_text(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<String>, ClipboardReadError> {
+        if self.expired(now) {
+            return Err(ClipboardReadError::Unavailable);
+        }
+        self.poll_bytes()?
+            .map(|bytes| clipboard_text(bytes).map_err(|_| ClipboardReadError::Unavailable))
+            .transpose()
+    }
+
+    fn poll_bytes(&mut self) -> Result<Option<Vec<u8>>, ClipboardReadError> {
         let mut block = [0u8; 4096];
         for _ in 0..TRANSFER_BATCH / block.len() {
             match fd_io::read(&self.fd, &mut block) {
@@ -313,9 +336,10 @@ impl ClipboardCapture {
                 Ok(len) if self.data.len() + len <= self.limit => {
                     self.data.extend_from_slice(&block[..len])
                 }
+                Ok(_) => return Err(ClipboardReadError::TooLarge),
                 Err(fd_io::Errno::AGAIN) => return Ok(None),
                 Err(fd_io::Errno::INTR) => continue,
-                _ => return Err(()),
+                _ => return Err(ClipboardReadError::Unavailable),
             }
         }
         Ok(None)

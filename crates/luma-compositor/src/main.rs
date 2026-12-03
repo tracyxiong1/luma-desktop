@@ -33,6 +33,7 @@ mod placement_protocol;
 mod pointer_focus;
 mod pointer_gestures;
 mod profile_storage;
+mod protected_paste;
 mod qt_appmenu;
 mod remote_clipboard;
 mod remote_clipboard_png;
@@ -157,6 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_ime_gate();
         data.refresh_clipboard_history();
         data.refresh_clipboard_snapshot();
+        data.refresh_protected_paste();
         data.remote_clipboard.expire_read(&data.loop_handle);
         data.maintain_window_owner_tracking();
         data.refresh_deferred_x11_captions();

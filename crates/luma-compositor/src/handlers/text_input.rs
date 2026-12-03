@@ -382,6 +382,13 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
             if !state.allow_ime_text_input(current_ime) {
                 return;
             }
+            if matches!(
+                &request,
+                zwp_input_method_v2::Request::CommitString { .. }
+                    | zwp_input_method_v2::Request::DeleteSurroundingText { .. }
+            ) {
+                state.cancel_pending_protected_paste();
+            }
             if state.remote_input.enabled() {
                 match &request {
                     zwp_input_method_v2::Request::SetPreeditString { text, .. } => {

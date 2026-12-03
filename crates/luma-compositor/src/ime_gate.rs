@@ -276,7 +276,8 @@ impl Luma {
                                 .raw_latin_sym_or_raw_current_sym()
                                 .and_then(|symbol| symbol.key_char())
                                 == Some('v')
-                            && state.chromium_clipboard_unavailable()
+                            && (state.chromium_clipboard_unavailable()
+                                || state.begin_protected_paste(&keyboard, *modifiers, event))
                         {
                             state.ime_gate.blocked_pastes.insert(event.code);
                             state.ime_gate.counters.chromium_paste_blocked += 1;
@@ -454,6 +455,7 @@ impl Luma {
 
     pub fn release_host_keys(&mut self) {
         self.clipboard_copy = None;
+        self.protected_paste = None;
         self.overview_host_focus_lost();
         self.launch_intents.revoke_foreground();
         let dock_return = self.dock_context_return();

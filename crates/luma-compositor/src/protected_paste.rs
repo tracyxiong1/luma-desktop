@@ -1,0 +1,231 @@
+use std::{
+    os::fd::OwnedFd,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use smithay::{
+    backend::input::{KeyState, Keycode},
+    input::keyboard::{KeyboardHandle, KeyboardTarget, ModifiersState},
+    reexports::wayland_server::{
+        backend::{ClientId, ObjectId},
+        Resource,
+    },
+    utils::SERIAL_COUNTER,
+    wayland::selection::{current_core_clipboard_source, SelectionSource},
+};
+
+use crate::{
+    clipboard_history::{
+        sensitive_clipboard_marker, ClipboardCapture, ClipboardReadError, MAX_BYTES, TEXT_TYPES,
+    },
+    focus::KeyboardFocus,
+    ime_gate::KeyEvent,
+    remote_input::InputSource,
+    Luma,
+};
+
+const PASTE_TIMEOUT: Duration = Duration::from_secs(1);
+
+pub(crate) struct ProtectedPaste {
+    generation: u64,
+    source: ObjectId,
+    input_source: InputSource,
+    focus: KeyboardFocus,
+    focus_epoch: u64,
+    recipient: ClientId,
+    key: Keycode,
+    modifiers: ModifiersState,
+    time: u32,
+    started: Instant,
+    replayed: Option<Instant>,
+    reading: Vec<(String, ClipboardCapture)>,
+    text: Vec<(String, Arc<str>)>,
+}
+
+impl ProtectedPaste {
+    fn poll(&mut self, now: Instant) -> bool {
+        let mut unavailable = false;
+        let mut oversized = false;
+        self.reading
+            .retain_mut(|(mime, capture)| match capture.ready_paste_text(now) {
+                Ok(Some(text)) => {
+                    self.text.push((mime.clone(), text.into()));
+                    false
+                }
+                Ok(None) => true,
+                Err(ClipboardReadError::Unavailable) => {
+                    unavailable = true;
+                    false
+                }
+                Err(ClipboardReadError::TooLarge) => {
+                    oversized = true;
+                    false
+                }
+            });
+        if oversized {
+            // Keep the existing streaming path for a format outside the memory limit.
+            self.reading.clear();
+            self.text.clear();
+        }
+        !unavailable
+    }
+}
+
+impl Luma {
+    pub(crate) fn begin_protected_paste(
+        &mut self,
+        keyboard: &KeyboardHandle<Self>,
+        modifiers: ModifiersState,
+        event: KeyEvent,
+    ) -> bool {
+        if self.session_locked() || keyboard.is_grabbed() {
+            return false;
+        }
+        let (Some(input_source), Some(focus @ KeyboardFocus::Wayland(_))) =
+            (event.source, keyboard.current_focus())
+        else {
+            return false;
+        };
+        let (Some(recipient), Some(source)) = (
+            focus.surface().client(),
+            current_core_clipboard_source(&self.seat),
+        ) else {
+            return false;
+        };
+        let mimes = source.mime_types();
+        let is_plain = |mime: &str| {
+            TEXT_TYPES
+                .iter()
+                .any(|kind| mime.eq_ignore_ascii_case(kind))
+        };
+        if !mimes.iter().any(|mime| sensitive_clipboard_marker(mime))
+            || !mimes.iter().all(|mime| {
+                sensitive_clipboard_marker(mime)
+                    || is_plain(mime)
+                    || matches!(
+                        mime.as_str(),
+                        "UTF8_STRING" | "COMPOUND_TEXT" | "STRING" | "TEXT" | "SAVE_TARGETS"
+                    )
+            })
+        {
+            return false;
+        }
+        let mut reading = Vec::new();
+        for kind in TEXT_TYPES {
+            if let Some(mime) = mimes.iter().find(|mime| mime.eq_ignore_ascii_case(kind)) {
+                let Ok(capture) = self.request_clipboard_capture(mime, MAX_BYTES) else {
+                    return true;
+                };
+                reading.push((mime.clone(), capture));
+            }
+        }
+        if reading.is_empty() {
+            return false;
+        }
+        self.protected_paste = Some(ProtectedPaste {
+            generation: self.clipboard_generation,
+            source: source.id(),
+            input_source,
+            focus,
+            focus_epoch: self.ime_gate.focus_epoch(),
+            recipient: recipient.id(),
+            key: event.code,
+            modifiers,
+            time: event.time,
+            started: Instant::now(),
+            replayed: None,
+            reading,
+            text: Vec::new(),
+        });
+        true
+    }
+
+    pub(crate) fn cancel_pending_protected_paste(&mut self) {
+        self.protected_paste
+            .take_if(|paste| paste.replayed.is_none());
+    }
+
+    fn protected_paste_is_current(&self, paste: &ProtectedPaste) -> bool {
+        !self.session_locked()
+            && self.clipboard_generation == paste.generation
+            && self.remote_input.input_source() == Some(paste.input_source)
+            && self.ime_gate.focus_epoch() == paste.focus_epoch
+            && paste.focus.surface().is_alive()
+            && self.seat.get_keyboard().is_some_and(|keyboard| {
+                !keyboard.is_grabbed() && keyboard.current_focus().as_ref() == Some(&paste.focus)
+            })
+    }
+
+    pub(crate) fn refresh_protected_paste(&mut self) {
+        let Some(mut paste) = self.protected_paste.take() else {
+            return;
+        };
+        let now = Instant::now();
+        if !self.protected_paste_is_current(&paste)
+            || now.duration_since(paste.replayed.unwrap_or(paste.started)) >= PASTE_TIMEOUT
+        {
+            return;
+        }
+        if paste.replayed.is_some() {
+            self.protected_paste = Some(paste);
+            return;
+        }
+        if !paste.poll(now) {
+            return;
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if !paste.reading.is_empty() || keyboard.pressed_keys().contains(&paste.key) {
+            self.protected_paste = Some(paste);
+            return;
+        }
+
+        let focus = paste.focus.clone();
+        let seat = self.seat.clone();
+        let current_modifiers = keyboard.modifier_state();
+        let modifiers = paste.modifiers;
+        let key = paste.key;
+        let time = paste
+            .time
+            .wrapping_add(now.duration_since(paste.started).as_millis() as u32);
+        paste.replayed = Some(now);
+        self.protected_paste = Some(paste);
+        // Replay the original chord on the same Wayland focus. The physical key and modifier
+        // state is left alone, including when those keys were released during acquisition.
+        if current_modifiers != modifiers {
+            focus.modifiers(&seat, self, modifiers, SERIAL_COUNTER.next_serial());
+        }
+        for state in [KeyState::Pressed, KeyState::Released] {
+            keyboard.input_forward(self, key, state, SERIAL_COUNTER.next_serial(), time, false);
+        }
+        if current_modifiers != modifiers {
+            focus.modifiers(&seat, self, current_modifiers, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    pub(crate) fn deliver_protected_paste(
+        &mut self,
+        source: &SelectionSource,
+        recipient: &ClientId,
+        mime: &str,
+        fd: OwnedFd,
+    ) -> Option<OwnedFd> {
+        let text = self
+            .protected_paste
+            .as_ref()
+            .filter(|paste| {
+                &paste.recipient == recipient
+                    && paste.source == source.id()
+                    && paste
+                        .replayed
+                        .is_some_and(|time| time.elapsed() < PASTE_TIMEOUT)
+                    && self.protected_paste_is_current(paste)
+            })
+            .and_then(|paste| paste.text.iter().find(|(kind, _)| kind == mime));
+        if let Some((_, text)) = text {
+            self.try_queue_clipboard_text(fd, text.clone(), Instant::now())
+        } else {
+            Some(fd)
+        }
+    }
+}

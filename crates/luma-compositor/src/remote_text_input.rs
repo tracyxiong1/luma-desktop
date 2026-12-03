@@ -248,6 +248,7 @@ impl Luma {
                 self.remote_text_input.revoke();
                 input.commit_string(Some(text.to_owned()));
                 handle.done(false);
+                self.cancel_pending_protected_paste();
                 self.remote_text_input.last_commit = Some((ticket, source));
                 Ok(json!({}))
             }

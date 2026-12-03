@@ -1,0 +1,65 @@
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -13,7 +13,7 @@
+ 
+ use std::os::unix::io::OwnedFd;
+ 
+-use wayland_server::backend::ObjectId;
++use wayland_server::backend::{ClientId, ObjectId};
+ 
+ use crate::{
+     input::{Seat, SeatHandler},
+@@ -31,6 +31,26 @@
+ mod source;
+ 
+ pub use source::SelectionSource;
++
++/// Return the current, advertised core clipboard source for this seat.
++pub fn current_core_clipboard_source<D>(seat: &Seat<D>) -> Option<SelectionSource>
++where
++    D: SelectionHandler + 'static,
++{
++    use crate::utils::IsAlive;
++    use std::cell::RefCell;
++
++    let state = seat.user_data().get::<RefCell<seat_data::SeatData<D::SelectionUserData>>>()?;
++    let state = state.borrow();
++    if state.clipboard_offer_deferred {
++        return None;
++    }
++    match state.get_clipboard_selection() {
++        Some(offer::OfferReplySource::Client(source @ source::SelectionSourceProvider::DataDevice(_)))
++            if source.alive() => Some(SelectionSource { provider: source.clone() }),
++        _ => None,
++    }
++}
+ 
+ /// Return the offered types for the current selection without changing ownership.
+ pub fn current_selection_mime_types<D>(seat: &Seat<D>, target: SelectionTarget) -> Option<Vec<String>>
+@@ -182,6 +202,7 @@
+     fn send_client_clipboard(
+         &mut self,
+         source: &SelectionSource,
++        recipient: &ClientId,
+         mime_type: &str,
+         fd: OwnedFd,
+         seat: Seat<Self>,
+--- a/src/wayland/selection/offer.rs
++++ b/src/wayland/selection/offer.rs
+@@ -127,7 +127,7 @@
+         self: Arc<Self>,
+         dh: &Handle,
+         handle: &mut D,
+-        _: ClientId,
++        client: ClientId,
+         msg: Message<ObjectId, OwnedFd>,
+     ) -> Option<Arc<dyn ObjectData<D>>> {
+         let dh = DisplayHandle::from(dh.clone());
+@@ -183,6 +183,7 @@
+                         if let Some(seat) = Seat::<D>::from_resource(&self.seat) {
+                             handle.send_client_clipboard(
+                                 &SelectionSource { provider: source.clone() },
++                                &client,
+                                 &mime_type,
+                                 fd,
+                                 seat,

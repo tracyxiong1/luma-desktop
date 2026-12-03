@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the real Chromium text-field Paste menu with an unfinished Wayland copy."""
+"""Exercise Chromium text-field paste with an unfinished Wayland copy."""
 import argparse
 import hashlib
 import json
@@ -291,6 +291,142 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     record('the original browser menu can paste the completed copy after the source process exits')
 
 
+def exercise_protected_shortcut(desk, source, result, exposed_control):
+    trace = desk.run / 'chromium.log'
+    payload = desk.run / 'protected-copy.txt'
+    marker = 'application/x-luma-sensitive'
+    copied = 'User requested paste'
+    original = 'Selected text before paste'
+    payload.write_text(copied)
+    def window(prefix):
+        return next((w for w in desk.state()['windows'] if w['title'].startswith(prefix)
+                     and w['mapped'] and w['visible'] and w['buffer']), None)
+
+    probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
+    chrome = wait(lambda: window('Luma Chromium'), 'Chromium editor maps')
+
+    def activate(target):
+        activate_window(desk.control, desk.run, target['id'], desk.send)
+
+    def editor():
+        return next((w for w in desk.state()['windows'] if w['id'] == chrome['id']), None)
+
+    def expect_text(text):
+        title = 'Luma Chromium | ' + text if text else 'Luma Chromium |'
+        return wait(lambda: (w := editor()) and w['title'] == title and w,
+                    'the original Chromium editor contains the expected text', 4)
+
+    def events(offset):
+        with trace.open('rb') as log:
+            log.seek(offset)
+            return log.read().decode(errors='replace')
+
+    def transfers(generation):
+        return [transfer for transfer in source.state()['send']['transfers']
+                if transfer['source_generation'] == generation]
+
+    def publish():
+        activate(probe)
+        last = source.wait(lambda s: s if s['keyboard_focus'] else None, 'Wayland source has focus', 3)
+        desk.send('key', 'Tab')
+        source.wait(lambda s: s['input_serial'] != last['input_serial'], 'source receives a real key', 3)
+        source.command('hold-send', MIME)
+        generation = source.command('offer', MIME, payload, marker, payload)['source']['generation']
+        source.command('sync')
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: any(value != 'nil' for value in OFFER.findall(events(offset))),
+             'browser receives the sensitive offer', 4)
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', original)
+        expect_text(original)
+        desk.send('key', 'ctrl+a')
+        assert not transfers(generation)
+        assert not REQUEST.search(events(offset))
+        assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+        return generation
+
+    def paste(generation, shortcut):
+        offset = trace.stat().st_size
+        desk.send('key', shortcut)
+        source.wait(lambda _: any(item['active'] for item in transfers(generation)),
+                    'the paste starts reading the held source', 3)
+        return offset
+
+    def record(name, **values):
+        result['checks'].append(dict(name=name, **values))
+        print(name, flush=True)
+
+    generation = publish()
+    offset = paste(generation, 'ctrl+v')
+    if exposed_control:
+        wait(lambda: REQUEST.search(events(offset)), 'the browser itself starts receiving the source')
+    source.command('retire-source')
+    source.command('sync')
+    source.command('abort-send')
+    if exposed_control:
+        expect_text('')
+        record('the original browser selection is erased by a revoked, zero-byte paste')
+        return
+    wait(lambda: 'nil' in OFFER.findall(events(offset)), 'browser receives selection withdrawal')
+    assert not REQUEST.search(events(offset))
+    assert editor_state(desk.run, 'chromium', expect_text(original))['text'] == original
+    assert all(item['bytes'] == 0 for item in transfers(generation))
+    desk.send('key', 'v')
+    expect_text('v')
+    record('withdrawal preserves the original selection and the next ordinary v replaces it')
+
+    plain_paste = 'ctrl+shift+V' if desk.remote else 'ctrl+shift+v'
+    for shortcut in ('ctrl+v', plain_paste):
+        generation = publish()
+        offset = paste(generation, shortcut)
+        time.sleep(.18)
+        assert not REQUEST.search(events(offset))
+        assert editor()['title'] == 'Luma Chromium | ' + original
+        source.command('resume-send')
+        assert editor_state(desk.run, 'chromium', expect_text(copied))['text'] == copied
+        pasted = events(offset)
+        assert REQUEST.search(pasted)
+        expected_key = 'v' if shortcut == 'ctrl+v' else 'V'
+        assert f'"key":"{expected_key}","code":"KeyV"' in pasted
+        sends = transfers(generation)
+        assert len(sends) == 1 and sends[0]['bytes'] == len(copied.encode()), sends
+        assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+        record('complete text reaches the original editor only after the paste data is ready',
+               shortcut=shortcut, sends=len(sends))
+
+    generation = publish()
+    offset = paste(generation, 'ctrl+v')
+    desk.send('key', 'Left')
+    source.command('resume-send')
+    time.sleep(1.1)
+    assert not REQUEST.search(events(offset))
+    expect_text(original)
+    desk.send('key', 'ctrl+a', 'ctrl+v')
+    expect_text(copied)
+    assert len(transfers(generation)) == 2
+    record('an intervening caret move cancels the delayed paste and a fresh shortcut still works')
+
+    generation = publish()
+    offset = paste(generation, 'ctrl+v')
+    time.sleep(1.15)
+    source.command('resume-send')
+    desk.send('key', 'v')
+    expect_text('v')
+    assert not REQUEST.search(events(offset)) and len(transfers(generation)) == 1
+    record('a timed-out read cannot be replayed when its source becomes ready')
+
+    generation = publish()
+    offset = paste(generation, 'ctrl+v')
+    activate(probe)
+    source.command('resume-send')
+    activate(chrome)
+    assert not REQUEST.search(events(offset))
+    assert len(transfers(generation)) == 1
+    expect_text(original)
+    record('switching windows cancels the reading shortcut before returning to the same editor')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
@@ -304,6 +440,8 @@ def main():
                         help='reproduce empty Paste after source retirement on an older build')
     parser.add_argument('--ordinary-publication', action='store_true',
                         help='publish text without using a clipboard shortcut in the source')
+    parser.add_argument('--protected-shortcut', action='store_true',
+                        help='verify Ctrl+V and Ctrl+Shift+V with a sensitive Wayland source')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -311,7 +449,7 @@ def main():
     home.mkdir()
     launch = SESSION['launch']
     result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
-              'ordinary_publication': args.ordinary_publication}
+              'ordinary_publication': args.ordinary_publication, 'protected_shortcut': args.protected_shortcut}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -325,8 +463,12 @@ def main():
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as source:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), source, result,
-                             args.exposed_control, args.late_copy, args.retirement_control, args.ordinary_publication)
+                    desktop = SESSION['Desktop'](run, session, control, remote)
+                    if args.protected_shortcut:
+                        exercise_protected_shortcut(desktop, source, result, args.exposed_control)
+                    else:
+                        exercise(desktop, source, result, args.exposed_control, args.late_copy,
+                                 args.retirement_control, args.ordinary_publication)
                 finally:
                     if remote:
                         remote.close(control)

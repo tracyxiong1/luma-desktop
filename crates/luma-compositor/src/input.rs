@@ -89,6 +89,7 @@ impl Luma {
                 if code == 1 && pressed {
                     self.cancel_xwayland_file_drag();
                     if self.cancel_client_drag(Event::time_msec(&event)) {
+                        self.cancel_pending_protected_paste();
                         return;
                     }
                 }
@@ -154,6 +155,9 @@ impl Luma {
                 self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
             }
             InputEvent::PointerButton { event, .. } => {
+                if event.state() == ButtonState::Pressed {
+                    self.cancel_pending_protected_paste();
+                }
                 self.cancel_shell_tap();
                 self.cancel_touch_workspace();
                 self.route_pointer_button(
@@ -250,6 +254,7 @@ impl Luma {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event, .. } => {
+                self.cancel_pending_protected_paste();
                 self.x11_title_clicks = Default::default();
                 if let Some(size) = self.host_canvas_size() {
                     let position =

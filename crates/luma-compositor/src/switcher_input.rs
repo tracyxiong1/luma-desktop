@@ -208,6 +208,11 @@ impl Luma {
     }
 
     pub fn receive_key(&mut self, event: KeyEvent) {
+        // A keysym-based RFB keyboard can restore Shift after translating V.
+        // Shift itself leaves the caret and selection in place.
+        if event.state == KeyState::Pressed && !shift(event.code) {
+            self.cancel_pending_protected_paste();
+        }
         if !self.system_key(event) {
             self.forward_ordinary_key(event);
         }
