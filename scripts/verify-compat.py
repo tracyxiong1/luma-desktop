@@ -681,6 +681,9 @@ try:
             def begin_held_paste(source, probe, text):
                 markers = ('application/x-luma-sensitive',) if args.uncached_source_marker else ()
                 publish_held_offer(source, probe, payload, markers=markers)
+                if markers:
+                    source.command('sync')
+                    assert not source.state()['send']['active'], 'sensitive content must not be prefetched'
                 activate(window(prefix + text))
                 offset = (run/'chromium.log').stat().st_size
                 ev('key', 'ctrl+a', 'ctrl+v')

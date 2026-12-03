@@ -773,7 +773,8 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         x11_paste(None)
         record('destroying a sensitive clipboard source leaves no retained data')
 
-        large = offer(b'Z'*(64*1024+1))['source']['generation']
+        large_text = b'Z'*(64*1024+1)
+        large = offer(large_text)['source']['generation']
         fixture.wait(lambda v: any(job['source_generation'] == large and job['done']
                                    for job in v.get('send', {}).get('transfers', [])),
                      'bounded handling of the large offer completed')
@@ -781,6 +782,14 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         ui.expect(count=0)
         ui.close()
         record('an over-limit plain text offer is dropped from history')
+        activate_window_menu(control, run, native['id'], desk.send)
+        fixture.wait(lambda v: v['keyboard_focus'] and MIME in v['mimes'],
+                     'the large source remains available for ordinary clipboard reads')
+        received = base/'large-offer.txt'
+        fixture.command('receive', MIME, received, '0')
+        fixture.wait(lambda v: v['receive']['eof'], 'the large clipboard read completes')
+        assert received.read_bytes() == large_text
+        record('text above the snapshot limit is still pasted byte for byte from its live source')
 
         offer(b'pending final capture')
         ui.open()
