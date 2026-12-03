@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = (
     ROOT / 'dependencies/orca/43.1-guard-inactive-event-logs.patch',
     ROOT / 'dependencies/orca/43.1-guard-inactive-key-logs.patch',
+    ROOT / 'dependencies/orca/43.1-guard-inactive-dispatch-logs.patch',
 )
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
@@ -25,7 +26,7 @@ STOCK_HASHES = {
     INPUT_EVENT: 'eb02d1feac8ec108a654e3a686b42b5c563b9d2559984eb6d4bf76bf62cb7f01',
 }
 PATCHED_HASHES = {
-    EVENT_MANAGER: '5a5e3c0dbd92fbea7c753b96a179335929e58b4a35c167ef77bc6da2c1d3e8d3',
+    EVENT_MANAGER: 'b0ace5f13dd7bf6b965e21b80aa0fa772ff1b099e7eda2ae362eb15e25f167ba',
     INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
 }
 LINKED_DIRECTORIES = (

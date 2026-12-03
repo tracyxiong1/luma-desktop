@@ -5,7 +5,7 @@
 ```bash
 source scripts/env.sh
 base="$PWD/.local/verification-tools/orca-43.1/runtime"
-compat="$PWD/.local/verification-tools/orca-43.1-compat-v2/runtime"
+compat="$PWD/.local/verification-tools/orca-43.1-compat-v3/runtime"
 python -B scripts/prepare-orca-runtime.py --base "$base" --output "$compat"
 
 GSETTINGS_SCHEMA_DIR="$compat/usr/share/glib-2.0/schemas" \
@@ -14,4 +14,4 @@ GSETTINGS_SCHEMA_DIR="$compat/usr/share/glib-2.0/schemas" \
   --installed-bundle .local/releases candidate-28b8d89
 ```
 
-认证 RFB 验证加 `--remote-input`。比较原版时把 `--places-orca-runtime` 改为 `"$base"`，并使用原版的 GSettings 路径。工具会复用校验通过的目录。升级时使用新的输出目录，旧版或已编辑的模块会被拒绝。桌面会话可通过 `--orca-runtime "$compat"` 登记生成的运行时。[按键日志补丁与验证](../../docs/verification/2026-12-03-m1-orca-disabled-key-logs.md)
+认证 RFB 验证加 `--remote-input`。比较原版时把 `--places-orca-runtime` 改为 `"$base"`，并使用原版的 GSettings 路径。工具会复用校验通过的目录。升级时使用新的输出目录，旧版或已编辑的模块会被拒绝。桌面会话可通过 `--orca-runtime "$compat"` 登记生成的运行时。[按键日志验证](../../docs/verification/2026-12-03-m1-orca-disabled-key-logs.md) · [对象事件验证](../../docs/verification/2026-12-03-m1-orca-object-dispatch.md)

@@ -752,6 +752,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         if 'orca_startup' not in result:
             result['orca_startup'] = orca.start(key_echo=False)
         speech_mark = orca.checkpoint()
+        # Use the wall clock shared with the private D-Bus monitor.
+        result['places_expand_requested_ns'] = time.time_ns()
     primary = resize(1280, 800)
 
     def expanded():
@@ -790,6 +792,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         else:
             result['checks'].append('Orca announces the file list after the drawer closes on expansion')
         finally:
+            result['expanded_list_speech_observation_end_ns'] = time.time_ns()
             result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
 
     if not actor:

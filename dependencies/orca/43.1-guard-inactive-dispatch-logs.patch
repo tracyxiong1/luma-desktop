@@ -1,0 +1,47 @@
+--- a/orca/event_manager.py
++++ b/orca/event_manager.py
+@@ -951,7 +951,9 @@
+         - e: an at-spi event.
+         """
+
+-        debug.printObjectEvent(debug.LEVEL_INFO, event, timestamp=True)
++        debugging = debug.LEVEL_INFO >= debug.debugLevel
++        if debugging or debug.eventDebugLevel >= debug.debugLevel:
++            debug.printObjectEvent(debug.LEVEL_INFO, event, timestamp=True)
+         eType = event.type
+
+         if eType.startswith("object:children-changed:remove"):
+@@ -984,8 +986,9 @@
+             isDefunct = state.contains(pyatspi.STATE_DEFUNCT)
+
+         if isDefunct:
+-            msg = 'EVENT MANAGER: Ignoring defunct object: %s' % event.source
+-            debug.println(debug.LEVEL_INFO, msg, True)
++            if debugging:
++                msg = 'EVENT MANAGER: Ignoring defunct object: %s' % event.source
++                debug.println(debug.LEVEL_INFO, msg, True)
+             if eType.startswith("window:deactivate") or eType.startswith("window:destroy") \
+                and orca_state.activeWindow == event.source:
+                 msg = 'EVENT MANAGER: Clearing active window, script, and locus of focus'
+@@ -996,8 +999,9 @@
+             return
+
+         if state and state.contains(pyatspi.STATE_ICONIFIED):
+-            msg = 'EVENT MANAGER: Ignoring iconified object: %s' % event.source
+-            debug.println(debug.LEVEL_INFO, msg, True)
++            if debugging:
++                msg = 'EVENT MANAGER: Ignoring iconified object: %s' % event.source
++                debug.println(debug.LEVEL_INFO, msg, True)
+             return
+
+         if self._inFlood():
+@@ -1054,6 +1058,9 @@
+             msg = 'ERROR: Could not process %s' % event.type
+             debug.println(debug.LEVEL_INFO, msg, True)
+             debug.printException(debug.LEVEL_INFO)
++
++        if not debugging:
++            return
+
+         msg = 'EVENT MANAGER: locusOfFocus: %s activeScript: %s' % \
+               (orca_state.locusOfFocus, orca_state.activeScript)
