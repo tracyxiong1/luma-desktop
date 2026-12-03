@@ -91,7 +91,7 @@ impl SelectionHandler for Luma {
         if seat != self.seat {
             return;
         }
-        let mut mimes = source.as_ref().map(SelectionSource::mime_types);
+        let mimes = source.as_ref().map(SelectionSource::mime_types);
         match target {
             SelectionTarget::Clipboard => {
                 self.clipboard_copy = None;
@@ -103,7 +103,9 @@ impl SelectionHandler for Luma {
                     self.capture_clipboard_snapshot(source, mimes);
                 }
                 if self.clipboard_snapshot.is_some() {
-                    mimes = None;
+                    self.observe_remote_clipboard_selection(None);
+                    self.hold_xwayland_clipboard();
+                    return;
                 }
                 self.observe_remote_clipboard_selection(mimes.as_deref());
             }

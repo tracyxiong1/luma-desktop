@@ -138,7 +138,7 @@ def default_session(root, playwright, record, *, session_root=ROOT, profile='deb
             browser.close()
 
 
-def exercise(desk, browser, playwright, commands, fixture_binary, record):
+def exercise(desk, browser, playwright, commands, fixture_binary, record, *, check_one_shot):
     page, run, control = desk.page, desk.run, desk.control
     browser.focus()
     desk.ready()
@@ -471,6 +471,16 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
         desk.close_panel()
         record('the original browser lease can receive the completed text after its source retires')
 
+        if check_one_shot:
+            fixture.command('hold-send', MIME)
+            offer(selected)
+            fixture.wait(lambda v: v['send']['active'], 'the one-shot source receives the preparation request')
+            fixture.command('send-and-retire')
+            fixture.command('sync')
+            assert desk.receive_text() == selected
+            desk.close_panel()
+            record('a one-shot source that finishes on exit is exported to its original browser lease')
+
         for delayed in (False, True):
             if delayed:
                 fixture.command('hold-send', MIME)
@@ -485,11 +495,14 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
             page.locator('#reconnect').click()
             desk.ready()
             assert desk.leases[-1] != earlier
-            if delayed:
-                fixture.command('resume-send')
-                wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1,
-                     'paused source completes its copy after reconnection')
-            fixture.command('retire-source')
+            if delayed and check_one_shot:
+                fixture.command('send-and-retire')
+            else:
+                if delayed:
+                    fixture.command('resume-send')
+                    wait(lambda: control.request('metrics')['clipboard_snapshot_formats'] == 1,
+                         'paused source completes its copy after reconnection')
+                fixture.command('retire-source')
             fixture.command('sync')
             assert desk.receive_text('没有可传输') == ''
             desk.close_panel()
@@ -502,7 +515,7 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
     assert not desk.errors, desk.errors
 
 
-def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
+def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug', check_one_shot=False):
     home, run, commands = root/'home', root/'session', root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -518,7 +531,7 @@ def enabled_session(root, playwright, record, *, session_root=ROOT, profile='deb
         try:
             desk = Viewer(browser.page, run, session, control)
             desk.page.goto((run/'remote-url').read_text().strip())
-            exercise(desk, browser, playwright, commands, fixture, record)
+            exercise(desk, browser, playwright, commands, fixture, record, check_one_shot=check_one_shot)
             return session['compositor_build']['sha256']
         finally:
             browser.close()
@@ -773,6 +786,8 @@ def main():
     parser.add_argument('--session-root', type=Path, default=ROOT)
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path, help='run the XWayland checks in Firefox')
+    parser.add_argument('--check-one-shot', action='store_true',
+                        help='verify exporting a source that finishes and retires before publication')
     args = parser.parse_args()
     options = dict(session_root=args.session_root.resolve(strict=True), profile=args.profile)
     base = Path(tempfile.mkdtemp(prefix='remote-clipboard-', dir=ROOT/'.local'))
@@ -800,7 +815,8 @@ def main():
         with sync_playwright() as playwright:
             if args.firefox_executable is None:
                 default_session(base/'default', playwright, record, **options)
-                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record, **options)
+                result['running_core_sha256'] = enabled_session(base/'enabled', playwright, record,
+                                                               check_one_shot=args.check_one_shot, **options)
             digest, version = xwayland_session(base/'xwayland', playwright, record,
                                               firefox=args.firefox_executable, **options)
             result.update(xwayland_core_sha256=digest, xwayland_browser=version)

@@ -78,6 +78,39 @@ impl Luma {
         }
     }
 
+    pub(crate) fn hold_xwayland_clipboard(&mut self) {
+        self.deferred_x11_clipboard = None;
+        self.set_xwayland_selection(SelectionTarget::Clipboard, Some(Vec::new()));
+    }
+
+    pub(crate) fn publish_prepared_xwayland_clipboard(&mut self, mut mimes: Vec<String>) {
+        let target = SelectionTarget::Clipboard;
+        let defer = self.session_locked() || self.x11_selection_wm(target).is_none();
+        let deferred = defer.then(|| std::mem::take(&mut mimes));
+        self.deferred_x11_clipboard = None;
+        if self.refresh_xwayland_selection(target, mimes, !defer) {
+            self.deferred_x11_clipboard = deferred;
+        }
+    }
+
+    fn refresh_xwayland_selection(
+        &mut self,
+        target: SelectionTarget,
+        mimes: Vec<String>,
+        replace_owner: bool,
+    ) -> bool {
+        let Some(xwm) = self.xwm.as_mut() else {
+            return false;
+        };
+        match xwm.refresh_native_selection(target, mimes, replace_owner) {
+            Ok(updated) => updated,
+            Err(error) => {
+                tracing::warn!(?target, %error, "Wayland to X11 selection refresh failed");
+                false
+            }
+        }
+    }
+
     fn deferred_x11_selection(&mut self, target: SelectionTarget) -> &mut Option<Vec<String>> {
         match target {
             SelectionTarget::Clipboard => &mut self.deferred_x11_clipboard,
@@ -124,8 +157,7 @@ impl Luma {
             };
             // A fresh owner prompts clients to discard any cached empty offer.
             // Requests addressed to the placeholder cannot read the new data.
-            self.set_xwayland_selection(target, None);
-            self.set_xwayland_selection(target, Some(mimes));
+            self.refresh_xwayland_selection(target, mimes, true);
         }
     }
 }

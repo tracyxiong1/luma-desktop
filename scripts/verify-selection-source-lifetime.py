@@ -31,7 +31,7 @@ def kill(pid):
         os.close(descriptor)
 
 
-def exercise(desk, raw, client, binary, record, evidence, *, retain_copied_text):
+def exercise(desk, raw, client, binary, record, evidence, *, retain_copied_text, prepare_ordinary_copy):
     session, control, run = desk.session, desk.control, desk.run
 
     def window(pid):
@@ -137,11 +137,25 @@ def exercise(desk, raw, client, binary, record, evidence, *, retain_copied_text)
     assert not raw.owner('PRIMARY')
     record('a fresh native source can offer clipboard data without resurrecting the old primary')
 
+    if prepare_ordinary_copy:
+        activate(client.process.pid)
+        desk.send('key', 'a')
+        client.wait(lambda state: state['input_serial'], 'a new focused input serial')
+        client.command('hold-send', MIME)
+        client.command('offer', MIME, payload)
+        client.wait(lambda state: state['send']['active'], 'the next Wayland offer is being prepared')
+        activate(session['x11_pid'])
+
     # Keep the new X11 owner's TARGETS reply pending until the previous native owner dies.
     external = raw.create('Replacement X11 selection owner')
     raw.own(external)
     request = wait(lambda: raw.take(30, lambda event: event.owner == external
                                     and event.target == raw.atom('TARGETS')), 'XWayland checks the new X11 owner')
+    if prepare_ordinary_copy:
+        client.command('resume-send')
+        wait(lambda: control.request('metrics')['clipboard_snapshot_formats'], 'the previous native offer finishes reading')
+        assert raw.owner() == external
+        record('completing an older Wayland offer preserves the new X11 owner and pending TARGETS')
     kill(client.process.pid)
     wait(lambda: all(w['pid'] != client.process.pid for w in desk.state()['windows']), 'previous native client is gone')
     assert raw.owner() == external
@@ -169,8 +183,11 @@ def exercise(desk, raw, client, binary, record, evidence, *, retain_copied_text)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--retain-copied-text', action=argparse.BooleanOptionalAction, default=True,
                         help='expect the completed Ctrl+C clipboard to survive the source exit')
+    parser.add_argument('--prepare-ordinary-copy', action='store_true',
+                        help='also complete a delayed ordinary copy during X11 owner negotiation')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='selection-source-lifetime-', dir=ROOT/'.local/verification'))
@@ -193,8 +210,11 @@ def main():
 
     try:
         binary = build_client(base/'build')
+        extra = ('--with-gtk', '--with-x11')
+        if not package:
+            extra += ('--profile', args.profile)
         with SESSION['launch'](run, home, None, remote=args.remote_input,
-                               extra_args=('--with-gtk', '--with-x11'), **options) as (_, session):
+                               extra_args=extra, **options) as (_, session):
             assert session['display'] not in (':0', ':1')
             result['compositor_build'] = session['compositor_build']
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as client:
@@ -203,7 +223,8 @@ def main():
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
                     exercise(desk, raw, client, binary, record, result,
-                             retain_copied_text=args.retain_copied_text)
+                             retain_copied_text=args.retain_copied_text,
+                             prepare_ordinary_copy=args.prepare_ordinary_copy)
                 finally:
                     raw.close()
                     if remote:

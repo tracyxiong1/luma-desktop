@@ -1,0 +1,43 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -1680,6 +1680,40 @@
+         Ok(())
+     }
+ 
++    /// Refresh a compositor offer only if no X11 client has taken ownership.
++    ///
++    /// Check and update under one short X server grab so an asynchronous clipboard
++    /// completion cannot reclaim the selection from a newer X11 owner.
++    pub fn refresh_native_selection(
++        &mut self,
++        target: SelectionTarget,
++        mime_types: Vec<String>,
++        replace_owner: bool,
++    ) -> Result<bool, ReplyOrIdError> {
++        self.conn.grab_server()?;
++        let updated = (|| -> Result<bool, ReplyOrIdError> {
++            let selection = match target {
++                SelectionTarget::Clipboard => &self.clipboard,
++                SelectionTarget::Primary => &self.primary,
++            };
++            let current = self.conn.get_selection_owner(selection.atom)?.reply()?.owner;
++            if current != x11rb::NONE && selection.native_owner != Some(current) {
++                return Ok(false);
++            }
++            if replace_owner {
++                self.new_selection(target, None)?;
++            }
++            self.new_selection(target, Some(mime_types))?;
++            Ok(true)
++        })();
++        let ungrabbed = self.conn.ungrab_server();
++        let flushed = self.conn.flush();
++        let updated = updated?;
++        ungrabbed?;
++        flushed?;
++        Ok(updated)
++    }
++
+     /// Request to transfer the active `selection` for the provided `mime_type` to the provided file descriptor.
+     pub fn send_selection<D>(
+         &mut self,

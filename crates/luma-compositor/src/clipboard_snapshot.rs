@@ -61,6 +61,8 @@ impl Luma {
         if snapshot.text.is_empty() {
             return false;
         }
+        let publish_to_original_lease =
+            snapshot.deferred && snapshot.input_source == self.remote_input.input_source();
         let mimes: Vec<_> = snapshot.text.iter().map(|(mime, _)| mime.clone()).collect();
         let generation = self.clipboard_generation + 1;
         if !replace_destroyed_clipboard_selection(
@@ -80,9 +82,13 @@ impl Luma {
             .take_if(|copy| copy.retired_own_source(source, self.clipboard_generation));
         self.clipboard_generation = generation;
         self.clipboard_retired_generation = None;
-        // The same copy is still current. Keep any cached bytes already on their way to a reader.
-        self.retain_remote_clipboard_text(&mimes);
-        self.publish_xwayland_selection(SelectionTarget::Clipboard, Some(mimes));
+        if publish_to_original_lease {
+            self.observe_remote_clipboard_selection(Some(&mimes));
+        } else {
+            // The same copy is still current. Keep bytes already on their way to a reader.
+            self.retain_remote_clipboard_text(&mimes);
+        }
+        self.publish_prepared_xwayland_clipboard(mimes);
         true
     }
 
@@ -192,7 +198,9 @@ impl Luma {
                 if input_source == self.remote_input.input_source() {
                     self.observe_remote_clipboard_selection(mimes.as_deref());
                 }
-                self.publish_xwayland_selection(SelectionTarget::Clipboard, mimes);
+                if let Some(mimes) = mimes {
+                    self.publish_prepared_xwayland_clipboard(mimes);
+                }
             } else {
                 self.clipboard_snapshot = None;
                 if current_selection_mime_types(&self.seat, SelectionTarget::Clipboard).is_none() {
