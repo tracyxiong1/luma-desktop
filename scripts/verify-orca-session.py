@@ -9,13 +9,14 @@ from pathlib import Path
 import runpy
 import signal
 import subprocess
+from tempfile import TemporaryDirectory
 import time
 
 from control_client import ControlClient
 from orca_compat import digest, find_recipe, mismatched_source
 from remote_audio import AudioRuntime
 from validation import wait
-from validation_orca import private_audio as native_audio
+from validation_orca import capture_speech, private_audio as native_audio
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +61,64 @@ def quiet(fd):
         return time.monotonic() - last_speech >= 0.75
 
     wait(settled, 'private audio settles before the next focus gesture')
+
+
+class FilesSpeechProbe:
+    def __init__(self, base, pcm):
+        self.trace = base/'files-speech.jsonl'
+        self.pcm = pcm
+        prefs = base/'profile/config/luma/orca'
+        prefs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        helper = (ROOT/'tests/clients/orca_files_speech.py').read_text()
+        (prefs/'orca-customizations.py').write_text(
+            f'{helper}\nfrom pathlib import Path\n'
+            f'observe_files_speech(Path({str(self.trace)!r}), Path({str(pcm)!r}))\n')
+
+    def checkpoint(self):
+        return self.trace.stat().st_size if self.trace.exists() else 0
+
+    def started(self, checkpoint, title, sample, deadline):
+        utterances = {}
+        if self.trace.exists():
+            with self.trace.open() as trace:
+                trace.seek(checkpoint)
+                for line in trace:
+                    try:
+                        item = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue  # The notification may still be appended.
+                    identifier = tuple(item['utterance'])
+                    if 'text' in item:
+                        utterances[identifier] = {'text': item['text']}
+                    elif identifier in utterances:
+                        utterance = utterances[identifier]
+                        utterance[item['event']] = item['offset']
+                        if item['event'] == 'begin':
+                            utterance['began_at'] = item['at']
+
+        sample['files_speech'] = list(utterances.values())
+        descriptions = {title, f'{title} frame', 'Files in this folder'}
+        return [utterance for utterance in utterances.values()
+                if utterance['text'].strip().removesuffix('.') in descriptions
+                and utterance.get('began_at', float('inf')) <= deadline and 'cancel' not in utterance]
+
+    def hear(self, checkpoint, title, sample, deadline):
+        for utterance in self.started(checkpoint, title, sample, deadline):
+            if 'end' not in utterance:
+                continue
+            # Ignore 120 ms of monitor latency and any trailing audio from a
+            # previous utterance. The sample ends at this synthesis notification.
+            start = utterance['begin'] + 48_000 * 4 * 120 // 1000
+            end = utterance['end']
+            if end <= start:
+                continue
+            with self.pcm.open('rb') as pcm:
+                pcm.seek(start)
+                waveform = array('h', pcm.read(end-start))
+            peak = max(map(abs, waveform), default=0)
+            if peak > 100:
+                sample['files_utterance'] = dict(utterance, peak=peak, pcm_bytes=end-start)
+                return peak
 
 
 def resize_primary(desktop, width, height):
@@ -462,7 +521,8 @@ def exercise_shutdown_order(base, product, launch, flags, *, remote, audio, resu
 
 
 def exercise_parallel(report, launch, flags, *, compatibility, result):
-    with native_audio(report/'native-audio.log') as native, ExitStack() as sessions:
+    with TemporaryDirectory(prefix='luma-files-speech-') as captures, \
+            native_audio(report/'native-audio.log') as native, ExitStack() as sessions:
         def start_desktop(name, *, remote):
             base = report/name
             run = base/'session'
@@ -482,9 +542,16 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
             settings, focus = open_reader_control(desktop)
             wait(lambda: focus('off', False), 'the original Screen Reader control starts off')
             audio = AudioRuntime(session['runtime']) if remote else native
-            fd = sessions.enter_context(audio.capture())
-            os.set_blocking(fd, False)
-            return desktop, settings['id'], focus, fd
+            probe = None
+            if compatibility:
+                pcm = Path(captures)/f'{name}.pcm'
+                probe = FilesSpeechProbe(base, pcm)
+                sessions.enter_context(capture_speech(audio, pcm))
+                fd = sessions.enter_context(pcm.open('rb')).fileno()
+            else:
+                fd = sessions.enter_context(audio.capture())
+                os.set_blocking(fd, False)
+            return desktop, settings['id'], focus, fd, probe
 
         def reader(desktop):
             return SESSION['read'](desktop.run/'session.json')['screen_reader']
@@ -517,10 +584,19 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
             for key in ('orca_pid', 'speech_dispatcher_pid'):
                 assert not Path(f'/proc/{state[key]}').exists()
 
-        def open_and_hear_files(desktop, fd, sample):
+        def open_and_hear_files(desktop, fd, probe, sample):
             quiet(fd)
+            checkpoint = probe.checkpoint() if probe else None
             original = desktop.open_app('Files', 'org.luma.Files')
             try:
+                if probe:
+                    sample['files_window_title'] = original['title']
+                    sample['files_mapped_at'] = time.monotonic()
+                    deadline = sample['files_mapped_at'] + 12
+                    wait(lambda: probe.started(checkpoint, original['title'], sample, deadline),
+                         'the remaining reader starts synthesizing Files', 12)
+                    return wait(lambda: probe.hear(checkpoint, original['title'], sample, deadline),
+                                'the Files utterance finishes with audible PCM', 4)
                 return wait(lambda: (peak if (peak := amplitude(fd)) > 100 else None),
                             'the remaining reader announces Files', 12)
             except AssertionError:
@@ -532,6 +608,7 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
                     failure.update(active_windows=active, files_focus=focus, reader=reader(desktop))
                     # Preserve the missing announcement and probe an independent, real focus change.
                     if original['id'] in active:
+                        quiet(fd)
                         desktop.send('key', 'Tab')
                         failure['after_tab_peak'] = None
                         failure['after_tab_peak'] = wait(
@@ -540,9 +617,9 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
                     failure['diagnostic_error'] = str(diagnostic_error)
                 raise
 
-        native_desktop, native_settings, native_focus, native_fd = start_desktop('native', remote=False)
+        native_desktop, native_settings, native_focus, native_fd, native_probe = start_desktop('native', remote=False)
         first = start_reader(native_desktop, native_focus, native_fd, result['native'])
-        remote_desktop, remote_settings, remote_focus, remote_fd = start_desktop('remote', remote=True)
+        remote_desktop, remote_settings, remote_focus, remote_fd, remote_probe = start_desktop('remote', remote=True)
         second = start_reader(remote_desktop, remote_focus, remote_fd, result['authenticated_rfb'])
         pids = [state[key] for state in (first, second) for key in ('orca_pid', 'speech_dispatcher_pid')]
         assert len(set(pids)) == len(pids)
@@ -566,7 +643,7 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
         assert reader(remote_desktop) == second and remote_focus('running', True)
         assert remote_desktop.window('org.luma.Settings')['id'] == remote_settings
         result['authenticated_rfb']['after_native_stop_peak'] = open_and_hear_files(
-            remote_desktop, remote_fd, result['authenticated_rfb'])
+            remote_desktop, remote_fd, remote_probe, result['authenticated_rfb'])
         assert reader(remote_desktop) == second
         quiet(native_fd)
         restarted = start_reader(native_desktop, native_focus, native_fd, result['native'].setdefault('restarted', {}))
@@ -578,7 +655,8 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
         wait(lambda: remote_focus('running', True), 'the original remote control still reports running')
         stop_reader(remote_desktop, remote_focus, second)
         assert reader(native_desktop) == restarted
-        result['native']['after_remote_stop_peak'] = open_and_hear_files(native_desktop, native_fd, result['native'])
+        result['native']['after_remote_stop_peak'] = open_and_hear_files(
+            native_desktop, native_fd, native_probe, result['native'])
         assert reader(native_desktop) == restarted
     assert all(not Path(f'/proc/{pid}').exists() for pid in pids)
     result['retired'] = True
