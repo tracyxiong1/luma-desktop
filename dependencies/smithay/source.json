@@ -251,6 +251,10 @@
     {
       "path": "dependencies/smithay/0062-withdraw-core-clipboard-from-recipient.patch",
       "sha256": "0e2505932e3af1e46c276768e3f64bbfe6c5162bcd09b3588b6bf863ee718557"
+    },
+    {
+      "path": "dependencies/smithay/0063-reset-text-input-state-on-field-change.patch",
+      "sha256": "26839e3c35428826c6fcc54828d85496d1c7a1543cacbe75758c0a1507bcf3e7"
     }
   ]
 }

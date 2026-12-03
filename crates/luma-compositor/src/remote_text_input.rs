@@ -67,8 +67,12 @@ impl RemoteTextInput {
         }
         let update = self.pending.entry(id).or_default();
         match request {
-            Request::Enable => update.enabled = Some(true),
-            Request::Disable => update.enabled = Some(false),
+            Request::Enable | Request::Disable => {
+                *update = ContextUpdate {
+                    enabled: Some(matches!(request, Request::Enable)),
+                    sensitive: None,
+                };
+            }
             Request::SetContentType { hint, purpose } => {
                 update.sensitive = Some(match (hint, purpose) {
                     (WEnum::Value(hint), WEnum::Value(purpose)) => {
@@ -88,9 +92,11 @@ impl RemoteTextInput {
         };
         if active {
             let sensitive = update.sensitive.unwrap_or_else(|| {
-                self.context
-                    .as_ref()
-                    .is_some_and(|(current, sensitive)| *current == id && *sensitive)
+                update.enabled.is_none()
+                    && self
+                        .context
+                        .as_ref()
+                        .is_some_and(|(current, sensitive)| *current == id && *sensitive)
             });
             self.context = Some((id, sensitive));
             self.revoke();

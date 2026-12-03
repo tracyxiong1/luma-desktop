@@ -16,6 +16,7 @@
 #include <wayland-client.h>
 #include "xdg-shell-client.h"
 #include "primary-selection-client.h"
+#include "text-input-client.h"
 
 #define MAX_SENDS 16
 #define IO_BUDGET (256 * 1024)
@@ -60,6 +61,10 @@ static struct wl_data_device_manager *manager;
 static struct wl_data_device *device;
 static struct zwp_primary_selection_device_manager_v1 *primary_manager;
 static struct zwp_primary_selection_device_v1 *primary_device;
+static struct zwp_text_input_manager_v3 *text_input_manager;
+static struct zwp_text_input_v3 *text_input;
+static bool text_input_focus;
+static char committed_text[256];
 static struct wl_surface *surface;
 static struct xdg_surface *xdg;
 static struct xdg_toplevel *top;
@@ -131,7 +136,10 @@ static void save(void) {
         fputs(",\"mime\":", out); json_string(out, job->mime);
         fputc('}', out); first = false;
     }
-    fputs("]},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
+    fprintf(out, "]},\"text_input\":{\"focused\":%s,\"committed\":",
+            text_input_focus ? "true" : "false");
+    json_string(out, committed_text);
+    fputs("},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
     if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
 }
 static int nonblocking(int fd) {
@@ -380,6 +388,34 @@ static void seat_name(void *d, struct wl_seat *s, const char *name) { (void)d; (
 static const struct wl_seat_listener seat_listener = {.capabilities=capabilities, .name=seat_name};
 static void ping(void *d, struct xdg_wm_base *base, uint32_t serial) { (void)d; xdg_wm_base_pong(base, serial); }
 static const struct xdg_wm_base_listener wm_listener = {.ping=ping};
+static void text_enter(void *data, struct zwp_text_input_v3 *input, struct wl_surface *focused) {
+    (void)data; (void)input;
+    text_input_focus = focused == surface;
+    save();
+}
+static void text_leave(void *data, struct zwp_text_input_v3 *input, struct wl_surface *focused) {
+    (void)data; (void)input; (void)focused;
+    text_input_focus = false;
+    save();
+}
+static void text_preedit(void *data, struct zwp_text_input_v3 *input, const char *text, int32_t begin, int32_t end) {
+    (void)data; (void)input; (void)text; (void)begin; (void)end;
+}
+static void text_commit_string(void *data, struct zwp_text_input_v3 *input, const char *text) {
+    (void)data; (void)input;
+    snprintf(committed_text, sizeof committed_text, "%s", text ? text : "");
+}
+static void text_delete(void *data, struct zwp_text_input_v3 *input, uint32_t before, uint32_t after) {
+    (void)data; (void)input; (void)before; (void)after;
+}
+static void text_done(void *data, struct zwp_text_input_v3 *input, uint32_t serial) {
+    (void)data; (void)input; (void)serial;
+    save();
+}
+static const struct zwp_text_input_v3_listener text_listener = {
+    .enter=text_enter, .leave=text_leave, .preedit_string=text_preedit,
+    .commit_string=text_commit_string, .delete_surrounding_text=text_delete, .done=text_done,
+};
 static uint32_t capped(uint32_t value, uint32_t maximum) { return value < maximum ? value : maximum; }
 static void global(void *d, struct wl_registry *registry, uint32_t id, const char *name, uint32_t version) {
     (void)d;
@@ -395,6 +431,8 @@ static void global(void *d, struct wl_registry *registry, uint32_t id, const cha
         manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, 1);
     } else if (!strcmp(name, zwp_primary_selection_device_manager_v1_interface.name)) {
         primary_manager = wl_registry_bind(registry, id, &zwp_primary_selection_device_manager_v1_interface, 1);
+    } else if (getenv("LUMA_SELECTION_TEXT_INPUT") && !strcmp(name, zwp_text_input_manager_v3_interface.name)) {
+        text_input_manager = wl_registry_bind(registry, id, &zwp_text_input_manager_v3_interface, 1);
     }
 }
 static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
@@ -453,11 +491,30 @@ static bool load_payload(struct payload *format, const char *mime, const char *p
     format->mapping = mapping; format->size = size;
     return true;
 }
+static void text_command(char **words, size_t count) {
+    if (!text_input || !text_input_focus)
+        snprintf(command_error, sizeof command_error, "text input requires focus");
+    else if (!strcmp(words[0], "text-enable") && count == 1)
+        zwp_text_input_v3_enable(text_input);
+    else if (!strcmp(words[0], "text-disable") && count == 1)
+        zwp_text_input_v3_disable(text_input);
+    else if (!strcmp(words[0], "text-sensitive") && count == 1)
+        zwp_text_input_v3_set_content_type(text_input,
+            ZWP_TEXT_INPUT_V3_CONTENT_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V3_CONTENT_HINT_SENSITIVE_DATA,
+            ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD);
+    else if (!strcmp(words[0], "text-surrounding") && count == 2 && strlen(words[1]) < 4000)
+        zwp_text_input_v3_set_surrounding_text(text_input, words[1], strlen(words[1]), strlen(words[1]));
+    else if (!strcmp(words[0], "text-commit") && count == 1)
+        zwp_text_input_v3_commit(text_input);
+    else
+        snprintf(command_error, sizeof command_error, "invalid text input command");
+}
 static void command(char *line) {
     char *words[9], *context = NULL; size_t count = 0;
     for (char *word = strtok_r(line, " \t\r", &context); word && count < 9; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
     seq++; command_error[0] = 0;
     if (!count) snprintf(command_error, sizeof command_error, "empty command");
+    else if (!strncmp(words[0], "text-", 5)) text_command(words, count);
     else if (!strcmp(words[0], "hold-send") && count == 2 && strlen(words[1]) < sizeof held_send_mime) {
         strcpy(held_send_mime, words[1]);
     } else if (!strcmp(words[0], "resume-send") && count == 1) {
@@ -584,6 +641,10 @@ int main(void) {
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm || !seat || !manager) return 4;
     device = wl_data_device_manager_get_data_device(manager, seat);
     wl_data_device_add_listener(device, &device_listener, NULL);
+    if (text_input_manager) {
+        text_input = zwp_text_input_manager_v3_get_text_input(text_input_manager, seat);
+        zwp_text_input_v3_add_listener(text_input, &text_listener, NULL);
+    }
     int fd = memfd_create("luma-selection-protocol", MFD_CLOEXEC); size_t size = 360 * 240 * 4;
     if (fd < 0 || ftruncate(fd, (off_t)size) < 0) return 4;
     uint32_t *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -647,6 +708,8 @@ finish:
     }
     if (primary_device) zwp_primary_selection_device_v1_destroy(primary_device);
     if (primary_manager) zwp_primary_selection_device_manager_v1_destroy(primary_manager);
+    if (text_input) zwp_text_input_v3_destroy(text_input);
+    if (text_input_manager) zwp_text_input_manager_v3_destroy(text_input_manager);
     ready = false; save();
     for (int i = 0; i < MAX_SENDS; i++) free(sends[i].mime);
     wl_display_disconnect(display); return result;

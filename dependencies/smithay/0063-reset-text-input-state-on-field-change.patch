@@ -1,0 +1,33 @@
+--- a/src/wayland/text_input/text_input_handle.rs
++++ b/src/wayland/text_input/text_input_handle.rs
+@@ -108,8 +108,11 @@
+     /// surface.
+     pub fn leave(&self) {
+         let mut inner = self.inner.lock().unwrap();
+-        // Leaving clears the active text input.
++        // The next enter starts with no committed or pending field state.
+         inner.active_text_input_id = None;
++        for instance in &mut inner.instances {
++            instance.pending_state = TextInputState::default();
++        }
+         // NOTE: we implement it in a symmetrical way with `enter`.
+         inner.with_focused_client_all_text_inputs(|text_input, focus, _| {
+             text_input.leave(focus);
+@@ -239,11 +242,12 @@
+         };
+ 
+         match request {
+-            zwp_text_input_v3::Request::Enable => {
+-                pending_state.enable = Some(true);
+-            }
+-            zwp_text_input_v3::Request::Disable => {
+-                pending_state.enable = Some(false);
++            request @ (zwp_text_input_v3::Request::Enable | zwp_text_input_v3::Request::Disable) => {
++                // Subsequent state requests describe the newly selected field.
++                *pending_state = TextInputState {
++                    enable: Some(matches!(request, zwp_text_input_v3::Request::Enable)),
++                    ..Default::default()
++                };
+             }
+             zwp_text_input_v3::Request::SetSurroundingText { text, cursor, anchor } => {
+                 pending_state.surrounding_text = Some((text, cursor as u32, anchor as u32));

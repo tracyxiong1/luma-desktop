@@ -28,6 +28,7 @@ def build_client(build_dir):
     protocols = {
         'xdg-shell': protocol_dir / 'xdg-shell/xdg-shell.xml',
         'primary-selection': protocol_dir / 'wp-primary-selection/wp-primary-selection-unstable-v1.xml',
+        'text-input': protocol_dir / 'text-input/v3/text-input-unstable-v3.xml',
     }
     source = ROOT / 'tests/clients/selection_protocol.c'
     for name, protocol in protocols.items():
@@ -48,7 +49,7 @@ def build_client(build_dir):
 
 class SelectionFixture:
     """A single test client; this class never starts/stops the compositor session."""
-    def __init__(self, binary, session, run_dir, *, name='selection', debug=False, app_id=None):
+    def __init__(self, binary, session, run_dir, *, name='selection', debug=False, app_id=None, text_input=False):
         runtime = Path(session['runtime'])
         if not runtime.is_dir() or not runtime.name.startswith('luma-'):
             raise ValueError('A live private Luma session runtime is required')
@@ -67,6 +68,8 @@ class SelectionFixture:
             environment['WAYLAND_DEBUG'] = 'client'
         if app_id is not None:
             environment['LUMA_SELECTION_APP_ID'] = app_id
+        if text_input:
+            environment['LUMA_SELECTION_TEXT_INPUT'] = '1'
         with self.log_path.open('xb') as log:
             self.process = subprocess.Popen([str(Path(binary).resolve())], env=environment,
                                             stdin=subprocess.PIPE, stdout=log, stderr=log,
