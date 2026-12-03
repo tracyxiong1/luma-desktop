@@ -30,6 +30,7 @@ const document = `<!doctype html>
   window.editorSnapshot = () => {
     const {x, y, width, height} = editor.getBoundingClientRect();
     return {text: editor.value, events, focused: document.activeElement === editor,
+            selectionStart: editor.selectionStart, selectionEnd: editor.selectionEnd,
             box: {x, y, width, height}, scale: devicePixelRatio};
   };
 </script>`;

@@ -21,7 +21,7 @@ use smithay::{
 };
 
 use crate::{
-    clipboard_history::TEXT_TYPES, ime_gate::chromium_window,
+    clipboard_history::TEXT_TYPES, focus::KeyboardFocus, ime_gate::chromium_window,
     protected_paste::sensitive_plain_clipboard, Luma,
 };
 
@@ -36,6 +36,7 @@ struct ClipboardRead {
     generation: u64,
     focus_epoch: u64,
     alternate_mime: Option<String>,
+    withdraw_empty_offer: bool,
     phase: ReadPhase,
 }
 
@@ -81,25 +82,25 @@ impl Luma {
                 .any(|kind| mime.eq_ignore_ascii_case(kind))
             || !current_core_clipboard_source(&self.seat)
                 .is_some_and(|current| current.id() == source.id())
-            || !self
-                .seat
-                .get_keyboard()
-                .and_then(|keyboard| keyboard.current_focus())
-                .is_some_and(|focus| {
-                    chromium_window(&focus)
-                        && focus
-                            .surface()
-                            .client()
-                            .is_some_and(|client| &client.id() == recipient)
-                })
+        {
+            return Some(destination);
+        }
+        let Some(focus @ KeyboardFocus::Wayland(_)) = self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+        else {
+            return Some(destination);
+        };
+        if focus
+            .surface()
+            .client()
+            .is_none_or(|client| &client.id() != recipient)
         {
             return Some(destination);
         }
         let mimes = source.mime_types();
-        if !sensitive_plain_clipboard(&mimes)
-            || !fstat(&destination)
-                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
-        {
+        if !sensitive_plain_clipboard(&mimes) {
             return Some(destination);
         }
         let alternate_mime = mimes.into_iter().find(|kind| {
@@ -108,6 +109,13 @@ impl Luma {
                     .iter()
                     .any(|text| kind.eq_ignore_ascii_case(text))
         });
+        let withdraw_empty_offer = chromium_window(&focus);
+        if (!withdraw_empty_offer && alternate_mime.is_none())
+            || !fstat(&destination)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
+        {
+            return Some(destination);
+        }
         let Ok((pipe, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
             return Some(destination);
         };
@@ -118,6 +126,7 @@ impl Luma {
             generation: self.clipboard_generation,
             focus_epoch: self.ime_gate.focus_epoch(),
             alternate_mime,
+            withdraw_empty_offer,
             phase: ReadPhase::Copying {
                 pipe,
                 wrote_data: false,
@@ -157,9 +166,9 @@ impl Luma {
                     if *wrote_data || !offer_alive() {
                         return false;
                     }
-                    if read.generation == self.clipboard_generation
-                        && read.focus_epoch == self.ime_gate.focus_epoch()
-                    {
+                    let current = read.generation == self.clipboard_generation
+                        && read.focus_epoch == self.ime_gate.focus_epoch();
+                    if current {
                         // Try the other plain text representation from the same source
                         // after the requested one reaches EOF without writing any data.
                         let alternate = read.alternate_mime.take().and_then(|mime| {
@@ -171,23 +180,27 @@ impl Luma {
                             *pipe = alternate;
                             return true;
                         }
-                        // Finish the zero-byte read after the recipient has
-                        // received the withdrawal and destroyed the old offer.
-                        if reads
+                    }
+                    if !read.withdraw_empty_offer {
+                        return false;
+                    }
+                    // Finish Chromium's zero-byte read after the recipient
+                    // receives the withdrawal and destroys the old offer.
+                    if current
+                        && reads
                             .withdrawn
                             .as_ref()
                             .is_none_or(|(recipient, generation)| {
                                 recipient != &read.recipient || *generation != read.generation
                             })
-                            && update_focused_core_clipboard(
-                                &self.display_handle,
-                                &self.seat,
-                                &read.recipient,
-                                false,
-                            )
-                        {
-                            reads.withdrawn = Some((read.recipient.clone(), read.generation));
-                        }
+                        && update_focused_core_clipboard(
+                            &self.display_handle,
+                            &self.seat,
+                            &read.recipient,
+                            false,
+                        )
+                    {
+                        reads.withdrawn = Some((read.recipient.clone(), read.generation));
                     }
                     read.phase = ReadPhase::WaitingForWithdrawal(now + WITHDRAWAL_WAIT);
                     true
