@@ -169,7 +169,8 @@ impl Luma {
                 if !self.defer_browser_pinch_motion(
                     &pointer,
                     under.as_ref().map(|(focus, _)| focus),
-                    &motion,
+                    motion.location,
+                    motion.time,
                 ) {
                     pointer.motion(self, under, &motion);
                     pointer.frame(self);

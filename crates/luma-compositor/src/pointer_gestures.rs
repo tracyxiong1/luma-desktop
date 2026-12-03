@@ -18,7 +18,7 @@ use smithay::{
         },
         wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
     },
-    utils::{Logical, Point, Serial, Transform, SERIAL_COUNTER},
+    utils::{Clock, Logical, Monotonic, Point, Serial, Transform, SERIAL_COUNTER},
     wayland::{
         compositor::{get_parent, with_states},
         shell::xdg::XdgToplevelSurfaceData,
@@ -312,6 +312,22 @@ impl Luma {
         self.finish_host_pointer_gesture(true, false);
     }
 
+    pub(crate) fn cancel_host_pointer_gesture_on_leave(&mut self) {
+        if let Some(pending) = self.deferred_pinch_end.as_mut() {
+            // The host can report a cancelled end before its pointer leave.
+            // Keep that recovery interval and clear guest focus when it ends.
+            pending.pointer_motion = true;
+            return;
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            let time = Clock::<Monotonic>::new().now().as_millis();
+            if self.defer_browser_pinch_motion(&pointer, None, pointer.current_location(), time) {
+                return;
+            }
+        }
+        self.cancel_host_pointer_gesture();
+    }
+
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
         self.cancel_host_pointer_gesture();
         self.interrupt_finger_scroll();
@@ -321,10 +337,11 @@ impl Luma {
         &mut self,
         pointer: &PointerHandle<Self>,
         focus: Option<&PointerFocus>,
-        event: &MotionEvent,
+        location: Point<f64, Logical>,
+        time: u32,
     ) -> bool {
         if self.has_deferred_pointer_motion() {
-            pointer.set_location(event.location);
+            pointer.set_location(location);
             self.needs_redraw = true;
             return true;
         }
@@ -340,7 +357,7 @@ impl Luma {
         {
             return false;
         }
-        if !self.defer_browser_pinch_end(pointer, event.time) {
+        if !self.defer_browser_pinch_end(pointer, time) {
             return false;
         }
         self.host_pointer_gesture = None;
@@ -350,7 +367,7 @@ impl Luma {
         // Keep the cursor at the hardware position while the original
         // Wayland target finishes restoring its viewport.
         pending.pointer_motion = true;
-        pointer.set_location(event.location);
+        pointer.set_location(location);
         self.needs_redraw = true;
         true
     }

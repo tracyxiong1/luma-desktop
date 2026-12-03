@@ -1309,7 +1309,7 @@ pub fn init_winit(
                     state.retire_dock_pointer();
                     state.needs_redraw |= state.cursor.surface().is_some();
                     state.cursor.inside = false;
-                    state.cancel_host_pointer_gesture();
+                    state.cancel_host_pointer_gesture_on_leave();
                     state.end_finger_scroll_delivery();
                     state.scrolling.cancel_sequence();
                     state.grouped_work.cancel_rail_input();
