@@ -819,12 +819,94 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
     proof['rollback_passed'] = all(case['passed'] for case in proof['rollback_cases'])
 
 
+def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
+    compositor_log = run/'compositor.log'
+    wire_axis = re.compile(r'wl_pointer[#@]\d+\.axis_source\(')
+
+    def scroll(x=0, y=0, *, stop_x=False, stop_y=False, wheel=False):
+        before = len(wire_axis.findall(compositor_log.read_text(errors='replace')))
+        send('scroll', source='wheel' if wheel else 'finger',
+             horizontal=dict(value=x, stop=stop_x, ticks=120 if wheel else 0),
+             vertical=dict(value=y, stop=stop_y))
+        wait(lambda: len(wire_axis.findall(compositor_log.read_text(errors='replace'))) > before,
+             'the guest receives the scroll frame from the host')
+
+    def metrics():
+        return control.request('metrics')
+
+    def focus_probe():
+        move(window['x']+window['width']/2, window['y']+window['height']/2)
+        wait(lambda: metrics()['pointer_window'] == window['id'], 'pointer is over the scroll probe')
+
+    def axes_from(offset):
+        return re.findall(r'^axis .+$', app_log.read_text()[offset:], re.MULTILINE)
+
+    def accepts_credentials():
+        locked, keyboard = (commands/name for name in ('locked', 'keyboard'))
+        if locked.is_file() and keyboard.is_file():
+            locker = locked.read_text().strip()
+            return locker and locker == keyboard.read_text().strip()
+
+    checks = result['finger_scroll_lock'] = []
+    stops = ['axis source 1', 'axis stop 1', 'axis stop 0', 'axis frame']
+    for name in ('held_before_lock', 'finished_while_locked', 'started_while_locked'):
+        focus_probe()
+        start = app_log.stat().st_size
+        expected = []
+        if name != 'started_while_locked':
+            scroll(3, -9)
+            wait(lambda: 'axis value 0 -9.000' in axes_from(start), 'app receives the initial scroll')
+            expected.extend(['axis source 1', 'axis direction 1 0', 'axis value 1 3.000',
+                             'axis direction 0 0', 'axis value 0 -9.000', 'axis frame', *stops])
+
+        for marker in ('locked', 'draw', 'keyboard'):
+            (commands/marker).unlink(missing_ok=True)
+        native_keyboard('key', 'Super_L+l')
+        wait(lambda: metrics()['session_lock'] == 'locked', 'the normal session is locked')
+        (commands/'draw').touch()
+        wait(accepts_credentials, 'the locked session gives keyboard input to its test locker')
+        if expected:
+            wait(lambda: axes_from(start)[-4:] == stops, 'locking ends both scrolling axes at the original app')
+        at_lock = axes_from(start)
+        scroll(60, -50)
+        if name == 'finished_while_locked':
+            scroll(stop_x=True, stop_y=True)
+        before_unlock = axes_from(start)
+        native_keyboard('key', 'a', 'Return')
+        wait(lambda: metrics()['session_lock'] == 'unlocked' and metrics()['presented_windows'],
+             'the approved test credential unlocks the normal session')
+        focus_probe()
+
+        if name != 'finished_while_locked':
+            scroll(90, -80)
+        scroll(15, wheel=True)
+        if name != 'finished_while_locked':
+            scroll(stop_x=True)
+            scroll(y=-70)
+            scroll(stop_y=True)
+        scroll(5, -14)
+        scroll(stop_x=True, stop_y=True)
+        wait(lambda: axes_from(start)[-6:] == ['axis value 0 -14.000', 'axis frame', *stops],
+             'the fresh scroll ends at the application')
+        observed = axes_from(start)
+        during_lock = before_unlock[len(at_lock):]
+        expected.extend(['axis source 0', 'axis ticks 1 120', 'axis direction 1 0',
+                         'axis value 1 15.000', 'axis frame', 'axis source 1', 'axis direction 1 0',
+                         'axis value 1 5.000', 'axis direction 0 0', 'axis value 0 -14.000', 'axis frame', *stops])
+        passed = observed == expected and not during_lock
+        checks.append(dict(case=name, expected=expected, observed=observed, delivered_while_locked=during_lock,
+                           passed=passed))
+        if passed:
+            record(f'lock and unlock preserve finger scroll lifetime for {name}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--scroll', action='store_true', help='also observe the host Wayland scroll frames')
+    parser.add_argument('--scroll-lock', action='store_true', help='exercise held finger scrolling across lock and unlock')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
@@ -841,6 +923,7 @@ def main():
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
+    args.scroll |= args.scroll_lock
     args.workspace_touch |= args.workspace_touch_dual
     args.caption_touch |= args.caption_touch_dual
     args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch or args.caption_touch
@@ -877,7 +960,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     for name in ('smithay-client-toolkit', 'winit', 'smithay'):
         directory = ROOT/'dependencies'/name
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
-    if args.touch:
+    if args.touch or args.scroll_lock:
         fixtures.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
     if args.modal_touch:
         fixtures.extend(ROOT/'tests/clients'/name for name in ('gtk_modal_probe.py', 'gtk_probe.py'))
@@ -1426,7 +1509,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     '--disable-background-networking', '--disable-component-update', '--window-size=640,480',
                     f'--user-data-dir={home/"profile"}', '--app='+BROWSER_PINCH_PAGE.as_uri(),
                 ], visible=True)
-            if args.touch:
+            if args.touch or args.scroll_lock:
                 lock_helpers = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
                 lock_fixture, _ = lock_helpers['build_fixture'](run)
                 lock_commands = run/'lock-commands'
@@ -1539,15 +1622,29 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
                                env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True, timeout=5)
 
-            if args.browser_pinch:
-                def browser_click(x, y):
-                    offset = host_target['geometry_offset']
-                    native_keyboard('mousemove', '--window', host_window,
-                                    str(round(host_target['x']-offset['x']+x)),
-                                    str(round(host_target['y']-offset['y']+y)), 'click', '1')
+            def native_click(x, y):
+                offset = host_target['geometry_offset']
+                native_keyboard('mousemove', '--window', host_window,
+                                str(round(host_target['x']-offset['x']+x)),
+                                str(round(host_target['y']-offset['y']+y)), 'click', '1')
 
-                exercise_browser_pinch(args.browser_pinch, guest_control, session_path, move, browser_click,
+            if args.browser_pinch:
+                exercise_browser_pinch(args.browser_pinch, guest_control, session_path, move, native_click,
                                        native_keyboard, send, result, record)
+
+            if args.scroll_lock:
+                assert guest_control.state()['state']['outputs'][0]['scale'] == 1
+                scroll_log = run/'scroll-lock-probe.log'
+                child = launch(stack, scroll_log, [probe, '--scroll'],
+                               dict(session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
+                                    XDG_RUNTIME_DIR=model['runtime']))
+                window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                            if w['pid'] == child.pid and w['title'] == 'Gesture Probe'
+                                            and w['visible'] and w['buffer']), None),
+                              'the Wayland scroll probe is visible in the normal session')
+                native_click(window['x']+window['width']/2, window['y']+window['height']/2)
+                exercise_scroll_lock(guest_control, session_path, lock_commands, scroll_log,
+                                     window, move, send, native_keyboard, result, record)
 
             if args.touch:
                 def touch_wire(log, suffix):
@@ -1768,6 +1865,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
         assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
+        if args.scroll_lock:
+            locked_scroll = result['finger_scroll_lock']
+            assert all(row['passed'] for row in locked_scroll), locked_scroll
         if args.require_browser_pinch_rollback:
             rollback = result['browser_pinch']['rollback_cases']
             failed = [case['trigger'] for case in rollback if not case['passed']]

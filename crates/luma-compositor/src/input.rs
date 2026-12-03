@@ -75,6 +75,20 @@ impl Luma {
                         false,
                     );
                 }
+                InputEvent::PointerAxis { event, .. } if event.source() == AxisSource::Finger => {
+                    // Track physical stops while locked so unlock fences only
+                    // the finger scroll that is still in progress.
+                    self.scrolling.accept_finger_frame(
+                        (
+                            event.amount(Axis::Horizontal).unwrap_or_default(),
+                            event.amount(Axis::Vertical).unwrap_or_default(),
+                        ),
+                        (
+                            event.axis_stopped(Axis::Horizontal),
+                            event.axis_stopped(Axis::Vertical),
+                        ),
+                    );
+                }
                 _ => {}
             }
             return;

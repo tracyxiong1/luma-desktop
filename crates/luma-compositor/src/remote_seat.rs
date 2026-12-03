@@ -39,6 +39,7 @@ impl Luma {
         self.grouped_work.reset_press();
         self.cancel_work_rail_keyboard();
         self.cancel_host_pointer_gesture();
+        self.interrupt_finger_scroll();
         self.cancel_touch_sequence();
         self.cancel_interactive_resize();
         self.clear_clipboard_history();
