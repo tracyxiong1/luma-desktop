@@ -2,7 +2,7 @@
 use super::*;
 use crate::shell_actions::LockEntry;
 use smithay::{
-    desktop::{find_popup_root_surface, PopupKind},
+    desktop::{find_popup_root_surface, PopupKind, PopupUngrabStrategy},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_popup::XdgPopup,
         wayland_server::protocol::wl_seat::WlSeat,
@@ -122,6 +122,34 @@ impl Luma {
             context.binding.root.wl_surface(),
             context.binding.popup.wl_surface(),
         ))
+    }
+
+    pub(crate) fn dismiss_dock_menu_after_layout(
+        &mut self,
+        id: Option<u64>,
+        receipt_surface: Option<&WlSurface>,
+    ) {
+        // A submitted layout action closes its menu. End that exact grab
+        // before the next physical key, even if the client has not yet
+        // processed the action reply or destroyed the popup role.
+        if !self.active_shell_popup_context().is_some_and(|context| {
+            let popup = context.binding.popup.wl_surface();
+            let same_popup = match id {
+                Some(id) => context.id == id,
+                None => receipt_surface == Some(popup),
+            };
+            same_popup
+                && context.binding.parent_popup.is_none()
+                && self.dock_keyboard_owns_popup(context.binding.root.wl_surface(), popup)
+        }) {
+            return;
+        }
+        if let Some(grab) = self.popup_grab.as_mut() {
+            grab.ungrab(PopupUngrabStrategy::All);
+            // Smithay keeps the dismissed role in its grab until the client
+            // destroys it. Release the seat now so Escape reaches the Dock root.
+            self.release_popup_grab();
+        }
     }
 
     pub(crate) fn dock_resize_popup_root(

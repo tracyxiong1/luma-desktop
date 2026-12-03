@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import tempfile
 import time
 import traceback
 
@@ -26,8 +27,19 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--tile-drag', action='store_true', help='exercise real GTK and Chromium Wayland title drags')
+    parser.add_argument('--early-x11-return-cycles', type=int, default=0,
+                        help='repeat the 1.5x XWayland case without waiting for Dock root focus before Escape')
+    parser.add_argument('--escape-on-layout', action='store_true',
+                        help='send Escape immediately after the restored layout is observed')
+    parser.add_argument('--hold-x11-action-reply', action='store_true',
+                        help='stop the private Shell after it receives the XWayland layout reply')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not 0 <= args.early_x11_return_cycles <= 30 or (args.early_x11_return_cycles and args.tile_drag):
+        parser.error('--early-x11-return-cycles must be in 0..30 and applies to window state actions')
+    if args.hold_x11_action_reply and not args.early_x11_return_cycles:
+        parser.error('--hold-x11-action-reply needs --early-x11-return-cycles')
+    immediate_escape = args.escape_on_layout or args.early_x11_return_cycles > 0
     scenario = 'wayland-toolkit-tiling' if args.tile_drag else 'window-state-toolkits'
     run = ROOT/'.local/verification'/f'{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
@@ -40,9 +52,10 @@ def main():
     result = dict(scope=('GTK3 and Chromium Wayland title drag, software rendering' if args.tile_drag
                          else 'Qt/GTK3/Chromium/XWayland real Shell state menu, software rendering'),
                   gpu_validation=False, input_mode='RFB' if args.remote_input else 'native XTEST',
-                  checks=[], actions=[], observations=[],
+                  checks=[], actions=[], observations=[], early_x11_return_cycles=args.early_x11_return_cycles,
+                  escape_on_layout=immediate_escape, hold_x11_action_reply=args.hold_x11_action_reply,
                   source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
-    process = session = remote = None
+    process = session = remote = hook_directory = None
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = [path_identity(path) for path in references]
     try:
@@ -59,6 +72,31 @@ def main():
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
         clients = ['--with-gtk', '--with-chromium']
         env = os.environ.copy()
+        if args.hold_x11_action_reply:
+            hook_directory = tempfile.TemporaryDirectory(prefix='luma-hold-shell-reply-')
+            hook = Path(hook_directory.name)
+            marker = hook/'stopped.pid'
+            (hook/'sitecustomize.py').write_text(f"""
+import os
+from pathlib import Path
+import signal
+import sys
+
+if sys.argv[0].endswith('shell/main.py'):
+    sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
+    from window_actions import WindowActions
+    original_reply = WindowActions.reply
+
+    def hold_reply(self, request_id, message):
+        action = original_reply(self, request_id, message)
+        if action and action.operation == 'unmaximize' and message.get('action_state') == 'submitted':
+            Path({str(marker)!r}).write_text(str(os.getpid()))
+            os.kill(os.getpid(), signal.SIGSTOP)
+        return action
+
+    WindowActions.reply = hold_reply
+""")
+            env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(hook), env.get('PYTHONPATH'))))
         if args.tile_drag:
             env.update(WAYLAND_DEBUG='client', LUMA_CLIENT_WAYLAND_DEBUG='client')
         else:
@@ -118,8 +156,9 @@ def main():
                 ev('windowfocus', '--sync', session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
 
-            def action(identity, operation='activate', pointer=False):
-                reply = activate_window_menu(control, run, identity, ev, operation=operation, pointer=pointer)
+            def action(identity, operation='activate', pointer=False, after_submit=None):
+                reply = activate_window_menu(control, run, identity, ev, operation=operation, pointer=pointer,
+                                             after_submit=after_submit)
                 result['actions'].append(reply)
                 accepted = ('applied','deferred') if operation=='activate' else (
                     ('applied',) if operation=='minimize' else ('submitted',))
@@ -138,7 +177,7 @@ def main():
                 result['observations'].append(dict(time_ns=time.monotonic_ns(), window=committed))
                 return committed
 
-            def leave_dock(identity, kind, scale):
+            def leave_dock(identity, kind, scale, *, held_reply=False):
                 attempt = dict(window=identity, toolkit=kind, scale=scale, waiting_since_ns=time.monotonic_ns())
                 result.setdefault('dock_returns', []).append(attempt)
 
@@ -152,13 +191,23 @@ def main():
                     return (dock['active'] and dock['return_window'] == identity and root_focused
                             and shell.get('shell_root_focused'))
 
-                # The menu can report closure before its native keyboard focus
-                # returns to the Dock root. Escape on that root leaves the Dock.
-                wait(root_ready, 'the native Dock root has the keyboard and remembers the original window')
+                if held_reply:
+                    root_ready()
+                    attempt['popup_while_shell_stopped'] = control.request('metrics').get('shell_popup_geometry')
+                elif not immediate_escape:
+                    # The menu can report closure before native focus returns.
+                    wait(root_ready, 'the native Dock root has the keyboard and remembers the original window')
                 attempt['escape_ns'] = time.monotonic_ns()
                 ev('key', 'Escape')
-                wait(lambda: not state()['dock_keyboard']['active'] and window(identity)['active'],
-                     'one Escape returns keyboard focus to the original window')
+                try:
+                    wait(lambda: not state()['dock_keyboard']['active'] and window(identity)['active'],
+                         'one Escape returns keyboard focus to the original window', 2 if held_reply else 15)
+                except AssertionError:
+                    root_ready()
+                    metrics = control.request('metrics')
+                    attempt['popup_after_escape'] = metrics.get('shell_popup_geometry')
+                    attempt['receipt_after_escape'] = metrics['shell_input'].get('last')
+                    raise
                 attempt['returned_ns'] = time.monotonic_ns()
 
             def text(kind, identity, scale, value):
@@ -337,7 +386,8 @@ def main():
                 record('release outside the edges keeps the original floating size and current position',
                        floating=rect(final))
 
-            for scale in (1, 1.25, 1.5, 2):
+            scales = (1.5,)*args.early_x11_return_cycles if args.early_x11_return_cycles else (1, 1.25, 1.5, 2)
+            for scale in scales:
                 change = (remote.configure_output(1280,800,scale) if remote else
                           control.request('configure_output', width=1280, height=800, scale=scale))
                 assert change['status']=='accepted', change
@@ -357,6 +407,8 @@ def main():
                         verify_title_drag(kind, original, scale, fill, output['height'])
                     continue
                 for kind, original in targets.items():
+                    if args.early_x11_return_cycles and kind != 'x11':
+                        continue
                     identity = original['id']
                     action(identity)
                     text(kind, identity, scale, f'{kind}-{scale}-floating')
@@ -367,9 +419,34 @@ def main():
                     layout(identity, True, True, full)
                     action(identity, 'unfullscreen')
                     layout(identity, True, False, fill)
-                    action(identity, 'unmaximize', pointer=True)
-                    layout(identity, False, False, floating)
-                    leave_dock(identity, kind, scale)
+                    if args.hold_x11_action_reply:
+                        shell_pid = session['shell_pid']
+                        shell_stat = Path(f'/proc/{shell_pid}/stat')
+                        descriptor = os.pidfd_open(shell_pid)
+                        try:
+                            def shell_stopped():
+                                return shell_stat.read_text().rsplit(') ', 1)[1][0] == 'T'
+
+                            def restore_while_shell_stopped():
+                                wait(lambda: marker.is_file() and marker.read_text() == str(shell_pid) and shell_stopped(),
+                                     'the owned Shell stops on the accepted window state reply', 5)
+                                layout(identity, False, False, floating)
+                                leave_dock(identity, kind, scale, held_reply=True)
+                                assert shell_stopped()
+                                result['dock_returns'][-1]['shell_still_stopped_after_escape'] = True
+                                signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                            action(identity, 'unmaximize', pointer=True, after_submit=restore_while_shell_stopped)
+                        finally:
+                            try:
+                                signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                            except ProcessLookupError:
+                                pass
+                            os.close(descriptor)
+                            marker.unlink(missing_ok=True)
+                    else:
+                        action(identity, 'unmaximize', pointer=True)
+                        layout(identity, False, False, floating)
+                        leave_dock(identity, kind, scale)
                     text(kind, identity, scale, f'{kind}-{scale}-restored')
                     action(identity, 'minimize')
                     wait(lambda: window(identity)['minimized'], 'original target actually minimized')
@@ -414,6 +491,8 @@ def main():
                 number = display[1:].split('.')[0]
                 result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
             result['checks'].append(dict(name='owned runtime/display cleanup', passed=result['cleanup']))
+        if hook_directory:
+            hook_directory.cleanup()
         result['sources_unchanged'] = all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
         result['reference_unchanged'] = [path_identity(path) for path in references] == reference_before
         result['passed'] = (result.get('passed', False) and result.get('cleanup', False)

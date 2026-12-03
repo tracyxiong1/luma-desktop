@@ -255,7 +255,8 @@ def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
 
 
 def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
-                         operation='activate', pointer=False, inspect_action=None, wait_for_focus=True):
+                         operation='activate', pointer=False, inspect_action=None, wait_for_focus=True,
+                         after_submit=None):
     """Select the exact live window in the actual keyboard-driven Dock menu.
 
     The selected root can legitimately resolve to its modal descendant; callers
@@ -321,6 +322,9 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                     wait(lambda: any(c['focused'] and c['operation']!=previous for c in menu()['state_controls']), 'state control advances')
                 else:
                     raise AssertionError('Original window operation not reachable')
+            if after_submit:
+                after_submit()
+
             def completed():
                 diagnostic = json.loads((run/'shell-state.json').read_text())
                 last = diagnostic.get('window_actions',{}).get('last') or {}

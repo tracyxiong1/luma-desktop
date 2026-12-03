@@ -1099,6 +1099,10 @@ impl Luma {
         }
         self.shell_actions.reserve_room()?;
         // No target/focus/other seat mutation precedes this acceptance point.
+        let layout_receipt_surface = match (&request.action, &permit) {
+            (Action::SetWindowState { .. }, Some(permit)) => Some(permit.surface.clone()),
+            _ => None,
+        };
         if let Some(permit) = permit {
             self.shell_input.consume(permit, origin)?;
         }
@@ -1242,7 +1246,16 @@ impl Luma {
                 ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
                 WindowOperation::Minimize => ActionState::Failed,
-                _ if self.set_window_layout(window, operation.command()) => ActionState::Submitted,
+                _ if self.set_window_layout(window, operation.command()) => {
+                    let context = match request.actor {
+                        Actor::Input { popup_context, .. }
+                        | Actor::NativeAccessibility { popup_context, .. } => popup_context,
+                        Actor::PointerMenuRelease { popup_context, .. } => Some(popup_context),
+                        Actor::PointerMenuPress { .. } => None,
+                    };
+                    self.dismiss_dock_menu_after_layout(context, layout_receipt_surface.as_ref());
+                    ActionState::Submitted
+                }
                 _ => ActionState::Failed,
             };
             let id = request.id.clone();

@@ -157,6 +157,18 @@ impl Luma {
             .is_some_and(|saved| self.dock_context_valid(saved))
     }
 
+    pub(crate) fn dock_keyboard_owns_popup(&self, root: &WlSurface, popup: &WlSurface) -> bool {
+        self.dock_keyboard.current.as_ref().is_some_and(|saved| {
+            saved.kind == ShellEntryTarget::Dock
+                && self.dock_context_valid(saved)
+                && saved
+                    .root
+                    .as_ref()
+                    .is_some_and(|dock| &dock.surface == root)
+                && saved.popups.contains(popup)
+        })
+    }
+
     pub(crate) fn desktop_items_keyboard_active(&self) -> bool {
         self.dock_keyboard.current.as_ref().is_some_and(|saved| {
             saved.kind == ShellEntryTarget::DesktopItems && self.dock_context_valid(saved)
