@@ -284,11 +284,14 @@ try:
 
             def published_request():
                 trace = '\n'.join(trace_lines('gtk', gtk_offset))
-                match = re.search(r'\.set_selection\(wl_data_source[@#]\d+, (\d+)\)', trace)
-                return int(match[1]) if match else None
+                match = re.search(r'\.set_selection\((wl_data_source[@#]\d+), (\d+)\)', trace)
+                return match.groups() if match else None
 
-            serial = wait(published_request, 'GTK sends its selection request after the focus switch')
-            return generation, serial, chromium_offset, alternative
+            source, serial = wait(published_request, 'GTK sends its selection request after the focus switch')
+            if while_suspended:
+                wait(lambda: any(f'{source}.cancelled()' in line for line in trace_lines('gtk', gtk_offset)),
+                     'GTK learns that its background selection request was declined')
+            return generation, int(serial), chromium_offset, alternative
 
         def paste_with_stopped_source(chrome_window, source, generation, gesture, text, *, exit_source=False):
             snapshot = paste_progress['delayed_source'] = {'requested_delay_ms': args.gtk_paste_source_delay_ms}

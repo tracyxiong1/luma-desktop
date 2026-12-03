@@ -1,0 +1,82 @@
+--- a/src/wayland/selection/data_device/device.rs
++++ b/src/wayland/selection/data_device/device.rs
+@@ -1,4 +1,4 @@
+-use std::cell::RefCell;
++use std::{cell::RefCell, sync::atomic::Ordering};
+
+ use tracing::debug;
+ use wayland_server::{
+@@ -25,7 +25,7 @@
+     },
+ };
+
+-use super::{dnd_grab, DataDeviceHandler, DataDeviceState};
++use super::{dnd_grab, DataDeviceHandler, DataDeviceState, DataSourceUserData};
+
+ /// WlSurface role of drag and drop icon
+ pub const DND_ICON_ROLE: &str = "dnd_icon";
+@@ -119,18 +119,36 @@
+                 let Some(keyboard) = seat.get_keyboard() else {
+                     return;
+                 };
++                let seat_data = seat
++                    .user_data()
++                    .get::<RefCell<SeatData<D::SelectionUserData>>>()
++                    .unwrap();
++                let source_data = source.as_ref().map(|source| source.data::<DataSourceUserData>().unwrap());
++                if source_data.is_some_and(|data| data.clipboard_rejected.load(Ordering::Relaxed)) {
++                    return;
++                }
++
+                 let device = resource.id();
+                 if !keyboard.client_of_object_has_focus(&device)
+                     && !(source.is_some()
+                         && handler.allow_unfocused_clipboard_selection(&seat, &device, serial.into()))
+                 {
+                     debug!(client = ?client, "denying setting selection by a non-focused client");
++                    if let (Some(source), Some(data)) = (source.as_ref(), source_data) {
++                        let provider = SelectionSourceProvider::DataDevice(source.clone());
++                        let current = matches!(
++                            seat_data.borrow().get_clipboard_selection(),
++                            Some(OfferReplySource::Client(current)) if current == &provider
++                        );
++                        if !current {
++                            // A toolkit may claim local ownership before submitting this request.
++                            // Leave an already accepted source in place when it repeats its request.
++                            data.clipboard_rejected.store(true, Ordering::Relaxed);
++                            source.cancelled();
++                        }
++                    }
+                     return;
+                 }
+-                let seat_data = seat
+-                    .user_data()
+-                    .get::<RefCell<SeatData<D::SelectionUserData>>>()
+-                    .unwrap();
+                 let source = source.map(SelectionSourceProvider::DataDevice);
+
+                 handler.new_selection(
+--- a/src/wayland/selection/data_device/source.rs
++++ b/src/wayland/selection/data_device/source.rs
+@@ -1,4 +1,4 @@
+-use std::sync::Mutex;
++use std::sync::{atomic::AtomicBool, Mutex};
+ use tracing::error;
+
+ use wayland_server::{
+@@ -36,6 +36,7 @@
+ pub struct DataSourceUserData {
+     pub(crate) inner: Mutex<SourceMetadata>,
+     alive_tracker: AliveTracker,
++    pub(crate) clipboard_rejected: AtomicBool,
+ }
+
+ impl DataSourceUserData {
+@@ -43,6 +44,7 @@
+         Self {
+             inner: Default::default(),
+             alive_tracker: Default::default(),
++            clipboard_rejected: Default::default(),
+         }
+     }
+ }

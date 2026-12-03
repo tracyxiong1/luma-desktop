@@ -223,6 +223,10 @@
     {
       "path": "dependencies/smithay/0055-authorize-delayed-clipboard-publication.patch",
       "sha256": "ef7f6ad268129e3d97767ea3033e44ce66263a4422a3be87151083b9deb1ed2a"
+    },
+    {
+      "path": "dependencies/smithay/0056-cancel-rejected-clipboard-sources.patch",
+      "sha256": "4839e67ed28ce1d744c8196efc0606fb69ec98441e4dd4e0cb4b0aa14763384d"
     }
   ]
 }
