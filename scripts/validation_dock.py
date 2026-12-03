@@ -68,8 +68,20 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
             # still need a leftward drag to bring enough of it into view.
             direction = 1 if view['button']['x'] < area['x'] else -1
             visible_width = max(0, view['right'] - view['left'])
-            x = round((shell['x'] + area['x'] + area['width'] / 2) * scale)
-            y = round((shell['y'] + area['y'] + area['height'] / 2) * scale)
+            local_y = area['y'] + area['height'] / 2
+            center = area['x'] + area['width'] / 2
+            # A pin handle's mouse area prevents Flickable from taking the drag.
+            # Keep the origin clear of its bounds after scaling and rounding.
+            handles = [(grip['x'] - 2, grip['x'] + grip['width'] + 2)
+                       for row in view['ui']['dock_buttons'] if (grip := row.get('pin_grip'))
+                       and grip['enabled'] and grip['y'] <= local_y < grip['y'] + grip['height']]
+            origins = [center, *(edge for bounds in handles for edge in bounds)]
+            safe = [x for x in origins if area['x'] + 2 <= x <= area['x'] + area['width'] - 2
+                    and not any(left < x < right for left, right in handles)]
+            assert safe, 'No scroll origin outside the Dock pin handles'
+            local_x = min(safe, key=lambda x: abs(x - center))
+            x = round((shell['x'] + local_x) * scale)
+            y = round((shell['y'] + local_y) * scale)
             distance = min(130, area['width'] / 3) * scale
             before = view['ui']['dock_scroll']['position']
             send_input('mousemove', x, y, 'mousedown', 1)
