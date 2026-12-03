@@ -468,6 +468,9 @@ ApplicationWindow {
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         readonly property bool textFind: filePreview.kind === "text"
+        // Keep the labels for the displayed mode when the preview model is cleared.
+        property bool textFindButtonLabel: false
+        property bool textFindBarLabels: false
         readonly property bool paged: filePreview.kind === "pdf" || (filePreview.kind === "image" && filePreview.pages > 1)
         readonly property string pageFormat: filePreview.kind === "pdf" ? "PDF" : "TIFF"
         // Keep the toolbar footprint stable while the current page is rerendered.
@@ -538,6 +541,7 @@ ApplicationWindow {
         }
         function openFind() {
             if (!canFind) return
+            textFindBarLabels = textFind
             findOpen = true
             Qt.callLater(() => {
                 if (findOpen) {
@@ -755,7 +759,7 @@ ApplicationWindow {
                     Button {
                         id: previewFind
                         text: "Find"
-                        Accessible.name: previewDialog.textFind ? "Find in text" : "Find in PDF"
+                        Accessible.name: previewDialog.textFindButtonLabel ? "Find in text" : "Find in PDF"
                         visible: previewDialog.canFind && !previewDialog.findOpen
                         onClicked: previewDialog.openFind()
                     }
@@ -770,8 +774,8 @@ ApplicationWindow {
                         TextField {
                             id: findQuery
                             Layout.fillWidth: true
-                            placeholderText: previewDialog.textFind ? "Find in text" : "Find in PDF"
-                            Accessible.name: previewDialog.textFind ? "Text search" : "PDF search text"
+                            placeholderText: previewDialog.textFindBarLabels ? "Find in text" : "Find in PDF"
+                            Accessible.name: previewDialog.textFindBarLabels ? "Text search" : "PDF search text"
                             Accessible.description: "Press Enter to search or go to the next match."
                             maximumLength: 256
                             selectByMouse: true
@@ -797,7 +801,7 @@ ApplicationWindow {
                         Button {
                             id: findPrevious
                             text: "‹"
-                            Accessible.name: previewDialog.textFind ? "Previous text match" : "Previous PDF match"
+                            Accessible.name: previewDialog.textFindBarLabels ? "Previous text match" : "Previous PDF match"
                             implicitWidth: 28
                             enabled: previewDialog.findView.count > 0 && !browser.busy
                             onClicked: filePreview.stepMatch(-1)
@@ -805,7 +809,7 @@ ApplicationWindow {
                         Button {
                             id: findNext
                             text: "›"
-                            Accessible.name: previewDialog.textFind ? "Next text match" : "Next PDF match"
+                            Accessible.name: previewDialog.textFindBarLabels ? "Next text match" : "Next PDF match"
                             implicitWidth: 28
                             enabled: findQuery.text.trim() !== "" && !previewDialog.findView.busy
                                 && !browser.busy
@@ -813,7 +817,7 @@ ApplicationWindow {
                         }
                         Button {
                             text: "×"
-                            Accessible.name: previewDialog.textFind ? "Close text search" : "Close PDF search"
+                            Accessible.name: previewDialog.textFindBarLabels ? "Close text search" : "Close PDF search"
                             implicitWidth: 28
                             onClicked: previewDialog.closeFind()
                         }
@@ -1159,6 +1163,9 @@ ApplicationWindow {
         target: filePreview
         function onChanged() {
             if (filePreview.opened) {
+                const kind = filePreview.kind
+                if (kind === "text" || kind === "pdf")
+                    previewDialog.textFindButtonLabel = kind === "text"
                 previewDialog.open()
                 Qt.callLater(previewDialog.focusContent)
             } else {

@@ -3552,10 +3552,26 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         return value
                     return wait(coherent,'actual preview '+name,25)
                 if args.preview_text_find:
+                    def last_event():
+                        events = actor.request('events')
+                        return events[-1]['sequence'] if events else 0
+
+                    def search_name_changes(after, service, names):
+                        return [event['args'][3] for event in actor.request('events', after=after)
+                                if event['sender'] == service and event['member'] == 'PropertyChange'
+                                and event['args'][0] == 'accessible-name' and event['args'][3] in names]
+
                     choose('00-find.txt', False)
+                    before_open = last_event()
                     ev('key', 'space')
                     preview_ready('00-find.txt', 'text')
                     text_node = actor.node('File preview text', 'text', focused=True)
+                    actor.node('Find in text', 'push button')
+                    text_names = {'Text search', 'Previous text match', 'Next text match', 'Close text search'}
+                    renamed = result['preview_open_hidden_find_names'] = search_name_changes(
+                        before_open, text_node['service'], text_names)
+                    assert not renamed, renamed
+                    record('opening a text preview names its Find button and emits no hidden search bar names')
                     document = (preview_folder/'00-find.txt').read_text().encode('utf-16-le')
                     ev('key', 'ctrl+f')
                     wait(lambda: files()['ui'].get('previewFindOpen'), 'Ctrl+F opens text search', 8)
@@ -3633,12 +3649,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: not files()['ui']['previewFindOpen'] and not selection_text(files()['ui']['previewTextMatch']),
                          'changing files clears the previous search and highlight')
                     assert digest(preview_folder/'00-find.txt') == preview_hashes['00-find.txt']
+                    before_close = last_event()
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the replacement preview restores list focus')
                     selection = files()
                     assert selection['rows'][selection['selected']]['name'] == '01-text.txt'
                     record('Escape restores the original text focus and switching files discards search state without editing the source')
+                    actor.node('Files in this folder', 'list', focused=True)
+                    pdf_names = {'Find in PDF', 'PDF search text', 'Previous PDF match', 'Next PDF match', 'Close PDF search'}
+                    renamed = result['preview_close_pdf_names'] = search_name_changes(
+                        before_close, text_node['service'], pdf_names)
+                    assert not renamed, renamed
+                    record('closing a text preview preserves the search labels without reporting PDF controls')
                 else:
                     choose('01-text.txt', False)
                 ev('key', 'space')
