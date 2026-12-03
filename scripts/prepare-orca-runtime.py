@@ -11,15 +11,23 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / 'dependencies/orca/43.1-guard-inactive-event-logs.patch'
+PATCHES = (
+    ROOT / 'dependencies/orca/43.1-guard-inactive-event-logs.patch',
+    ROOT / 'dependencies/orca/43.1-guard-inactive-key-logs.patch',
+)
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
-MODULE = ORCA / 'event_manager.py'
+EVENT_MANAGER = ORCA / 'event_manager.py'
+INPUT_EVENT = ORCA / 'input_event.py'
 STOCK_HASHES = {
     Path('usr/bin/orca'): 'd49f3d51a53688359d41b7d143ba3730d2e0ac8c032a3b72532c11f982011561',
-    MODULE: '7285f888219df2236c1607975928099c7a94ac8b7a834fab5f46384570e6ff06',
+    EVENT_MANAGER: '7285f888219df2236c1607975928099c7a94ac8b7a834fab5f46384570e6ff06',
+    INPUT_EVENT: 'eb02d1feac8ec108a654e3a686b42b5c563b9d2559984eb6d4bf76bf62cb7f01',
 }
-PATCHED_HASH = '03653d2f4a81533ddf263eb90ec93a257df69968ca20b6f1ec9d39ae154a55c6'
+PATCHED_HASHES = {
+    EVENT_MANAGER: '5a5e3c0dbd92fbea7c753b96a179335929e58b4a35c167ef77bc6da2c1d3e8d3',
+    INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
+}
 LINKED_DIRECTORIES = (
     'etc', 'usr/bin', 'usr/share', 'usr/lib/x86_64-linux-gnu', 'usr/lib/speech-dispatcher-modules',
 )
@@ -40,9 +48,10 @@ def verify_output(output, base, links, directories):
         target = output / path
         if not target.is_symlink() or target.readlink() != base / path:
             raise ValueError(f'Conflicting runtime link: {target}')
-    patched = output / MODULE
-    if patched.is_symlink() or not patched.is_file() or digest(patched) != PATCHED_HASH:
-        raise ValueError(f'Conflicting Orca module: {patched}')
+    for path, expected in PATCHED_HASHES.items():
+        patched = output / path
+        if patched.is_symlink() or not patched.is_file() or digest(patched) != expected:
+            raise ValueError(f'Conflicting Orca module: {patched}')
 
 
 def prepare(base, output):
@@ -60,11 +69,11 @@ def prepare(base, output):
             raise ValueError(f'Missing Orca runtime file: {base / path}')
     links.extend(path.relative_to(base) for path in (base / PACKAGES).iterdir()
                  if path.name not in ('orca', '__pycache__'))
-    links.extend(path.relative_to(base) for path in (base / ORCA).iterdir()
-                 if path.name not in (MODULE.name, '__pycache__'))
+    modules = (ORCA / entry.name for entry in (base / ORCA).iterdir())
+    links.extend(path for path in modules if path.name != '__pycache__' and path not in PATCHED_HASHES)
 
     directories = defaultdict(set)
-    for path in (*links, MODULE):
+    for path in (*links, *PATCHED_HASHES):
         while path != Path('.'):
             directories[path.parent].add(path.name)
             path = path.parent
@@ -80,12 +89,14 @@ def prepare(base, output):
             (staged / directory).mkdir(parents=True, exist_ok=True)
         for path in links:
             (staged / path).symlink_to(base / path)
-        shutil.copyfile(base / MODULE, staged / MODULE)
-        patch = subprocess.run(
-            ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(PATCH)],
-            cwd=staged / PACKAGES, capture_output=True, text=True, check=False)
-        if patch.returncode:
-            raise ValueError(f'Could not apply Orca compatibility patch: {patch.stdout.strip()} {patch.stderr.strip()}')
+        for path in PATCHED_HASHES:
+            shutil.copyfile(base / path, staged / path)
+        for path in PATCHES:
+            patch = subprocess.run(
+                ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(path)],
+                cwd=staged / PACKAGES, capture_output=True, text=True, check=False)
+            if patch.returncode:
+                raise ValueError(f'Could not apply {path.name}: {patch.stdout.strip()} {patch.stderr.strip()}')
         verify_output(staged, base, links, directories)
         if not output.exists() and not output.is_symlink():
             try:
@@ -113,7 +124,8 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
     print(json.dumps(dict(base=str(base), runtime=str(output), version='43.1-1',
-                          event_manager_sha256=PATCHED_HASH, reused=reused)))
+                          event_manager_sha256=PATCHED_HASHES[EVENT_MANAGER],
+                          input_event_sha256=PATCHED_HASHES[INPUT_EVENT], reused=reused)))
 
 
 if __name__ == '__main__':

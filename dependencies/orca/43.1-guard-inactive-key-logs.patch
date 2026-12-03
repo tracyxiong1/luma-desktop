@@ -1,0 +1,72 @@
+--- a/orca/event_manager.py
++++ b/orca/event_manager.py
+@@ -1092,7 +1092,7 @@
+
+     def _processKeyboardEvent(self, event):
+         keyboardEvent = input_event.KeyboardEvent(event)
+-        if not keyboardEvent.is_duplicate:
++        if debug.LEVEL_INFO >= debug.debugLevel and not keyboardEvent.is_duplicate:
+             debug.println(debug.LEVEL_INFO, "\n%s" % keyboardEvent)
+
+         rv = keyboardEvent.process()
+--- a/orca/input_event.py
++++ b/orca/input_event.py
+@@ -841,31 +841,35 @@
+     def process(self):
+         """Processes this input event."""
+
+-        startTime = time.time()
+-        if not self._shouldObscure():
+-            data = "'%s' (%d)" % (self.event_string, self.hw_code)
+-        else:
+-            data = "(obscured)"
+-
+-        if self.is_duplicate:
+-            data = '%s DUPLICATE EVENT #%i' % (data, KeyboardEvent.duplicateCount)
+-
+-        msg = '\nvvvvv PROCESS %s: %s vvvvv' % (self.type.value_name.upper(), data)
+-        debug.println(debug.LEVEL_INFO, msg, False)
+-
+-        msg = 'HOST_APP: %s' % self._app
+-        debug.println(debug.LEVEL_INFO, msg, True)
+-
+-        msg = 'WINDOW:   %s' % self._window
+-        debug.println(debug.LEVEL_INFO, msg, True)
+-
+-        msg = 'LOCATION: %s' % self._obj
+-        debug.println(debug.LEVEL_INFO, msg, True)
+-
+-        msg = 'CONSUME:  %s (%s)' % (self._should_consume, self._consume_reason)
+-        debug.println(debug.LEVEL_INFO, msg, True)
++        debugging = debug.LEVEL_INFO >= debug.debugLevel
++        if debugging:
++            startTime = time.time()
++            if not self._shouldObscure():
++                data = "'%s' (%d)" % (self.event_string, self.hw_code)
++            else:
++                data = "(obscured)"
++
++            if self.is_duplicate:
++                data = '%s DUPLICATE EVENT #%i' % (data, KeyboardEvent.duplicateCount)
++
++            msg = '\nvvvvv PROCESS %s: %s vvvvv' % (self.type.value_name.upper(), data)
++            debug.println(debug.LEVEL_INFO, msg, False)
++
++            msg = 'HOST_APP: %s' % self._app
++            debug.println(debug.LEVEL_INFO, msg, True)
++
++            msg = 'WINDOW:   %s' % self._window
++            debug.println(debug.LEVEL_INFO, msg, True)
++
++            msg = 'LOCATION: %s' % self._obj
++            debug.println(debug.LEVEL_INFO, msg, True)
++
++            msg = 'CONSUME:  %s (%s)' % (self._should_consume, self._consume_reason)
++            debug.println(debug.LEVEL_INFO, msg, True)
+
+         self._did_consume, self._result_reason = self._process()
++        if not debugging:
++            return self._did_consume
+
+         if self._should_consume != self._did_consume:
+             msg = 'CONSUMED: %s (%s)' % (self._did_consume, self._result_reason)
