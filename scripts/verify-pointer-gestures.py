@@ -1081,12 +1081,13 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, mov
         browser_trace = cancel_before_leave(offset)
         assert not re.search(r'wl_pointer[#@]\d+\.button\(', browser_trace)
         click(*browser_point)
-        keys('key', 'k')
-        after_click = viewport(presses=1, document=document)
+        after_click = viewport(before_click['scale'], document=document)
+        assert all(abs(after_click[axis]-before_click[axis]) <= 2
+                   for axis in ('page_left', 'page_top')), (before_click, after_click)
         boundaries.append(dict(boundary='click_after_pointer_leave', interval_ms=elapsed, events=wire,
                                probe=str(target_log.relative_to(run.parent)), buttons=buttons,
                                before_click=before_click, after_click=after_click))
-        record('a click before the browser reset timer ends goes to the new Wayland client')
+        record('a click before the reset timer ends reaches the new client and the browser viewport restores')
 
 
 def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
