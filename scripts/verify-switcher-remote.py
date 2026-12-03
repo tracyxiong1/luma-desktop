@@ -4,6 +4,7 @@
 This does not certify cancellation after a broken stream or exporter backlog.
 """
 import argparse
+from contextlib import closing
 import ctypes
 import hashlib
 import json
@@ -25,6 +26,7 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
+from keyboard_profile import catalog
 from releasectl import Releases
 from validation import wait
 from validation_launch import launch_fifo_fixture
@@ -62,7 +64,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--layout-reconnect', action='store_true', help='also reconnect after a supervised layout change')
+    parser.add_argument('--layout-reconnect', action='store_true', help='also change layouts in Settings and type after reconnecting')
     args = parser.parse_args()
     product = ROOT
     profile = args.profile
@@ -88,6 +90,8 @@ def main():
                ROOT / 'scripts/validation_switcher.py', ROOT / 'scripts/verify-window-overview.py',
                ROOT / 'scripts/verify-session-profile.py',
                ROOT / 'scripts/verify-switcher-input.py', ROOT / 'scripts/x11_test_client.py',
+               ROOT / 'scripts/keyboard_profile.py', ROOT / 'scripts/verify-remote-input.py',
+               ROOT / 'settings/Keyboard.qml', ROOT / 'settings/keyboard_settings.py',
                ROOT / 'scripts/capture.py', ROOT / 'tests/clients/modal_protocol.c',
                ROOT / 'scripts/bootstrap-remote-exporter.sh',
                ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
@@ -103,7 +107,7 @@ def main():
                   command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py', *sys.argv[1:]],
                   gpu_validation=False, checks=[],
                   unverified=['broken stream cancellation', 'old input already in exporter/kernel queues',
-                              'cross-stream drain', 'browser reserved shortcuts and non-US layouts'],
+                              'cross-stream drain', 'browser reserved shortcuts'],
                   source_sha256={str(p.relative_to(ROOT)): digest(p)
                                  for p in sources},
                   reference_processes=_transport.reference_processes(),
@@ -112,6 +116,8 @@ def main():
     if args.installed_bundle:
         result['installed_bundle'] = dict(name=name, commit=manifest['commit'], profile=profile,
                                           payload_sha256=manifest['payload']['sha256'])
+    if not args.layout_reconnect:
+        result['unverified'].append('non-US layouts')
     process = session = browser = browser_lease = control = fixture = None
     exporter_identity = None
     display_paths = {}
@@ -257,7 +263,7 @@ def main():
             page.evaluate('''() => {
               window.inputLifecycle = [];
               for (const type of ['blur','focus','visibilitychange','keydown','keyup']) {
-                window.addEventListener(type, e => inputLifecycle.push({type, code:e.code,
+                window.addEventListener(type, e => inputLifecycle.push({type, code:e.code, key:e.key,
                   hidden:document.hidden, focus:document.hasFocus(), time:performance.now()}), true);
               }
             }''')
@@ -602,12 +608,67 @@ def main():
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
             assert fixture.wait(timeout=5) == 0
             if args.layout_reconnect:
+                native_input = runpy.run_path(str(ROOT / 'scripts/verify-remote-input.py'))['Input']
+
                 def shell_ui():
                     return json.loads((run/'shell-state.json').read_text())
 
                 def settings_ui():
                     path = run/'display-settings.json'
                     return json.loads(path.read_text())['ui'] if path.exists() else {}
+
+                def keyboard_ui():
+                    return settings_ui().get('keyboard', {})
+
+                def choose(control_name, index, selection):
+                    choice = wait(lambda: box if (box := keyboard_ui()[control_name])['enabled'] else None,
+                                  control_name + ' selector enabled')
+                    workspace_click(window(settings['pid']), choice)
+                    wait(lambda: keyboard_ui()[control_name + '_popup'], control_name + ' popup')
+                    # Keep the pointer out of rows that scroll during keyboard navigation.
+                    page.mouse.move(*point(8, 30))
+                    page.keyboard.press('Home')
+                    wait(lambda: keyboard_ui()[control_name + '_highlight'] == 0, 'first row highlighted')
+                    for row in range(1, index + 1):
+                        page.keyboard.press('ArrowDown')
+                        wait(lambda: keyboard_ui()[control_name + '_highlight'] == row, f'{control_name} row {row} highlighted')
+                    page.keyboard.press('Enter')
+                    wait(lambda: keyboard_ui()['selection'] == list(selection), f'{selection} selected in Settings')
+
+                def type_from_browser(host_layout, host_variant, chords, codes, suffix):
+                    editor()
+                    page.keyboard.press('Control+End')
+                    before = qt()['text']
+                    subprocess.run(['setxkbmap', '-layout', host_layout, '-variant', host_variant, '-option', ''],
+                                   env=browser_env, check=True, capture_output=True)
+                    event_start = page.evaluate('inputLifecycle.length')
+                    frame_start = len(frames)
+                    with closing(native_input(browser_env['DISPLAY'], browser_env['XAUTHORITY'],
+                                              lambda *_args, **_values: None)) as keyboard:
+                        for chord in chords:
+                            for code in chord:
+                                keyboard.raw_key(code, True)
+                            for code in reversed(chord):
+                                keyboard.raw_key(code, False)
+                    wait(lambda: qt()['text'] == before + suffix and not qt()['preedit'],
+                         f'original Notes receives {suffix!r} from the browser')
+                    events = page.evaluate('(start) => inputLifecycle.slice(start)', event_start)
+                    assert [event['code'] for event in events if event['type'] == 'keydown'] == codes, events
+                    assert len(frames) > frame_start
+                    return dict(host_layout=host_layout, host_variant=host_variant, dom_keydown=[
+                        dict(code=event['code'], key=event['key']) for event in events if event['type'] == 'keydown'
+                    ], first_frame=frame_start, last_frame=len(frames) - 1, notes_id=window(session['demo_pid'])['id'],
+                                before=before, after=qt()['text'], metrics=clean())
+
+                layouts = catalog()
+                layout_rows = {'': 0, **{entry['value']: index for index, entry in enumerate(layouts, 1)}}
+                us = layouts[layout_rows['us'] - 1]
+                dvorak = next(index for index, entry in enumerate(us['variants'], 1) if entry['value'] == 'dvorak')
+                original_ids = {pid: window(pid)['id'] for pid in (session['demo_pid'], session['gtk_pid'])}
+                base_keys = [(29,), (52,), (34,)]
+                base_codes = ['KeyY', 'KeyZ', 'BracketLeft']
+                initial = type_from_browser('us', '', base_keys, base_codes, 'yz[')
+                record('physical US keys in Chromium reach the original Notes before changing layout', **initial)
 
                 launch = wait(lambda: shell_ui().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
                               'presented application launcher')
@@ -624,36 +685,57 @@ def main():
                                 'original Settings window')
                 navigation = wait(lambda: settings_ui().get('keyboard_navigation'), 'Keyboard category')
                 workspace_click(settings, navigation)
-                layout_choice = wait(lambda: ui['keyboard']['layout'] if (ui := settings_ui()).get('section') == 'keyboard'
-                                     and ui['keyboard']['ready'] else None, 'keyboard layout selector')
-                workspace_click(settings, layout_choice)
-                wait(lambda: settings_ui()['keyboard']['layout_popup'], 'keyboard layout popup')
-                page.keyboard.press('Escape')
-                wait(lambda: not state()['input_method_keyboard_grabbed'], 'no input method grab before layout change')
-                before = control.request('remote_input_status')['remote_input']
+                wait(lambda: settings_ui().get('section') == 'keyboard' and keyboard_ui().get('ready'),
+                     'keyboard layout selector ready')
                 old_url = page.url
-                reply = control.request('set_keyboard_layout', layout='de', variant='')
-                assert reply['status'] == 'accepted' and reply['keyboard_layout']['pending']
-                page.locator('body:not([data-state="connected"])').wait_for()
-                next_session = wait(lambda: data if (data := json.loads((run/'session.json').read_text())).get(
-                    'remote_keyboard_layout', {}).get('revision') == 1 and data.get('remote_status') == 'running'
-                    else None, 'replacement gateway is ready', 18)
-                assert next_session['compositor_pid'] == session['compositor_pid']
-                assert next_session['remote']['url'] == session['remote']['url']
-                assert next_session['remote_input_source'] != before['source_epoch']
-                assert all(not Path(f'/proc/{pid}').exists() for pid in session['remote_pids'])
-                page.locator('#reconnect').click()
-                page.locator('body[data-state="connected"]').wait_for()
-                after = control.request('remote_input_status')['remote_input']
-                assert after['source_epoch'] == next_session['remote_input_source']
-                assert after['browser_lease'] == leases[-1] and after['browser_lease'] != before['browser_lease']
-                assert after['terminal_count'] == before['expected_terminal'] and page.url == old_url
-                assert window(session['demo_pid']) and window(session['gtk_pid'])
-                assert window(settings['pid'])['id'] == settings['id']
-                result['layout_browser_reconnect'] = dict(same_page=True, same_compositor=True,
-                                                          terminal_count=after['terminal_count'])
-                record('the original Chromium page reconnects after a layout change using its existing cookies')
-                session = next_session
+                old_cookie = context.cookies(old_url)
+                assert old_cookie
+                transitions = (
+                    ('de', '', base_keys + [(108, 24)], base_codes + ['AltRight', 'KeyQ'], 'zyü@'),
+                    ('us', 'dvorak', base_keys, base_codes, 'f;/'),
+                    ('', '', base_keys, base_codes, 'yz['),
+                )
+                for revision, (layout, variant, keys, codes, suffix) in enumerate(transitions, 1):
+                    if not window(settings['pid'])['active']:
+                        _, _, switcher = preview()
+                        selected = next(entry for entry in switcher['entries'] if entry['id'] == switcher['selected'])
+                        page.keyboard.up('Meta')
+                        assert selected['window'] == settings['id'], selected
+                        wait(lambda: window(settings['pid'])['active'], 'switcher restores original Settings')
+                    choose('layout', layout_rows[layout], (layout, ''))
+                    if variant:
+                        choose('variant', dvorak, (layout, variant))
+                    apply_button = wait(lambda: box if (box := keyboard_ui()['apply_now'])['enabled'] else None,
+                                        'Apply and Reconnect enabled')
+                    clean()
+                    before = control.request('remote_input_status')['remote_input']
+                    previous_lease_count = len(leases)
+                    workspace_click(window(settings['pid']), apply_button)
+                    page.locator('body:not([data-state="connected"])').wait_for(timeout=10000)
+                    next_session = wait(lambda: data if (data := json.loads((run/'session.json').read_text())).get(
+                        'remote_keyboard_layout', {}).get('revision') == revision and data.get('remote_status') == 'running'
+                        else None, 'replacement gateway is ready', 18)
+                    assert next_session['compositor_pid'] == session['compositor_pid']
+                    assert next_session['remote']['url'] == session['remote']['url']
+                    assert next_session['remote_input_source'] != before['source_epoch']
+                    assert all(not Path(f'/proc/{pid}').exists() for pid in session['remote_pids'])
+                    applied = next_session['remote_keyboard_layout']
+                    assert applied['layout'] == layout and applied['variant'] == variant and not applied['reverted'], applied
+                    page.locator('#reconnect').click()
+                    page.locator('body[data-state="connected"]').wait_for()
+                    after = control.request('remote_input_status')['remote_input']
+                    assert after['source_epoch'] == next_session['remote_input_source']
+                    assert len(leases) == previous_lease_count + 1
+                    assert after['browser_lease'] == leases[-1] and after['browser_lease'] != before['browser_lease']
+                    assert after['terminal_count'] == before['expected_terminal'] and page.url == old_url
+                    assert context.cookies(old_url) == old_cookie
+                    assert {pid: window(pid)['id'] for pid in original_ids} == original_ids
+                    assert window(settings['pid'])['id'] == settings['id']
+                    session = next_session
+                    typed = type_from_browser(layout or 'us', variant, keys, codes, suffix)
+                    record('Settings applies layout and the original Chromium page reconnects and types in Notes',
+                           revision=revision, layout=layout, variant=variant, terminal_count=after['terminal_count'],
+                           same_page=True, same_cookie=True, same_compositor=True, **typed)
             result['lifecycle'] = page.evaluate('inputLifecycle')
             result['errors'] = errors
             assert not errors
