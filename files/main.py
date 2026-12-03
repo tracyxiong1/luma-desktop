@@ -516,6 +516,14 @@ class Browser(QAbstractListModel):
             tab.anchor = tab.selected
 
     def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
+        if not tab.rows:
+            # A navigation has already cleared the old directory. Populate
+            # the empty model without resetting the view a second time.
+            if rows:
+                self.beginInsertRows(QModelIndex(), 0, len(rows) - 1)
+                tab.rows = rows
+                self.endInsertRows()
+            return
         if not same_directory:
             self.beginResetModel()
             tab.rows = rows
@@ -775,13 +783,16 @@ class Browser(QAbstractListModel):
             if not live(): return
             complete = True
             self.capture_selection(tab)
-            self.beginResetModel()
+            had_rows = bool(tab.rows)
+            if had_rows:
+                self.beginResetModel()
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
             tab.directory_entry_identity = tab.parent_reveal = None
             tab.breadcrumb_targets = None
-            self.endResetModel()
+            if had_rows:
+                self.endResetModel()
             if stop_reader:
                 process.kill()
             self.publish()
@@ -904,7 +915,9 @@ class Browser(QAbstractListModel):
         else:
             tab.position = history_position
         selection = tab.history_selections.get(tab.position)
-        self.beginResetModel()
+        had_rows = bool(tab.rows)
+        if had_rows:
+            self.beginResetModel()
         tab.rows, tab.selected, tab.error = [], None, ''
         tab.selected_row, tab.read_only = -1, False
         tab.directory_identity = tab.directory_entry_identity = None
@@ -915,7 +928,8 @@ class Browser(QAbstractListModel):
         tab.saved_selection, tab.selection_pending = selection, selection is not None
         tab.selection_dirty = False
         tab.loading = True
-        self.endResetModel()
+        if had_rows:
+            self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
 
