@@ -48,7 +48,7 @@ def build_client(build_dir):
 
 class SelectionFixture:
     """A single test client; this class never starts/stops the compositor session."""
-    def __init__(self, binary, session, run_dir, *, name='selection', debug=False):
+    def __init__(self, binary, session, run_dir, *, name='selection', debug=False, app_id=None):
         runtime = Path(session['runtime'])
         if not runtime.is_dir() or not runtime.name.startswith('luma-'):
             raise ValueError('A live private Luma session runtime is required')
@@ -65,6 +65,8 @@ class SelectionFixture:
                            LUMA_SELECTION_PROTOCOL_LOG=str(self.path.resolve()))
         if debug:
             environment['WAYLAND_DEBUG'] = 'client'
+        if app_id is not None:
+            environment['LUMA_SELECTION_APP_ID'] = app_id
         with self.log_path.open('xb') as log:
             self.process = subprocess.Popen([str(Path(binary).resolve())], env=environment,
                                             stdin=subprocess.PIPE, stdout=log, stderr=log,

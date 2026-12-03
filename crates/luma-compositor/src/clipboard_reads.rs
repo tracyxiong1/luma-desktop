@@ -4,6 +4,7 @@ use std::{
 };
 
 use rustix::{
+    event::{poll, PollFd, PollFlags},
     fs::{fstat, FileType},
     io::Errno,
     pipe::{pipe_with, splice, PipeFlags, SpliceFlags},
@@ -34,6 +35,19 @@ struct ClipboardRead {
     generation: u64,
     focus_epoch: u64,
     phase: ReadPhase,
+}
+
+impl ClipboardRead {
+    fn receiver_closed(&self) -> bool {
+        let mut fds = [PollFd::new(&self.destination, PollFlags::empty())];
+        // A pipe reports that its reader is gone even while the source is
+        // idle and a splice from the empty upstream pipe would give EAGAIN.
+        poll(&mut fds, Some(&Default::default())).is_ok_and(|_| {
+            fds[0]
+                .revents()
+                .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+        })
+    }
 }
 
 enum ReadPhase {
@@ -104,7 +118,7 @@ impl Luma {
         let now = Instant::now();
         let reads = &mut self.clipboard_reads;
         reads.active.retain_mut(|read| {
-            if handle.get_client_data(read.recipient.clone()).is_err() {
+            if read.receiver_closed() || handle.get_client_data(read.recipient.clone()).is_err() {
                 return false;
             }
             let offer_alive = || handle.object_info(read.offer.clone()).is_ok();

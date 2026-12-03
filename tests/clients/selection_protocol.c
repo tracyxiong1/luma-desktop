@@ -595,7 +595,9 @@ int main(void) {
     surface = wl_compositor_create_surface(compositor);
     xdg = xdg_wm_base_get_xdg_surface(wm, surface); xdg_surface_add_listener(xdg, &surface_listener, NULL);
     top = xdg_surface_get_toplevel(xdg); xdg_toplevel_add_listener(top, &top_listener, NULL);
-    xdg_toplevel_set_title(top, "Luma Selection Probe"); xdg_toplevel_set_app_id(top, "org.luma.SelectionProtocol");
+    xdg_toplevel_set_title(top, "Luma Selection Probe");
+    const char *app_id = getenv("LUMA_SELECTION_APP_ID");
+    xdg_toplevel_set_app_id(top, app_id ? app_id : "org.luma.SelectionProtocol");
     wl_surface_commit(surface); save();
     char input[8192]; size_t used = 0; int result = 0;
     while (running) {
