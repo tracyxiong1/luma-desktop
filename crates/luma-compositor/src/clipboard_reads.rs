@@ -74,6 +74,7 @@ impl Luma {
         offer: &ObjectId,
         mime: &str,
         destination: OwnedFd,
+        allow_alternate: bool,
     ) -> Option<OwnedFd> {
         if self.session_locked()
             || self.clipboard_reads.active.len() >= MAX_READS
@@ -103,12 +104,16 @@ impl Luma {
         if !sensitive_plain_clipboard(&mimes) {
             return Some(destination);
         }
-        let alternate_mime = mimes.into_iter().find(|kind| {
-            !kind.eq_ignore_ascii_case(mime)
-                && TEXT_TYPES
-                    .iter()
-                    .any(|text| kind.eq_ignore_ascii_case(text))
-        });
+        let alternate_mime = if allow_alternate {
+            mimes.into_iter().find(|kind| {
+                !kind.eq_ignore_ascii_case(mime)
+                    && TEXT_TYPES
+                        .iter()
+                        .any(|text| kind.eq_ignore_ascii_case(text))
+            })
+        } else {
+            None
+        };
         let withdraw_empty_offer = chromium_window(&focus);
         if (!withdraw_empty_offer && alternate_mime.is_none())
             || !fstat(&destination)

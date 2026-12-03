@@ -687,18 +687,66 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     ]
     record('an empty alternate representation leaves the captured preferred text usable')
 
+    invalid_utf8 = desk.run / 'invalid-utf8-shortcut.txt'
+    invalid_utf8.write_bytes(b'broken \xff UTF-8')
+    invalid_nul = desk.run / 'invalid-nul-shortcut.txt'
+    invalid_nul.write_bytes(b'embedded\x00null')
+    result['shortcut_invalid_text'] = invalid_checks = []
+    for label, preferred, fallback, expected in (
+        ('invalid preferred UTF-8', invalid_utf8, alternate, alternate_text),
+        ('invalid alternate with NUL', payload, invalid_nul, copied),
+    ):
+        generation = publish(preferred, alternate=fallback)
+        offset = paste(generation, 'ctrl+v')
+        source.command('resume-send')
+        try:
+            observed = editor_state(desk.run, 'chromium', expect_text(expected))['text']
+        except AssertionError:
+            observed = editor_state(desk.run, 'chromium', editor())['text']
+        passed = observed == expected
+        invalid_checks.append(dict(case=label, passed=passed, editor_preserved=observed == original))
+        if passed:
+            assert REQUEST.search(events(offset))
+            assert sorted((item['mime'], item['bytes']) for item in transfers(generation)) == [
+                (PLAIN, fallback.stat().st_size), (MIME, preferred.stat().st_size),
+            ]
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            record('an invalid text representation leaves the valid one usable', case=label)
+
+    for fallback in (None, invalid_nul):
+        generation = publish(invalid_utf8, alternate=fallback)
+        offset = paste(generation, 'ctrl+v')
+        source.command('resume-send')
+        source.wait(lambda _: len(items := transfers(generation)) == (2 if fallback else 1)
+                    and all(not item['active'] for item in items), 'the invalid transfers have finished')
+        desk.send('key', 'v')
+        expect_text('v')
+        assert not REQUEST.search(events(offset))
+        record('invalid-only text leaves the original selection available for editing',
+               formats=2 if fallback else 1)
+
     large = desk.run / 'large-alternate-shortcut.txt'
     data = alternate_text.encode('utf-8') * 10000
     large.write_bytes(data)
-    generation = publish(empty, alternate=large)
-    offset = paste(generation, 'ctrl+shift+v')
-    source.command('resume-send')
     marker_text = f'LUMA_PROBE_LARGE_TEXT {len(data)} {hashlib.sha256(data).hexdigest()}'
-    wait(lambda: marker_text in events(offset), 'the original editor receives the full streamed alternate text')
-    source.wait(lambda _: any(item['mime'] == PLAIN and item['done'] and item['bytes'] == len(data)
-                              for item in transfers(generation)),
-                'the producer accounts for the complete alternate transfer')
-    record('a large alternate representation streams without truncation after the shortcut', bytes=len(data))
+    for label, preferred, fallback, streamed in (
+        ('empty preferred', empty, large, PLAIN),
+        ('invalid preferred', invalid_utf8, large, PLAIN),
+        ('invalid alternate', large, invalid_nul, MIME),
+    ):
+        generation = publish(preferred, alternate=fallback)
+        offset = paste(generation, 'ctrl+shift+v')
+        source.command('resume-send')
+        try:
+            wait(lambda: marker_text in events(offset), 'the editor gets the full streamed text', 3)
+        except AssertionError:
+            invalid_checks.append(dict(case=label + ' with large text', passed=False))
+        else:
+            source.wait(lambda _: any(item['mime'] == streamed and item['done'] and item['bytes'] == len(data)
+                                      for item in transfers(generation)),
+                        'the producer accounts for the complete streamed transfer')
+            record('a large valid representation streams without truncation after the shortcut',
+                   case=label, bytes=len(data))
 
     generation = publish(empty, alternate=empty)
     offset = paste(generation, 'ctrl+v')
@@ -711,6 +759,7 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert not REQUEST.search(events(offset))
     record('a shortcut with two empty formats preserves the original selection')
     assert all(check['passed'] for check in checks), checks
+    assert all(check['passed'] for check in invalid_checks), invalid_checks
 
 
 def main():

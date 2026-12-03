@@ -12,7 +12,10 @@ use smithay::{
         Resource,
     },
     utils::SERIAL_COUNTER,
-    wayland::selection::{current_core_clipboard_source, SelectionSource},
+    wayland::selection::{
+        current_core_clipboard_source, data_device::request_data_device_client_selection,
+        SelectionSource,
+    },
 };
 
 use crate::{
@@ -53,39 +56,30 @@ pub(crate) struct ProtectedPaste {
     time: u32,
     started: Instant,
     replayed: Option<Instant>,
-    reading: Vec<(String, ClipboardCapture)>,
-    text: Vec<(String, Arc<str>)>,
+    formats: Vec<(String, PasteFormat)>,
 }
 
-impl ProtectedPaste {
-    fn poll(&mut self, now: Instant) -> bool {
-        let mut unavailable = false;
-        let mut oversized = false;
-        self.reading
-            .retain_mut(|(mime, capture)| match capture.ready_paste_text(now) {
-                Ok(Some(text)) => {
-                    self.text.push((mime.clone(), text.into()));
-                    false
-                }
-                Ok(None) => true,
-                Err(ClipboardReadError::Unavailable) => {
-                    unavailable = true;
-                    false
-                }
-                Err(ClipboardReadError::TooLarge) => {
-                    oversized = true;
-                    false
-                }
-            });
-        if oversized {
-            // Keep the existing streaming path for a format outside the memory limit.
-            self.reading.clear();
-            self.text.clear();
+enum PasteFormat {
+    Reading(ClipboardCapture),
+    Text(Arc<str>),
+    Stream,
+    Unusable,
+}
+
+impl PasteFormat {
+    fn poll(&mut self, now: Instant) {
+        if let Self::Reading(capture) = self {
+            *self = match capture.ready_paste_text(now) {
+                Ok(None) => return,
+                Ok(Some(text)) if !text.is_empty() => Self::Text(text.into()),
+                Err(ClipboardReadError::TooLarge) => Self::Stream,
+                Ok(Some(_)) | Err(ClipboardReadError::Unavailable) => Self::Unusable,
+            };
         }
-        let all_empty = self.reading.is_empty()
-            && !self.text.is_empty()
-            && self.text.iter().all(|(_, text)| text.is_empty());
-        !unavailable && !all_empty
+    }
+
+    fn usable(&self) -> bool {
+        matches!(self, Self::Text(_) | Self::Stream)
     }
 }
 
@@ -114,16 +108,16 @@ impl Luma {
         if !sensitive_plain_clipboard(&mimes) {
             return false;
         }
-        let mut reading = Vec::new();
+        let mut formats = Vec::new();
         for kind in TEXT_TYPES {
             if let Some(mime) = mimes.iter().find(|mime| mime.eq_ignore_ascii_case(kind)) {
                 let Ok(capture) = self.request_clipboard_capture(mime, MAX_BYTES) else {
                     return true;
                 };
-                reading.push((mime.clone(), capture));
+                formats.push((mime.clone(), PasteFormat::Reading(capture)));
             }
         }
-        if reading.is_empty() {
+        if formats.is_empty() {
             return false;
         }
         self.protected_paste = Some(ProtectedPaste {
@@ -138,8 +132,7 @@ impl Luma {
             time: event.time,
             started: Instant::now(),
             replayed: None,
-            reading,
-            text: Vec::new(),
+            formats,
         });
         true
     }
@@ -174,12 +167,20 @@ impl Luma {
             self.protected_paste = Some(paste);
             return;
         }
-        if !paste.poll(now) {
-            return;
+        for (_, format) in &mut paste.formats {
+            format.poll(now);
         }
         let keyboard = self.seat.get_keyboard().unwrap();
-        if !paste.reading.is_empty() || keyboard.pressed_keys().contains(&paste.key) {
+        if paste
+            .formats
+            .iter()
+            .any(|(_, format)| matches!(format, PasteFormat::Reading(_)))
+            || keyboard.pressed_keys().contains(&paste.key)
+        {
             self.protected_paste = Some(paste);
+            return;
+        }
+        if !paste.formats.iter().any(|(_, format)| format.usable()) {
             return;
         }
 
@@ -210,36 +211,45 @@ impl Luma {
         &mut self,
         source: &SelectionSource,
         recipient: &ClientId,
+        offer: &ObjectId,
         mime: &str,
         fd: OwnedFd,
     ) -> Option<OwnedFd> {
-        let text = self
-            .protected_paste
-            .as_ref()
-            .filter(|paste| {
-                &paste.recipient == recipient
-                    && paste.source == source.id()
-                    && paste
-                        .replayed
-                        .is_some_and(|time| time.elapsed() < PASTE_TIMEOUT)
-                    && self.protected_paste_is_current(paste)
-            })
-            .and_then(|paste| {
-                let (_, requested) = paste.text.iter().find(|(kind, _)| kind == mime)?;
-                if !requested.is_empty() {
-                    return Some(requested);
-                }
-                // The request named a representation that we confirmed was empty.
-                // Use the other captured plain text only for this exact paste.
-                paste
-                    .text
-                    .iter()
-                    .find_map(|(_, alternate)| (!alternate.is_empty()).then_some(alternate))
-            });
-        if let Some(text) = text {
-            self.try_queue_clipboard_text(fd, text.clone(), Instant::now())
+        let Some(paste) = self.protected_paste.as_ref().filter(|paste| {
+            &paste.recipient == recipient
+                && paste.source == source.id()
+                && paste
+                    .replayed
+                    .is_some_and(|time| time.elapsed() < PASTE_TIMEOUT)
+                && self.protected_paste_is_current(paste)
+        }) else {
+            return Some(fd);
+        };
+        let Some(requested) = paste.formats.iter().find(|(kind, _)| kind == mime) else {
+            return Some(fd);
+        };
+        let (selected, data) = if requested.1.usable() {
+            requested
         } else {
-            Some(fd)
+            paste.formats.iter().find(|(_, format)| format.usable())?
+        };
+        let selected = selected.clone();
+        let all_usable = paste.formats.iter().all(|(_, format)| format.usable());
+        let fd = match data {
+            PasteFormat::Text(text) => {
+                self.try_queue_clipboard_text(fd, text.clone(), Instant::now())?
+            }
+            PasteFormat::Stream => fd,
+            PasteFormat::Reading(_) | PasteFormat::Unusable => return None,
+        };
+        if selected == mime && all_usable {
+            return Some(fd);
         }
+
+        // Use the established relay without retrying a representation this
+        // gesture already found unusable, including after a redirected read.
+        let fd = self.relay_clipboard_read(source, recipient, offer, &selected, fd, false)?;
+        let _ = request_data_device_client_selection(&self.seat, selected, fd);
+        None
     }
 }

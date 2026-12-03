@@ -197,9 +197,9 @@ impl SelectionHandler for Luma {
         seat: Seat<Self>,
     ) -> Option<std::os::fd::OwnedFd> {
         if seat == self.seat {
-            let fd = self.deliver_protected_paste(source, recipient, mime_type, fd)?;
+            let fd = self.deliver_protected_paste(source, recipient, offer, mime_type, fd)?;
             let fd = self.send_clipboard_snapshot(source, mime_type, fd)?;
-            self.relay_clipboard_read(source, recipient, offer, mime_type, fd)
+            self.relay_clipboard_read(source, recipient, offer, mime_type, fd, true)
         } else {
             Some(fd)
         }
