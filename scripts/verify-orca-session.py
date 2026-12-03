@@ -520,7 +520,7 @@ def exercise_shutdown_order(base, product, launch, flags, *, remote, audio, resu
     result['retired'] = True
 
 
-def exercise_parallel(report, launch, flags, *, compatibility, result):
+def exercise_parallel(report, launch, flags, *, compatibility, pause_reader, result):
     with TemporaryDirectory(prefix='luma-files-speech-') as captures, \
             native_audio(report/'native-audio.log') as native, ExitStack() as sessions:
         def start_desktop(name, *, remote):
@@ -587,7 +587,25 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
         def open_and_hear_files(desktop, fd, probe, sample):
             quiet(fd)
             checkpoint = probe.checkpoint() if probe else None
-            original = desktop.open_app('Files', 'org.luma.Files')
+            if pause_reader:
+                pid = reader(desktop)['orca_pid']
+                descriptor = os.pidfd_open(pid)
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                    status = Path(f'/proc/{pid}/status')
+                    wait(lambda: '\nState:\tT' in status.read_text(), 'the owned Orca is suspended')
+                    started = time.monotonic()
+                    original = desktop.open_app('Files', 'org.luma.Files')
+                    assert '\nState:\tT' in status.read_text()
+                finally:
+                    try:
+                        signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                    os.close(descriptor)
+                sample['reader_pause_seconds'] = time.monotonic() - started
+            else:
+                original = desktop.open_app('Files', 'org.luma.Files')
             try:
                 if probe:
                     sample['files_window_title'] = original['title']
@@ -671,12 +689,16 @@ def main():
     mode.add_argument('--core-recovery', action='store_true', help='recover Core after changing the Settings switch')
     mode.add_argument('--shutdown-order', action='store_true', help='verify which process exits first on stop')
     mode.add_argument('--parallel-sessions', action='store_true', help='enable private readers on two desktops')
+    parser.add_argument('--pause-reader-during-files-launch', action='store_true',
+                        help='pause each owned Orca until Files maps to reproduce delayed launcher keys')
     parser.add_argument('--require-clean-stop', action='store_true',
                         help='verify ordinary session shutdown over both inputs with live speech services')
     parser.add_argument('--expect-session-compat', action='store_true',
                         help='verify that the session applies its compatibility patches to the supplied stock runtime')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.pause_reader_during_files_launch and not (args.parallel_sessions and args.expect_session_compat):
+        parser.error('--pause-reader-during-files-launch requires --parallel-sessions and --expect-session-compat')
     if args.require_clean_stop and (args.core_recovery or args.shutdown_order or args.parallel_sessions):
         parser.error('--require-clean-stop applies to the standard and --settings checks')
     runtime, report = args.runtime.resolve(), args.report.resolve()
@@ -707,7 +729,8 @@ def main():
         flags += ('--orca-runtime' if args.settings else '--with-orca-runtime', str(runtime))
         if args.parallel_sessions:
             exercise_parallel(report, launch, ('--profile', profile, '--orca-runtime', str(runtime)),
-                              compatibility=compatibility, result=result)
+                              compatibility=compatibility, pause_reader=args.pause_reader_during_files_launch,
+                              result=result)
             result['passed'] = True
             return
         if args.shutdown_order:

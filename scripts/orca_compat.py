@@ -17,6 +17,7 @@ PATCHES = (
     ROOT / 'dependencies/orca/43.1-guard-inactive-dispatch-logs.patch',
     ROOT / 'dependencies/orca/43.1-serialize-focus-speech-and-shutdown.patch',
     ROOT / 'dependencies/orca/43.1-responsive-startup-and-shutdown.patch',
+    ROOT / 'dependencies/orca/43.1-protect-qt-focus-speech-from-delayed-keys.patch',
 )
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
@@ -37,8 +38,8 @@ STOCK_HASHES = {
 PATCHED_HASHES = {
     ORCA_ENTRY: '940f4badb27647e8cdb6689d2cf042f9e858de3b3465618faf18d76bb382fc85',
     EVENT_MANAGER: '839fcb2772db133be75088955fe5e1bb482a0108c53dcbd3af220bd0fef6806f',
-    INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
-    DEFAULT_SCRIPT: 'abd56f86b3c89c4589cd62ec6896b9a55a8a8886a9e910dbf46f788599cd3138',
+    INPUT_EVENT: '9d5be11de8c7c1160d8ab52ee1eee8e57d446228083305a32881e5d46146ff78',
+    DEFAULT_SCRIPT: '0c448269b09065db01a60b45537141286959a3b07af034c9b23fa5dda2304200',
     QT_SCRIPT: '92c4e49b580cb844d015c01ca669c210678288cbb7c3f3e85f74baca25ec23d4',
     ORCA_MAIN: 'dc3139b4428ad1df4315fdb678b76fe63f9d5fa7251ad84dc8ac908c02814e09',
 }

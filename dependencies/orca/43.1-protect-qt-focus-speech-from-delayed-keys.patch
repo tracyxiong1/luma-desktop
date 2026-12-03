@@ -1,0 +1,40 @@
+--- a/orca/input_event.py
++++ b/orca/input_event.py
+@@ -825,0 +826,11 @@
++    def _keyPredatesFocusSpeech(self):
++        announced = getattr(self._script, '_focusSpeechTimeMs', None)
++        if announced is None or not self.timestamp:
++            return False
++
++        # Qt sends the low 32 bits of wall-clock milliseconds. Other sources may
++        # send event counters or uptime, so use only a plausible recent time.
++        now = time.time_ns() // 1_000_000
++        age = (now - self.timestamp) & 0xffffffff
++        return 0 <= now - announced < age <= 10_000
++
+@@ -827,0 +839,3 @@
++            # The key still reaches the normal command and modifier handling.
++            if self._keyPredatesFocusSpeech():
++                return False
+--- a/orca/scripts/default.py
++++ b/orca/scripts/default.py
+@@ -39 +39 @@
+-from gi.repository import Atspi
++from gi.repository import Atspi, GLib
+@@ -900,5 +900,11 @@
+-        # Cancel once before the whole focus description. Speech Dispatcher
+-        # can receive several utterances for one description.
+-        if (self.interruptSpeechOnFocusChange and utterances and not shouldNotInterrupt
+-                and not settings.silenceSpeech and event and event.type == 'object:state-changed:focused'):
+-            speech.stop()
++        if self.interruptSpeechOnFocusChange and utterances and not settings.silenceSpeech:
++            try:
++                previousWindow = self.utilities.topLevelObject(oldLocusOfFocus)
++            except GLib.Error:
++                previousWindow = None
++            enteringWindow = topLevel is not None and previousWindow != topLevel
++            focused = event and event.type == 'object:state-changed:focused'
++            # Cancel once before the whole new description is queued.
++            if enteringWindow or (focused and not shouldNotInterrupt):
++                speech.stop()
++            self._focusSpeechTimeMs = time.time_ns() // 1_000_000
