@@ -12,10 +12,12 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 
 from PIL import Image, ImageChops
@@ -27,6 +29,7 @@ from browser_fixture import (
 )
 from capture import capture
 from control_client import ControlClient
+from display_lease import DisplayLease, wait_xserver
 from releasectl import Releases
 from validation import wait
 from validation_remote import _transport, supports_remote_fixed_size, verify_frame_encoding
@@ -810,8 +813,9 @@ def handoff(firefox, chromium, run, record, original):
 
 
 @contextmanager
-def owned_process(argv, environment, log=subprocess.DEVNULL):
-    process = subprocess.Popen(argv, env=environment, stdout=log, stderr=log, start_new_session=True)
+def owned_process(argv, environment, log=subprocess.DEVNULL, *, pass_fds=()):
+    process = subprocess.Popen(argv, env=environment, stdout=log, stderr=log,
+                               start_new_session=True, pass_fds=pass_fds)
     try:
         yield process
     finally:
@@ -824,7 +828,91 @@ def owned_process(argv, environment, log=subprocess.DEVNULL):
                 process.wait()
 
 
-def standalone_focus(run, control, browser, directory, binary, record, recover_missed_focus=False):
+def standalone_switcher(run, control, directory, environment, xdotool, wid, record):
+    def input_owner():
+        current = control.request('remote_input_status')['remote_input']
+        assert current['phase'] == 'active', current['phase']
+        return current['source_epoch'], current['browser_lease']
+
+    def observe():
+        state = control.state()['state']
+        metrics = control.request('metrics')
+        return dict(switcher=state['switcher'], active=[w['id'] for w in state['windows'] if w['active']],
+                    pressed=metrics['keyboard_pressed_count'], system_keys=metrics['system_keys'],
+                    text=READ(run/'qt-ime.json')['text'])
+
+    windows = control.state()['state']['windows']
+    notes = next(w['id'] for w in windows if w['app_id']==APP and w['active'])
+    before = observe()
+    assert before['pressed'] == 0 and not before['system_keys']['physical_keys'] and not before['switcher']['active'], before
+    owner = input_owner()
+    samples = {'notes_id': notes, 'before': before}
+
+    def selected_preview():
+        current = observe()
+        switcher = current['switcher']
+        if switcher['active'] and current['system_keys']['physical_keys']:
+            assert switcher['keyboard']
+            selected = next(e['window'] for e in switcher['entries'] if e['id']==switcher['selected'])
+            assert selected != notes and current['active'] == [notes], current
+            return dict(current, selected_window=selected)
+
+    with owned_process(['xmessage', '-title', 'Luma Switcher Focus Target',
+                        '-geometry', '270x80+36+42', 'Separate focus target'], environment):
+        target = wait(lambda: xdotool('search','--onlyvisible','--name','^Luma Switcher Focus Target',
+                                     check=False), 'owned switcher focus target')
+        try:
+            xdotool('windowactivate','--sync',wid,'keydown','Super_L','key','Tab')
+            samples['preview'] = wait(selected_preview, 'standalone Firefox opens a held Super switcher')
+            started = time.monotonic()
+            xdotool('windowactivate','--sync',target)
+            assert xdotool('getwindowfocus')==target
+            xdotool('keyup','Super_L')
+            samples['outside'] = observe()
+            assert samples['outside']['active'] == [notes], samples
+            xdotool('windowactivate','--sync',wid)
+            assert xdotool('getwindowfocus')==wid
+            xdotool('key','z')
+
+            def first_input():
+                current = observe()
+                if current['text'] == before['text']+'z' and not current['switcher']['active']:
+                    assert current['active'] == [notes] and current['pressed'] == 0, current
+                    assert not current['system_keys']['physical_keys'], current
+                    return current
+
+            samples['after'] = wait(first_input, 'first real key after return types once in the original Notes', 5)
+            samples['elapsed_seconds'] = time.monotonic() - started
+            assert input_owner() == owner
+            record('standalone Firefox cancels the preview and types in the original window on return',
+                   notes_id=notes, selected_window=samples['preview']['selected_window'],
+                   preview_active_outside=samples['outside']['switcher']['active'],
+                   physical_keys_outside=samples['outside']['system_keys']['physical_keys'], first_input='z',
+                   elapsed_seconds=samples['elapsed_seconds'], same_input_owner=True)
+
+            xdotool('keydown','Super_L','key','Tab')
+            normal = wait(selected_preview, 'a fresh held Super opens the original switcher')
+            xdotool('keyup','Super_L')
+
+            def confirmed():
+                current = observe()
+                if not current['switcher']['active']:
+                    assert current['active'] == [normal['selected_window']], current
+                    assert current['pressed'] == 0 and not current['system_keys']['physical_keys'], current
+                    return current
+
+            samples['normal_release'] = wait(confirmed, 'physical Super release confirms the selected window')
+            assert samples['normal_release']['text'] == samples['after']['text'] and input_owner() == owner
+            record('normal Super release in the foreground activates the selected window',
+                   selected_window=normal['selected_window'], same_input_owner=True)
+        finally:
+            xdotool('keyup','Super_L',check=False)
+            samples['final'] = observe()
+            (directory/'switcher-focus.json').write_text(json.dumps(samples,ensure_ascii=False,indent=2)+'\n')
+
+
+def standalone_focus(run, control, environment, directory, binary, record, recover_missed_focus=False,
+                     *, switcher_focus=False):
     profile = directory/'profile'
     profile.mkdir(mode=0o700)
     (profile/'user.js').write_text(
@@ -836,7 +924,7 @@ def standalone_focus(run, control, browser, directory, binary, record, recover_m
     connection.write_text('<script>location.replace('+
                           json.dumps((run/'remote-url').read_text().strip())+')</script>')
     connection.chmod(0o600)
-    environment = browser.env.copy()
+    environment = environment.copy()
     environment.pop('DBUS_SESSION_BUS_ADDRESS',None)
     environment.pop('SESSION_MANAGER',None)
 
@@ -878,6 +966,9 @@ def standalone_focus(run, control, browser, directory, binary, record, recover_m
                     return False
 
                 wait(notes_input,'standalone viewer has enabled actual Notes input')
+                if switcher_focus:
+                    standalone_switcher(run, control, directory, environment, xdotool, wid, record)
+                    return
                 try:
                     xdotool('mousemove','--window',wid,410,400,'click',1,'keydown','Control_L','mousedown',1)
                     before = wait(lambda: held if all(held:=pressed()) else None,
@@ -922,17 +1013,53 @@ def standalone_focus(run, control, browser, directory, binary, record, recover_m
         connection.unlink(missing_ok=True)
 
 
+def native_switcher_focus(run, control, directory, binary, record):
+    config = directory/'browser-config'
+    shortcuts = config/'xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml'
+    shortcuts.parent.mkdir(parents=True)
+    # XFWM normally owns Super+Tab on this host. Let the isolated viewer receive it.
+    shortcuts.write_text('''
+<channel name="xfce4-keyboard-shortcuts" version="1.0">
+  <property name="xfwm4" type="empty">
+    <property name="custom" type="empty">
+      <property name="override" type="bool" value="true"/>
+    </property>
+  </property>
+</channel>
+''')
+    with DisplayLease(300, 400) as lease:
+        environment = dict(os.environ, DISPLAY=f':{lease.number}',
+                           XAUTHORITY=str(directory/'browser-Xauthority'),
+                           MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11',
+                           XDG_CONFIG_HOME=str(config),
+                           XDG_CACHE_HOME=str(directory/'browser-cache'))
+        subprocess.run(['xauth','-f',environment['XAUTHORITY'],'add',environment['DISPLAY'],
+                        '.',secrets.token_hex(16)], env=environment, check=True, capture_output=True)
+        with (directory/'browser-xvfb.log').open('wb') as log, owned_process(
+                ['Xvfb',environment['DISPLAY'],'-screen','0','1600x1200x24','-nolisten','tcp',
+                 '-auth',environment['XAUTHORITY']],environment,log,pass_fds=(lease.fd,)) as xvfb:
+            wait_xserver(xvfb, lease.number)
+            standalone_focus(run, control, environment, directory, binary, record, switcher_focus=True)
+        assert not Path(f'/tmp/.X11-unix/X{lease.number}').exists()
+        assert not Path(f'/tmp/.X{lease.number}-lock').exists()
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox-executable',type=Path,help='use this explicitly selected Playwright-patched Firefox')
     parser.add_argument('--native-firefox',type=Path,help='also test physical X11 focus in this standalone Firefox')
-    parser.add_argument('--recover-missed-focus',action='store_true',
-                        help='validate return input after a standalone browser misses native blur')
+    modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--recover-missed-focus',action='store_true',
+                       help='validate return input after a standalone browser misses native blur')
+    modes.add_argument('--native-switcher-focus',action='store_true',
+                       help='verify a held window switcher across an external X11 focus change')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
     if args.recover_missed_focus and not args.native_firefox:
         parser.error('--recover-missed-focus requires --native-firefox')
+    if args.native_switcher_focus and not args.native_firefox:
+        parser.error('--native-switcher-focus requires --native-firefox')
     base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
     print(base,flush=True)
     home, browser_home, chrome_home, run = (base/name for name in
@@ -940,6 +1067,8 @@ def main():
     for directory in (home,browser_home,chrome_home):
         directory.mkdir(mode=0o700)
     result={'passed':False,'checks':[]}
+    if args.native_switcher_focus:
+        references = _transport.reference_processes()
     launch = LAUNCH
     product_root = ROOT
     if args.installed_bundle:
@@ -958,40 +1087,48 @@ def main():
         result['checks'].append(dict(name=name,**values))
         print(name,flush=True)
     try:
-        flags=['--with-ime','--with-remote-clipboard','--with-remote-files']
-        if supports_remote_fixed_size(product_root):
-            flags.append('--remote-fixed-size')
         profile_args = ['--profile', args.profile] if args.profile else []
-        flags += profile_args
-        with launch(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \
-                ControlClient(session['runtime']) as control:
-            executable = args.firefox_executable or Path(p.firefox.executable_path)
-            result['firefox_executable_sha256']=hashlib.sha256(executable.read_bytes()).hexdigest()
-            browser=BrowserFixture(run,p,firefox=True,firefox_executable=args.firefox_executable,
-                                   device_scale_factor=DPR,environment={'HOME':str(browser_home)})
-            try:
-                result['firefox_version']=browser.browser.version
-                desk=VIEWER(browser.page,run,session,control)
-                original=exercise_firefox(desk,browser,run,browser_home,record)
-                second_run = base/'chromium'
-                second_run.mkdir()
-                chrome=BrowserFixture(second_run,p,environment={'HOME':str(chrome_home)})
-                try:
-                    result['chromium_version']=chrome.browser.version
-                    handoff(desk,chrome,run,record,original)
-                finally:
-                    chrome.close()
-                if args.native_firefox:
-                    directory=base/'native-firefox'
-                    native_home=directory/'home'
-                    native_home.mkdir(parents=True,mode=0o700)
-                    with launch(directory/'session',native_home,None,remote=True,extra_args=profile_args) as (_,native), \
-                            ControlClient(native['runtime']) as native_control:
-                        standalone_focus(directory/'session',native_control,browser,directory,
-                                         args.native_firefox.resolve(),record,args.recover_missed_focus)
-                        assert native['compositor_build']==session['compositor_build']
-            finally:
-                browser.close()
+        if args.native_switcher_focus:
+            flags = [*profile_args, '--with-gtk']
+        else:
+            flags = [*profile_args, '--with-ime', '--with-remote-clipboard', '--with-remote-files']
+            if supports_remote_fixed_size(product_root):
+                flags.append('--remote-fixed-size')
+        with launch(run,home,None,remote=True,extra_args=flags) as (_,session), ControlClient(session['runtime']) as control:
+            if args.native_switcher_focus:
+                binary = args.native_firefox.resolve(strict=True)
+                result['firefox_version'] = subprocess.check_output([binary,'--version'],text=True,timeout=5).strip()
+                result['firefox_executable_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+                native_switcher_focus(run, control, browser_home, binary, record)
+            else:
+                with sync_playwright() as p:
+                    executable = args.firefox_executable or Path(p.firefox.executable_path)
+                    result['firefox_executable_sha256']=hashlib.sha256(executable.read_bytes()).hexdigest()
+                    browser=BrowserFixture(run,p,firefox=True,firefox_executable=args.firefox_executable,
+                                           device_scale_factor=DPR,environment={'HOME':str(browser_home)})
+                    try:
+                        result['firefox_version']=browser.browser.version
+                        desk=VIEWER(browser.page,run,session,control)
+                        original=exercise_firefox(desk,browser,run,browser_home,record)
+                        second_run = base/'chromium'
+                        second_run.mkdir()
+                        chrome=BrowserFixture(second_run,p,environment={'HOME':str(chrome_home)})
+                        try:
+                            result['chromium_version']=chrome.browser.version
+                            handoff(desk,chrome,run,record,original)
+                        finally:
+                            chrome.close()
+                        if args.native_firefox:
+                            directory=base/'native-firefox'
+                            native_home=directory/'home'
+                            native_home.mkdir(parents=True,mode=0o700)
+                            with launch(directory/'session',native_home,None,remote=True,extra_args=profile_args) as (_,native), \
+                                    ControlClient(native['runtime']) as native_control:
+                                standalone_focus(directory/'session',native_control,browser.env,directory,
+                                                 args.native_firefox.resolve(),record,args.recover_missed_focus)
+                                assert native['compositor_build']==session['compositor_build']
+                    finally:
+                        browser.close()
             running_core = Path('/proc', str(session['compositor_pid']), 'exe')
             if args.installed_bundle:
                 assert running_core.resolve().is_relative_to(product_root)
@@ -1000,6 +1137,12 @@ def main():
         if args.installed_bundle:
             assert releases.validate(bundle_name) == (product_root, bundle)
             result['installed_bundle']['sealed_after_run'] = True
+        if args.native_switcher_focus:
+            assert READ(run/'session.json')['session_status'] == 'stopped'
+            assert all((_transport.identity(int(pid)) or {}).get('start_ticks') == value['start_ticks']
+                       for pid, value in references.items())
+            result['cleanup'] = dict(session='stopped', runtime_removed=not Path(session['runtime']).exists(),
+                                     private_browser_display_removed=True, reference_processes_unchanged=True)
         result['passed']=True
     finally:
         (base/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
