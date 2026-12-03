@@ -102,6 +102,7 @@ impl SelectionHandler for Luma {
                         || self.clipboard_snapshot_queued_for(source)
                 });
                 self.clipboard_snapshot = None;
+                self.clipboard_retired_generation = None;
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
                 self.observe_remote_clipboard_selection(mimes.as_deref());
@@ -124,6 +125,9 @@ impl SelectionHandler for Luma {
                 None
             };
             self.new_selection(target, None, seat);
+            if target == SelectionTarget::Clipboard {
+                self.clipboard_retired_generation = Some(self.clipboard_generation);
+            }
             if let Some(copy) = copy {
                 self.clipboard_copy = Some(copy);
             }

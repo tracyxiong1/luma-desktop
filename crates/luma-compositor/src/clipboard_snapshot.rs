@@ -1,6 +1,9 @@
 use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
 
-use smithay::{reexports::wayland_server::backend::ObjectId, wayland::selection::SelectionSource};
+use smithay::{
+    reexports::wayland_server::backend::ObjectId,
+    wayland::selection::{current_selection_mime_types, SelectionSource, SelectionTarget},
+};
 
 use crate::{
     clipboard_history::{clipboard_formats_allowed, ClipboardCapture, MAX_BYTES, TEXT_TYPES},
@@ -122,5 +125,17 @@ impl Luma {
                 snapshot.generation == self.clipboard_generation && !self.session_locked()
             })
             .map_or(0, |snapshot| snapshot.text.len())
+    }
+
+    pub(crate) fn chromium_clipboard_unavailable(&mut self) -> bool {
+        self.refresh_clipboard_snapshot();
+        // Chromium can replace selected text with an empty string even when
+        // there is no advertised clipboard offer.
+        (self.clipboard_retired_generation == Some(self.clipboard_generation)
+            && current_selection_mime_types(&self.seat, SelectionTarget::Clipboard)
+                .is_none_or(|mimes| mimes.is_empty()))
+            || self.clipboard_snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.text.is_empty() && (snapshot.queued || !snapshot.reading.is_empty())
+            })
     }
 }

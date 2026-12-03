@@ -462,6 +462,9 @@ static void command(char *line) {
         strcpy(held_send_mime, words[1]);
     } else if (!strcmp(words[0], "resume-send") && count == 1) {
         held_send_mime[0] = 0;
+    } else if (!strcmp(words[0], "abort-send") && count == 1) {
+        for (int i = 0; i < MAX_SENDS; i++)
+            if (sends[i].active) send_close(&sends[i], false);
     } else if (!strcmp(words[0], "retire-source") && count == 1) {
         struct source *source = current_source;
         if (!source || !source->object)

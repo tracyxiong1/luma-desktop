@@ -16,7 +16,9 @@ use smithay::{
     reexports::wayland_server::backend::ObjectId,
     utils::{IsAlive, SERIAL_COUNTER},
     wayland::{
+        compositor::with_states,
         input_method::{InputMethodKeyboardGrab, InputMethodSeat},
+        shell::xdg::XdgToplevelSurfaceData,
         text_input::TextInputHandle,
     },
 };
@@ -64,6 +66,7 @@ struct Counters {
     virtual_keys_blocked: u64,
     virtual_modifiers_blocked: u64,
     remote_text_blocked: u64,
+    chromium_paste_blocked: u64,
 }
 
 #[derive(Default)]
@@ -71,6 +74,9 @@ pub struct ImeGate {
     pending: Option<Pending>,
     // Keys whose presses were canceled must not send orphan releases/repeats.
     suppressed: HashSet<Keycode>,
+    // Unlike IME queue suppression, Smithay tracks these intercepted presses.
+    // Their releases must also go through its filter to update physical state.
+    blocked_pastes: HashSet<Keycode>,
     focus_epoch: u64,
     focus_grab_generation: u64,
     pub grab_generation: u64,
@@ -96,6 +102,7 @@ impl ImeGate {
             self.counters.discarded_keys += pending.keys.len() as u64;
         }
         self.suppressed.clear();
+        self.blocked_pastes.clear();
         self.pending_text_input.clear();
         // Keep the outstanding activation count. The leave/enter callbacks
         // require a newer grab themselves; reserving another activation here
@@ -213,6 +220,13 @@ impl Luma {
         if stale_ime {
             keyboard.unset_grab(self);
         }
+        let chromium = event.state == KeyState::Pressed
+            && keyboard.modifier_state().ctrl
+            && event.source == self.remote_input.input_source()
+            && event.source.is_some()
+            && keyboard
+                .current_focus()
+                .is_some_and(|focus| chromium_window(&focus));
         let code = event.code.raw().saturating_sub(8);
         let shift_f10 = code == F10_EVDEV && event.state == KeyState::Pressed && {
             // Keep the seat's modifier state at delivery, before Shift can be released.
@@ -246,6 +260,28 @@ impl Luma {
                     serial,
                     event.time,
                     |state, modifiers, keysym| {
+                        if state.ime_gate.blocked_pastes.contains(&event.code) {
+                            if event.state == KeyState::Released {
+                                state.ime_gate.blocked_pastes.remove(&event.code);
+                            }
+                            return FilterResult::Intercept(());
+                        }
+                        if chromium
+                            && modifiers.ctrl
+                            && !modifiers.alt
+                            && !modifiers.logo
+                            && !modifiers.iso_level3_shift
+                            && !modifiers.iso_level5_shift
+                            && keysym
+                                .raw_latin_sym_or_raw_current_sym()
+                                .and_then(|symbol| symbol.key_char())
+                                == Some('v')
+                            && state.chromium_clipboard_unavailable()
+                        {
+                            state.ime_gate.blocked_pastes.insert(event.code);
+                            state.ime_gate.counters.chromium_paste_blocked += 1;
+                            return FilterResult::Intercept(());
+                        }
                         if event.state == KeyState::Pressed {
                             state.remember_clipboard_copy(
                                 &keyboard,
@@ -401,6 +437,7 @@ impl Luma {
         // Their real releases are consumed by SystemKeys, so no suppression
         // entry may survive to eat the next fresh press in the application.
         self.ime_gate.suppressed.clear();
+        self.ime_gate.blocked_pastes.clear();
         let mut held = keyboard.pressed_keys();
         held.extend(keyboard.forwarded_pressed_keys());
         for code in held {
@@ -507,4 +544,28 @@ impl Luma {
             }
         }
     }
+}
+
+fn chromium_window(focus: &KeyboardFocus) -> bool {
+    let KeyboardFocus::Wayland(surface) = focus else {
+        return false;
+    };
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .is_some_and(|data| {
+                data.lock().unwrap().app_id.as_deref().is_some_and(|id| {
+                    matches!(
+                        id,
+                        "chromium"
+                            | "chromium-browser"
+                            | "org.chromium.Chromium"
+                            | "google-chrome"
+                            | "google-chrome-stable"
+                            | "com.google.Chrome"
+                    ) || id.starts_with("chrome-")
+                })
+            })
+    })
 }

@@ -44,6 +44,8 @@ parser.add_argument('--require-gtk-paste-snapshot', action='store_true',
                     help='require a completed clipboard snapshot in the GTK source-exit check')
 parser.add_argument('--clipboard-retire-before-eof', action='store_true',
                     help='retire the Wayland offer while its pending Chromium paste pipe remains open')
+parser.add_argument('--require-clipboard-paste-guard', action='store_true',
+                    help='verify Chromium keyboard protection during acquisition and after selection loss')
 parser.add_argument('--gtk-copy-on-switch', action='store_true',
                     help='finish a GTK copy or cut after focus switches to Chromium')
 args = parser.parse_args()
@@ -65,6 +67,8 @@ if args.require_gtk_paste_snapshot and not args.gtk_paste_source_exit:
     parser.error('--require-gtk-paste-snapshot requires --gtk-paste-source-exit')
 if args.clipboard_retire_before_eof and (not args.gtk_paste_trace or args.gtk_paste_source_exit):
     parser.error('--clipboard-retire-before-eof requires --gtk-paste-trace and its own clipboard session')
+if args.require_clipboard_paste_guard and not args.clipboard_retire_before_eof:
+    parser.error('--require-clipboard-paste-guard requires --clipboard-retire-before-eof')
 if args.gtk_copy_on_switch and not args.gtk_paste_trace:
     parser.error('--gtk-copy-on-switch requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
@@ -639,17 +643,24 @@ try:
             mime = 'text/plain;charset=utf-8'
             payload = run / 'pending-clipboard.txt'
             payload.write_text('Clipboard from the controlled source')
-            def begin_held_paste(source, probe, text):
+
+            def publish_held_offer(source, probe, path, shortcut='Tab'):
                 activate(probe)
                 focused = source.wait(lambda value: value if value['keyboard_focus'] else None,
                                       'the selection fixture receives keyboard focus')
-                ev('key', 'Tab')
+                ev('key', shortcut)
                 source.wait(lambda value: value['input_serial'] != focused['input_serial'],
                             'the selection fixture receives a new input serial')
                 previous = control.request('metrics')['clipboard_generation']
                 source.command('hold-send', mime)
-                source.command('offer', mime, payload)
+                source.command('offer', mime, path)
                 wait(lambda: control.request('metrics')['clipboard_generation'] > previous, 'the clipboard changes')
+
+            def blocked_pastes():
+                return control.request('metrics')['ime_gate']['counters'].get('chromium_paste_blocked', 0)
+
+            def begin_held_paste(source, probe, text):
+                publish_held_offer(source, probe, payload)
                 activate(window(prefix + text))
                 offset = (run/'chromium.log').stat().st_size
                 ev('key', 'ctrl+a', 'ctrl+v')
@@ -666,6 +677,57 @@ try:
                 source.command('resume-send')
                 wait(lambda: window(prefix + original), 'Chromium inserts the completed transfer')
                 record('Chromium pastes the matching text once the held pipe delivers it')
+
+                if args.require_clipboard_paste_guard:
+                    path = run / 'clipboard-guarded-paste.txt'
+                    replacement = 'Clipboard captured after the first shortcut'
+                    path.write_text(replacement)
+                    paste_progress = dict(step='acquire-before-paste',
+                                          offsets={'chromium': (run/'chromium.log').stat().st_size})
+                    publish_held_offer(source, probe, path, 'ctrl+c')
+                    capture = source.wait(lambda state: state['send']['active'],
+                                          'the compositor asks the active source for copied text')
+                    target = window(prefix + original)
+                    activate(target)
+                    offset = (run/'chromium.log').stat().st_size
+                    blocked = blocked_pastes()
+                    ev('key', 'ctrl+a', 'ctrl+v')
+                    wait(lambda: blocked_pastes() == blocked + 1, 'the incomplete copy blocks one paste shortcut')
+                    assert source.state()['send']['active'] == capture
+                    assert not any(RECEIVE_SELECTION.search(line) for line in trace_lines('chromium', offset))
+                    assert window(prefix + original)['active']
+                    source.command('resume-send')
+                    wait(lambda: control.request('metrics').get('clipboard_snapshot_formats', 0),
+                         'the original copy becomes available')
+                    ev('key', 'ctrl+v')
+                    received = wait(lambda: window(prefix + replacement), 'a fresh paste inserts the complete copy')
+                    assert received['id'] == target['id']
+                    assert blocked_pastes() == blocked + 1
+                    original = replacement
+                    record('Chromium blocks a paste during clipboard acquisition and accepts a fresh paste afterwards')
+
+                    paste_progress = dict(step='retire-an-incomplete-copy',
+                                          offsets={'chromium': (run/'chromium.log').stat().st_size})
+                    publish_held_offer(source, probe, path, 'ctrl+c')
+                    source.wait(lambda state: state['send']['active'], 'the new copy has an open capture pipe')
+                    activate(received)
+                    blocked = blocked_pastes()
+                    offset = (run/'chromium.log').stat().st_size
+                    ev('key', 'ctrl+a', 'ctrl+v')
+                    wait(lambda: blocked_pastes() == blocked + 1, 'an incomplete replacement prevents a paste')
+                    previous = control.request('metrics')['clipboard_generation']
+                    source.command('retire-source')
+                    source.command('sync')
+                    source.command('abort-send')
+                    assert control.request('metrics')['clipboard_generation'] > previous
+                    wait(lambda: any(match.group(1) == 'nil' for line in trace_lines('chromium', offset)
+                                     if (match := CHROME_SELECTION.search(line))),
+                         'Chromium receives the incomplete copy withdrawal')
+                    ev('key', 'ctrl+v')
+                    wait(lambda: blocked_pastes() == blocked + 2, 'a paste after withdrawal is blocked')
+                    assert window(prefix + original)['active']
+                    assert not any(RECEIVE_SELECTION.search(line) for line in trace_lines('chromium', offset))
+                    record('Chromium preserves selected text when a copy is withdrawn before providing bytes')
 
                 paste_progress = dict(step='retire-before-eof', offsets={'chromium': (run/'chromium.log').stat().st_size})
                 offset, pending = begin_held_paste(source, probe, original)
@@ -716,6 +778,33 @@ try:
                    chromium_offer_destroyed_before_eof=destroyed_before_eof,
                    bytes_before_eof=sum(job['bytes'] for job in send['transfers'] if job['active']),
                    selected_text_preserved=preserved)
+            existing = recovered['title'].removeprefix(prefix)
+            offset = (run/'chromium.log').stat().st_size
+            blocked = blocked_pastes()
+            ev('key', 'ctrl+a', 'ctrl+v')
+
+            def paste_finished():
+                if blocked_pastes() == blocked + 1:
+                    return 'blocked'
+                if any(event['type'] == 'keyup' and event.get('code') == 'KeyV'
+                       for line in trace_lines('chromium', offset) if (event := dom_event(line))):
+                    return 'forwarded'
+
+            outcome = wait(paste_finished, 'the repeat paste is blocked or delivered after selection loss')
+            assert not any(RECEIVE_SELECTION.search(line) for line in trace_lines('chromium', offset))
+            typed = [event['value'] for line in trace_lines('chromium', offset) if
+                     (event := dom_event(line)) and event['type'] == 'input' and event['target'] == 'entry']
+            assert not typed or typed == ['']
+            if args.require_clipboard_paste_guard:
+                assert outcome == 'blocked' and not typed and window(prefix + existing)['active']
+                ev('key', 'ctrl+shift+v')
+                wait(lambda: blocked_pastes() == blocked + 2, 'paste without formatting also waits for data')
+                wait(lambda: not control.request('metrics')['keyboard_pressed_count'],
+                     'the intercepted paste releases all physical keys')
+                ev('key', 'End', 'v')
+                wait(lambda: window(prefix + existing + 'v'), 'ordinary V still types after both blocked shortcuts')
+            record('Chromium handles a paste begun without an advertised clipboard offer',
+                   shortcut=outcome, selected_text_preserved=not typed)
             paste_progress = None
         if args.gtk_paste_source_exit:
             paste_progress = dict(step='copy selection from the GTK source before it exits',
