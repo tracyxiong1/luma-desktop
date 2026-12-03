@@ -138,6 +138,29 @@ def main():
                 result['observations'].append(dict(time_ns=time.monotonic_ns(), window=committed))
                 return committed
 
+            def leave_dock(identity, kind, scale):
+                attempt = dict(window=identity, toolkit=kind, scale=scale, waiting_since_ns=time.monotonic_ns())
+                result.setdefault('dock_returns', []).append(attempt)
+
+                def root_ready():
+                    core = state()
+                    shell = json.loads((run/'shell-state.json').read_text())
+                    dock = core['dock_keyboard']
+                    root_focused = any(w['id'] == dock['shell_window'] and w['active'] for w in core['windows'])
+                    attempt['last_focus'] = dict(dock=dock, core_root_active=root_focused,
+                                                 shell_root_focused=shell.get('shell_root_focused'))
+                    return (dock['active'] and dock['return_window'] == identity and root_focused
+                            and shell.get('shell_root_focused'))
+
+                # The menu can report closure before its native keyboard focus
+                # returns to the Dock root. Escape on that root leaves the Dock.
+                wait(root_ready, 'the native Dock root has the keyboard and remembers the original window')
+                attempt['escape_ns'] = time.monotonic_ns()
+                ev('key', 'Escape')
+                wait(lambda: not state()['dock_keyboard']['active'] and window(identity)['active'],
+                     'one Escape returns keyboard focus to the original window')
+                attempt['returned_ns'] = time.monotonic_ns()
+
             def text(kind, identity, scale, value):
                 w = wait(lambda: (w if (w:=window(identity)) and w['active'] else None), 'original editor focus')
                 if kind in ('qt','chromium'):
@@ -346,9 +369,7 @@ def main():
                     layout(identity, True, False, fill)
                     action(identity, 'unmaximize', pointer=True)
                     layout(identity, False, False, floating)
-                    # Real Escape leaves keyboard Dock focus and returns to the
-                    # original app; closing its menu alone does not imply that.
-                    ev('key', 'Escape')
+                    leave_dock(identity, kind, scale)
                     text(kind, identity, scale, f'{kind}-{scale}-restored')
                     action(identity, 'minimize')
                     wait(lambda: window(identity)['minimized'], 'original target actually minimized')
