@@ -1,0 +1,46 @@
+--- a/orca/scripts/default.py
++++ b/orca/scripts/default.py
+@@ -63,6 +63,8 @@
+ from orca.ax_value import AXValue
+ 
+ class Script(script.Script):
++
++    interrupt_speech_on_window_change = False
+ 
+     EMBEDDED_OBJECT_CHARACTER = '\ufffc'
+ 
+@@ -664,6 +666,12 @@
+         focus_manager.get_manager().set_active_window(active_window)
+         self.update_braille(new_focus)
+ 
++        # Some window entries have no associated AT-SPI event. Use the actual
++        # previous focus before substituting the new window for speech generation.
++        interrupt_for_window = (
++            self.interrupt_speech_on_window_change and active_window is not None
++            and not AXObject.is_ancestor(old_focus, active_window, inclusive=True)
++        )
+         if old_focus is None:
+             old_focus = active_window
+ 
+@@ -671,8 +679,8 @@
+             new_focus,
+             priorObj=old_focus)
+ 
+-        if self.utilities.shouldInterruptForLocusOfFocusChange(
+-           old_focus, new_focus, event):
++        if ((utterances and interrupt_for_window)
++                or self.utilities.shouldInterruptForLocusOfFocusChange(old_focus, new_focus, event)):
+             self.presentationInterrupt()
+         speech.speak(utterances, interrupt=False)
+         self._save_focused_object_info(new_focus)
+--- a/orca/scripts/toolkits/Qt/script.py
++++ b/orca/scripts/toolkits/Qt/script.py
+@@ -35,6 +35,8 @@
+ 
+ 
+ class Script(default.Script):
++
++    interrupt_speech_on_window_change = True
+ 
+     def get_utilities(self):
+         return Utilities(self)

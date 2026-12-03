@@ -60,14 +60,21 @@ RECIPES = (
     RuntimeRecipe('43.1-1', PATCHES, STOCK_HASHES, PATCHED_HASHES),
     RuntimeRecipe(
         '48.1-1+deb13u2~bpo12+1',
-        (ROOT / 'dependencies/orca/48.1-main-loop-sigterm.patch',),
+        (
+            ROOT / 'dependencies/orca/48.1-main-loop-sigterm.patch',
+            ROOT / 'dependencies/orca/48.1-interrupt-speech-on-qt-window-change.patch',
+        ),
         {
             ORCA_ENTRY: '2f1397daab24946da66cd8321b81dd26b1757d6b8118a2802f889db85a2d1021',
             ORCA_MAIN: 'c48b87206d8bbe08abf4c1e0603680bc88ea65218203d3602a2ae89bc95f48dc',
+            DEFAULT_SCRIPT: 'a00ffb60f6bea89094bb4f493bc17096254f2a7a3546241f10958db27efb5eb3',
+            QT_SCRIPT: '17b59b73be64565efdfbd3d48058a325dfe3ff3b7efe0b95db91f0b648471699',
         },
         {
             ORCA_ENTRY: '93a835cc4efe5fb6f6978af8aa71f4e69706b121a9d3cbfc8c1d38d9be724175',
             ORCA_MAIN: 'ecbbb69b4b05e8fd9a034a1fbfbb8d5584ccd12730194f2ea704d34fc7adb168',
+            DEFAULT_SCRIPT: '44cf7696f102ac311cdf92f6f9a792b31b258539f999ef17d1c2be5aa1df5341',
+            QT_SCRIPT: '2fd22ae961af272e2e361003df4b2df2bd55ddedd61e2b9ab0f4a87343d234f4',
         },
     ),
 )
