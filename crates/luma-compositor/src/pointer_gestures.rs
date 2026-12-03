@@ -220,6 +220,16 @@ impl Luma {
         self.finish_host_pointer_gesture(true);
     }
 
+    pub(crate) fn cancel_desktop_swipe(&mut self) {
+        if self
+            .host_pointer_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.workspace.is_some())
+        {
+            self.cancel_host_pointer_gesture();
+        }
+    }
+
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
         self.cancel_host_pointer_gesture();
         self.interrupt_finger_scroll();

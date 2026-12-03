@@ -236,6 +236,7 @@ impl Luma {
         if !self.switcher.active {
             return false;
         }
+        self.cancel_desktop_swipe();
         self.layout_shell();
         self.needs_redraw = true;
         true

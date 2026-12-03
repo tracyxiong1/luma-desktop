@@ -918,6 +918,8 @@ def main():
                         help='exercise raw workspace touch with a mixed-scale secondary output')
     parser.add_argument('--workspace-swipe-dual', action='store_true',
                         help='exercise a desktop trackpad swipe across a mixed-scale output boundary')
+    parser.add_argument('--workspace-swipe-overlays', action='store_true',
+                        help='exercise a held desktop swipe while opening and dismissing previews')
     parser.add_argument('--browser-pinch', type=Path, metavar='BROWSER',
                         help='also verify pinch zoom in a real Wayland Chromium or Chrome executable')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
@@ -1672,6 +1674,41 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 native_keyboard('mousemove', '--window', host_window,
                                 str(round(host_target['x']-offset['x']+x)),
                                 str(round(host_target['y']-offset['y']+y)), 'click', '1')
+
+            if args.workspace_swipe_overlays:
+                def overview_active():
+                    return guest_control.request('metrics')['overview'] is not None
+
+                def switcher_active():
+                    return guest_control.state()['state']['switcher']['active']
+
+                native_click(note['x']+note['width']/2, note['y']+note['height']/2)
+                wait(lambda: guest_control.state()['state']['shell_connected'], 'the real Shell is ready for shortcuts')
+                for name, shortcut, dismiss, is_active in (
+                    ('workspace overview', ('key', 'Super_L+F9'), ('key', 'Escape'), overview_active),
+                    ('application switcher', ('keydown', 'Super_L', 'key', 'Tab'),
+                     ('key', 'Escape', 'keyup', 'Super_L'), switcher_active),
+                ):
+                    move(8, 150)
+                    wait(lambda: guest_control.request('metrics')['pointer_window'] is None,
+                         'pointer is on the blank desktop')
+                    swipe_revision = int(state()['revision'])
+                    begin('swipe', 3)
+                    send('swipe', x=-130, y=3)
+                    native_keyboard(*shortcut)
+                    wait(is_active, f'the {name} opens during the swipe')
+                    native_keyboard(*dismiss)
+                    wait(lambda: not is_active(), f'the {name} closes before fingers lift')
+                    end('swipe')
+                    desktop_swipe([(120, 3)])
+                    desktop_swipe([(-120, 3)])
+                    wait(lambda: state()['active'] == '2' and not visible_notes(),
+                         'a new desktop swipe works after dismissing the overlay')
+                    check_swipe_revision(swipe_checks, f'opening the {name} cancels the held desktop swipe',
+                                         swipe_revision, int(state()['revision']))
+                    desktop_swipe([(120, 3)])
+                    wait(lambda: state()['active'] == '1' and visible_notes(),
+                         'a new swipe returns the original Notes window')
 
             if args.browser_pinch:
                 exercise_browser_pinch(args.browser_pinch, guest_control, session_path, move, native_click,

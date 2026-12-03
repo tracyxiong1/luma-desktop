@@ -547,6 +547,7 @@ impl Luma {
             self.restore_dock_keyboard_focus(anchor, time);
         }
         self.discard_pending_ime_keys();
+        self.cancel_desktop_swipe();
         self.cancel_touch_sequence();
         self.overview.revision += 1;
         self.overview.scene = Some(Scene {
