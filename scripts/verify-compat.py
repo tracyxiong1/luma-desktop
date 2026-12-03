@@ -34,6 +34,8 @@ parser.add_argument('--gtk-paste-output-cycle', action='store_true',
                     help='change the live output scale between each GTK copy and Chromium paste')
 parser.add_argument('--gtk-paste-reconnect', action='store_true',
                     help='reconnect RFB with Control held after Chromium takes focus and before each paste')
+parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
+                    help='hold GTK stopped for this long after Chromium requests clipboard data')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
@@ -41,6 +43,10 @@ if args.gtk_paste_output_cycle and not args.gtk_paste_trace:
     parser.error('--gtk-paste-output-cycle requires --gtk-paste-trace')
 if args.gtk_paste_reconnect and not (args.remote_input and args.gtk_paste_trace):
     parser.error('--gtk-paste-reconnect requires --remote-input and --gtk-paste-trace')
+if not 0 <= args.gtk_paste_source_delay_ms <= 5000:
+    parser.error('--gtk-paste-source-delay-ms must be in 0..5000')
+if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
+    parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
@@ -48,6 +54,7 @@ result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed 
           'gtk_paste_rounds': args.gtk_paste_rounds,
           'gtk_paste_output_cycle': args.gtk_paste_output_cycle,
           'gtk_paste_reconnect': args.gtk_paste_reconnect,
+          'gtk_paste_source_delay_ms': args.gtk_paste_source_delay_ms,
           'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 product, bundle = ROOT, None
 launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
@@ -88,10 +95,14 @@ def trace_lines(client, offset):
         return handle.read(end-handle.tell()).decode(errors='replace').splitlines()
 
 
+SET_SELECTION = re.compile(r'\.set_selection\(wl_data_source([@#]\d+),')
+RECEIVE_SELECTION = re.compile(r'wl_data_offer([@#]\d+)\.receive\("([^"]+)"')
+
+
 def paste_trace(offsets, text):
     gtk = '\n'.join(trace_lines('gtk', offsets['gtk']))
     chrome = trace_lines('chromium', offsets['chromium'])
-    sources = re.findall(r'\.set_selection\(wl_data_source([@#]\d+),', gtk)
+    sources = SET_SELECTION.findall(gtk)
     if not sources:
         return None
     mimes = re.findall(r'wl_data_source'+re.escape(sources[-1])+r'\.send\("([^"]+)"', gtk)
@@ -103,7 +114,7 @@ def paste_trace(offsets, text):
         if 'wl_data_device' in line and '.selection(' in line:
             match = re.search(r'\.selection\(wl_data_offer([@#]\d+)\)', line)
             selected = match[1] if match else None
-        request = re.search(r'wl_data_offer([@#]\d+)\.receive\("([^"]+)"', line)
+        request = RECEIVE_SELECTION.search(line)
         if request and request[1] == selected and request[2] in mimes:
             receive = request.groups()
         if 'LUMA_PROBE_INPUT ' not in line:
@@ -226,6 +237,45 @@ try:
             return wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
                         else None, 'client owns clipboard')
 
+        def paste_with_stopped_source(chrome_window, source, generation, gesture, text):
+            assert source['pid'] == session['gtk_pid']
+            pid = source['pid']
+            source_stat = Path(f'/proc/{pid}/stat')
+            snapshot = paste_progress['delayed_source'] = {'requested_delay_ms': args.gtk_paste_source_delay_ms}
+            sources = SET_SELECTION.findall('\n'.join(trace_lines('gtk', paste_progress['offsets']['gtk'])))
+            assert sources, 'GTK advertises a clipboard source before suspension'
+            source_send = f'wl_data_source{sources[-1]}.send('
+            descriptor = os.pidfd_open(pid)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: source_stat.read_text().rsplit(') ', 1)[1][0] == 'T', 'the owned GTK source is stopped')
+                gtk_offset = (run/'gtk.log').stat().st_size
+                chromium_offset = (run/'chromium.log').stat().st_size
+                gesture()
+
+                def pending_requests():
+                    chrome_log = '\n'.join(trace_lines('chromium', chromium_offset))
+                    return [(offer, mime) for offer, mime in RECEIVE_SELECTION.findall(chrome_log)
+                            if mime.startswith('text/')]
+
+                wait(pending_requests, 'Chromium requests clipboard text while GTK is stopped')
+                started = time.monotonic()
+                time.sleep(args.gtk_paste_source_delay_ms / 1000)
+                requests = pending_requests()
+                snapshot.update(waited_ms=round((time.monotonic()-started)*1000), requests=requests)
+                assert source_stat.read_text().rsplit(') ', 1)[1][0] == 'T'
+                assert not any(source_send in line for line in trace_lines('gtk', gtk_offset))
+                assert not window('Luma Chromium | ' + text), 'the suspended source has not provided pasted bytes'
+                assert any(w['id'] == chrome_window and w['active'] for w in windows())
+                assert control.request('metrics')['clipboard_generation'] == generation
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+                os.close(descriptor)
+            return snapshot
+
         def click_widget(kind, title, name):
             w = window(title)
             geometry = json.loads((run / f'{kind}-geometry.json').read_text())[name]
@@ -319,14 +369,24 @@ try:
             paste_progress['step'] = 'paste in Chromium'
             current_window = next(w for w in windows() if w['id'] == chromium_identity[0])
             scale = paste_details.get('paste_scale', 1)
-            ev('mousemove', round((current_window['x'] + 120) * scale), round((current_window['y'] + 150) * scale),
-               'click', 1, 'key', *replace_text, 'ctrl+v')
+            def paste():
+                ev('mousemove', round((current_window['x'] + 120) * scale),
+                   round((current_window['y'] + 150) * scale), 'click', 1, 'key', *replace_text, 'ctrl+v')
+
+            if args.gtk_paste_source_delay_ms:
+                paste_details['delayed_source'] = paste_with_stopped_source(chromium_identity[0], gtk, generation,
+                                                                         paste, text)
+            else:
+                paste()
             chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
             assert (chrome['id'], chrome['pid'], chrome['window_generation']) == chromium_identity
             if args.gtk_paste_trace:
                 paste_progress['step'] = 'correlate clipboard messages and DOM input'
                 trace = wait(lambda: paste_trace(paste_progress['offsets'], text),
                              'GTK sends the requested MIME and Chromium records the pasted text', 4)
+                if args.gtk_paste_source_delay_ms:
+                    assert (trace['offer'], trace['mime']) in paste_details['delayed_source']['requests']
+                    assert control.request('metrics')['clipboard_generation'] == generation
                 result.setdefault('gtk_paste_trace', []).append(
                     dict(round=index+1, clipboard_generation=generation, chromium_window=chrome['id'],
                          **paste_details, **trace))
