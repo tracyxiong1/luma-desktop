@@ -660,6 +660,7 @@ def launch_generation(parser, args, core_recovery=None):
     remote_files = None
     exporter_identity = None
     manifest = None
+    reader = None
     xwayland_supervisor = None
     xwayland_state = dict(xwayland_status="disabled", xwayland_pid=None, xwayland_generation=None)
 
@@ -2068,6 +2069,13 @@ def launch_generation(parser, args, core_recovery=None):
             if supervisor is not None:
                 manifest['remote_status'] = 'stopping'
             publish_shutdown()
+        if reader:
+            # Keep application accessibility objects and the session bus
+            # available until the screen reader finishes its exit.
+            try:
+                reader.close()
+            except OSError as error:
+                print(f'Cannot complete ordered screen reader shutdown: {error}', file=sys.stderr)
         application_model_stop.set()
         forced_core_stop = False
         if (operator_stop and core_health is not None and compositor is not None

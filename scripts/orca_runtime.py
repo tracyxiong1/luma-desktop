@@ -66,6 +66,9 @@ class OrcaRuntime:
         return environment
 
 
+READER_STOP_GRACE = 2
+
+
 class ScreenReader:
     """Own the current session's reader and speech service across on/off cycles."""
 
@@ -92,6 +95,8 @@ class ScreenReader:
         self.reader = self.speech = None
         self.deadline = None
         self.after_stop = 'off'
+        self.stopping_process = None
+        self.forced = []
         if enabled:
             self.start()
         self.publish()
@@ -121,13 +126,54 @@ class ScreenReader:
     def stop(self, after='off', component=None, exit_code=None):
         if component:
             self.state.update(failed_component=component, exit_code=exit_code)
-        for process in (self.reader, self.speech):
-            if process is not None and process.poll() is None:
+        self.after_stop = after
+        self.stopping_process = None
+        self.forced = []
+        self.state['status'] = 'stopping'
+
+    def advance_stop(self):
+        # Orca may still need Speech Dispatcher for its exit announcement and
+        # to close the SSIP client. Retire the daemon only after Orca exits.
+        pairs = (('orca', self.reader), ('speech_dispatcher', self.speech))
+        for name, process in pairs:
+            if process is None or process.poll() is not None:
+                continue
+            now = time.monotonic()
+            if self.stopping_process is not process:
                 with suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
-        self.after_stop = after
-        self.deadline = time.monotonic() + 2
-        self.state['status'] = 'stopping'
+                self.stopping_process = process
+                self.deadline = now + READER_STOP_GRACE
+            elif self.deadline is not None and now >= self.deadline:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                    self.forced.append(name)
+                self.deadline = None
+            return
+
+        if any(process is not None for _, process in pairs):
+            self.state['last_shutdown'] = {
+                **{f'{name}_exit_code': process.returncode if process is not None else None
+                   for name, process in pairs},
+                'forced': self.forced,
+            }
+        for _, process in pairs:
+            if process is not None:
+                self.retire(process)
+        self.reader = self.speech = self.stopping_process = None
+        self.socket.unlink(missing_ok=True)
+        self.state.update(status=self.after_stop, orca_pid=None, speech_dispatcher_pid=None)
+
+    def close(self):
+        if self.state['status'] in ('starting', 'running'):
+            self.stop('stopped')
+        # Leave the generic session reaper in charge if a killed process has
+        # not returned by the end of both grace periods.
+        end = time.monotonic() + 2 * READER_STOP_GRACE + .5
+        while self.state['status'] == 'stopping' and time.monotonic() < end:
+            self.advance_stop()
+            if self.state['status'] == 'stopping':
+                time.sleep(.05)
 
     def consume_request(self):
         try:
@@ -176,20 +222,7 @@ class ScreenReader:
                     elif time.monotonic() >= self.deadline:
                         self.stop('failed', 'speech-dispatcher')
         if self.state['status'] == 'stopping':
-            active = [process for process in (self.reader, self.speech)
-                      if process is not None and process.poll() is None]
-            if not active:
-                for process in (self.reader, self.speech):
-                    if process is not None:
-                        self.retire(process)
-                self.reader = self.speech = None
-                self.socket.unlink(missing_ok=True)
-                self.state.update(status=self.after_stop, orca_pid=None, speech_dispatcher_pid=None)
-            elif self.deadline is not None and time.monotonic() >= self.deadline:
-                for process in active:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                self.deadline = None
+            self.advance_stop()
         if self.state != previous:
             self.publish()
             return True

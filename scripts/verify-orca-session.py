@@ -296,6 +296,126 @@ def exercise_core_recovery(base, launch, flags, *, remote, audio, result):
     result['retired'] = True
 
 
+def exercise_shutdown_order(base, product, launch, flags, *, remote, audio, result):
+    run, home = base/'session', base/'home'
+    home.mkdir(mode=0o700, parents=True)
+    env = {'LC_ALL': 'C.UTF-8'}
+    if remote:
+        flags += ('--with-remote-audio',)
+    else:
+        flags += ('--audio-socket', str(audio.socket))
+        env.update(audio.client_environment())
+
+    def snapshot():
+        return SESSION['read'](run/'session.json')
+
+    def reader_state(status):
+        state = snapshot().get('screen_reader', {})
+        return state if state.get('status') == status else None
+
+    def choose(desktop, focus, enabled):
+        desktop.send('key', 'space')
+        status = 'running' if enabled else 'off'
+        wait(lambda: focus(status, enabled), f'Settings shows the reader is {status}')
+        return wait(lambda: reader_state(status), f'the session reports {status}')
+
+    def still_serving(dispatcher, speech_socket):
+        # Allow an ordinary signal-driven service exit time to be observed.
+        time.sleep(.3)
+        try:
+            state = Path(f'/proc/{dispatcher}/stat').read_text().rsplit(') ', 1)[1].split()[0]
+        except FileNotFoundError:
+            state = 'gone'
+        assert state not in ('gone', 'Z', 'X') and speech_socket.is_socket(), (
+            'Speech Dispatcher stopped while the reader was still suspended'
+        )
+
+    def paused(pid):
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].startswith('T ')
+
+    def termination_pending(pid):
+        mask = 1 << (signal.SIGTERM - 1)
+        status = Path(f'/proc/{pid}/status').read_text()
+        return any(int(line.split()[1], 16) & mask for line in status.splitlines()
+                   if line.startswith(('SigPnd:', 'ShdPnd:')))
+
+    with launch(run, home, base/'profile', remote=remote, demo=False, extra_args=flags, extra_env=env) as (process, session):
+        speech_socket = Path(session['runtime'])/'speech.sock'
+        if remote:
+            audio = AudioRuntime(session['runtime'])
+        with ControlClient(session['runtime']) as control, ExitStack() as stack:
+            remote_input = RemoteInput(session, run, control) if remote else None
+            if remote_input:
+                stack.callback(remote_input.close, control)
+            desktop = SESSION['Desktop'](run, session, control, remote_input)
+            settings, focus = open_reader_control(desktop)
+            wait(lambda: focus('off', False), 'the original screen reader checkbox starts off')
+            fd = stack.enter_context(audio.capture())
+            os.set_blocking(fd, False)
+            first = choose(desktop, focus, True)
+            wait(lambda: amplitude(fd) > 100, 'the first Orca process is producing audio', 12)
+            reader, dispatcher = first['orca_pid'], first['speech_dispatcher_pid']
+            descriptor = os.pidfd_open(reader)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: paused(reader), 'Orca is suspended before Settings turns it off')
+                desktop.send('key', 'space')
+                wait(lambda: reader_state('stopping'), 'the desktop publishes an in-progress reader stop')
+                wait(lambda: termination_pending(reader), 'the suspended Orca has received SIGTERM')
+                still_serving(dispatcher, speech_socket)
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+                os.close(descriptor)
+            wait(lambda: focus('off', False), 'the reader exits and the original checkbox stays focused')
+            shutdown = wait(lambda: reader_state('off'), 'the first reader pair is reaped')['last_shutdown']
+            assert shutdown == dict(orca_exit_code=0, speech_dispatcher_exit_code=0, forced=[]), shutdown
+            assert not speech_socket.exists()
+            assert not Path(f'/proc/{reader}').exists() and not Path(f'/proc/{dispatcher}').exists()
+            result['ordered_settings_stop'] = shutdown
+            quiet(fd)
+            second = choose(desktop, focus, True)
+            wait(lambda: amplitude(fd) > 100, 'the replacement Orca process is producing audio', 12)
+            reader, dispatcher = second['orca_pid'], second['speech_dispatcher_pid']
+            descriptor = os.pidfd_open(reader)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: paused(reader), 'the replacement Orca is suspended before closing')
+                if remote_input:
+                    desktop.send('key', 'space')
+                    wait(lambda: reader_state('stopping'), 'the suspended reader enters shutdown')
+                    wait(lambda: termination_pending(reader), 'the suspended reader has received SIGTERM')
+                    still_serving(dispatcher, speech_socket)
+                    wait(lambda: focus('off', False), 'Settings finishes stopping a hung Orca', 8)
+                    shutdown = wait(lambda: reader_state('off'), 'the forced shutdown is recorded')['last_shutdown']
+                    assert shutdown == dict(orca_exit_code=-signal.SIGKILL, speech_dispatcher_exit_code=0,
+                                            forced=['orca']), shutdown
+                    assert desktop.window('org.luma.Settings')['id'] == settings['id']
+                    result['forced_settings_stop'] = shutdown
+                else:
+                    SESSION['command'](run, 'stop', session_root=product).check_returncode()
+                    wait(lambda: snapshot().get('session_status') == 'stopping', 'the desktop begins session shutdown')
+                    wait(lambda: termination_pending(reader), 'session shutdown has signalled Orca', 8)
+                    still_serving(dispatcher, speech_socket)
+                    assert desktop.window('org.luma.Settings')['id'] == settings['id']
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+                os.close(descriptor)
+    assert process.returncode == 0
+    assert not speech_socket.exists()
+    assert not Path(f'/proc/{reader}').exists() and not Path(f'/proc/{dispatcher}').exists()
+    if not remote:
+        shutdown = snapshot()['screen_reader']['last_shutdown']
+        assert shutdown == dict(orca_exit_code=0, speech_dispatcher_exit_code=0, forced=[]), shutdown
+        result['ordered_session_stop'] = shutdown
+    result['retired'] = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runtime', type=Path)
@@ -303,6 +423,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--settings', action='store_true', help='toggle the prepared reader in System Settings')
     mode.add_argument('--core-recovery', action='store_true', help='recover Core after changing the Settings switch')
+    mode.add_argument('--shutdown-order', action='store_true', help='verify which process exits first on stop')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     runtime, report = args.runtime.resolve(), args.report.resolve()
@@ -322,6 +443,15 @@ def main():
             assert not (Path(session['runtime'])/'speech.sock').exists()
             result['off_by_default'] = True
         flags += ('--orca-runtime' if args.settings else '--with-orca-runtime', str(runtime))
+        if args.shutdown_order:
+            flags = ('--profile', profile, '--orca-runtime', str(runtime))
+            with native_audio(report/'native-audio.log') as audio:
+                exercise_shutdown_order(report/'native', product, launch, flags, remote=False, audio=audio,
+                                        result=result['native'])
+            exercise_shutdown_order(report/'remote', product, launch, flags, remote=True, audio=None,
+                                    result=result['authenticated_rfb'])
+            result['passed'] = True
+            return
         if args.core_recovery:
             with native_audio(report/'native-audio.log') as audio:
                 exercise_core_recovery(report/'native', launch, flags, remote=False, audio=audio, result=result['native'])
@@ -336,6 +466,9 @@ def main():
         exercise(report/'remote', product, launch, flags, runtime, remote=True, audio=None, via_settings=args.settings,
                  result=result['authenticated_rfb'])
         result['passed'] = True
+    except Exception as error:
+        result['error'] = f'{type(error).__name__}: {error}'
+        raise
     finally:
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
 
