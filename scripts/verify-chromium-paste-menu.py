@@ -745,8 +745,53 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
             source.wait(lambda _: any(item['mime'] == streamed and item['done'] and item['bytes'] == len(data)
                                       for item in transfers(generation)),
                         'the producer accounts for the complete streamed transfer')
-            record('a large valid representation streams without truncation after the shortcut',
+            record('a large valid representation reaches the editor without truncation',
                    case=label, bytes=len(data))
+
+    one_shot_cases = result['shortcut_one_shot'] = []
+    for preferred, fallback, mime, shortcut in (
+        (large, None, MIME, 'ctrl+v'),
+        (empty, large, PLAIN, 'ctrl+shift+v'),
+    ):
+        generation = publish(preferred, alternate=fallback)
+        source.command('send-once')
+        offset = paste(generation, shortcut)
+        source.command('resume-send')
+        try:
+            wait(lambda: marker_text in events(offset), 'the editor pastes the complete one-shot transfer', 3)
+        except AssertionError:
+            delivered = False
+        else:
+            delivered = True
+            source.wait(lambda _: all(not item['active'] for item in transfers(generation)),
+                        'the one-shot producer reports its final transfer state')
+        sends = [item for item in transfers(generation) if item['mime'] == mime]
+        complete = len(sends) == 1 and sends[0]['done'] and sends[0]['bytes'] == len(data)
+        passed = delivered and complete
+        one_shot_cases.append(dict(shortcut=shortcut, mime=mime, expected_bytes=len(data),
+                                   editor_digest_matches=delivered, sends=sends, passed=passed))
+        if passed:
+            assert REQUEST.search(events(offset))
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            record('the same one-shot pipe delivers the complete text to the editor', shortcut=shortcut)
+
+    oversized = desk.run / 'over-paste-capture-limit.txt'
+    stream_text = data * 6
+    oversized.write_bytes(stream_text)
+    generation = publish(oversized, alternate=alternate)
+    source.command('send-in-order')
+    offset = paste(generation, 'ctrl+v')
+    source.command('resume-send')
+    stream_marker = f'LUMA_PROBE_LARGE_TEXT {len(stream_text)} {hashlib.sha256(stream_text).hexdigest()}'
+    wait(lambda: stream_marker in events(offset), 'the editor receives the serialized text above the capture limit', 5)
+    source.wait(lambda _: all(not item['active'] for item in transfers(generation)),
+                'the oversized transfer reaches EOF')
+    first_send = min(transfers(generation), key=lambda item: item['id'])
+    result['shortcut_over_capture_limit'] = dict(first_send=first_send,
+                                                 expected_bytes=len(stream_text),
+                                                 editor_digest_matches=True)
+    assert first_send['done'] and first_send['bytes'] == len(stream_text), first_send
+    record('the first source pipe continues streaming above the capture limit', bytes=len(stream_text))
 
     generation = publish(empty, alternate=empty)
     offset = paste(generation, 'ctrl+v')
@@ -760,6 +805,7 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     record('a shortcut with two empty formats preserves the original selection')
     assert all(check['passed'] for check in checks), checks
     assert all(check['passed'] for check in invalid_checks), invalid_checks
+    assert all(check['passed'] for check in one_shot_cases), one_shot_cases
 
 
 def main():

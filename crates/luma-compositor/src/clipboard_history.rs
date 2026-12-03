@@ -325,15 +325,25 @@ impl ClipboardCapture {
         self.poll_text()
     }
 
+    pub(crate) fn into_stream(self) -> (OwnedFd, Vec<u8>) {
+        (self.fd, self.data)
+    }
+
     fn poll_bytes(&mut self) -> Result<Option<Vec<u8>>, ClipboardReadError> {
         let mut block = [0u8; 4096];
         for _ in 0..TRANSFER_BATCH / block.len() {
-            match fd_io::read(&self.fd, &mut block) {
+            // Keep the first byte beyond the capture limit so a protected
+            // paste can continue consuming this same pipe without a new send.
+            let remaining = self.limit.saturating_sub(self.data.len());
+            let read_len = block.len().min(remaining.saturating_add(1));
+            match fd_io::read(&self.fd, &mut block[..read_len]) {
                 Ok(0) => return Ok(Some(std::mem::take(&mut self.data))),
-                Ok(len) if self.data.len() + len <= self.limit => {
-                    self.data.extend_from_slice(&block[..len])
+                Ok(len) => {
+                    self.data.extend_from_slice(&block[..len]);
+                    if len > remaining {
+                        return Err(ClipboardReadError::TooLarge);
+                    }
                 }
-                Ok(_) => return Err(ClipboardReadError::TooLarge),
                 Err(fd_io::Errno::AGAIN) => return Ok(None),
                 Err(fd_io::Errno::INTR) => continue,
                 _ => return Err(ClipboardReadError::Unavailable),

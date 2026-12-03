@@ -31,13 +31,14 @@ struct payload {
     char *mime;
     void *mapping;
     size_t size;
+    bool sent;
 };
 struct source {
     struct wl_data_source *object;
     struct zwp_primary_selection_source_v1 *primary_object;
     struct payload formats[3];
     unsigned generation, users;
-    bool cancelled;
+    bool cancelled, send_once, serial_sends;
     struct source *next;
 };
 struct send_job {
@@ -197,8 +198,16 @@ static void send_close(struct send_job *job, bool done) {
     struct source *source = job->source; job->source = NULL;
     source->users--; source_release(source);
 }
+static bool send_ready(const struct send_job *job) {
+    if (!job->active || !strcmp(job->mime, held_send_mime)) return false;
+    if (job->source->serial_sends)
+        for (int i = 0; i < MAX_SENDS; i++)
+            if (sends[i].active && sends[i].source == job->source && sends[i].id < job->id)
+                return false;
+    return true;
+}
 static void send_pump(struct send_job *job) {
-    if (!strcmp(job->mime, held_send_mime)) return;
+    if (!send_ready(job)) return;
     size_t budget = IO_BUDGET;
     while (job->active && job->bytes < job->size && budget) {
         size_t amount = (size_t)(job->size - job->bytes);
@@ -222,7 +231,7 @@ static void source_target(void *data, struct wl_data_source *object, const char 
     (void)data; (void)object; (void)mime;
 }
 static void start_send(struct source *source, const char *mime, int fd) {
-    const struct payload *format = NULL;
+    struct payload *format = NULL;
     for (size_t i = 0; i < sizeof source->formats / sizeof source->formats[0]; i++) {
         if (source->formats[i].mime && !strcmp(mime, source->formats[i].mime)) {
             format = &source->formats[i];
@@ -235,9 +244,11 @@ static void start_send(struct source *source, const char *mime, int fd) {
         close(fd); snprintf(command_error, sizeof command_error, "send rejected: capacity, MIME or FD error"); save(); return;
     }
     char *sent_mime = strdup(format->mime); if (!sent_mime) abort();
+    size_t size = source->send_once && format->sent ? 0 : format->size;
     free(job->mime);
-    *job = (struct send_job){.fd=fd, .source=source, .mime=sent_mime, .mapping=format->mapping, .id=++send_id, .size=format->size,
+    *job = (struct send_job){.fd=fd, .source=source, .mime=sent_mime, .mapping=format->mapping, .id=++send_id, .size=size,
                              .generation=source->generation, .active=true};
+    format->sent = true;
     source->users++; send_pump(job); save();
 }
 static void source_send(void *data, struct wl_data_source *object, const char *mime, int fd) {
@@ -540,6 +551,13 @@ static void command(char *line) {
     } else if (!strcmp(words[0], "abort-send") && count == 1) {
         for (int i = 0; i < MAX_SENDS; i++)
             if (sends[i].active) send_close(&sends[i], false);
+    } else if ((!strcmp(words[0], "send-once") || !strcmp(words[0], "send-in-order")) && count == 1) {
+        if (!current_source)
+            snprintf(command_error, sizeof command_error, "no current clipboard source");
+        else if (!strcmp(words[0], "send-once"))
+            current_source->send_once = true;
+        else
+            current_source->serial_sends = true;
     } else if (!strcmp(words[0], "clear-selection") && count == 1) {
         if (!keyboard_focus || !input_serial)
             snprintf(command_error, sizeof command_error, "clear requires a real focused key/button press");
@@ -697,7 +715,7 @@ int main(void) {
         };
         for (int i = 0; i < MAX_SENDS; i++) {
             struct send_job *job = &sends[i];
-            fds[3 + i] = (struct pollfd){job->active && strcmp(job->mime, held_send_mime) ? job->fd : -1, POLLOUT, 0};
+            fds[3 + i] = (struct pollfd){send_ready(job) ? job->fd : -1, POLLOUT, 0};
         }
         int polled = poll(fds, 3 + MAX_SENDS, -1);
         if (polled < 0) { wl_display_cancel_read(display); if (errno == EINTR) continue; result = 6; break; }

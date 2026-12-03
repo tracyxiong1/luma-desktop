@@ -5,8 +5,8 @@ use std::{
 
 use rustix::{
     event::{poll, PollFd, PollFlags},
-    fs::{fstat, FileType},
-    io::Errno,
+    fs::{fcntl_getfl, fcntl_setfl, fstat, FileType, OFlags},
+    io::{write, Errno},
     pipe::{pipe_with, splice, PipeFlags, SpliceFlags},
 };
 use smithay::{
@@ -21,8 +21,11 @@ use smithay::{
 };
 
 use crate::{
-    clipboard_history::TEXT_TYPES, focus::KeyboardFocus, ime_gate::chromium_window,
-    protected_paste::sensitive_plain_clipboard, Luma,
+    clipboard_history::{ClipboardCapture, TEXT_TYPES},
+    focus::KeyboardFocus,
+    ime_gate::chromium_window,
+    protected_paste::sensitive_plain_clipboard,
+    Luma,
 };
 
 const MAX_READS: usize = 8;
@@ -54,7 +57,11 @@ impl ClipboardRead {
 }
 
 enum ReadPhase {
-    Copying { pipe: OwnedFd, wrote_data: bool },
+    Copying {
+        pipe: OwnedFd,
+        prefix: Option<(Vec<u8>, usize)>,
+        wrote_data: bool,
+    },
     WaitingForWithdrawal(Instant),
 }
 
@@ -115,10 +122,7 @@ impl Luma {
             None
         };
         let withdraw_empty_offer = chromium_window(&focus);
-        if (!withdraw_empty_offer && alternate_mime.is_none())
-            || !fstat(&destination)
-                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
-        {
+        if (!withdraw_empty_offer && alternate_mime.is_none()) || !clipboard_pipe(&destination) {
             return Some(destination);
         }
         let Ok((pipe, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
@@ -134,10 +138,44 @@ impl Luma {
             withdraw_empty_offer,
             phase: ReadPhase::Copying {
                 pipe,
+                prefix: None,
                 wrote_data: false,
             },
         });
         Some(writer)
+    }
+
+    pub(crate) fn resume_captured_clipboard_read(
+        &mut self,
+        capture: ClipboardCapture,
+        recipient: &ClientId,
+        offer: &ObjectId,
+        destination: OwnedFd,
+    ) -> Option<OwnedFd> {
+        if self.clipboard_reads.active.len() >= MAX_READS
+            || !clipboard_pipe(&destination)
+            || fcntl_getfl(&destination)
+                .and_then(|flags| fcntl_setfl(&destination, flags | OFlags::NONBLOCK))
+                .is_err()
+        {
+            return Some(destination);
+        }
+        let (pipe, prefix) = capture.into_stream();
+        self.clipboard_reads.active.push(ClipboardRead {
+            destination,
+            offer: offer.clone(),
+            recipient: recipient.clone(),
+            generation: self.clipboard_generation,
+            focus_epoch: self.ime_gate.focus_epoch(),
+            alternate_mime: None,
+            withdraw_empty_offer: false,
+            phase: ReadPhase::Copying {
+                pipe,
+                prefix: Some((prefix, 0)),
+                wrote_data: false,
+            },
+        });
+        None
     }
 
     pub(crate) fn refresh_clipboard_reads(&mut self) {
@@ -151,7 +189,26 @@ impl Luma {
             let offer_alive = || handle.object_info(read.offer.clone()).is_ok();
             match &mut read.phase {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
-                ReadPhase::Copying { pipe, wrote_data } => {
+                ReadPhase::Copying {
+                    pipe,
+                    prefix,
+                    wrote_data,
+                } => {
+                    if let Some((bytes, offset)) = prefix {
+                        return match write(&read.destination, &bytes[*offset..]) {
+                            Ok(0) => false,
+                            Ok(written) => {
+                                *wrote_data = true;
+                                *offset += written;
+                                if *offset == bytes.len() {
+                                    *prefix = None;
+                                }
+                                true
+                            }
+                            Err(Errno::AGAIN | Errno::INTR) => true,
+                            Err(_) => false,
+                        };
+                    }
                     match splice(
                         &*pipe,
                         None,
@@ -231,4 +288,8 @@ impl Luma {
             }
         }
     }
+}
+
+fn clipboard_pipe(fd: &OwnedFd) -> bool {
+    fstat(fd).is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
 }
