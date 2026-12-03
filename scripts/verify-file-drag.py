@@ -434,6 +434,18 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             wait(lambda: location(downloads), 'the original favorite is visible again')
             record('removing the highlighted favorite retires its drop even when another favorite takes its row')
 
+            local_drag(second, downloads, 'move')
+            reordered = pinned[::-1]
+            write_private_json(favorites_record, dict(version=1, paths=reordered))
+            wait(lambda: [row['path'] for row in files()['favorites']] == reordered
+                 and not location(downloads).get('mode'), 'moving the highlighted favorite clears its original drop')
+            release(moving=True)
+            assert second.exists() and not (downloads/second.name).exists() and not (replacement/second.name).exists()
+            assert {batch['id'] for batch in files()['batches']} == batches
+            write_private_json(favorites_record, dict(version=1, paths=pinned))
+            wait(lambda: [row['path'] for row in files()['favorites']] == pinned, 'the original favorite order returns')
+            record('reordering favorites while a move is held clears the old target before release')
+
         activate(files_id)
         local_drag(second, downloads, 'move')
         displaced = downloads.with_name('Displaced Downloads')
