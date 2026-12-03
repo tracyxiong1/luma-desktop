@@ -862,10 +862,48 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
         target = wait(lambda: xdotool('search','--onlyvisible','--name','^Luma Switcher Focus Target',
                                      check=False), 'owned switcher focus target')
 
-        def focus_external():
+        def focus_external(release_key='Super_L'):
             xdotool('windowraise', target, 'mousemove', '--window', target, 15, 15, 'click', 1)
             wait(lambda: xdotool('getwindowfocus') == target, 'physical click focuses the external X11 window')
-            xdotool('keyup', 'Super_L')
+            xdotool('keyup', release_key)
+
+        def ordinary_key_repress():
+            log = run/'demo.log'
+
+            def events(offset, key):
+                with log.open('rb') as source:
+                    source.seek(offset)
+                    wire = source.read().decode(errors='replace')
+                return [int(edge) for edge in re.findall(
+                    rf'wl_keyboard[#@]\d+\.key\(\d+, \d+, {key}, ([01])\)', wire)]
+
+            # evdev KEY_Q = 16 and KEY_W = 17 in the default X11 US fixture.
+            offset = log.stat().st_size
+            xdotool('keydown', 'q')
+            wait(lambda: events(offset, 16) == [1] and observe()['pressed'] == 1,
+                 'the original Notes receives an ordinary key press')
+            focus_external('q')
+            assert observe()['pressed'] == 1, 'the external key release is absent from the viewer'
+            assert events(offset, 16) == [1]
+            xdotool('windowactivate', '--sync', wid, 'key', 'q')
+            wait(lambda: observe()['pressed'] == 0 and events(offset, 16)[-1:] == [0],
+                 'the real release after returning clears the ordinary key')
+            edges = samples['ordinary_key_repress'] = events(offset, 16)
+            assert edges == [1, 0, 1, 0], edges
+            assert observe()['active'] == [notes] and input_owner() == owner
+            record('a new ordinary key press replaces the missed-release state before reaching Notes', edges=edges)
+
+            before_repeat = observe()['text']
+            offset = log.stat().st_size
+            xdotool('keydown', 'w')
+            wait(lambda: observe()['text'].startswith(before_repeat+'ww'), 'holding an ordinary key repeats in Notes')
+            assert events(offset, 17) and 0 not in events(offset, 17)
+            xdotool('keyup', 'w')
+            wait(lambda: observe()['pressed'] == 0 and events(offset, 17)[-1:] == [0],
+                 'the held key ends at the real release')
+            repeated = samples['ordinary_key_repeat'] = events(offset, 17)
+            assert repeated.count(0) == 1, repeated
+            record('the foreground held key repeats and has only its real release', edges=repeated)
 
         def observe_outside():
             current = observe()
@@ -940,6 +978,9 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
             record('standalone Firefox starts a fresh Super gesture after external focus',
                    preview_active_outside=samples['outside_repress']['switcher']['active'], same_input_owner=True)
 
+            if expect_blur == 'missed':
+                ordinary_key_repress()
+
             xdotool('keydown','Super_L','key','Tab')
             normal = wait(selected_preview, 'a fresh held Super opens the original switcher')
             if expect_blur:
@@ -957,11 +998,11 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
                     return current
 
             samples['normal_release'] = wait(confirmed, 'physical Super release confirms the selected window')
-            assert samples['normal_release']['text'] == samples['after']['text'] and input_owner() == owner
+            assert samples['normal_release']['text'] == normal['text'] and input_owner() == owner
             record('normal Super release in the foreground activates the selected window',
                    selected_window=normal['selected_window'], same_input_owner=True)
         finally:
-            xdotool('keyup','Super_L',check=False)
+            xdotool('keyup','Super_L','q','w',check=False)
             samples['final'] = observe()
             (directory/'switcher-focus.json').write_text(json.dumps(samples,ensure_ascii=False,indent=2)+'\n')
 
@@ -1154,7 +1195,9 @@ def main():
             flags = [*profile_args, '--with-ime', '--with-remote-clipboard', '--with-remote-files']
             if supports_remote_fixed_size(product_root):
                 flags.append('--remote-fixed-size')
-        with launch(run,home,None,remote=True,extra_args=flags) as (_,session), ControlClient(session['runtime']) as control:
+        trace = {'WAYLAND_DEBUG': 'client'} if args.expect_switcher_blur == 'missed' else None
+        with launch(run,home,None,remote=True,extra_args=flags,extra_env=trace) as (_,session), \
+                ControlClient(session['runtime']) as control:
             if args.native_switcher_focus:
                 binary = args.native_firefox.resolve(strict=True)
                 result['firefox_version'] = subprocess.check_output([binary,'--version'],text=True,timeout=5).strip()

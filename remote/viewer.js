@@ -372,13 +372,13 @@ class ClearRFB extends RFB {
     const keys = this._keyboard._keyDownList;
     const currentModifier = modifierFlags.get(event.code);
     const altGraph = event.getModifierState('AltGraph');
-    const freshModifier = currentModifier && event.type === 'keydown' && !event.repeat;
+    const freshPress = event.type === 'keydown' && !event.repeat;
     const stale = [];
     for (const code of Object.keys(keys)) {
       const flag = modifierFlags.get(code);
-      if (!flag || (altGraph && (flag === 'ctrlKey' || flag === 'altKey'))) continue;
+      if (altGraph && (flag === 'ctrlKey' || flag === 'altKey')) continue;
       // A new physical press of the same key also proves its old release was lost.
-      if ((freshModifier && code === event.code) || (flag !== currentModifier && !event[flag])) stale.push(code);
+      if ((freshPress && code === event.code) || (flag && flag !== currentModifier && !event[flag])) stale.push(code);
     }
 
     let mask = this._mouseButtonMask;
