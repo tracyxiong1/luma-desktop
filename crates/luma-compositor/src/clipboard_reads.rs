@@ -15,7 +15,8 @@ use smithay::{
         Resource,
     },
     wayland::selection::{
-        current_core_clipboard_source, update_focused_core_clipboard, SelectionSource,
+        current_core_clipboard_source, data_device::request_data_device_client_selection,
+        update_focused_core_clipboard, SelectionSource,
     },
 };
 
@@ -34,6 +35,7 @@ struct ClipboardRead {
     recipient: ClientId,
     generation: u64,
     focus_epoch: u64,
+    alternate_mime: Option<String>,
     phase: ReadPhase,
 }
 
@@ -77,7 +79,6 @@ impl Luma {
             || !TEXT_TYPES
                 .iter()
                 .any(|kind| mime.eq_ignore_ascii_case(kind))
-            || !sensitive_plain_clipboard(&source.mime_types())
             || !current_core_clipboard_source(&self.seat)
                 .is_some_and(|current| current.id() == source.id())
             || !self
@@ -91,11 +92,22 @@ impl Luma {
                             .client()
                             .is_some_and(|client| &client.id() == recipient)
                 })
+        {
+            return Some(destination);
+        }
+        let mimes = source.mime_types();
+        if !sensitive_plain_clipboard(&mimes)
             || !fstat(&destination)
                 .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
         {
             return Some(destination);
         }
+        let alternate_mime = mimes.into_iter().find(|kind| {
+            !kind.eq_ignore_ascii_case(mime)
+                && TEXT_TYPES
+                    .iter()
+                    .any(|text| kind.eq_ignore_ascii_case(text))
+        });
         let Ok((pipe, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
             return Some(destination);
         };
@@ -105,6 +117,7 @@ impl Luma {
             recipient: recipient.clone(),
             generation: self.clipboard_generation,
             focus_epoch: self.ime_gate.focus_epoch(),
+            alternate_mime,
             phase: ReadPhase::Copying {
                 pipe,
                 wrote_data: false,
@@ -126,7 +139,7 @@ impl Luma {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
                 ReadPhase::Copying { pipe, wrote_data } => {
                     match splice(
-                        pipe,
+                        &*pipe,
                         None,
                         &read.destination,
                         None,
@@ -144,24 +157,37 @@ impl Luma {
                     if *wrote_data || !offer_alive() {
                         return false;
                     }
-                    // Finish the zero-byte read only after the recipient has
-                    // received the withdrawal and destroyed the old offer.
                     if read.generation == self.clipboard_generation
                         && read.focus_epoch == self.ime_gate.focus_epoch()
-                        && reads
+                    {
+                        // Try the other plain text representation from the same source
+                        // after the requested one reaches EOF without writing any data.
+                        let alternate = read.alternate_mime.take().and_then(|mime| {
+                            let (reader, writer) = pipe_with(PipeFlags::CLOEXEC).ok()?;
+                            request_data_device_client_selection(&self.seat, mime, writer).ok()?;
+                            Some(reader)
+                        });
+                        if let Some(alternate) = alternate {
+                            *pipe = alternate;
+                            return true;
+                        }
+                        // Finish the zero-byte read after the recipient has
+                        // received the withdrawal and destroyed the old offer.
+                        if reads
                             .withdrawn
                             .as_ref()
                             .is_none_or(|(recipient, generation)| {
                                 recipient != &read.recipient || *generation != read.generation
                             })
-                        && update_focused_core_clipboard(
-                            &self.display_handle,
-                            &self.seat,
-                            &read.recipient,
-                            false,
-                        )
-                    {
-                        reads.withdrawn = Some((read.recipient.clone(), read.generation));
+                            && update_focused_core_clipboard(
+                                &self.display_handle,
+                                &self.seat,
+                                &read.recipient,
+                                false,
+                            )
+                        {
+                            reads.withdrawn = Some((read.recipient.clone(), read.generation));
+                        }
                     }
                     read.phase = ReadPhase::WaitingForWithdrawal(now + WITHDRAWAL_WAIT);
                     true

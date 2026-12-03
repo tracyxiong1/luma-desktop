@@ -73,7 +73,8 @@ def launch_desktop_browser(desk, desktop_id, binary, page, result):
 
 def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication,
              sensitive_menu_control=False, require_sensitive_menu_preservation=False,
-             sensitive_menu_live_empty=False, sensitive_menu_streaming=False):
+             sensitive_menu_live_empty=False, sensitive_menu_streaming=False,
+             sensitive_menu_alternate=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -164,6 +165,53 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
 
+    def exercise_sensitive_alternate():
+        empty = run / 'empty-preferred.txt'
+        empty.touch()
+        alternate = run / 'sensitive-alternate.txt'
+        checks = result['alternate_formats'] = []
+        for content in ('备用剪贴板文本 Luma. '.encode(), '备用剪贴板文本 Luma. '.encode() * 5200):
+            alternate.write_bytes(content)
+            generation = publish(empty, plain_fallback=alternate)
+            publication = source.state()['source']['generation']
+            offset = trace.stat().st_size
+            activate(chrome)
+            wait(lambda: offered(offset) not in (None, 'nil'), 'the sensitive text representations are offered')
+            seed_editor()
+            menu = open_menu(f'alternate-menu-{len(content)}.png')
+            click_paste(menu)
+
+            def transfers():
+                return [row for row in source.state()['send']['transfers']
+                        if row['source_generation'] == publication]
+
+            source.wait(lambda _: any(row['mime'] == MIME and row['active'] for row in transfers()),
+                        'the real browser requests the empty preferred representation', 3)
+            assert not any(row['mime'] == PLAIN for row in transfers())
+            source.command('resume-send')
+            marker = f'LUMA_PROBE_LARGE_TEXT {len(content)} {hashlib.sha256(content).hexdigest()}'
+
+            def paste_outcome():
+                editor = window('Luma Chromium |')
+                if not editor or editor['id'] != chrome['id']:
+                    return None
+                if len(content) >= 65536 and marker in events(menu[0]):
+                    return 'complete'
+                if editor['title'] == 'Luma Chromium |':
+                    return 'cleared'
+                if (len(content) < 65536 and editor['title'] != 'Luma Chromium | ' + original
+                        and editor_state(run, 'chromium', editor)['text'] == content.decode()):
+                    return 'complete'
+
+            outcome = wait(paste_outcome, 'the original editor processes the alternate-format paste', 4)
+            sizes = [row['bytes'] for row in transfers() if row['mime'] == PLAIN]
+            passed = outcome == 'complete' and len(content) in sizes
+            checks.append(dict(passed=passed, outcome=outcome, bytes=len(content), fallback_transfers=sizes))
+            assert clipboard_generation() == generation and source.state()['source']['offered']
+            if passed:
+                record('a sensitive menu paste accepts the nonempty alternate text representation', bytes=len(content))
+        assert all(check['passed'] for check in checks), checks
+
     def exercise_sensitive_menu_finish(menu, publication, offer):
         def transfers():
             return [row for row in source.state()['send']['transfers']
@@ -245,6 +293,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             assert window('Luma Chromium |')['id'] == chrome['id']
             record('a sensitive menu paste streams beyond the clipboard snapshot size without losing bytes',
                    bytes=len(content))
+        if sensitive_menu_alternate:
+            exercise_sensitive_alternate()
         if require_sensitive_menu_preservation:
             assert selection_preserved, 'the native Paste command changed selected text after a zero-byte read'
 
@@ -624,11 +674,13 @@ def main():
                         help='return an empty payload without withdrawing the source first')
     parser.add_argument('--sensitive-menu-streaming', action='store_true',
                         help='also paste a sensitive selection larger than a pipe and verify its digest')
+    parser.add_argument('--sensitive-menu-alternate', action='store_true',
+                        help='also paste mixed sensitive text with an empty preferred representation')
     args = parser.parse_args()
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
-            or args.sensitive_menu_streaming) and not args.sensitive_menu_control:
+            or args.sensitive_menu_streaming or args.sensitive_menu_alternate) and not args.sensitive_menu_control:
         parser.error('sensitive menu outcome and source options require --sensitive-menu-control')
     desktop_id = None
     browser = 'chromium'
@@ -678,7 +730,8 @@ def main():
                                  sensitive_menu_control=args.sensitive_menu_control,
                                  require_sensitive_menu_preservation=args.require_sensitive_menu_preservation,
                                  sensitive_menu_live_empty=args.sensitive_menu_live_empty,
-                                 sensitive_menu_streaming=args.sensitive_menu_streaming)
+                                 sensitive_menu_streaming=args.sensitive_menu_streaming,
+                                 sensitive_menu_alternate=args.sensitive_menu_alternate)
                 finally:
                     if remote:
                         remote.close(control)
