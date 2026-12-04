@@ -18,12 +18,34 @@ ApplicationWindow {
     }
     DesktopItemsWindow { bridge: desktop }
     TopPanel { id: topPanel; bridge: desktop }
-    ScreenSharingIndicator { bridge: desktop }
-    OverviewStatus { bridge: desktop; model: desktop.overview }
-    WorkRailStatus { bridge: desktop; model: desktop.workRailStatus }
-    ScreenKeyboard { bridge: desktop }
-    NotificationBanner { bridge: desktop; controller: notifications; centerOpen: topPanel.notificationCenterOpen }
-    ContentOpenWindow { bridge: desktop; controller: desktop.contentOpen }
+    DeferredWindow {
+        requested: desktop.screenSharingGeneration.length > 0
+        sourceComponent: ScreenSharingIndicator { bridge: desktop }
+    }
+    DeferredWindow {
+        requested: !!desktop.overview.scope
+        sourceComponent: OverviewStatus { bridge: desktop; model: desktop.overview }
+    }
+    DeferredWindow {
+        requested: desktop.workRailStatus.active === true
+        sourceComponent: WorkRailStatus { bridge: desktop; model: desktop.workRailStatus }
+    }
+    DeferredWindow {
+        requested: desktop.ready && desktop.screenKeyboard.visible === true && !!desktop.screenKeyboard.size
+        sourceComponent: ScreenKeyboard { bridge: desktop }
+    }
+    DeferredWindow {
+        requested: desktop.ready && !!notifications.banner.ticket && !topPanel.notificationCenterOpen
+        sourceComponent: NotificationBanner {
+            bridge: desktop
+            controller: notifications
+            centerOpen: topPanel.notificationCenterOpen
+        }
+    }
+    DeferredWindow {
+        requested: desktop.contentOpen.opened
+        sourceComponent: ContentOpenWindow { bridge: desktop; controller: desktop.contentOpen }
+    }
     visible: desktop.ready
     width: 520
     height: 88
@@ -500,6 +522,14 @@ ApplicationWindow {
     }
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
+
+    component DeferredWindow: Loader {
+        required property bool requested
+        property bool loadedOnce: false
+        // Keep each window's presentation and accessibility state across hides.
+        active: requested || loadedOnce
+        onLoaded: loadedOnce = true
+    }
 
     component PopupFeedbackAnnouncement: Item {
         required property bool popupOpen
