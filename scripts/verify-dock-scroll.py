@@ -555,6 +555,10 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
 
     if sidebar:
         dock = resize(320, 240)
+        # The compositor can already have the short Dock buffer while the
+        # Shell's diagnostics still report the tall Launcher's hitbox.
+        wait(lambda: view().get('buttons', {}).get('launcher', {}).get('height') == 38,
+             'the Launcher hitbox uses the short sidebar layout')
         first = desk.open_app('Files', 'org.luma.Files')
         wait(lambda: active_application_window() == first['id'], 'the original Files window has focus')
         desk.send('key', 'ctrl+n')
