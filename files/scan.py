@@ -300,12 +300,15 @@ def main():
             if table is not None:
                 refresh_mounts()
             current = os.stat(path)
+            current_entry = os.lstat(path) if entry is not None else None
             watched, _ = watch(path)
             updated, updated_read_only = checked_scan(request, current)
             if (not os.path.samestat(folder, current) or updated != entries
+                    or (entry is not None and not os.path.samestat(entry, current_entry))
                     or updated_read_only != read_only):
                 emit(dict(event='changed'))
-            folder, entries, read_only = current, updated, updated_read_only
+            folder, entry = current, current_entry
+            entries, read_only = updated, updated_read_only
             del updated
             if watched is not None:
                 emit(dict(event='watch_restored'))
@@ -314,8 +317,19 @@ def main():
         notifications.register(watched, select.POLLIN)
         if table is not None:
             notifications.register(table, select.POLLPRI)
+        check_at = time.monotonic() + POLL_INTERVAL
         while True:
-            ready = {fd for fd, _ in notifications.poll()}
+            delay = max(1, int((check_at - time.monotonic()) * 1000))
+            ready = {fd for fd, _ in notifications.poll(delay)}
+            now = time.monotonic()
+            if now >= check_at:
+                check_at = now + POLL_INTERVAL
+                # inotify follows the watched inode. A replaced link or an
+                # ancestor path can point elsewhere without touching it.
+                if (not os.path.samestat(folder, os.stat(path))
+                        or (entry is not None and not os.path.samestat(entry, os.lstat(path)))):
+                    emit(dict(event='changed'))
+                    break
             if table is not None and table.fileno() in ready:
                 refresh_mounts()
             if watched in ready:
@@ -324,21 +338,27 @@ def main():
                 emit(dict(event='changed'))
                 time.sleep(.1)
     except OSError as error:
-        keep_locations = table is not None and error.errno in (errno.ENOENT, errno.ESTALE)
+        keep_locations = (not request.get('drop_probe') and not request.get('favorite_drop_probe')
+                          and error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ESTALE))
         emit(dict(event='error', message=error.strerror or str(error), errno=error.errno,
                   keep_locations=keep_locations))
         if keep_locations:
-            # The path can disappear when a volume is withdrawn. Keep watching
-            # this namespace so a later attachment can reopen the same path.
+            # Keep watching for the same path to become usable again, whether
+            # a volume is remounted or another process recreates the folder.
             if watched is not None:
                 os.close(watched)
                 watched = None
             try:
-                refresh_mounts(publish=True)
                 notifications = select.poll()
-                notifications.register(table, select.POLLPRI)
-                while notifications.poll():
-                    refresh_mounts()
+                if table is not None:
+                    refresh_mounts(publish=True)
+                    notifications.register(table, select.POLLPRI)
+                while True:
+                    if notifications.poll(round(POLL_INTERVAL * 1000)) and table is not None:
+                        refresh_mounts()
+                    if os.path.isdir(path):
+                        emit(dict(event='changed'))
+                        break
             except OSError:
                 pass
     finally:

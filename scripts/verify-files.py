@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
+    parser.add_argument('--path-replacement', action='store_true', help='verify a watched folder path can change target and recover')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--list-navigation', action='store_true', help='verify keyboard paging and file selection')
     parser.add_argument('--parent-selection', action='store_true', help='verify Up reveals the folder just visited')
@@ -2534,6 +2535,78 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     remote.configure_output(output['width'], output['height'], output['scale'])
                     wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
                          'the Files window returns to the original output')
+            if args.path_replacement:
+                origin = files()['path']
+                former, current = (fixture/name for name in ('Former folder', 'Current folder'))
+                former.mkdir()
+                current.mkdir()
+                (former/'former.txt').touch()
+                (former/'shared.txt').write_text('original file')
+                (current/'current.txt').touch()
+                (current/'shared.txt').write_text('different file')
+                alias = fixture/'Workspace link'
+                alias.symlink_to(former)
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(alias))
+                ev('key', 'Return')
+                loaded(alias)
+                choose('shared.txt', False)
+                generation = files()['generation']
+
+                replacement = fixture/'replace-link'
+                replacement.symlink_to(current)
+                replacement.replace(alias)
+
+                def listing(names):
+                    value = files()
+                    if (value['path'] == str(alias) and not value['busy'] and not value['error']
+                            and value['generation'] > generation and value['watching']
+                            and {row['name'] for row in value['rows']} == set(names)):
+                        return value
+
+                updated = wait(lambda: listing(('current.txt', 'shared.txt')),
+                               'a retargeted directory link refreshes the open listing automatically')
+                assert not updated['selected_rows'] and window()['id'] == original['id']
+                record('retargeting the open directory link replaces stale rows and clears the old selection',
+                       generation=updated['generation'])
+
+                generation = updated['generation']
+                replacement.write_text('temporarily a file')
+                replacement.replace(alias)
+                missing = wait(lambda: value if (value := files())['path'] == str(alias)
+                               and value['generation'] > generation and value['error'] and not value['rows'] else None,
+                               'the original open tab reports when the directory path becomes a file')
+                generation = missing['generation']
+                replacement.symlink_to(former)
+                replacement.replace(alias)
+                restored = wait(lambda: listing(('former.txt', 'shared.txt')),
+                                'the original tab recovers when the directory path becomes usable again')
+                assert not restored['selected_rows'] and window()['id'] == original['id']
+                choose('former.txt', False)
+                assert files()['rows'][files()['selected']]['name'] == 'former.txt'
+                record('restoring a usable directory automatically recovers the same tab and real list input',
+                       unavailable_generation=generation, recovered_generation=restored['generation'])
+
+                generation = restored['generation']
+                replacement.symlink_to(former)
+                replacement.replace(alias)
+                same_target = wait(lambda: listing(('former.txt', 'shared.txt')),
+                                   'a new link inode to the same directory refreshes the open path')
+                assert [same_target['rows'][i]['name'] for i in same_target['selected_rows']] == ['former.txt']
+                record('replacing only the link preserves the selection in the original directory',
+                       generation=same_target['generation'])
+
+                generation = same_target['generation']
+                alias.unlink()
+                wait(lambda: files()['error'] and not files()['rows'], 'removing the current link clears its rows')
+                alias.symlink_to(current)
+                reappeared = wait(lambda: listing(('current.txt', 'shared.txt')),
+                                  'recreating the missing link automatically refreshes the original tab')
+                assert reappeared['path'] == str(alias) and not reappeared['selected_rows']
+                record('a missing directory link recovers its listing when recreated without refreshing manually',
+                       generation=reappeared['generation'])
+                ev('key', 'alt+Left')
+                loaded(origin)
             if args.scan_stability:
                 scan = fixture/'Scan'
                 scan.mkdir()
