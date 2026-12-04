@@ -418,6 +418,66 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             drag(origin, location_point(target), check,
                  lambda: gtk_state()['file_drags_started'] > started)
 
+        if location_drop:
+            next_target = source.parent/'Retargeted documents'
+            next_target.mkdir()
+            marker = source/'.refresh-location-during-drag'
+
+            def redirect_location(target):
+                generation = files()['generation']
+                documents.unlink()
+                documents.symlink_to(target)
+                # Force the existing reader to rescan via a file in the displayed folder.
+                if marker.exists():
+                    marker.unlink()
+                else:
+                    marker.touch()
+                wait(lambda: (state := files())['generation'] > generation
+                     and state['generation'] == state['ui']['generation'] and not state['busy'],
+                     'the original listing refreshes the Locations model')
+
+            batches = {batch['id'] for batch in files()['batches']}
+            finished = gtk_state()['file_drags_finished']
+            incoming(documents, lambda: location(documents).get('mode') == 'copy')
+            original_point = location_point(documents)
+            redirect_location(next_target)
+            assert location_point(documents) == original_point
+            desk.send('mousemove', original_point[0]+4, original_point[1])
+            time.sleep(.15)
+            rearmed = location(documents).get('mode')
+            release()
+            wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the original held drag')
+            if rearmed:
+                wait(lambda: all((next_target/item.name).exists() for item in external.iterdir()),
+                     'the unexpectedly rearmed Locations row copies to the replaced link')
+            assert not rearmed and not list(next_target.iterdir()) and not list(linked.iterdir()), rearmed
+            assert {batch['id'] for batch in files()['batches']} == batches
+            record('motion inside a replaced Location cannot redirect the original external drag')
+
+            incoming(documents, lambda: location(documents).get('mode') == 'copy')
+            release()
+            wait(lambda: settled() and all((next_target/item.name).exists() for item in external.iterdir()),
+                 'a fresh gesture copies to the explicitly chosen replacement Location')
+            assert all((next_target/item.name).read_bytes() == item.read_bytes() for item in external.iterdir())
+            record('the replacement Location can receive a new drag')
+            for item in external.iterdir():
+                (next_target/item.name).unlink()
+            redirect_location(linked)
+
+            incoming(downloads, lambda: location(downloads).get('mode') == 'copy')
+            redirect_location(next_target)
+            assert location(downloads).get('mode') == 'copy'
+            desk.send('mousemove', *location_point(documents))
+            wait(lambda: location(documents).get('mode') == 'copy' and not location(downloads).get('mode'),
+                 'crossing from Downloads explicitly selects the changed Documents row')
+            release()
+            wait(lambda: settled() and all((next_target/item.name).exists() for item in external.iterdir()),
+                 'the deliberate cross-row drag copies both files')
+            assert all((next_target/item.name).read_bytes() == item.read_bytes() for item in external.iterdir())
+            assert not any((downloads/item.name).exists() for item in external.iterdir())
+            record('unrelated sidebar refresh preserves the held row and crossing selects another row')
+            redirect_location(linked)
+
         incoming(documents, lambda: location(documents).get('mode') == 'copy')
         release()
         wait(lambda: settled() and all((linked/path.name).exists() for path in external.iterdir()),

@@ -322,8 +322,9 @@ ApplicationWindow {
         readonly property bool showingTarget: containsDrag && mode.length > 0
             && (destinationKind === "place" || destinationKind === "breadcrumb"
                 || destinationKind === "favorite" || generation === browser.generation)
+        readonly property bool indexedTarget: destinationKind === "row" || destinationKind === "place"
         function indexAt(event) {
-            return destinationKind === "row" ? rowAt(event) : destinationIndex
+            return indexedTarget ? rowAt(event) : destinationIndex
         }
         function offersCopy(drag) {
             return !root.chromeBlocked && !previewDialog.visible
@@ -350,7 +351,7 @@ ApplicationWindow {
             generation = browser.generation
             mode = action
             if (destinationKind === "breadcrumb") breadcrumbBound = true
-            if (destinationKind === "row") boundRow = {index: index, bounds: rowBounds(index)}
+            if (indexedTarget) boundRow = {index: index, bounds: rowBounds(index)}
         }
         function updateTarget(drag, entering) {
             const index = indexAt(drag)
@@ -359,7 +360,7 @@ ApplicationWindow {
                 || (boundRow.bounds && drag.y >= boundRow.bounds.top && drag.y < boundRow.bounds.bottom))
             if (breadcrumbBound || sameRow) {
                 // Moving inside a target does not select a replacement shown by a rescan.
-                const loadingRow = sameRow && browser.busy
+                const loadingRow = sameRow && destinationKind === "row" && browser.busy
                 if (!supported || (sameRow && !loadingRow && !fileTasks.fileDropTargetCurrent(area, destinationKind, index))) {
                     clearTarget()
                 } else if (sameRow && !loadingRow && mode.length) {
@@ -401,7 +402,8 @@ ApplicationWindow {
         Connections {
             target: browser
             enabled: area.checkingTarget || (area.containsDrag
-                && (area.destinationKind === "favorite" || area.destinationKind === "breadcrumb"))
+                && (area.destinationKind === "favorite" || area.destinationKind === "breadcrumb"
+                    || area.destinationKind === "place"))
             function onTabDropProbeFinished(identity) {
                 area.finishProbe("tab", identity)
             }
@@ -410,13 +412,18 @@ ApplicationWindow {
             }
             function onPathChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
-                if (area.destinationKind === "breadcrumb") area.clearTarget()
+                if (area.destinationKind === "breadcrumb" || area.destinationKind === "place") area.clearTarget()
             }
             function onFavoritesChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
             }
             function onBreadcrumbTargetsChanged(depths) {
                 if (area.destinationKind === "breadcrumb" && depths.includes(area.destinationIndex)) area.clearTarget()
+            }
+            function onPlacesChanged() {
+                if (area.destinationKind === "place" && area.boundRow
+                        && !fileTasks.fileDropTargetCurrent(area, "place", area.boundRow.index))
+                    area.clearTarget()
             }
         }
         onEntered: drag => updateTarget(drag, true)
@@ -2368,6 +2375,22 @@ ApplicationWindow {
                         model: browser.places
                         keyNavigationEnabled: false
                         Accessible.name: "Locations"
+                        FileDropArea {
+                            id: placesDrop
+                            parent: places
+                            anchors.fill: parent
+                            destinationKind: "place"
+                            rowAt: function(event) {
+                                const point = places.mapToItem(places.contentItem, event.x, event.y)
+                                return places.indexAt(point.x, point.y)
+                            }
+                            rowBounds: function(index) {
+                                const item = places.itemAtIndex(index)
+                                if (!item) return null
+                                const top = item.mapToItem(placesDrop, 0, 0).y
+                                return {top: top, bottom: top + item.height}
+                            }
+                        }
                         function focusLocation(start, step, reason = Qt.TabFocusReason) {
                             const locations = model
                             for (let index = start; index >= 0 && index < locations.length; index += step) {
@@ -2395,7 +2418,8 @@ ApplicationWindow {
                             objectName: "place-row-" + index
                             required property int index
                             required property var modelData
-                            readonly property string dropMode: placeDrop.showingTarget ? placeDrop.mode : ""
+                            readonly property string dropMode: placesDrop.showingTarget && placesDrop.row === index
+                                ? placesDrop.mode : ""
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
                             width: ListView.view.width
                             text: modelData.label + (readOnlyLocation ? " ⌑" : "")
@@ -2451,12 +2475,6 @@ ApplicationWindow {
                                 font.pixelSize: theme.tokens.font.caption
                                 color: theme.tokens.colors.text
                                 background: Rectangle { color: theme.tokens.colors.surface }
-                            }
-                            FileDropArea {
-                                id: placeDrop
-                                anchors.fill: parent
-                                destinationKind: "place"
-                                destinationIndex: placeRow.index
                             }
                         }
                     }
