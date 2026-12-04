@@ -16,6 +16,7 @@ from profile_record import write_private_json
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import note_input, replace_shell
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,7 +183,7 @@ def exercise(desk, a11y, record):
            surviving_overview=view)
 
 
-def exercise_compact_menus(desk, record, result, profile):
+def exercise_compact_menus(desk, record, result, profile, *, recovery=False):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
@@ -222,15 +223,40 @@ def exercise_compact_menus(desk, record, result, profile):
         assert dock_ui().get('dock_focus') == button
 
     def open_dock(button, view, *, shortcut=None):
-        dock = wait(lambda: surface('dock'), 'the real Dock is visible')
+        def current_dock():
+            dock = surface('dock')
+            if not dock or not recovery:
+                return dock
+            snapshot = next((row for row in shell()['state']['windows'] if row['id'] == dock['id']), {})
+            if dock['x'] > 160 and all(snapshot.get(key) == dock[key] for key in ('x', 'y', 'width', 'height')):
+                return dock
+
+        dock = wait(current_dock, 'the real Dock is visible at its current position')
         if shortcut:
             focus_dock(button)
             desk.send('key', shortcut)
         else:
             rect = wait(lambda: next((row['geometry'] for row in dock_ui().get('dock_controls', [])
                                      if row['key'] == button), None), 'the actual Dock opener is present')
-            desk.click(dock, rect)
-        wait(lambda: shell()['switcher_ui'][view]['native_focused'], 'the selected Dock popup receives focus')
+            if recovery:
+                offset = dock['geometry_offset']
+                point = (round(dock['x']-offset['x']+rect['x']+rect['width']/2),
+                         round(dock['y']-offset['y']+rect['y']+rect['height']/2))
+                desk.send('mousemove', *point)
+                wait(lambda: desk.control.request('metrics')['pointer_window'] == dock['id'],
+                     'the pointer reaches the replacement Dock at the opener')
+                desk.send('click', 1)
+            else:
+                desk.click(dock, rect)
+        try:
+            wait(lambda: shell()['switcher_ui'][view]['native_focused'], 'the selected Dock popup receives focus')
+        except AssertionError:
+            if recovery and not shortcut:
+                metrics = desk.control.request('metrics')
+                result['dock_open_failure'] = dict(button=button, dock=dock['id'],
+                    opener=rect, point=point, pointer=metrics['pointer_window'], input=metrics['shell_input'],
+                    authority=shell()['popup_authority'])
+            raise
         return dock
 
     def close_menu():
@@ -280,6 +306,14 @@ def exercise_compact_menus(desk, record, result, profile):
 
     resize(640, 480)
     dock = wait(lambda: surface('dock'), 'the real Dock is visible')
+
+    if recovery:
+        preference = profile/'config/luma/appearance.json'
+        write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
+        wait(lambda: desk.state()['dock_position'] == 'right' and (dock := surface('dock')) and dock['x'] > 160,
+             'the right Dock is presented on the compact primary')
+        exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, dock_ui, popup)
+        return
 
     boxes = result['compact_popup_bounds'] = {}
     open_bar()
@@ -505,6 +539,81 @@ def exercise_compact_menus(desk, record, result, profile):
         if desk.state()['dock_keyboard']['active']:
             desk.send('key', 'Escape')
             wait(lambda: not desk.state()['dock_keyboard']['active'], 'the Dock returns keyboard focus to the desktop')
+
+
+def exercise_dock_menu_recovery(desk, record, result, dock_entries, open_dock, dock_ui, popup):
+    control, run = desk.control, desk.run
+    note_id, type_note = note_input(run, desk.session, control, desk.send)
+    activate_window_menu(control, run, note_id, desk.send)
+    type_note('before-shell-replacement')
+    result['dock_replacements'] = []
+
+    def workspaces():
+        state = desk.state()['workspaces']
+        return state['active'], state['revision'], tuple(row['id'] for row in state['entries'])
+
+    def original_editor_focused():
+        return any(row['id'] == note_id and row['active'] and row['visible'] for row in desk.state()['windows'])
+
+    def metrics():
+        return control.request('metrics')
+
+    def original_lease_active():
+        if desk.remote is None:
+            return None
+        lease = control.request('remote_input_status')['remote_input']
+        return lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+
+    for (button, view), (key, code) in zip(dock_entries, (('Return', 28), ('space', 57)), strict=True):
+        before = workspaces()
+        open_dock(button, view)
+        wait(lambda: dock_ui()[view]['focused_action'] == 'New Desktop', 'the original create action has focus')
+        opening = dock_ui()[view]['opening']
+        desk.send('keydown', key)
+        try:
+            pressed = wait(lambda: sample if (sample := metrics())['keyboard_pressed_count'] == 1 else None,
+                           f'the old popup receives {key}')
+            press = pressed['shell_input']['last']
+            assert (press['kind'], press['code'], press['state']) == ('key', code, 1), press
+
+            def during_replacement():
+                wait(lambda: original_editor_focused() and not popup(), 'the old menu closes and the original editor regains focus')
+                assert workspaces() == before
+                retained = metrics()
+                assert retained['system_keys']['physical_keys'] == 1 and retained['keyboard_pressed_count'] == 0
+
+            replacement = replace_shell(control, run, while_starting=during_replacement)
+            assert original_editor_focused() and workspaces() == before
+            open_dock(button, view)
+            fresh_opening = wait(lambda: menu['opening'] if (menu := dock_ui()[view])['focused_action'] == 'New Desktop' else None,
+                                 'the replacement menu focuses the same action')
+            assert fresh_opening != opening
+            issued_before_release = metrics()['shell_input']['issued']
+        finally:
+            desk.send('keyup', key)
+        released = wait(lambda: sample if (sample := metrics())['system_keys']['physical_keys'] == 0 else None,
+                        'the actual old key is released after replacement')
+        assert released['shell_input']['issued'] == issued_before_release
+        assert workspaces() == before and dock_ui()[view]['opening'] == fresh_opening
+        desk.send('key', 'KP_Enter')
+        created = wait(lambda: value if len((value := workspaces())[2]) == len(before[2])+1 and not popup() else None,
+                       'fresh confirmation creates exactly one desktop')
+        assert created[0] not in before[2] and int(created[1]) == int(before[1])+1
+
+        open_dock(button, view)
+        desk.send('key', 'End')
+        wait(lambda: dock_ui()[view]['focused_action'] == 'Close current Desktop', 'the new desktop can close through its menu')
+        desk.send('key', 'Return')
+        wait(lambda: original_editor_focused() and not popup() and workspaces()[2] == before[2],
+             'closing the new desktop returns to the original Notes')
+        text = type_note('-'+button)
+        same_lease = original_lease_active()
+        assert same_lease is not False
+        result['dock_replacements'].append(dict(button=button, old_opening=opening, new_opening=fresh_opening,
+            key=key, issued_before_release=issued_before_release, issued_after_release=released['shell_input']['issued'],
+            original_entry=before, created_entry=created, original_window=note_id, input=text,
+            original_remote_lease_active=same_lease, **replacement))
+        record(f'crashing Shell in {button} preserves the workspace and retires the old confirmation before reopening')
 
 
 def exercise_live_resize(desk, record, result, *, held_confirmation=False):
@@ -885,6 +994,7 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
+    mode.add_argument('--dock-recovery', action='store_true', help='replace Shell while confirming in a compact right Dock menu')
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
     mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
@@ -901,7 +1011,8 @@ def main():
                ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
                ('verify-overview-accessibility.py', 'verify-window-overview.py', 'verify-session-profile.py',
-                'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
+                'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py',
+                'validation_shell_supervision.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     product_sources = {'shell', 'crates'}
     source_sha256 = {}
@@ -910,6 +1021,7 @@ def main():
         live_source = product/relative if relative.parts[0] in product_sources else path
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
+                  dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,
                   keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
 
@@ -923,20 +1035,20 @@ def main():
         flags = ('--profile', manifest['profile'] if manifest else args.profile)
         if manifest:
             result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
-        if args.compact_menus:
+        if args.compact_menus or args.dock_recovery:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-        with launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+        with launch(run, home, base/'profile', remote=args.remote_input, demo=args.dock_recovery,
                     extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
-                a11y = None if remote or args.live_resize or args.held_resize or args.keyboard_pages else Accessibility(session, run)
+                a11y = None if (remote or args.dock_recovery or args.live_resize or args.held_resize or args.keyboard_pages) else Accessibility(session, run)
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-                    if args.compact_menus:
-                        exercise_compact_menus(desk, record, result, base/'profile')
+                    if args.compact_menus or args.dock_recovery:
+                        exercise_compact_menus(desk, record, result, base/'profile', recovery=args.dock_recovery)
                     elif args.live_resize or args.held_resize:
                         exercise_live_resize(desk, record, result, held_confirmation=args.held_resize)
                     elif args.keyboard_pages:
