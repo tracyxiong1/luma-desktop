@@ -895,11 +895,15 @@ def exercise_seam_drag_loss(desk, viewport, secondary_scale, record, proxy):
     wait(lambda: helpers.read(note_report)['text'] == 'fresh input after crossing displays',
          'the original Notes accepts lowercase input immediately after reconnect')
     try:
-        dragged = begin_drag(restored, left, right)
+        begin_drag(restored, left, right)
     finally:
         page.mouse.up()
-    landed = desk.window_after_drag(app)
-    assert dual.rect(landed) == dual.rect(dragged) and landed['id'] == original['id']
+    desk.window_after_drag(app)
+    landed = wait(lambda: window if (window := desk.window(app))['x'] >= right['x']
+                  and not window['layout_pending'] else None,
+                  'the released window settles on the new secondary output')
+    assert (landed['id'], landed['pid'], landed['tile']) == (original['id'], original['pid'], original['tile'])
+    assert helpers.read(note_report)['text'] == 'fresh input after crossing displays'
     record('a fresh browser applies the latest viewport and can type and drag the same Notes window',
            configuration=final['configuration_id'], window=landed['id'], landed=dual.rect(landed))
 
