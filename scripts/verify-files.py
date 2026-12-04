@@ -88,6 +88,8 @@ def main():
                          help='retry a Copy rejected when the destination appeared just before publication')
     parser.add_argument('--target-parent-race', action='store_true',
                         help='keep the original file when a queued Move finds its destination folder replaced')
+    parser.add_argument('--relocated-publication-recovery', action='store_true',
+                        help='recover an actual Move after its destination folder is renamed during publication')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--compact-queue', action='store_true', help='exercise Queue on a 320-pixel primary output')
     parser.add_argument('--preview', action='store_true')
@@ -275,7 +277,7 @@ if sys.argv[0].endswith('/files/scan.py'):
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
         task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
                             or args.rename_draft or args.publication_replacement or args.undo_source_race
-                            or args.target_parent_race)
+                            or args.target_parent_race or args.relocated_publication_recovery)
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -307,6 +309,14 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 race.unlink()
                 with destination.open('xb') as occupant:
                     occupant.write(b'other writer')
+            relocate = _task_gate/'relocate-destination'
+            if relocate.is_file():
+                plan = json.loads(relocate.read_text())
+                if destination == Path(plan['destination']):
+                    relocate.unlink()
+                    destination.parent.rename(plan['retained'])
+                    destination.parent.mkdir()
+                    (destination.parent/'other.txt').write_text('unchanged')
             result=native(*values)
             if result==0 and (_task_gate/'arm').exists():
                 source = Path(os.fsdecode(values[1]))
@@ -1861,6 +1871,49 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert not list(retained.iterdir()) and list(directory.iterdir()) == [directory/'other.txt']
                 assert (directory/'other.txt').read_text() == 'unchanged'
                 record('a real queued Move rejects a same-name replacement folder after journaling its intent')
+                (directory/'other.txt').unlink()
+                directory.rmdir()
+                retained.rmdir()
+                wait(lambda: all(row['name'] not in (directory.name, retained.name) for row in files()['rows']),
+                     'Files refreshes after removing the disposable directory fixture')
+            if args.relocated_publication_recovery:
+                directory, retained = fixture/'Selected folder', fixture/'Relocated folder'
+                directory.mkdir()
+                source, target = fixture/'a.txt', directory/'moved.txt'
+                original_inode = source.stat().st_ino
+                (task_gate/'relocate-destination').write_text(json.dumps(dict(destination=str(target), retained=str(retained))))
+                wait(lambda: any(row['name'] == directory.name for row in files()['rows']),
+                     'Files lists the newly selected destination folder')
+                choose(source.name, False)
+                click('moveTask')
+                wait(lambda: files()['ui']['operationVisible'], 'the actual Move confirmation opens')
+                click('destination')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(target))
+                ev('key', 'Return')
+                task = wait(lambda: value['task'] if not (value := files())['task_busy']
+                            and value['task'].get('state') == 'needs_attention'
+                            and value['task'].get('destination') == str(target) else None,
+                            'the published Move is available for review')
+                published = retained/target.name
+                assert published.stat().st_ino == original_inode and not source.exists() and not target.exists()
+                click('taskHistory')
+                review = wait(lambda: next((item for item in files()['ui']['recoveryButtons']
+                                            if item['id'] == task['id'] and item['geometry']['enabled']), None),
+                              'the relocated Move can be reviewed in History')
+                click_box(review['geometry'])
+                plan = wait(lambda: value['recoveryPlan'] if (value := files()['ui'])['recoveryVisible']
+                            and value['recoveryPlan']['target_id'] == task['id'] else None,
+                            'the actual review shows the recovery plan')
+                assert plan['can_apply'] and str(published) in plan['actions'][0], plan
+                click('recoveryAccept')
+                wait(lambda: source.exists() and not files()['task_busy'] and files()['task']['state'] == 'recovered',
+                     'confirming the real review returns the original file')
+                assert source.stat().st_ino == original_inode and source.read_text() == 'abc'
+                assert not list(retained.iterdir()) and (directory/'other.txt').read_text() == 'unchanged'
+                record('Files reviews the relocated inode, then returns it without changing the replacement directory')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['historyVisible'], 'History closes after recovering the move')
                 (directory/'other.txt').unlink()
                 directory.rmdir()
                 retained.rmdir()

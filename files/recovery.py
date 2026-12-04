@@ -15,11 +15,39 @@ def same_item(current, expected):
     return current is not None and all(current['identity'][k]==value for k,value in expected.items() if k!='ctime')
 
 
+def relocated_path(path, binding):
+    if not binding:
+        return path
+    location = Path(path)
+    original = Path(binding['original'])
+    if location.is_relative_to(original):
+        return str(Path(binding['current']) / location.relative_to(original))
+    return path
+
+
+def check_relocated_directory(binding):
+    if not binding:
+        return
+    directory = binding['current']
+    try:
+        current = w.identity(directory)
+    except OSError:
+        current = None
+    if current is None or any(current[key] != binding[key] for key in ('dev', 'ino')):
+        raise Blocked('The relocated destination folder is missing or changed. Review its last known location: '+directory)
+
+
+def trash_item_at_location(info, binding):
+    item = info['item']
+    return dict(item, path=relocated_path(item['path'], binding), info=relocated_path(item['info'], binding))
+
+
 def inspect(request, channel, directory):
     task_id=request['target_id']
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');raw=path.read_bytes();value=json.loads(raw)
     plan=dict(target_id=task_id,actions=[],locations={},parents={},journal_sha256=hashlib.sha256(raw).hexdigest(),can_apply=False,message='')
+    binding = value.get('relocated_destination')
     virtual={}
     def snapshot(location):
         location=str(location)
@@ -52,17 +80,19 @@ def inspect(request, channel, directory):
             raise Blocked('This task is already settled. Use Undo for a completed task.')
         if value.get('version')!=2:
             raise Blocked('This older task lacks recovery receipts. Its locations remain available for manual inspection.')
+        check_relocated_directory(binding)
         start=value.get('undo_start',0)
         steps=value.get('mutations',[])
         for index in range(len(steps)-1,start-1,-1):
             step=steps[index];action_id='inverse-'+str(index)
             if recovered(action_id,step):continue
-            source,target=step['source'],step['destination']
+            source = relocated_path(step['source'], binding)
+            target = relocated_path(step['destination'], binding)
             at_source,at_target=matches(source,step),matches(target,step)
             if at_source and not at_target:continue
             if not at_target or at_source:
                 raise Blocked('An original task item changed or is missing. Recovery has not moved any files.')
-            payload=value.get('stage') and source==str(Path(value['stage'])/'payload')
+            payload=value.get('stage') and step['source']==str(Path(value['stage'])/'payload')
             info=step.get('trash_info')
             if payload:
                 action=dict(id=action_id,kind='trash_copy',source=target,destination=None,
@@ -71,7 +101,7 @@ def inspect(request, channel, directory):
                 if snapshot(source) is not None:
                     raise Blocked('A previous location is now occupied. Recovery will not overwrite it: '+source)
                 if info:
-                    item=info['item']
+                    item=trash_item_at_location(info, binding)
                     if not item.get('info_text'):raise Blocked('Trash metadata is incomplete. Inspect its recorded locations manually.')
                     meta=Path(item['info'])
                     current=meta.read_text() if meta.exists() else None
@@ -89,6 +119,7 @@ def inspect(request, channel, directory):
             virtual[target]=None
         stage=value.get('stage')
         if stage and not value.get('stage_removed'):
+            stage = relocated_path(stage, binding)
             action_id='staging'
             if not recovered(action_id,{}):
                 item=snapshot(stage)
@@ -113,11 +144,13 @@ def apply(request, channel, directory):
     if plan['receipt']!=request.get('receipt'):
         raise Blocked('Task or filesystem locations changed after review. Review recovery again; no files were moved.')
     path=directory/(plan['target_id']+'.json');value=json.loads(path.read_text())
+    binding = value.get('relocated_destination')
     task=object.__new__(w.Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
     channel.poll();task.update('recovering',undo_available=False)
     try:
         for index,action in enumerate(plan['actions']):
+            check_relocated_directory(binding)
             task.recovery_action=action['id']
             source=action['source'];kind=action['kind']
             current=dict(identity=w.identity(source),**task.fingerprints(source))
@@ -159,7 +192,7 @@ def apply(request, channel, directory):
         for step in value.get('mutations',[])[value.get('undo_start',0):]:
             info=step.get('trash_info')
             if info and info['action']=='trash':
-                item=info['item'];meta=Path(item['info'])
+                item=trash_item_at_location(info, binding);meta=Path(item['info'])
                 if not w.exists(item['path']) and meta.exists() and meta.read_text()==item['info_text']:
                     meta.unlink();w.sync_directory(meta.parent)
         if 'undo_start' in value:

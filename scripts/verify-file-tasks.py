@@ -182,13 +182,19 @@ raise SystemExit(w.main())
 '''
             return finish(start(dict(operation='undo', target_id=task['id']), code))
 
-        def replace_destination_folder(operation, after_check=False):
+        def replace_destination_folder(operation, after_check=False, *, replace=False):
             case = base / f'parent-change-{operation}-{after_check}'
             case.mkdir()
             parent, retained, source = (case/name for name in ('target', 'retained', 'source.txt'))
             parent.mkdir()
+            if operation == 'rename':
+                source = parent/source.name
             source.write_text('original')
+            original_inode = source.stat().st_ino
             target = parent/'result.txt'
+            if replace:
+                target.write_text('old destination')
+                replaced_inode = target.stat().st_ino
             code = f'''import sys
 from pathlib import Path
 sys.path.insert(0, {str(WORKER.parent)!r})
@@ -198,6 +204,8 @@ def replace_parent():
     parent.rename(retained)
     parent.mkdir()
     (parent/'other.txt').write_text('unchanged')
+    if {operation == 'rename'!r}:
+        (parent/'source.txt').write_text('different source')
 real_update, real_rename = w.Task.update, w.rename_new
 def update(self, state=None, **values):
     real_update(self, state, **values)
@@ -206,7 +214,8 @@ def update(self, state=None, **values):
         assert steps[-1]['state'] == 'prepared'
         replace_parent()
 def rename(source, target, **options):
-    replace_parent()
+    if Path(target).name == 'result.txt':
+        replace_parent()
     real_rename(source, target, **options)
 if {after_check!r}:
     w.rename_new = rename
@@ -214,13 +223,61 @@ else:
     w.Task.update = update
 raise SystemExit(w.main())
 '''
-            events = finish(start(dict(operation=operation, source=str(source), destination=str(target)), code))
+            events = finish(start(dict(operation=operation, source=str(source), destination=str(target)), code),
+                            choice='replace' if replace else None)
             receipt = [event['task'] for event in events if event.get('event') == 'task'][-1]
-            assert list(parent.iterdir()) == [parent/'other.txt'] and (parent/'other.txt').read_text() == 'unchanged'
+            witnesses = {'other.txt': 'unchanged'}
+            if operation == 'rename':
+                witnesses['source.txt'] = 'different source'
+            assert {path.name: path.read_text() for path in parent.iterdir()} == witnesses
             assert not receipt['undo_available'] and not list(retained.glob('.luma-task-*'))
             if after_check:
                 assert receipt['state'] == 'needs_attention' and receipt['mutations'][-1]['state'] == 'prepared'
-                assert (retained/target.name).read_text() == 'original' and not source.exists()
+                published = retained/target.name
+                assert published.read_text() == 'original'
+                if operation != 'copy':
+                    assert published.stat().st_ino == original_inode
+                if operation == 'move':
+                    assert not source.exists()
+                published_inode = published.stat().st_ino
+                task_id = receipt['id']
+
+                def review():
+                    _, _, events = operate('inspect_recovery', target_id=task_id)
+                    return next(event['plan'] for event in events if event['event'] == 'recovery_plan')
+
+                plan = review()
+                assert plan['can_apply'] and plan['actions'][0]['source'] == str(published), plan
+                if operation == 'move':
+                    # The approved plan cannot run against a renamed-away directory.
+                    elsewhere = case/'moved again'
+                    retained.rename(elsewhere)
+                    retained.mkdir()
+                    _, _, events = operate('recover', target_id=task_id, receipt=plan['receipt'])
+                    assert any(event['event'] == 'error' for event in events)
+                    assert not source.exists() and not published.exists()
+                    assert (elsewhere/target.name).stat().st_ino == published_inode
+                    retained.rmdir()
+                    elsewhere.rename(retained)
+                    # A same-content substitute at the recorded name cannot be recovered.
+                    parked = retained/'parked.txt'
+                    published.rename(parked)
+                    shutil.copy2(parked, published)
+                    assert not review()['can_apply'] and published.stat().st_ino != published_inode
+                    published.unlink()
+                    parked.rename(published)
+                plan = review()
+                assert plan['can_apply'], plan
+                recovered, _, _ = operate('recover', target_id=task_id, receipt=plan['receipt'])
+                assert recovered['state'] == 'recovered'
+                original_result = retained/source.name if operation == 'rename' else source
+                assert original_result.stat().st_ino == original_inode and original_result.read_text() == 'original'
+                if replace:
+                    assert published.stat().st_ino == replaced_inode and published.read_text() == 'old destination'
+                    assert Path(recovered['recovery_saved_0']['path']).stat().st_ino == published_inode
+                else:
+                    assert not published.exists()
+                assert {path.name: path.read_text() for path in parent.iterdir()} == witnesses
             else:
                 assert receipt['state'] == 'failed' and not receipt['mutations'] and not list(retained.iterdir())
                 assert source.read_text() == 'original' and 'destination folder changed' in receipt['message']
@@ -308,7 +365,11 @@ raise SystemExit(w.main())
                 replace_destination_folder(operation)
                 check(f'{operation} rejects a replaced destination folder after recording intent')
             replace_destination_folder('move', after_check=True)
-            check('a Move already at rename stays in the opened folder and reports the displaced destination')
+            check('recovery moves the verified publication back and refuses a moved-again folder or same-content substitute')
+            replace_destination_folder('copy', after_check=True, replace=True)
+            check('recovery keeps the relocated Copy in Trash and restores the replaced inode to the relocated folder')
+            replace_destination_folder('rename', after_check=True)
+            check('Rename and its recovery use the original directory even when the replacement contains the same source name')
             for after_intent in (False, True):
                 label = 'intent' if after_intent else 'review'
                 original, output, displaced = (base/f'undo-{label}-{suffix}' for suffix in ('source', 'output', 'displaced'))

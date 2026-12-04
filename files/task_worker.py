@@ -526,13 +526,26 @@ class Task:
         opened = os.fstat(self.destination_parent_fd)
         return (named.st_dev, named.st_ino) == (opened.st_dev, opened.st_ino)
 
+    def record_relocated_destination(self, original):
+        fd = self.destination_parent_fd
+        try:
+            current = Path(os.readlink(f'/proc/self/fd/{fd}'))
+        except OSError:
+            return
+        if current.is_absolute() and current != original and self.destination_parent_matches(current):
+            info = os.fstat(fd)
+            self.value['relocated_destination'] = dict(original=str(original), current=str(current),
+                                                       dev=info.st_dev, ino=info.st_ino)
+
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
                folder_creation=None, expected_source=None, expected_contents=None, published_copy=None,
                publish_to_destination=False):
-        staged_publication = publish_to_destination and self.stage is not None
+        target = Path(target)
         source_path = Path(source)
-        if staged_publication:
-            source_path = self.stage_location(self.stage) / source_path.name
+        bound_source = publish_to_destination and source_path.is_relative_to(target.parent)
+        if bound_source:
+            relative_source = source_path.relative_to(target.parent)
+            source_path = Path(f'/proc/self/fd/{self.destination_parent_fd}') / relative_source
         # Persist intent before the syscall, including both recoverable locations.
         original = identity(source_path)
         if expected_source is not None and original != expected_source:
@@ -553,7 +566,6 @@ class Task:
             steps = self.value['mutations']
         steps.append(step)
         self.update()
-        target = Path(target)
         if publish_to_destination and not self.destination_parent_matches(target.parent):
             steps.pop()
             raise ValueError(DESTINATION_FOLDER_CHANGED)
@@ -577,9 +589,8 @@ class Task:
             try:
                 if publish_to_destination:
                     # A rename of the parent after the check must not redirect publication.
-                    if staged_publication:
-                        rename_new(Path(source).relative_to(target.parent), target.name,
-                                   directory_fd=self.destination_parent_fd)
+                    if bound_source:
+                        rename_new(relative_source, target.name, directory_fd=self.destination_parent_fd)
                     else:
                         rename_new(source, target.name, target_directory_fd=self.destination_parent_fd)
                 else:
@@ -603,14 +614,15 @@ class Task:
         sync_directory(source_path.parent)
         if publish_to_destination:
             os.fsync(self.destination_parent_fd)
-            if not self.destination_parent_matches(target.parent):
-                raise ValueError('The destination folder moved during publication. Review the recorded locations.')
             result = stat_identity(os.stat(target.name, dir_fd=self.destination_parent_fd, follow_symlinks=False))
         else:
             sync_directory(target.parent)
             result = identity(target)
         if any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
             raise ValueError(FOLDER_CHANGED if folder_creation is not None else MOVED_ITEM_CHANGED)
+        if publish_to_destination and not self.destination_parent_matches(target.parent):
+            self.record_relocated_destination(target.parent)
+            raise ValueError('The destination folder moved during publication. Review the recorded locations.')
         step.update(state='applied',result_identity=result)
         self.update()
         return result
