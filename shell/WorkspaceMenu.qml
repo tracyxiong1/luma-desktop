@@ -189,9 +189,14 @@ Popup {
             if (item.operation !== undefined && item.visible) {
                 const point = item.mapToItem(root, 0, 0)
                 const at = item.mapToItem(menuScroll, 0, 0)
-                result.push({name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled,
+                const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
-                    geometry: {x: point.x, y: point.y, width: item.width, height: item.height}})
+                    geometry: {x: point.x, y: point.y, width: item.width, height: item.height}}
+                if (item.operation === "switch") {
+                    action.label_lines = item.contentItem.lineCount
+                    action.label_truncated = item.contentItem.truncated
+                }
+                result.push(action)
             }
             for (const child of item.children) visit(child)
         }
@@ -347,6 +352,7 @@ Popup {
         }
         onYChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
         onWidthChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
+        onHeightChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
         onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
@@ -415,6 +421,7 @@ Popup {
                         function focusEntry() { switchEntry.forceActiveFocus() }
                         DesktopAction {
                             id: switchEntry
+                            wrapLabel: true
                             text: (workspaceInfo.active ? "✓  " : "") + workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
                             Accessible.name: "Switch to " + workspaceInfo.name

@@ -13,6 +13,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -26,6 +27,7 @@ launch_probe = common['overview_helpers'].launch_probe
 Accessibility = common['accessibility_helpers'].Accessibility
 WINDOWS = 'Window Overview'
 APPLICATION = 'Application Overview'
+LONG_DESKTOPS = (9000000000000000001, 9000000000000000002)
 
 
 def exercise(desk, a11y, record):
@@ -183,7 +185,7 @@ def exercise(desk, a11y, record):
            surviving_overview=view)
 
 
-def exercise_compact_menus(desk, record, result, profile, *, recovery=False):
+def exercise_compact_menus(desk, record, result, profile, *, recovery=False, long_labels=False):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
@@ -306,6 +308,50 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False):
 
     resize(640, 480)
     dock = wait(lambda: surface('dock'), 'the real Dock is visible')
+
+    if long_labels:
+        button, view = dock_entries[0]
+        open_dock(button, view, shortcut='shift+F10')
+        opening = dock_ui()[view]['opening']
+        extent = result['long_label_popup'] = wait(popup, 'the actual right Dock popup is presented')
+        assert extent['width'] == 180, extent
+        rows = result['long_labels'] = {}
+
+        def visible_row(name):
+            menu = dock_ui()[view]
+            if menu['focused_action'] == name and menu['focused_visible']:
+                return next((row for row in menu['actions'] if row['name'] == name and row['visible']), None)
+
+        for desktop in LONG_DESKTOPS:
+            name = f'Switch to Desktop {desktop}'
+            for _ in range(15):
+                focused = dock_ui()[view]['focused_action']
+                if focused == name:
+                    break
+                desk.send('key', 'Down')
+                wait(lambda: dock_ui()[view]['focused_action'] != focused, 'Down moves to another desktop action')
+            rows[str(desktop)] = wait(lambda: visible_row(name), 'the full target action is in view')
+            capture(desk.session['display'], desk.session['xauthority'],
+                    desk.run/f'desktop-{desktop}.png', desk.session['host_window'])
+            assert dock_ui()[view]['opening'] == opening
+        assert all(row.get('label_lines', 0) > 1 and row.get('label_truncated') is False
+                   for row in rows.values()), rows
+        record('both long desktop labels fit inside their focused buttons', labels=rows)
+        target = f'Switch to Desktop {LONG_DESKTOPS[-1]}'
+        resize(1280, 800)
+        wide = wait(lambda: row if (row := visible_row(target)) and row['label_lines'] == 1
+                    else None, 'the focused label fits on one line when widened')
+        assert dock_ui()[view]['opening'] == opening and not wide['label_truncated']
+        resize(640, 480)
+        narrow = wait(lambda: row if (row := visible_row(target)) and row['label_lines'] > 1
+                      else None, 'the same focused label is fully visible when narrowed again')
+        assert dock_ui()[view]['opening'] == opening and not narrow['label_truncated']
+        record('the same focused desktop label remains visible when the menu reflows', wide=wide, narrow=narrow)
+        desk.send('key', 'Return')
+        wait(lambda: desk.state()['workspaces']['active'] == str(LONG_DESKTOPS[-1]) and not popup(),
+             'Return enters the second desktop with the same label prefix')
+        record('the actual keyboard action enters the focused desktop', desktop=LONG_DESKTOPS[-1])
+        return
 
     if recovery:
         preference = profile/'config/luma/appearance.json'
@@ -994,6 +1040,7 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
+    mode.add_argument('--long-desktop-labels', action='store_true', help='verify long desktop labels in the compact right Dock menu')
     mode.add_argument('--dock-recovery', action='store_true', help='replace Shell while confirming in a compact right Dock menu')
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
@@ -1007,7 +1054,8 @@ def main():
     if args.installed_bundle:
         product, manifest, launch = helpers.installed_launch(*args.installed_bundle)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('WorkspaceMenu.qml', 'TopPanel.qml',
-               'Shell.qml', 'WindowMenuContent.qml', 'main.py', 'workspace_actions.py', 'popup_authority.py')],
+               'Shell.qml', 'WindowMenuContent.qml', 'MenuActionButton.qml', 'main.py', 'workspace_actions.py',
+               'popup_authority.py')],
                ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
                ('verify-overview-accessibility.py', 'verify-window-overview.py', 'verify-session-profile.py',
@@ -1021,6 +1069,7 @@ def main():
         live_source = product/relative if relative.parts[0] in product_sources else path
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
+                  long_desktop_labels=args.long_desktop_labels,
                   dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,
                   keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
@@ -1035,9 +1084,17 @@ def main():
         flags = ('--profile', manifest['profile'] if manifest else args.profile)
         if manifest:
             result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
-        if args.compact_menus or args.dock_recovery:
+        if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-        with launch(run, home, base/'profile', remote=args.remote_input, demo=args.dock_recovery,
+        profile = base/'profile'
+        if args.long_desktop_labels:
+            SessionProfile(profile).close()
+            (profile/'config/luma').mkdir(mode=0o700)
+            write_private_json(profile/'config/luma/appearance.json',
+                               dict(version=1, scheme='light', dock_size='large', dock_position='right'))
+            write_private_json(profile/'state/workspaces.json',
+                               dict(version=1, active=1, ids=[1, *LONG_DESKTOPS], next=LONG_DESKTOPS[-1]+1))
+        with launch(run, home, profile, remote=args.remote_input, demo=args.dock_recovery,
                     extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -1047,8 +1104,9 @@ def main():
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-                    if args.compact_menus or args.dock_recovery:
-                        exercise_compact_menus(desk, record, result, base/'profile', recovery=args.dock_recovery)
+                    if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
+                        exercise_compact_menus(desk, record, result, profile,
+                                               recovery=args.dock_recovery, long_labels=args.long_desktop_labels)
                     elif args.live_resize or args.held_resize:
                         exercise_live_resize(desk, record, result, held_confirmation=args.held_resize)
                     elif args.keyboard_pages:
