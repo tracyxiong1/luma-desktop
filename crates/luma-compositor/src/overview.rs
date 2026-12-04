@@ -548,6 +548,7 @@ impl Luma {
         }
         self.discard_pending_ime_keys();
         self.cancel_host_pointer_gesture();
+        self.interrupt_finger_scroll();
         self.cancel_touch_sequence();
         self.overview.revision += 1;
         self.overview.scene = Some(Scene {

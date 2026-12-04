@@ -213,6 +213,11 @@ impl Luma {
                     return;
                 }
                 if self.overview.scene.is_some() {
+                    if source == AxisSource::Finger {
+                        // A scroll started in the overview stays there until
+                        // all of its physical axes stop, even if it closes first.
+                        self.interrupt_finger_scroll();
+                    }
                     return;
                 }
                 self.flush_system_prefix();

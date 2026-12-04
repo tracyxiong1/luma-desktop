@@ -1309,6 +1309,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     scroll_focus_checks = result['scroll_focus_boundary'] = []
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
     scroll_host_focus_checks = result['scroll_host_focus_boundary'] = []
+    scroll_overview_checks = result['scroll_overview_boundary'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -1914,6 +1915,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
             session_log = run/'session.log'
             options = []
             session_env = environment(inner_dir)
+            if args.scroll and args.workspace_swipe_overlays:
+                session_env['WAYLAND_DEBUG'] = 'client'
             if args.browser_pinch:
                 home = run/'browser-home'
                 home.mkdir(mode=0o700)
@@ -2067,7 +2070,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                          'a new swipe returns the original Notes window')
 
                 preview_log = run/'preview-pinch-probe.log'
-                preview_probe = launch(stack, preview_log, [probe],
+                preview_probe = launch(stack, preview_log, [probe, '--scroll'] if args.scroll else [probe],
                                        dict(session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
                                             XDG_RUNTIME_DIR=model['runtime']))
                 window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
@@ -2106,6 +2109,58 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     app_overlay_checks.append(dict(name=description, expected=expected, observed=observed, passed=passed))
                     if passed:
                         record(description)
+                if args.scroll:
+                    compositor_log = session_path/'compositor.log'
+                    for start_covered, stop_covered in ((False, False), (True, False), (True, True)):
+                        start = preview_log.stat().st_size
+
+                        def observed():
+                            return re.findall(r'^axis (?:value|stop|ticks) .+$',
+                                              preview_log.read_text()[start:], re.MULTILINE)
+
+                        if start_covered:
+                            native_keyboard('key', 'Super_L+F9')
+                            wait(overview_active, 'overview opens before the scroll starts')
+                        wire_start = compositor_log.stat().st_size
+                        send('scroll', source='finger', horizontal=dict(value=4), vertical=dict(value=-12))
+                        wait(lambda: re.search(r'wl_pointer[#@]\d+\.axis\(\d+, 0, -12\.0+\)',
+                                               compositor_log.read_text()[wire_start:]),
+                             'the guest reads the host scroll frame')
+                        if not start_covered:
+                            wait(lambda: 'axis value 0 -12.000' in observed(), 'app receives scroll before overview')
+                            native_keyboard('key', 'Super_L+F9')
+                            wait(overview_active, 'overview opens during the app scroll')
+                        if stop_covered:
+                            wire_start = compositor_log.stat().st_size
+                            send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                            wait(lambda: compositor_log.read_text()[wire_start:].count('.axis_stop(') >= 2,
+                                 'both axes stop while overview is open')
+
+                        native_keyboard('key', 'Escape')
+                        wait(lambda: not overview_active(), 'overview closes over the original app')
+                        destination(window)
+                        if not stop_covered:
+                            send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                            send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                            send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                        send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                        if not stop_covered:
+                            send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                        send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-14))
+                        send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                        initial = [] if start_covered else [
+                            'axis value 1 4.000', 'axis value 0 -12.000', 'axis stop 1', 'axis stop 0',
+                        ]
+                        fresh = ['axis value 1 5.000', 'axis value 0 -14.000', 'axis stop 1', 'axis stop 0']
+                        wait(lambda: observed()[-len(fresh):] == fresh, 'the first new scroll after overview completes')
+                        expected = [*initial, 'axis ticks 1 120', 'axis value 1 15.000', *fresh]
+                        actual = observed()
+                        passed = actual == expected
+                        scroll_overview_checks.append(dict(start_covered=start_covered, stop_covered=stop_covered,
+                                                           expected=expected, observed=actual, passed=passed))
+                        if passed:
+                            record('overview fences the old scroll until both axes stop '
+                                   f'(starts inside: {start_covered}, stops inside: {stop_covered})')
                 stop(preview_probe)
 
             if args.browser_pinch:
@@ -2387,6 +2442,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scroll_focus_checks), scroll_focus_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         assert all(row['passed'] for row in scroll_host_focus_checks), scroll_host_focus_checks
+        assert all(row['passed'] for row in scroll_overview_checks), scroll_overview_checks
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']
             assert all(row['passed'] for row in locked_scroll), locked_scroll
