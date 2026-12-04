@@ -446,6 +446,8 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
     def metrics():
         return desk.control.request('metrics')
 
+    test_seam_shift = trigger in ('seam-shift', 'seam-snap')
+
     def move(original, source, target, cancel, focus_target, *, widened_height=None):
         window = state_of(original)
         initial = geometry(window)
@@ -489,6 +491,13 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
                     sample.update(new_work_area=area, expected=expected)
                     if widened_height is not None:
                         sample['new_seam'] = source['x']
+                        if trigger == 'seam-snap':
+                            desk.send('mousemove', source['x'] - 2, target_y)
+                            sample['armed_preview'] = wait(
+                                lambda: preview if (preview := desk.state()['tile_preview'])
+                                and preview['window'] == original['id'] and preview['tile'] == 'right'
+                                and preview['refusal'] is None else None,
+                                'the primary edge shows a valid tile preview after resizing the canvas')
                 if focus_target is not None:
                     desk.send('windowfocus', '--sync', focus_target)
                     assert subprocess.check_output(['xdotool', 'getwindowfocus'], env=desk.env,
@@ -502,7 +511,7 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
                     sample[trigger] = dict(rect=geometry(current), move=pointer['pointer_move_window'],
                                            buttons=pointer['pointer_buttons_pressed'])
                     return (geometry(current) == expected and pointer['pointer_move_window'] is None
-                            and pointer['pointer_buttons_pressed'] == 1)
+                            and pointer['pointer_buttons_pressed'] == 1 and desk.state()['tile_preview'] is None)
 
                 wait(cancelled, f'{trigger} restores the original rectangle while the physical button is still held')
                 desk.send('mousemove', target_x + 34, target_y + 24)
@@ -540,12 +549,12 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
             desk.send('sleep', .45)  # Keep a new title press out of the double-click interval.
             confirmed = move(original, source, target, False, focus_target)
             height = None
-            if trigger == 'seam-shift':
+            if test_seam_shift:
                 height = 600 if window['backend'] == 'x11' else 800
             reverse = move(original, target, source, True, focus_target, widened_height=height)
             result['checks'].append(dict(backend=window['backend'], initial_cancel=cancelled,
                                          fresh_drop=confirmed, reverse_cancel=reverse))
-            if trigger == 'seam-shift':
+            if test_seam_shift:
                 _, original_secondary = output(800)
                 restored = wait(lambda: current if (current := state_of(original)) and on_output(current, original_secondary)
                                 and geometry(current) == confirmed['released'] and not current['layout_pending'] else None,
@@ -1827,6 +1836,8 @@ def main():
                        help='cancel a native floating title drag by focusing another host window')
     modes.add_argument('--cancel-move-after-seam-shift', dest='cancel_floating_move', action='store_const',
                        const='seam-shift', help='restore the original display after shifting the seam mid-drag')
+    modes.add_argument('--cancel-tile-preview-after-seam-shift', dest='cancel_floating_move', action='store_const',
+                       const='seam-snap', help='restore the original display when cancelling a tile preview after resizing')
     modes.add_argument('--cancel-move-on-unplug', dest='cancel_floating_move', action='store_const',
                        const='unplug', help='cancel a cross-screen title drag when the secondary disconnects')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))

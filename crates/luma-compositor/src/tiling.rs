@@ -270,20 +270,15 @@ impl Luma {
         .then(|| (preview.tile, preview.output.clone()))
     }
 
-    pub fn cancel_tile_drag(&mut self) -> bool {
+    pub(crate) fn cancel_tile_drag(&mut self) -> bool {
         let window = self
             .seat
             .get_pointer()
             .unwrap()
             .with_grab(|_, grab| {
                 let moving = grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()?;
-                let window = moving.window.as_ref()?;
-                (moving.tile_drag.is_some()
-                    || self
-                        .tile_preview
-                        .as_ref()
-                        .is_some_and(|p| p.window == *window))
-                .then(|| window.clone())
+                moving.tile_drag?;
+                moving.window.clone()
             })
             .flatten();
         let Some(window) = window else {

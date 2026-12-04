@@ -57,10 +57,7 @@ impl MoveSurfaceGrab {
 
 impl Luma {
     pub(crate) fn cancel_interactive_move(&mut self) -> bool {
-        if self.cancel_tile_drag() {
-            return true;
-        }
-        let Some((window, mut initial, output, previous_area)) =
+        let Some((window, initial, output, previous_area)) =
             self.with_held_floating_move(|grab, window| {
                 (
                     window.clone(),
@@ -70,31 +67,41 @@ impl Luma {
                 )
             })
         else {
-            return false;
+            return self.cancel_tile_drag();
         };
         if self.space.element_location(&window).is_none() {
             return false;
         }
+        self.clear_tile_preview();
+        self.restore_floating_move(&window, initial, output.as_ref(), previous_area);
+        self.cancel_window_interactions(&window);
+        true
+    }
+
+    fn restore_floating_move(
+        &mut self,
+        window: &Window,
+        mut initial: Rectangle<i32, Logical>,
+        output: Option<&Output>,
+        previous_area: Option<Rectangle<i32, Logical>>,
+    ) {
         // Until release, the old coordinates belong to the source output.
         // A moving seam can put those coordinates on another display.
         let area = output
-            .as_ref()
             .and_then(|output| self.output_work_area(output))
             .or_else(|| self.work_area());
         initial.loc = if let Some((previous, area)) = previous_area.zip(area) {
             initial.loc += area.loc - previous.loc;
-            if previous != area && self.can_restore_floating_position(&window) {
-                self.restore_floating_position(&window, initial, area)
+            if previous != area && self.can_restore_floating_position(window) {
+                self.restore_floating_position(window, initial, area)
             } else {
                 fit_window_origin(initial, area)
             }
         } else {
-            self.clamp_window_location(&window, initial.loc)
+            self.clamp_window_location(window, initial.loc)
         };
-        self.move_x11_floating_window(&window, initial);
-        self.relocate_window(&window, initial.loc);
-        self.cancel_window_interactions(&window);
-        true
+        self.move_x11_floating_window(window, initial);
+        self.relocate_window(window, initial.loc);
     }
 
     pub(crate) fn with_held_floating_move<T>(
@@ -356,9 +363,13 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                 .is_some_and(|p| p.window == *window)
                 && data.space.element_location(window).is_some()
             {
-                // A refused drop or cancellation restores the original title position.
-                data.move_x11_floating_window(window, self.initial_window_rect);
-                data.relocate_window(window, self.initial_window_rect.loc);
+                // A refused tile drop still belongs to the starting output.
+                data.restore_floating_move(
+                    window,
+                    self.initial_window_rect,
+                    self.initial_output.as_ref(),
+                    self.initial_work_area,
+                );
             }
             if self.initial_work_area != data.window_work_area(window)
                 || !self.deferred_output_fits.get_mut().is_empty()
