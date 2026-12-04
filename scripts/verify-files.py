@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import shutil
 import socket
 import statistics
 import subprocess
@@ -1701,6 +1702,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('type', '--clearmodifiers', target.stem)
                 wait(lambda: files()['ui']['destinationText'] == target.name, 'the Rename editor holds the requested name')
                 arm = task_gate/'arm'
+                (task_gate/'held.json').unlink(missing_ok=True)
                 arm.touch()
                 ev('key', 'Return')
                 held = wait(lambda: read('task-gate-control/held.json'), 'the real worker pauses after publishing the rename')
