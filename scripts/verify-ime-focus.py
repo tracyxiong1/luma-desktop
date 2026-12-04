@@ -5,6 +5,7 @@ Originally failed at cycle zero; keep the input sequence free of readiness waits
 Only the owned fixture's input and optional Wayland protocol log are recorded.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import socket
 import subprocess
 import time
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -81,15 +82,23 @@ def main():
             browser = BrowserFixture(run, playwright)
             page = browser.page
             result['browser'] = browser.browser.version
-            def sent(frame):
-                if isinstance(frame, bytes) and frame and frame[0] in (4, 255):
-                    wire.append({'monotonic': time.monotonic(), 'hex': frame.hex()})
-            page.on('websocket', lambda ws: ws.on('framesent', sent))
+            cdp = page.context.new_cdp_session(page)
+
+            def sent(event):
+                response = event['response']
+                if response['opcode'] != 2:
+                    return
+                frame = base64.b64decode(response['payloadData'])
+                if ((len(frame) == 8 and frame[0] == 4) or
+                        (len(frame) == 12 and frame[:2] == b'\xff\0')):
+                    wire.append({'monotonic': event['timestamp'], 'hex': frame.hex()})
+
+            cdp.on('Network.webSocketFrameSent', sent)
+            cdp.send('Network.enable')
             link = (run / 'remote-url').read_text().strip()
             page.goto(link)
             page.locator('body[data-state="connected"]').wait_for()
             browser.focus()
-            cdp = page.context.new_cdp_session(page)
             def app():
                 return next(w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid'])
             def state():
@@ -106,6 +115,29 @@ def main():
                 owner = control.request('remote_input_status')['remote_input']
                 return owner['browser_lease'] if owner['phase'] == 'active' else None
 
+            def expect_editor(check, description, timeout=15, *, expected_text=None):
+                try:
+                    return wait(check, description, timeout)
+                except AssertionError:
+                    failure = result['failure'] = {
+                        'cycle': cycle, 'dpr': dpr, 'check': description,
+                        'expected_text': expected_text, 'monotonic': time.monotonic(),
+                    }
+                    # Editor polling may leave protocol notifications queued in Playwright.
+                    # Drain them after a failure and keep Chromium's original timestamps.
+                    try:
+                        cdp.send('Performance.getMetrics')
+                    except PlaywrightError as error:
+                        failure['wire_observation_error'] = type(error).__name__
+                    failure['wire_keys'] = wire.copy()
+                    try:
+                        failure['state'] = state()
+                        failure['control'] = control.state()['state']
+                        failure['metrics'] = control.request('metrics')
+                    except (OSError, ValueError, RuntimeError) as error:
+                        failure['observation_error'] = type(error).__name__
+                    raise
+
             def reconnect_preedit(cycle, expected):
                 # Exercise both reconnect paths at both scales in four cycles.
                 method = 'reload' if cycle % 4 in (1, 2) else 'disconnect'
@@ -114,8 +146,8 @@ def main():
                 assert stale and original['active']
                 page.locator('#ime').click()
                 page.keyboard.type('ceshi', delay=40)
-                wait(lambda: state()['preedit'].replace(' ', '') == 'ceshi' and app()['input_popups'],
-                     'the original editor displays the uncommitted Fcitx candidate')
+                expect_editor(lambda: state()['preedit'].replace(' ', '') == 'ceshi' and app()['input_popups'],
+                              'the original editor displays the uncommitted Fcitx candidate', expected_text=expected)
                 assert state()['text'] == expected
                 attempt = result['reconnect_attempt'] = {'cycle': cycle, 'method': method, 'window': original['id']}
 
@@ -131,36 +163,38 @@ def main():
                 else:
                     page.locator('#disconnect').click()
                     page.locator('#reconnect').wait_for(state='visible', timeout=10000)
-                    wait(clean_preedit, 'disconnect withdraws preedit and its candidate')
+                    expect_editor(clean_preedit, 'disconnect withdraws preedit and its candidate', expected_text=expected)
                     assert state()['text'] == expected
                     page.locator('#reconnect').click()
                 page.locator('body[data-state="connected"]').wait_for(timeout=15000)
                 wait(lambda: (lease := active_lease()) and lease != stale, 'a new authenticated lease')
-                wait(lambda: clean_preedit(focused=True),
-                     'the new lease restores the same editor with clean input state')
+                expect_editor(lambda: clean_preedit(focused=True),
+                              'the new lease restores the same editor with clean input state', expected_text=expected)
                 assert (app()['id'], app()['pid'], state()['text']) == (original['id'], original['pid'], expected)
                 page.locator('canvas').focus()
                 page.keyboard.press('Space')
-                wait(lambda: state()['text'] == expected + ' ' and not state()['preedit'],
-                     'the first Space inserts one space and never confirms the old candidate')
+                expect_editor(lambda: state()['text'] == expected + ' ' and not state()['preedit'],
+                              'the first Space inserts one space and never confirms the old candidate',
+                              expected_text=expected + ' ')
                 page.keyboard.press('x')
-                entered = wait(lambda: client if (client := state())['preedit'] or client['text'] != expected + ' '
-                               else None, 'new input reaches the original editor')
+                entered = expect_editor(lambda: client if (client := state())['preedit'] or client['text'] != expected + ' '
+                                        else None, 'new input reaches the original editor')
                 if entered['preedit']:
                     assert entered['preedit'] == 'x' and entered['text'] == expected + ' '
                     page.keyboard.press('Escape')
-                    wait(lambda: not state()['preedit'], 'fresh unfinished composition is cancelled')
+                    expect_editor(lambda: (client := state())['text'] == expected + ' ' and not client['preedit'],
+                                  'Escape cancels fresh composition without committing it',
+                                  expected_text=expected + ' ')
                     page.locator('#ime').click()
                     page.keyboard.press('x')
-                wait(lambda: state()['text'] == expected + ' x' and not state()['preedit'],
-                     'fresh English input reaches the same editor')
+                expect_editor(lambda: state()['text'] == expected + ' x' and not state()['preedit'],
+                              'fresh English input reaches the same editor', expected_text=expected + ' x')
                 result.pop('reconnect_attempt')
                 return {'method': method, 'window': original['id'], 'retained_mode': bool(entered['preedit'])}
 
             expected = state()['text']
             for cycle in range(args.cycles):
                 dpr = 1 if cycle % 2 else 2
-                wire.clear()
                 work = output()['work_area']
                 click(work['x'] + work['width'] - 24, work['y'] + 40)
                 wait(lambda: not app()['active'], 'the desktop click removes Notes focus')
@@ -173,20 +207,16 @@ def main():
                 page.keyboard.press('Control+End')
                 page.locator('#ime').click()
                 page.keyboard.type('nihao', delay=40)
-                try:
-                    wait(lambda: state()['preedit'].replace(' ', '') == 'nihao', 'Pinyin after refocus', 3)
-                except AssertionError:
-                    result['failure'] = {'cycle': cycle, 'dpr': dpr, 'state': state(),
-                                         'wire_keys': wire.copy(), 'control': control.state()['state'],
-                                         'metrics': control.request('metrics')}
-                    raise
+                expect_editor(lambda: state()['preedit'].replace(' ', '') == 'nihao',
+                              'Pinyin after refocus', 3, expected_text=expected)
                 page.keyboard.press('Space')
                 expected += '你好'
-                wait(lambda: not state()['preedit'] and state()['text'] == expected, 'exact Chinese commit')
+                expect_editor(lambda: not state()['preedit'] and state()['text'] == expected,
+                              'exact Chinese commit', expected_text=expected)
                 page.locator('#ime').click()
                 page.keyboard.type('x', delay=30)
                 expected += 'x'
-                wait(lambda: state()['text'] == expected, 'exact English text restored')
+                expect_editor(lambda: state()['text'] == expected, 'exact English text restored', expected_text=expected)
                 sample = {'cycle': cycle, 'dpr': dpr, 'passed': True, 'text_length': len(expected)}
                 if args.reconnect_preedit:
                     sample['preedit_reconnect'] = reconnect_preedit(cycle, expected)
