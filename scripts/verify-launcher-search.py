@@ -279,7 +279,8 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         key_released = False
         desk.send('keydown', key)
         try:
-            wait(lambda: shell()['launch_actions']['presses'] == 1, 'keypad Enter arms a launch before pausing Shell')
+            armed = wait(lambda: (actions if (actions := shell()['launch_actions'])['presses'] == 1 else None),
+                         'keypad Enter arms a launch before pausing Shell')
             before = desk.control.request('metrics')
             press = before['shell_input']['last']
             assert before['keyboard_pressed_count'] == 1 and (press['kind'], press['code'], press['state']) == ('key', 96, 1)
@@ -321,7 +322,8 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
                     output=list(size), revoked_before=before['shell_input']['revoked'],
                     revoked_after=resized['shell_input']['revoked'], issued=resized['shell_input']['issued'],
                     issued_after_release=released['shell_input']['issued'],
-                    shell_stopped_at_release=True, paused_ms=round((time.monotonic() - pause_started) * 1000))
+                    shell_stopped_at_release=True, paused_ms=round((time.monotonic() - pause_started) * 1000),
+                    last_launch_before=armed['last'])
             finally:
                 try:
                     signal.pidfd_send_signal(descriptor, signal.SIGCONT)
@@ -460,7 +462,13 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     assert shell()['switcher_ui']['catalog_actions']['search_focused'] and shell()['catalog_query'] == query
     desk.send('key', 'Tab')
     row = wait(last_result, 'the original result still fits after narrowing again')
-    record('the queued keypad release cannot confirm a launch and the resumed Shell keeps the original selection')
+    recovered = shell()
+    outcome = dict(feedback=recovered['switcher_ui']['catalog_actions']['error'],
+                   launch=recovered['launch_actions']['last'])
+    evidence['release_before_shell']['outcome'] = outcome
+    assert not outcome['feedback'], outcome
+    assert outcome['launch'] == evidence['release_before_shell']['last_launch_before'], outcome
+    record('the queued keypad release silently cancels and the resumed Shell keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
         if right_dock:

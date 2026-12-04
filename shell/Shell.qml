@@ -1025,8 +1025,17 @@ ApplicationWindow {
                         const original = keyboardHandle
                         keyboardHandle = ""
                         keyboardKey = 0
-                        if (!original.length) return
-                        completeActivation(desktop.completeCatalogActivation(original, desktop.captureInput(), searchMode))
+                        finishInputActivation(original)
+                    }
+                    function finishInputActivation(handle) {
+                        if (!handle.length) return
+                        const receipt = desktop.captureInput()
+                        if (!receipt.length) {
+                            // A queued release can arrive after Core revokes its press.
+                            desktop.cancelLaunchAction(handle)
+                            return
+                        }
+                        completeActivation(desktop.completeCatalogActivation(handle, receipt, searchMode))
                     }
                     function completeActivation(result) {
                         if (searchMode === "file" && result.length) {
@@ -1535,9 +1544,7 @@ ApplicationWindow {
                                     const original = activationHandle
                                     activationHandle = ""
                                     activationKey = 0
-                                    if (!original.length) return
-                                    applicationDirectory.completeActivation(desktop.completeCatalogActivation(original,
-                                        desktop.captureInput(), applicationDirectory.searchMode))
+                                    applicationDirectory.finishInputActivation(original)
                                 }
                                 Accessible.onPressAction: {
                                     cancelActivation()
