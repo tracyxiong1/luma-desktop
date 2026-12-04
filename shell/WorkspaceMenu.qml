@@ -8,6 +8,7 @@ Popup {
     required property var bridge
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
+    property bool dockMenu: false
     popupType: Popup.Window
     palette: Luma.ControlPalette { appearance: theme }
     property var pointerHeaders: []
@@ -165,6 +166,8 @@ Popup {
     }
     width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
+    function reposition() { if (opened) bridge.repositionPopup(menu) }
+    onParentPositionChanged: if (opened) Qt.callLater(reposition)
     readonly property rect layoutGeometry: Qt.rect(parentPosition.x, parentPosition.y, width, height)
     onLayoutGeometryChanged: if (visible) cancelFocusedConfirmation()
     padding: theme.tokens.space.xl
@@ -222,6 +225,7 @@ Popup {
     }
     function openKey() { if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open() }
     function openAccessible() { if (bridge.beginPopupAccessible(menu)) open() }
+    function identifyDockLayout() { if (dockMenu && opened) bridge.identifyDockWorkspaceMenu(menu) }
     onOpened: {
         openingRevision = bridge.workspaces.revision || ""
         openingOverviewRevision = bridge.workspaces.overview_revision || ""
@@ -229,6 +233,8 @@ Popup {
         pendingAction = ""; actionError = ""
         if (pointerGestureActive) focusedItem = null
         else focusEntry()
+        Qt.callLater(reposition)
+        if (dockMenu) Qt.callLater(identifyDockLayout)
     }
     onClosed: {
         openingRevision = ""
@@ -257,6 +263,9 @@ Popup {
     background: PopupBackdrop { appearance: theme }
     Connections {
         target: menu.bridge
+        function onNativeFocusChanged() {
+            if (menu.dockMenu && menu.opened) Qt.callLater(menu.identifyDockLayout)
+        }
         function onPointerMenuArmFinished(popup, accepted, reason) {
             if (popup !== menu || accepted) return
             menu.pointerGestureActive = false
@@ -294,6 +303,7 @@ Popup {
         }
         function begin(key = 0) {
             cancel()
+            menu.identifyDockLayout()
             handle = menu.bridge.beginWorkspaceAction(operation, destination, windowTarget, menu.bridge.captureInput())
             if (handle.length) confirmKey = key
         }
@@ -301,7 +311,13 @@ Popup {
             const original = handle
             handle = ""
             confirmKey = 0
-            menu.pendingAction = original.length ? menu.bridge.completeWorkspaceAction(original, menu.bridge.captureInput()) : ""
+            if (!original.length) return
+            const receipt = menu.bridge.captureInput()
+            if (!receipt.length) {
+                menu.bridge.cancelWorkspaceAction(original)
+                return
+            }
+            menu.pendingAction = menu.bridge.completeWorkspaceAction(original, receipt)
             if (!menu.pendingAction.length) menu.actionError = "Desktop changed. Please choose again."
         }
         onPressed: begin()
@@ -329,6 +345,8 @@ Popup {
             if (activeFocus) { menu.pageFocusPending = false; menu.focusedItem = desktopAction }
             else { if (menu.focusedItem === desktopAction) menu.focusedItem = null; cancel() }
         }
+        onYChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
+        onWidthChanged: if (activeFocus) Qt.callLater(menu.revealFocus)
         onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
@@ -348,7 +366,13 @@ Popup {
                 onVisibleChanged: if (visible) menu.preparePageFocus()
                 spacing: theme.tokens.space.md
                 Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
-                Label { text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"; font.pixelSize: theme.tokens.font.caption }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.WordWrap
+                    text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"
+                    font.pixelSize: theme.tokens.font.caption
+                }
                 Label {
                     Layout.fillWidth: true
                     visible: menu.storageError.length > 0

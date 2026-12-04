@@ -271,8 +271,12 @@ def exercise_compact_menus(desk, record, result, profile):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
-        wait(lambda: len(desk.state()['outputs']) == 2 and shell().get('top_panel', {}).get('width') == width//2,
-             'the private dual-output host presents the requested primary width')
+        def presented():
+            outputs = desk.state()['outputs']
+            return (len(outputs) == 2 and (outputs[0]['width'], outputs[0]['height']) == (width//2, height)
+                    and outputs[0]['configuration_id'] == outputs[0]['presented_configuration_id']
+                    and shell().get('top_panel', {}).get('width') == width//2)
+        wait(presented, 'the private dual-output host presents the requested primary size')
 
     resize(640, 480)
     dock = wait(lambda: surface('dock'), 'the real Dock is visible')
@@ -420,6 +424,87 @@ def exercise_compact_menus(desk, record, result, profile):
     open_dock('desktops', 'workspace_menu', shortcut='shift+F10')
     close_menu()
     record('the right Dock keeps arrow navigation and both menus open with Shift+F10')
+
+    right = result['right_dock_live_resize'] = {}
+    focus_color = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']['focus']
+    focus_rgb = tuple(bytes.fromhex(focus_color.removeprefix('#')))
+    for (button, view), (key, code) in zip(dock_entries, (('Return', 28), ('space', 57))):
+        resize(1280, 800)
+        previous_context = shell().get('dock_popup_layout_context')
+        open_dock(button, view, shortcut='shift+F10')
+        wide = wait(popup, 'the open right Dock menu is presented at full width')
+        assert wide['width'] == 360
+        original = dock_ui()[view]['opening']
+        wait(lambda: dock_ui()[view]['focused_action'] == 'New Desktop', 'New Desktop receives focus')
+        if 'dock_popup_layout_context' in shell():
+            wait(lambda: (context := shell()['dock_popup_layout_context']) and context != previous_context,
+                 'Core acknowledges the layout of the ready Dock popup')
+        previous = count()
+
+        def compact_at_dock():
+            box, dock = popup(), surface('dock')
+            state = dock_ui()[view]
+            if not box or not dock:
+                right[button] = dict(popup=box, wide=wide, opening=state['opening'], original_opening=original)
+                return None
+            gap = dock['x'] - box['x'] - box['width']
+            action = next((row['geometry'] for row in state['actions']
+                           if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None)
+            right[button] = dict(popup=box, dock_gap=gap, wide=wide, opening=state['opening'],
+                                 focused=state['focused_action'], action=action)
+            if (box['width'] >= wide['width'] or box['x'] < 0 or gap != 8
+                    or not 28 <= box['y'] < box['y'] + box['height'] <= 480):
+                return None
+            if (state['opening'] == original and state['native_focused']
+                    and state['focused_action'] == 'New Desktop' and action):
+                x, y = dock['x'] + action['x'], dock['y'] + action['y']
+                if (box['x'] <= x <= box['x'] + box['width'] - action['width']
+                        and box['y'] <= y <= box['y'] + box['height'] - action['height']):
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                    point = (round(x + action['width']/2), round(y))
+                    if frame.size == (640, 480) and any(frame.getpixel((point[0], point[1]+offset)) == focus_rgb
+                                                        for offset in (-1, 0, 1)):
+                        if not desk.remote and button == 'desktops':
+                            frame.save(desk.run/'right-dock-desktops.png')
+                        return action
+
+        def metrics():
+            return desk.control.request('metrics')
+
+        desk.send('keydown', key)
+        try:
+            armed = wait(lambda: snapshot if (snapshot := metrics())['keyboard_pressed_count'] == 1 else None,
+                         f'the real {key} press reaches the right Dock menu')
+            press = armed['shell_input']['last']
+            assert (press['kind'], press['code'], press['state']) == ('key', code, 1), press
+            resize(640, 480)
+            action = wait(compact_at_dock, f'{button} keeps the original focused popup eight pixels from the Dock')
+            resized = metrics()['shell_input']
+            assert resized['revoked'] > armed['shell_input']['revoked']
+        finally:
+            desk.send('keyup', key)
+        released = wait(lambda: snapshot if not (snapshot := metrics())['keyboard_pressed_count'] else None,
+                        f'the old {key} is released')
+        assert released['shell_input']['issued'] == resized['issued']
+        assert count() == previous and dock_ui()[view]['opening'] == original
+
+        resize(1280, 800)
+        wait(lambda: popup() == wide and dock_ui()[view]['opening'] == original,
+             'the same menu returns to its wide anchor')
+        resize(640, 480)
+        action = wait(compact_at_dock, 'the same menu repaints the focused action without a held key')
+        right[button].update(held=key, revoked_before=armed['shell_input']['revoked'], revoked_after=resized['revoked'],
+                             issued_before_release=resized['issued'], issued_after_release=released['shell_input']['issued'],
+                             wide_anchor_restored=True)
+        if desk.remote:
+            desk.send('key', 'KP_Enter')
+        else:
+            desk.click(surface('dock'), action)
+        wait(lambda: count() == previous+1 and not popup(), 'only fresh input creates the next desktop')
+        record(f'{button} stays beside the right Dock through resize and accepts fresh input', evidence=right[button])
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'the Dock returns keyboard focus to the desktop')
 
 
 def exercise_live_resize(desk, record, result, *, held_confirmation=False):

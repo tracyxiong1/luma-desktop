@@ -831,12 +831,12 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
-                        "dock_window_menu" | "dock_launcher" => {
+                        "dock_window_menu" | "dock_launcher" | "dock_workspace_menu" => {
                             match state.dock_popup_resize_command(
                                 peer.id,
                                 peer.pid,
                                 &request,
-                                command == "dock_launcher",
+                                command == "dock_workspace_menu",
                             ) {
                                 Ok(()) => reply["status"] = json!("accepted"),
                                 Err(reason) => reply["reason"] = json!(reason),
@@ -1551,7 +1551,7 @@ impl Luma {
                 .filter(|keys| old.single == layout.single && keys.len() == 1)
                 .and_then(|keys| keys.iter().next())
                 .map(|key| key.raw().saturating_sub(8))
-                .filter(|key| matches!(key, 28 | 96)); // Enter or keypad Enter
+                .filter(|key| matches!(key, 28 | 57 | 96)); // Enter, Space or keypad Enter
             let preserve = old.primary == layout.primary
                 && old.geometry.loc == geometry.loc
                 && old.scale == layout.scale
@@ -1562,10 +1562,7 @@ impl Luma {
                 && (held_confirmation.is_some()
                     || pressed_keys.as_ref().is_some_and(|keys| keys.is_empty()))
                 && self
-                    .dock_resize_popup_root(
-                        old.single || layout.single,
-                        held_confirmation.is_some(),
-                    )
+                    .dock_resize_popup_root(old.single || layout.single, held_confirmation)
                     .is_some_and(|root| {
                         shells.iter().any(|window| {
                             self.is_dock(window) && window.wl_surface().as_deref() == Some(root)

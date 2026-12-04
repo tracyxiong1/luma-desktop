@@ -297,7 +297,6 @@ Window {
                 readonly property int heightLimit: Math.max(1, Math.min(480, panel.bridge.outputHeight - 48,
                     panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                 height: heightLimit
-                function reposition() { if (opened) bridge.repositionPopup(desktopMenu) }
                 function fitHeight() {
                     // The Wayland window can finish resizing before the popup frame.
                     if (!opened || nativeMenuWindow?.height !== heightLimit) return
@@ -306,9 +305,7 @@ Window {
                         frame.height = heightLimit
                     Qt.callLater(revealFocus)
                 }
-                onParentPositionChanged: if (opened) Qt.callLater(reposition)
                 onHeightLimitChanged: Qt.callLater(fitHeight)
-                onOpened: Qt.callLater(reposition)
                 onDiagnosticsChanged: Qt.callLater(panel.record)
                 Connections {
                     target: desktopMenu.nativeMenuWindow

@@ -57,8 +57,8 @@ struct Context {
     id: u64,
     binding: Binding,
     focus_order: u64,
-    dock_window_menu: bool,
-    dock_launcher: bool,
+    dock_resizable: bool,
+    dock_space_confirmation: bool,
 }
 const MAX_CONTEXTS: usize = 64;
 // Actual host observations only: cancellation may race the Shell's queued arm.
@@ -155,16 +155,17 @@ impl Luma {
     pub(crate) fn dock_resize_popup_root(
         &self,
         single_output: bool,
-        held_confirmation: bool,
+        held_confirmation: Option<u32>,
     ) -> Option<&WlSurface> {
         let context = self.active_shell_popup_context()?;
-        let can_resize = context.dock_window_menu || context.dock_launcher;
-        if held_confirmation {
+        if let Some(key) = held_confirmation {
             let focus = self.seat.get_keyboard()?.current_focus()?;
-            return (can_resize && focus.surface() == context.binding.popup.wl_surface())
+            return (context.dock_resizable
+                && (key != 57 || context.dock_space_confirmation)
+                && focus.surface() == context.binding.popup.wl_surface())
                 .then(|| context.binding.root.wl_surface());
         }
-        (single_output || can_resize).then(|| context.binding.root.wl_surface())
+        (single_output || context.dock_resizable).then(|| context.binding.root.wl_surface())
     }
 
     fn active_shell_popup_context(&self) -> Option<&Context> {
@@ -717,8 +718,8 @@ impl Luma {
             id: grant.context_id,
             binding,
             focus_order: order,
-            dock_window_menu: false,
-            dock_launcher: false,
+            dock_resizable: false,
+            dock_space_confirmation: false,
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
@@ -1000,7 +1001,7 @@ impl Luma {
         peer: u64,
         pid: i32,
         request: &Value,
-        launcher: bool,
+        workspace_menu: bool,
     ) -> Result<(), &'static str> {
         if !self
             .shell_identity
@@ -1031,11 +1032,8 @@ impl Luma {
             .iter_mut()
             .find(|context| context.id == id)
             .ok_or("popup_context_unavailable")?;
-        if launcher {
-            context.dock_launcher = true;
-        } else {
-            context.dock_window_menu = true;
-        }
+        context.dock_resizable = true;
+        context.dock_space_confirmation = workspace_menu;
         Ok(())
     }
 

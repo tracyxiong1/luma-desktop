@@ -1127,12 +1127,13 @@ class Desktop(QObject):
                     for receiver in self._panel_entry_receivers.values():
                         receiver.registered()
                     self.changed.emit()
-                elif command in ('dock_window_menu', 'dock_launcher'):
+                elif command in ('dock_window_menu', 'dock_launcher', 'dock_workspace_menu'):
                     pending = self._dock_popup_layout_request
                     if pending and pending[0] == message.get('id'):
                         self._dock_popup_layout_request = None
                         if message.get('status') == 'accepted':
                             self._dock_popup_layout_context = pending[1]
+                        self.record_state()
                 elif command == 'pointer_menu_arm':
                     original = self._pointer_arms.pop(message.get('id'), None)
                     self._pointer_arm_last = message
@@ -1297,6 +1298,7 @@ class Desktop(QObject):
                 dock_actions=self._dock_actions.snapshot(),
                 preview_actions=self._preview_actions.snapshot(),
                 workspace_actions=self._workspace_actions.snapshot(),
+                dock_popup_layout_context=self._dock_popup_layout_context,
                 system_actions=dict(self._system_actions.snapshot(), feedback=self._system_actions.feedback),
                 automation=self._directory.automation,
                 file_search=dict(busy=self._file_search.busy, limited=self._file_search.limited,
@@ -1714,6 +1716,10 @@ class Desktop(QObject):
     @Slot(QObject)
     def identifyDockLauncher(self, popup):
         self.identify_dock_popup(popup, 'dock_launcher')
+
+    @Slot(QObject)
+    def identifyDockWorkspaceMenu(self, popup):
+        self.identify_dock_popup(popup, 'dock_workspace_menu')
 
     def identify_dock_popup(self, popup, command):
         if not self.ready:

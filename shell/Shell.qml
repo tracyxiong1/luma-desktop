@@ -1943,6 +1943,7 @@ ApplicationWindow {
                     WorkspaceMenu {
                         id: workspaceMenu
                         bridge: desktop
+                        dockMenu: true
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                         parent: workspaceButton
                         explicitPosition: true
@@ -1975,6 +1976,7 @@ ApplicationWindow {
                     WorkspaceMenu {
                         id: keyboardTopMenu
                         bridge: desktop
+                        dockMenu: true
                         parent: topMenusButton
                         explicitPosition: true
                         width: shellWindow.dockWorkspaceMenuWidth
