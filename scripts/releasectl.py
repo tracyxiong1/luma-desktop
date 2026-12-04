@@ -307,7 +307,10 @@ def prepare_fcitx_addon(candidate, runtime, addon, work):
     source = runtime/runtime_name/directory.name
     if source.is_dir() or (addon == 'gtk4' and source.parent.is_dir()):
         shutil.copytree(source, directory)
-    elif addon == 'classicui' and (candidate/'.local/compat').is_dir():
+    elif addon == 'classicui':
+        wayland_repeat_patch = candidate/'dependencies/fcitx5/0002-defer-overdue-first-repeat.patch'
+        if not ((candidate/'.local/compat').is_dir() or wayland_repeat_patch.is_file()):
+            return
         caches = ('gtk3-downloads', 'fcitx-gtk4-downloads', 'fcitx-classicui-downloads')
         with ExitStack() as cache_links:
             for name in caches:

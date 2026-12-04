@@ -3,7 +3,7 @@
 import os
 import sys
 from control_client import ControlClient
-from fcitx_classicui_runtime import load as load_classicui
+from fcitx_classicui_runtime import load as load_fcitx_modules
 
 options = sys.argv[1:]
 xim = '--xwayland-xim' in options
@@ -11,8 +11,9 @@ if xim:
     options.remove('--xwayland-xim')
     if not os.environ.get('DISPLAY') or not os.environ.get('XAUTHORITY'):
         raise RuntimeError('XIM requires the private XWayland display and authority')
-    os.environ['FCITX_ADDON_DIRS'] = f'{load_classicui()}:/usr/lib/x86_64-linux-gnu/fcitx5'
     options.append('--enable=xcb,xim')
+if modules := load_fcitx_modules(required=xim):
+    os.environ['FCITX_ADDON_DIRS'] = f'{modules}:/usr/lib/x86_64-linux-gnu/fcitx5'
 client = ControlClient(os.environ['XDG_RUNTIME_DIR'])
 if client.request('register_input_method')['status'] != 'accepted':
     raise RuntimeError('Input method registration rejected')

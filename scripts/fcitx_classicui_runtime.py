@@ -1,15 +1,16 @@
-"""Select the locked Fcitx classic UI module for the private XWayland IME."""
+"""Select the locked Fcitx UI and Wayland frontend modules."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE = 'libclassicui.so'
+MODULES = ('libclassicui.so', 'libwaylandim.so')
 INPUTS = (
     'dependencies/fcitx5/source.sha256',
     'dependencies/fcitx5/build-packages.sha256',
     'dependencies/fcitx5/0001-finish-cairo-device-before-xcb-disconnect.patch',
+    'dependencies/fcitx5/0002-defer-overdue-first-repeat.patch',
     'dependencies/fcitx-gtk4/build-packages.sha256',
     'dependencies/gtk3/build-packages.sha256',
     'dependencies/ime-host-packages.tsv',
@@ -32,21 +33,26 @@ def destination(inputs):
 
 
 def manifest(directory, inputs):
-    module = directory/MODULE
-    if not module.is_file() or module.is_symlink():
-        raise ValueError('Missing regular Fcitx classic UI module')
-    return {'inputs': inputs, 'module_sha256': digest(module)}
+    modules = {}
+    for name in MODULES:
+        module = directory/name
+        if not module.is_file() or module.is_symlink():
+            raise ValueError(f'Missing regular Fcitx module {name}')
+        modules[name] = digest(module)
+    return {'inputs': inputs, 'modules': modules}
 
 
-def load():
+def load(*, required=True):
     inputs = build_inputs()
     directory = destination(inputs)
+    if not required and not directory.exists():
+        return None
     try:
         recorded = json.loads((directory/'build.json').read_text())
     except FileNotFoundError as error:
-        raise ValueError('Run scripts/bootstrap-fcitx-classicui.sh to build the private XIM module') from error
+        raise ValueError('Run scripts/bootstrap-fcitx-classicui.sh to build the private Fcitx modules') from error
     if recorded != manifest(directory, inputs):
-        raise ValueError('Fcitx classic UI differs from its build manifest')
+        raise ValueError('Fcitx modules differ from their build manifest')
     return directory
 
 

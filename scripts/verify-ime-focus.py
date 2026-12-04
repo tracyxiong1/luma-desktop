@@ -28,6 +28,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--cycles', type=int, default=40)
     parser.add_argument('--wayland-debug', action='store_true')
+    parser.add_argument('--ime-wayland-debug', action='store_true', help='trace the private Fcitx Wayland client')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--reconnect-preedit', action='store_true',
@@ -39,10 +40,13 @@ def main():
     env = dict(os.environ)
     if args.wayland_debug:
         env['WAYLAND_DEBUG'] = '1'
+    if args.ime_wayland_debug:
+        env['LUMA_IME_WAYLAND_DEBUG'] = 'client'
     product, bundle = ROOT, None
     command = [str(ROOT / 'scripts/run-session.sh'), '--profile', args.profile]
     result = {'scope': 'immediate Ctrl+Space from remote toolbar after native focus/DPR change',
               'wayland_debug': args.wayland_debug, 'cycles': [], 'gpu_validation': False,
+              'ime_wayland_debug': env.get('LUMA_IME_WAYLAND_DEBUG', '0'),
               'text_input': 'paired XTest key events on the private browser display',
               'reconnect_preedit': args.reconnect_preedit,
               'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

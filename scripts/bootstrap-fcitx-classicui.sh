@@ -29,6 +29,7 @@ if [[ ! -e "$bundle" ]]; then
     mkdir -p "$src" "$deps" "$stage/package"
     tar -xJf "$cache/$archive" -C "$src" --strip-components=1
     patch --batch --fuzz=0 -d "$src" -p1 -i "$lock/0001-finish-cairo-device-before-xcb-disconnect.patch"
+    patch --batch --fuzz=0 -d "$src" -p1 -i "$lock/0002-defer-overdue-first-repeat.patch"
 
     extract_build_packages() (
         mkdir -p "$1"
@@ -77,9 +78,10 @@ if [[ ! -e "$bundle" ]]; then
             -DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu -DCMAKE_SKIP_RPATH=ON \
             -DCMAKE_C_FLAGS="$prefix_map" -DCMAKE_CXX_FLAGS="$prefix_map" \
             -DENABLE_TEST=OFF -DENABLE_ENCHANT=OFF -DENABLE_EMOJI=OFF -DENABLE_XDGAUTOSTART=OFF
-        cmake --build "$stage/build" --target classicui --parallel 12
+        cmake --build "$stage/build" --target classicui waylandim --parallel 12
     )
     install -m 755 "$stage/build/src/ui/classic/libclassicui.so" "$stage/package/"
+    install -m 755 "$stage/build/src/frontend/waylandim/libwaylandim.so" "$stage/package/"
     cp -r "$src/LICENSES" "$stage/package/"
     /usr/bin/python3 "$runtime" --write-manifest "$stage/package"
     mv -T "$stage/package" "$bundle"

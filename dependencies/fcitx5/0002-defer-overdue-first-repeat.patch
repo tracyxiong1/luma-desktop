@@ -1,0 +1,33 @@
+--- a/src/frontend/waylandim/waylandimserverv2.cpp
++++ b/src/frontend/waylandim/waylandimserverv2.cpp
+@@ -433,6 +433,7 @@
+                        server_->modifiers_, code),
+                    state == WL_KEYBOARD_KEY_STATE_RELEASED, time);
+ 
++    uint64_t armedDeadline = 0;
+     if (state == WL_KEYBOARD_KEY_STATE_RELEASED && key == repeatKey_) {
+         timeEvent_->setEnabled(false);
+     } else if (state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+@@ -445,6 +446,7 @@
+             // Remove 100 from the initial interval.
+             timeEvent_->setNextInterval(repeatDelay_ * 1000 - repeatHackDelay);
+             timeEvent_->setOneShot();
++            armedDeadline = timeEvent_->time();
+         }
+     }
+ 
+@@ -455,6 +457,14 @@
+                     event.isRelease() ? WL_KEYBOARD_KEY_STATE_RELEASED
+                                       : WL_KEYBOARD_KEY_STATE_PRESSED);
+     }
++    // If the first callback used up the initial repeat delay, let the
++    // event loop dispatch any queued key release before resuming repeats.
++    if (armedDeadline && timeEvent_->isEnabled() &&
++        timeEvent_->time() == armedDeadline && repeatKey_ == key &&
++        repeatTime_ == time && repeatRate_ > 0 &&
++        armedDeadline <= now(CLOCK_MONOTONIC)) {
++        timeEvent_->setNextInterval(1000000 / repeatRate_);
++    }
+     server_->display_->flush();
+ }
+ void WaylandIMInputContextV2::modifiersCallback(uint32_t,
