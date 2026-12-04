@@ -97,7 +97,7 @@ class FramebufferSample:
         return color, resized
 
 
-def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide, position):
+def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide, position, keyboard_dock):
     def state():
         return control.state()['state']
 
@@ -149,6 +149,15 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         remote.input('mousemove', *point)
         wait(lambda: control.request('metrics')['pointer_window'] == target, 'RFB pointer hits original surface', 4)
 
+    def editor_point(editor, scale):
+        return [round((editor['x'] + 110) * scale), round((editor['y'] + 150) * scale)]
+
+    def enter_text(text):
+        remote.input('key', 'ctrl+a')
+        remote.input('type', text)
+        output_file = run / 'input.txt'
+        wait(lambda: output_file.is_file() and output_file.read_text() == text, 'original Notes receives RFB text', 4)
+
     for index in range(count):
         mode = MODES[index % len(MODES)]
         width, height, scale = mode
@@ -157,6 +166,19 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         log_offset = exporter.stat().st_size
         check = dict(cycle=index + 1, requested=list(mode), physical=physical, previous=before['configuration_id'])
         result['last_attempt'] = check
+        if keyboard_dock:
+            move(editor_point(selected(note), before['scale']), note)
+            remote.input('click', 1)
+            wait(lambda: selected(note)['active'], 'the original editor has focus before the Dock borrows it')
+            remote.input('key', 'Super_L+F6')
+
+            def focused_dock():
+                focus = state()['dock_keyboard']
+                return focus if (focus['active'] and focus['panel'] == 'dock' and focus['return_window'] == note
+                                 and shell().get('switcher_ui', {}).get('dock_focus') == 'launcher') else None
+
+            focused = wait(focused_dock, 'Super+F6 gives the hidden Dock actual launcher focus')
+            check['keyboard_dock'] = focused
         if expect_shm:
             assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
         requested_at = time.monotonic()
@@ -219,7 +241,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                 return None
             return output, by_id, dock, bar, launcher
 
-        output, windows, dock, bar, launcher = wait(lambda: committed(dock_visible=not auto_hide),
+        output, windows, dock, bar, launcher = wait(lambda: committed(dock_visible=keyboard_dock or not auto_hide),
                                                      f'committed output and client layout for {mode}', 7)
         check['work_area'] = output['work_area']
         check['dock'], check['bar'] = geometry(dock), geometry(bar)
@@ -231,6 +253,17 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         else:
             check['new_framebuffer'] = False
         check['commit_and_framebuffer_ms'] = round((time.monotonic() - requested_at) * 1000, 2)
+
+        if keyboard_dock:
+            assert wait(focused_dock, 'the same Dock still has native keyboard focus after resizing') == focused
+            assert focused['shell_window'] == dock['id']
+            remote.input('key', 'Escape')
+            wait(lambda: not state()['dock_keyboard']['active'] and selected(note)['active'],
+                 'Escape returns focus to the original Notes without a pointer click')
+            wait(lambda: committed(dock_visible=False), 'the Dock hides again after returning keyboard focus')
+            text = f'keyboard-{index + 1}'
+            enter_text(text)
+            check['keyboard_edit'] = text
 
         if auto_hide:
             if position == 'bottom':
@@ -281,8 +314,8 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         wait(lambda: not shell()['catalog_popup_visible'], 'actual Escape closes Launcher', 4)
 
         editor = windows[note]
-        editor_point = [round((editor['x'] + 110) * scale), round((editor['y'] + 150) * scale)]
-        move(editor_point, note)
+        center = editor_point(editor, scale)
+        move(center, note)
         if auto_hide:
             _, hidden_windows, hidden, _, _ = wait(lambda: committed(dock_visible=False),
                                                    'moving out of the Dock restores the expanded view', 7)
@@ -292,14 +325,11 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                          and display.size == physical else None, 'lossless RFB reads the underlying window', 8)
             check['hidden_sample'] = dict(point=sample, pixel=pixel, pointer_target=note,
                                           qt_rect=geometry(hidden_windows[note]))
-            move(editor_point, note)
+            move(center, note)
         remote.input('click', 1)
         wait(lambda: selected(note)['active'], 'actual click focuses original Notes', 4)
         text = f'output-{index + 1}'
-        remote.input('key', 'ctrl+a')
-        remote.input('type', text)
-        output_file = run / 'input.txt'
-        wait(lambda: output_file.is_file() and output_file.read_text() == text, 'original Notes receives RFB text', 4)
+        enter_text(text)
         check['launcher_hit'], check['edited'] = point, text
         if expect_shm:
             size = physical[0] * physical[1]
@@ -340,12 +370,15 @@ def main():
     parser.add_argument('--expect-shm', action='store_true', help='require actual MIT-SHM uploads throughout the test')
     parser.add_argument('--dock-rounds', type=int, default=1, help='repeat Dock activation of all four original windows')
     parser.add_argument('--dock-auto-hide', action='store_true', help='verify both Dock hit-test states every cycle')
+    parser.add_argument('--keyboard-dock', action='store_true', help='keep an auto-hidden Dock keyboard-focused through each output change')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom',
                         help='select the Dock edge used by the test profile')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.cycles < 1 or args.dock_rounds < 1:
         parser.error('--cycles and --dock-rounds must be positive')
+    if args.keyboard_dock and not args.dock_auto_hide:
+        parser.error('--keyboard-dock requires --dock-auto-hide')
     run = ROOT / '.local/verification' / f'output-churn-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT / 'ui/tokens.json',
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
@@ -360,6 +393,7 @@ def main():
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
                   dock_rounds=args.dock_rounds, dock_auto_hide=args.dock_auto_hide, dock_position=args.dock_position,
+                  keyboard_dock=args.keyboard_dock,
                   source_sha256=hashes, cycles=[], passed=False)
     product, launcher = ROOT, [str(ROOT / 'scripts/run-session.sh')]
     if args.installed_bundle:
@@ -415,7 +449,7 @@ def main():
             try:
                 started = time.monotonic()
                 exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result,
-                         auto_hide=args.dock_auto_hide, position=args.dock_position)
+                         auto_hide=args.dock_auto_hide, position=args.dock_position, keyboard_dock=args.keyboard_dock)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
             except Exception:
                 try:
