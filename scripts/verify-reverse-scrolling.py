@@ -27,9 +27,8 @@ AXIS = re.compile(r'wl_pointer@\d+\.(axis|axis_value120|axis_relative_direction)
 
 
 @contextmanager
-def desktop(base, home, profile, remote, exporter):
-    extra_args = ('--remote-exporter-build', str(exporter)) if exporter else ()
-    with SESSION['launch'](base, home, profile, remote=remote, demo=False, extra_args=extra_args) as (supervisor, session):
+def desktop(base, home, profile, remote, launch, extra_args):
+    with launch(base, home, profile, remote=remote, demo=False, extra_args=extra_args) as (supervisor, session):
         with ControlClient(session['runtime']) as control:
             seat = RemoteInput(session, base, control) if remote else None
             try:
@@ -144,7 +143,9 @@ def measure(desk, fixture, reversed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--remote-exporter-build', type=Path)
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--remote-exporter-build', type=Path)
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.remote_exporter_build and not args.remote_input:
         parser.error('--remote-exporter-build requires --remote-input')
@@ -171,9 +172,19 @@ def main():
         print(name, flush=True)
 
     try:
-        with desktop(base/'first', home, profile, args.remote_input, args.remote_exporter_build) as desk:
+        launch, extra_args, bundle = SESSION['launch'], (), None
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            extra_args = ('--profile', bundle['profile'])
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+        elif args.remote_exporter_build:
+            extra_args = ('--remote-exporter-build', str(args.remote_exporter_build))
+        with desktop(base/'first', home, profile, args.remote_input, launch, extra_args) as desk:
             core = desk.session['compositor_build']['sha256']
-            assert hashlib.sha256(Path('/proc', str(desk.session['compositor_pid']), 'exe').read_bytes()).hexdigest() == core
+            executable = Path('/proc', str(desk.session['compositor_pid']), 'exe').resolve(strict=True)
+            assert hashlib.sha256(executable.read_bytes()).hexdigest() == core
+            if bundle:
+                assert executable == product/'target'/bundle['profile']/'luma-compositor'
             result['running_core_sha256'] = core
             if args.remote_input:
                 exporter = desk.session['remote_exporter']
@@ -198,7 +209,7 @@ def main():
             assert [row['step'] for row in observed] == [-row['step'] for row in original]
             record('both wheel axes invert their wire values and Qt direction', axes=observed)
 
-        with desktop(base/'reopen', home, profile, args.remote_input, args.remote_exporter_build) as desk:
+        with desktop(base/'reopen', home, profile, args.remote_input, launch, extra_args) as desk:
             assert desk.state()['scrolling']['reversed']
             with probe(desk) as fixture:
                 assert measure(desk, fixture, True) == observed
@@ -217,7 +228,7 @@ def main():
         SessionProfile(repair).close()
         repair_path = repair/'config'/PREF
         repair_path.write_text('"true"\n')
-        with desktop(base/'repair', home, repair, args.remote_input, args.remote_exporter_build) as desk:
+        with desktop(base/'repair', home, repair, args.remote_input, launch, extra_args) as desk:
             open_mouse(desk, False)
             wait(lambda: view(desk)['ui']['mouse']['status'] == 'Could not read the saved scrolling preference.',
                  'malformed profile preference is visible')

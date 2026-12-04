@@ -86,15 +86,16 @@ impl Scrolling {
         amount: Option<f64>,
         stopped: bool,
     ) -> bool {
+        // A separate scroll source uses the live preference without ending
+        // either axis of the finger gesture.
+        if source != AxisSource::Finger {
+            return self.reversed;
+        }
         let index = match axis {
             Axis::Horizontal => 0,
             Axis::Vertical => 1,
         };
         let sequence = &mut self.finger_direction[index];
-        if source != AxisSource::Finger {
-            *sequence = None;
-            return self.reversed;
-        }
         // An absent axis leaves the gesture on that axis alone.
         let direction = match amount {
             Some(amount) if amount != 0.0 => *sequence.get_or_insert(self.reversed),
@@ -247,6 +248,14 @@ mod tests {
         assert!(scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
         assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Wheel, Some(1.0), false));
         scrolling.set(false);
+        assert!(!scrolling.reverse_axis(
+            Axis::Horizontal,
+            AxisSource::Continuous,
+            Some(1.0),
+            false
+        ));
+        assert!(scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0), false));
+        scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, None, true);
         assert!(!scrolling.reverse_axis(Axis::Horizontal, AxisSource::Finger, Some(-5.0), false));
         scrolling.cancel_sequence();
         assert!(!scrolling.reverse_axis(Axis::Vertical, AxisSource::Finger, Some(3.0), false));
@@ -267,6 +276,16 @@ mod tests {
         assert_eq!(
             projected.relative_direction.1,
             AxisRelativeDirection::Inverted
+        );
+        scrolling.reverse_axis(horizontal, AxisSource::Continuous, Some(3.0), false);
+        let independent = AxisFrame::new(1)
+            .source(AxisSource::Continuous)
+            .value(horizontal, 3.0);
+        assert_eq!(
+            scrolling
+                .project_frame(independent, 2.0, 1.5, Transform::Normal)
+                .axis,
+            (4.0, 0.0)
         );
         assert_eq!(
             scrolling

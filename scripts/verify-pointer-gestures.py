@@ -112,7 +112,7 @@ def ready(process, log):
     return wait(socket_name, 'LUMA_READY in '+log.name)
 
 
-def exercise_scroll(send, log, control, record):
+def exercise_scroll(send, log, control, record, interleaved_checks):
     def events():
         return [row for row in log.read_text().splitlines() if row.startswith('axis ')]
 
@@ -121,7 +121,9 @@ def exercise_scroll(send, log, control, record):
         send('scroll', source=source, horizontal=horizontal, vertical=vertical)
         received = wait(lambda: rows if (rows := events()[prior:]) and rows[-1] == 'axis frame' else None,
                         'the real Wayland probe receives a complete scroll frame')
-        assert sorted(received) == sorted((*expected, 'axis frame')), received
+        if expected:
+            assert sorted(received) == sorted((*expected, 'axis frame')), received
+        return received
 
     wheel_h = dict(value=3.75, ticks=30, inverted=True)
     wheel_v = dict(value=-9.375, ticks=-75)
@@ -150,6 +152,33 @@ def exercise_scroll(send, log, control, record):
     frame('continuous', horizontal, {}, 'axis source 2', 'axis direction 1 0', 'axis value 1 -4.000')
     frame('continuous', dict(stop=True), {}, 'axis source 2', 'axis stop 1')
     record('reverse scrolling composes with host inversion and keeps wheel tilt and continuous sources')
+
+    unchanged = ('axis source 1', 'axis direction 1 1', 'axis direction 0 0',
+                 'axis value 1 4.000', 'axis value 0 -2.500')
+    reversed_frame = ('axis source 1', 'axis direction 1 0', 'axis direction 0 1',
+                      'axis value 1 -4.000', 'axis value 0 2.500')
+    for source in ('wheel', 'continuous'):
+        assert control.request('set_reverse_scrolling', reversed=False)['status'] == 'accepted'
+        frame('finger', horizontal, vertical, *unchanged)
+        assert control.request('set_reverse_scrolling', reversed=True)['status'] == 'accepted'
+        if source == 'wheel':
+            independent = frame('wheel', wheel_h, wheel_v, 'axis source 0',
+                                'axis ticks 1 -30', 'axis ticks 0 75', 'axis direction 1 0', 'axis direction 0 1',
+                                'axis value 1 -3.750', 'axis value 0 9.375')
+        else:
+            independent = frame('continuous', horizontal, vertical, 'axis source 2',
+                                'axis direction 1 0', 'axis direction 0 1', 'axis value 1 -4.000', 'axis value 0 2.500')
+            frame('continuous', dict(stop=True), dict(stop=True), 'axis source 2', 'axis stop 1', 'axis stop 0')
+        continued = frame('finger', horizontal, vertical)
+        frame('finger', dict(stop=True), dict(stop=True), 'axis source 1', 'axis stop 1', 'axis stop 0')
+        restarted = frame('finger', horizontal, vertical, *reversed_frame)
+        frame('finger', dict(stop=True), dict(stop=True), 'axis source 1', 'axis stop 1', 'axis stop 0')
+        expected = [*unchanged, 'axis frame']
+        passed = sorted(continued) == sorted(expected)
+        interleaved_checks.append(dict(source=source, expected=expected, continued=continued,
+                                       independent=independent, restarted=restarted, passed=passed))
+        if passed:
+            record(f'{source} uses the new preference while the held finger axes retain their original direction')
 
 
 def exercise_touch(send, clients, host_target, switch_desktop, record):
@@ -1307,6 +1336,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_button_checks = result['application_gesture_button'] = []
     app_overlay_checks = result['application_gesture_overlays'] = []
     scroll_projection_checks = result['precise_scroll_coordinates'] = []
+    scroll_interleaved_checks = result['interleaved_scroll_sources'] = []
     scroll_layout_checks = result['scroll_layout_boundary'] = []
     scroll_focus_checks = result['scroll_focus_boundary'] = []
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
@@ -1487,7 +1517,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
             second, second_log = clients[1]
             destination(second)
             if args.scroll:
-                exercise_scroll(send, second_log, guest_control, record)
+                exercise_scroll(send, second_log, guest_control, record, scroll_interleaved_checks)
             begin('swipe', 3)
             send('swipe', x=-95.5, y=8.25)
             send('swipe', x=50.0, y=-1.25)
@@ -2517,6 +2547,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_button_checks), app_button_checks
         assert all(row['passed'] for row in app_overlay_checks), app_overlay_checks
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
+        assert all(row['passed'] for row in scroll_interleaved_checks), scroll_interleaved_checks
         assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
         assert all(row['passed'] for row in scroll_focus_checks), scroll_focus_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
