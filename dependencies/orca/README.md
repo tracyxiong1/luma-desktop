@@ -6,7 +6,7 @@
 
 | Debian 版本 | 兼容改动 |
 | --- | --- |
-| [`43.1-1`](https://packages.debian.org/bookworm/orca) | 跳过关闭的日志格式化，切到其他 Qt 窗口时清理旧语音，延迟到达的旧按键跳过回显，在 GLib 主循环处理 SIGTERM 与启动焦点扫描，退出时由 AT-SPI 注册表回收此进程的旧式按键监听 |
+| [`43.1-1`](https://packages.debian.org/bookworm/orca) | 跳过关闭的日志格式化和积压事件筛选中的额外名称查询，切到其他 Qt 窗口时清理旧语音，延迟到达的旧按键跳过回显，在 GLib 主循环处理 SIGTERM 与启动焦点扫描，退出时由 AT-SPI 注册表回收此进程的旧式按键监听 |
 | `48.1-1+deb13u2~bpo12+1` | 在 GLib 主循环处理 SIGTERM。焦点进入其他 Qt 顶层窗口时，先取消先前排队的语音，再提交新窗口描述 |
 
 两种版本的兼容入口都允许同一 Linux 用户在不同 Luma 桌面各启用一个读屏实例。每个读屏进程持有本桌面运行目录内的锁。普通启动仍使用 Orca 的用户级单实例行为。
@@ -14,7 +14,7 @@
 ```bash
 source scripts/env.sh
 base="$PWD/.local/verification-tools/orca-43.1/runtime"
-compat="$PWD/.local/verification-tools/orca-43.1-compat-v6/runtime"
+compat="$PWD/.local/verification-tools/orca-43.1-compat-v7/runtime"
 python -B scripts/prepare-orca-runtime.py --base "$base" --output "$compat"
 
 GSETTINGS_SCHEMA_DIR="$compat/usr/share/glib-2.0/schemas" \
