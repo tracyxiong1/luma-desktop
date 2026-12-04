@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--path-replacement', action='store_true', help='verify a watched folder path can change target and recover')
+    parser.add_argument('--link-target-refresh', action='store_true', help='verify a listed symlink follows external target changes')
     parser.add_argument('--permission-recovery', action='store_true', help='verify an open or initially blocked path recovers when access returns')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--list-navigation', action='store_true', help='verify keyboard paging and file selection')
@@ -2607,6 +2608,78 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('a missing directory link recovers its listing when recreated without refreshing manually',
                        generation=reappeared['generation'])
                 ev('key', 'alt+Left')
+                loaded(origin)
+            if args.link_target_refresh:
+                origin = files()['path']
+                listing_path = fixture/'Link listing'
+                outside = fixture/'External target'
+                listing_path.mkdir()
+                outside.mkdir()
+                target = outside/'target'
+                target.write_text('original')
+                bridge = outside/'bridge'
+                bridge.symlink_to(target.name)
+                link = listing_path/'Document link'
+                link.symlink_to(Path('..')/outside.name/bridge.name)
+                marker = listing_path/'Selection.txt'
+                marker.touch()
+                original_link = link.lstat()
+                original_listing = listing_path.stat()
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(listing_path))
+                ev('key', 'Return')
+                start = loaded(listing_path)
+                choose(marker.name, False)
+                generation = start['generation']
+
+                def link_row(view):
+                    return next(row for row in view['rows'] if row['name'] == link.name)
+
+                def expect_link(kind, **attributes):
+                    nonlocal generation
+                    def updated():
+                        view = files()
+                        if (view['path'] != str(listing_path) or view['busy']
+                                or not view['watching'] or view['generation'] <= generation):
+                            return None
+                        row = link_row(view)
+                        if row['kind'] == kind and all(row[key] == value for key, value in attributes.items()):
+                            return view
+
+                    view = wait(updated, f'external target updates the existing link to {kind} {attributes}')
+                    assert window()['id'] == original['id']
+                    assert [view['rows'][i]['name'] for i in view['selected_rows']] == [marker.name]
+                    generation = view['generation']
+                    record(f'external target updates {kind} without touching the listed link',
+                           generation=generation, row=link_row(view))
+
+                assert link_row(start)['kind'] == 'File link'
+                target.write_text('new content from the external file')
+                expect_link('File link', size=target.stat().st_size)
+                target.chmod(0o400)
+                expect_link('File link', read_only=True)
+                target.rename(outside/'retired')
+                expect_link('Broken link', unavailable=True)
+                target.mkdir()
+                (target/'external-child.txt').touch()
+                expect_link('Folder link', directory=True)
+                outside.chmod(0)
+                try:
+                    expect_link('Inaccessible link', unavailable=True, readable=False)
+                finally:
+                    outside.chmod(0o700)
+                expect_link('Folder link', directory=True)
+                assert link.lstat().st_ctime_ns == original_link.st_ctime_ns
+                latest_listing = listing_path.stat()
+                assert (latest_listing.st_mtime_ns, latest_listing.st_ctime_ns) == (
+                    original_listing.st_mtime_ns, original_listing.st_ctime_ns)
+                choose(link.name)
+                opened = loaded(link)
+                assert [row['name'] for row in opened['rows']] == ['external-child.txt']
+                record('the original link opens the new external folder through actual list input')
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(origin))
+                ev('key', 'Return')
                 loaded(origin)
             if args.permission_recovery:
                 origin = files()['path']

@@ -1197,14 +1197,28 @@ def main():
                 assert selected_names(at_row(3)) == [first_file.name, link.name]
                 link_target.rename(home/'Original selection target')
                 link_target.mkdir()
-                (mixed/'watch-trigger.txt').touch()
                 refreshed = wait(lambda: view if (view := ui()) and not view['browser_busy']
                                  and any(row['name'] == link.name and row['directory'] for row in view['rows']) else None,
                                  'the actual listing reloads the link as a directory')
                 assert selected_names(refreshed) == [first_file.name]
                 click('accept')
                 assert response(0)['uris'] == [first_file.as_uri()]
-                record('a selected link that becomes a folder leaves the file selection when the reader refreshes')
+                record('a selected link that becomes a folder leaves the file selection without a local directory change')
+
+                request(directory=True)
+                navigate(mixed)
+                assert any(row['name'] == link.name for row in ui()['rows'])
+                link_target.rmdir()
+                wait(lambda: (view := ui()) and not view['browser_busy']
+                     and not any(row['name'] == link.name for row in view['rows']),
+                     'a link with no directory target leaves the directory-only listing')
+                link_target.mkdir()
+                wait(lambda: (view := ui()) and not view['browser_busy']
+                     and any(row['name'] == link.name and row['directory'] for row in view['rows']),
+                     'a previously filtered link reappears when the external directory returns')
+                click('cancel')
+                response(1)
+                record('the directory picker removes and restores a link as its external directory disappears and returns')
 
                 prefixes = home/'Name prefixes'
                 prefixes.mkdir()

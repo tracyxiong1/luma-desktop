@@ -14,6 +14,8 @@ import time
 import unicodedata
 
 POLL_INTERVAL = 2.0
+LINKS_PER_POLL = 128
+LINK_POLL_BUDGET = 0.025
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
 
@@ -140,9 +142,40 @@ def name_order(row):
     return natural, padding, os.fsencode(row['_name'])
 
 
+def entry_access(path, directory):
+    return dict(read_only=not access(path, os.W_OK),
+                readable=access(path, os.R_OK | (os.X_OK if directory else 0)))
+
+
+def inspect_link(path):
+    try:
+        target = os.stat(path)
+    except OSError as error:
+        return None, dict(unavailable=True, link_error=error.errno)
+    return target, entry_access(path, stat.S_ISDIR(target.st_mode))
+
+
+def link_signature(target, attributes):
+    # Reading the target can update atime without changing anything in the list.
+    return (stat_identity(target) if target is not None else None, attributes)
+
+
+def poll_link_targets(links, cursor):
+    deadline = time.monotonic() + LINK_POLL_BUDGET
+    for _ in range(min(len(links), LINKS_PER_POLL)):
+        path, previous = links[cursor]
+        if link_signature(*inspect_link(path)) != previous:
+            return True, cursor
+        cursor = (cursor + 1) % len(links)
+        if time.monotonic() >= deadline:
+            break
+    return False, cursor
+
+
 def scan(request):
     path = request['path']
     entries = []
+    links = []
     rules=request.get('filter',[])
     if rules:
         import fnmatch
@@ -160,17 +193,20 @@ def scan(request):
                 own = entry.stat(follow_symlinks=False)
                 row['_identity'] = stat_identity(own)
                 row['link'] = stat.S_ISLNK(own.st_mode)
-                try:
-                    target = entry.stat() if row['link'] else own
-                except OSError as error:
-                    target = own
-                    row['unavailable'] = True
-                    row['link_error'] = error.errno
+                target = own
+                if row['link']:
+                    target, attributes = inspect_link(entry.path)
+                    # A filtered-out link can become eligible after its target changes.
+                    links.append((entry.path, link_signature(target, attributes)))
+                    row.update(attributes)
+                    if target is None:
+                        target = own
+                else:
+                    row.update(entry_access(entry.path, stat.S_ISDIR(target.st_mode)))
                 row.update(directory=stat.S_ISDIR(target.st_mode), size=target.st_size,
-                           modified=target.st_mtime_ns, read_only=not access(entry.path, os.W_OK))
+                           modified=target.st_mtime_ns)
                 if row['directory'] and row['link']:
                     row['_directory_identity'] = dict(dev=target.st_dev, ino=target.st_ino)
-                row['readable'] = access(entry.path, os.R_OK | (os.X_OK if row['directory'] else 0))
                 row['kind'] = ('Folder' if row['directory'] else 'File') + (' link' if row['link'] else '')
                 if row['unavailable']:
                     row['kind'] = ('Broken link' if row.get('link_error') in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
@@ -192,7 +228,7 @@ def scan(request):
     # Keep folders first for both ascending and descending order.
     entries = sorted([r for r in entries if r['directory']], key=order, reverse=request['descending']) + sorted(
         [r for r in entries if not r['directory']], key=order, reverse=request['descending'])
-    return entries
+    return entries, links
 
 
 def emit(message):
@@ -222,12 +258,12 @@ def checked_scan(request, folder):
         raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
     if not access(path, os.R_OK | os.X_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-    entries = scan(request)
+    entries, links = scan(request)
     if not os.path.samestat(folder, os.stat(path)):
         raise OSError(errno.ESTALE, 'The folder changed while it was being read.')
     if not access(path, os.R_OK | os.X_OK):
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
-    return entries, not access(path, os.W_OK)
+    return entries, not access(path, os.W_OK), links
 
 
 def main():
@@ -281,7 +317,7 @@ def main():
             # Keep the process default when the requested locale is unavailable.
             pass
         watched, watch_error = watch(path)
-        entries, read_only = checked_scan(request, folder)
+        entries, read_only, links = checked_scan(request, folder)
         breadcrumbs, entry_identity = [], None
         if entry is not None:
             current = Path(path)
@@ -309,7 +345,7 @@ def main():
             current = os.stat(path)
             current_entry = os.lstat(path) if entry is not None else None
             watched, _ = watch(path)
-            updated, updated_read_only = checked_scan(request, current)
+            updated, updated_read_only, links = checked_scan(request, current)
             if (not os.path.samestat(folder, current) or updated != entries
                     or (entry is not None and not os.path.samestat(entry, current_entry))
                     or updated_read_only != read_only):
@@ -325,6 +361,7 @@ def main():
         if table is not None:
             notifications.register(table, select.POLLPRI)
         check_at = time.monotonic() + POLL_INTERVAL
+        link_cursor = 0
         while True:
             delay = max(1, int((check_at - time.monotonic()) * 1000))
             ready = {fd for fd, _ in notifications.poll(delay)}
@@ -337,6 +374,11 @@ def main():
                         or (entry is not None and not os.path.samestat(entry, os.lstat(path)))):
                     emit(dict(event='changed'))
                     break
+                if links and watched not in ready:
+                    changed, link_cursor = poll_link_targets(links, link_cursor)
+                    if changed:
+                        emit(dict(event='changed'))
+                        break
             if table is not None and table.fileno() in ready:
                 refresh_mounts()
             if watched in ready:
