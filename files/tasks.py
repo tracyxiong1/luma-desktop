@@ -395,6 +395,17 @@ class FileTasks(QObject):
         if self._drop_hover is not None and self._drop_hover[0] is area:
             self._drop_hover = None
 
+    def drop_target_matches(self, hover, kind, index):
+        area, tab, target, _ = hover
+        current = self.tab_for_drop(kind, index)
+        return tab is current and self.drop_target(area, current, kind, index) == target
+
+    @Slot(QObject, str, int, result=bool)
+    def fileDropTargetCurrent(self, area, kind, index):
+        hover = self._drop_hover
+        return (hover is not None and hover[0] is area and self.drop_target_matches(hover, kind, index)
+                and self.clipboard.drag_offer is hover[3])
+
     @Slot(QObject, str, int, QObject, QByteArray, bool, QByteArray, result=bool)
     def dropFiles(self, area, kind, index, origin, payload, desktop_copy, binding):
         hover = self._drop_hover
@@ -402,10 +413,9 @@ class FileTasks(QObject):
             return False
         self._drop_hover = None
         _, tab, target, source = hover
-        current = self.tab_for_drop(kind, index)
         payload = bytes(payload)
         try:
-            if tab is not current or self.drop_target(area, current, kind, index) != target:
+            if not self.drop_target_matches(hover, kind, index):
                 raise ValueError('The drop destination changed.')
             if self.clipboard.drag_offer is not source:
                 raise ValueError('The file drag changed.')

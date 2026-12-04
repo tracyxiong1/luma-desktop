@@ -944,10 +944,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         replacement_link.symlink_to(new_link_target, target_is_directory=True)
         replacement_link.replace(link)
         wait(lambda: settled_layout(initial_scan), 'Files rescans the link after its target changes')
+        x, y = row_point(link.name)
+        desk.send('mousemove', x+3, y, 'sleep', .08, 'mousemove', x+6, y)
         finish()
         assert not list(new_link_target.iterdir()) and {b['id'] for b in files()['batches']} == copies
         assert {item.name: item.read_bytes() for item in link_target.iterdir()} == originals
-        record('retargeting the highlighted link with the pointer held does not copy to the new directory')
+        record('moving within a retargeted link row does not copy to its new directory')
 
         initial_scan = files()['generation']
         incoming(link, lambda: highlighted(link))
@@ -978,22 +980,40 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         incoming(folder, lambda: highlighted(folder))
         generation = files()['generation']
+        target_index = row_info(folder.name)['index']
         original = source.parent/'original-drop-target'
         folder.rename(original)
         folder.mkdir()
-        wait(lambda: files()['generation'] > generation and not files()['busy'], 'Files rescans the replaced target')
+        wait(lambda: settled_layout(generation), 'Files rescans the replaced target')
+        assert row_info(folder.name)['index'] == target_index
+        x, y = row_point(folder.name)
+        desk.send('mousemove', x+3, y, 'sleep', .08, 'mousemove', x+6, y)
+        rebound = highlighted(folder)
         finish()
-        assert {b['id'] for b in files()['batches']} == copies and not list(folder.iterdir())
+        if rebound:
+            wait(lambda: all((folder/name).is_file() for name in originals),
+                 'the unexpectedly rearmed row writes into the replacement')
+        assert not rebound and {b['id'] for b in files()['batches']} == copies and not list(folder.iterdir())
         assert {item.name for item in original.iterdir()} == originals.keys()
         assert not any((source/name).exists() for name in originals)
-        record('without pointer motion a replacement directory does not acquire the pending drop')
+        record('pointer motion within the original row cannot retarget the drag to a replacement directory')
 
+        incoming(link, lambda: highlighted(link))
         initial_scan = files()['generation']
-        incoming(folder, lambda: highlighted(folder))
+        (source/'unrelated.txt').write_text('unrelated to the hovered folder')
+        wait(lambda: settled_layout(initial_scan), 'an unrelated listing change has been published')
+        x, y = row_point(link.name)
+        desk.send('mousemove', x+3, y, 'sleep', .08, 'mousemove', x+6, y)
+        wait(lambda: highlighted(link), 'an unchanged directory still owns the held drag after a rescan')
+        record('an unrelated file creation preserves the hovered directory through a list refresh')
+        initial_scan = files()['generation']
+        x, y = row_point(folder.name)
+        desk.send('mousemove', x, y, 'sleep', .08, 'mousemove', x+2, y)
+        wait(lambda: highlighted(folder) and not highlighted(link), 'moving to another directory row selects it')
         finish()
         wait(lambda: settled_layout(initial_scan), 'Files refreshes after the fresh copy')
         assert {item.name: item.read_bytes() for item in folder.iterdir()} == originals
-        record('a new drag into the same row can copy into the new directory')
+        record('deliberately crossing into a different directory row selects its current target')
 
         batches = {b['id'] for b in files()['batches']}
         incoming(folder, lambda: highlighted(folder))

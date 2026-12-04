@@ -313,10 +313,12 @@ ApplicationWindow {
         property int generation: -1
         property string mode: ""
         property bool breadcrumbBound: false
+        property var boundRow: null
         property bool probeAttempted: false
         property bool checkingTarget: false
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
+        property var rowBounds: function(index) { return null; }
         readonly property bool showingTarget: containsDrag && mode.length > 0
             && (destinationKind === "place" || destinationKind === "breadcrumb"
                 || destinationKind === "favorite" || generation === browser.generation)
@@ -340,6 +342,7 @@ ApplicationWindow {
             probeAttempted = false
             probeSource = null
             breadcrumbBound = false
+            boundRow = null
             clearTarget()
         }
         function showTarget(index, action) {
@@ -347,16 +350,26 @@ ApplicationWindow {
             generation = browser.generation
             mode = action
             if (destinationKind === "breadcrumb") breadcrumbBound = true
+            if (destinationKind === "row") boundRow = {index: index, bounds: rowBounds(index)}
         }
         function updateTarget(drag, entering) {
             const index = indexAt(drag)
             const supported = offersCopy(drag)
-            if (breadcrumbBound) {
-                // A fixed path button keeps its first target until the pointer leaves.
-                if (!supported) clearTarget()
-                drag.accept(mode.length ? Qt.CopyAction : Qt.IgnoreAction)
+            const sameRow = boundRow && (boundRow.index === index
+                || (boundRow.bounds && drag.y >= boundRow.bounds.top && drag.y < boundRow.bounds.bottom))
+            if (breadcrumbBound || sameRow) {
+                // Moving inside a target does not select a replacement shown by a rescan.
+                const loadingRow = sameRow && browser.busy
+                if (!supported || (sameRow && !loadingRow && !fileTasks.fileDropTargetCurrent(area, destinationKind, index))) {
+                    clearTarget()
+                } else if (sameRow && !loadingRow && mode.length) {
+                    row = index
+                    generation = browser.generation
+                }
+                drag.accept(!loadingRow && mode.length ? Qt.CopyAction : Qt.IgnoreAction)
                 return
             }
+            boundRow = null
             const action = supported ? fileTasks.hoverFileDrop(area, destinationKind, index, drag.source || null) : ""
             if (action.length) {
                 showTarget(index, action)
@@ -2660,6 +2673,12 @@ ApplicationWindow {
                         rowAt: function(event) {
                             const point = listing.mapToItem(listing.contentItem, event.x, event.y)
                             return listing.indexAt(point.x, point.y)
+                        }
+                        rowBounds: function(index) {
+                            const item = listing.itemAtIndex(index)
+                            if (!item) return null
+                            const top = item.mapToItem(fileDrop, 0, 0).y
+                            return {top: top, bottom: top + item.height}
                         }
                     }
                     Rectangle {
