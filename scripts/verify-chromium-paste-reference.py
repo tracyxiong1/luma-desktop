@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--compositor', choices=('weston', 'sway'), default='sway')
     parser.add_argument('--menu-trigger', choices=('keyboard', 'pointer'), default='pointer')
     parser.add_argument('--editor', choices=('input', 'rich'), default='input')
+    parser.add_argument('--require-paste-events', action='store_true',
+                        help='require Paste and beforeinput without an edit after a real clipboard withdrawal')
     parser.add_argument('browser', type=Path)
     parser.add_argument('output', type=Path, help='new directory for the result and private traces')
     args = parser.parse_args()
@@ -46,7 +48,7 @@ def main():
     copied = base/'copy.txt'
     copied.write_text(COPIED)
     proof = {'compositor': args.compositor, 'menu_trigger': args.menu_trigger,
-             'editor': args.editor, 'passed': False}
+             'editor': args.editor, 'required_paste_events': args.require_paste_events, 'passed': False}
     try:
         proof['browser'] = subprocess.check_output([browser, '--version'], text=True, timeout=10).strip()
         with browser.open('rb') as binary:
@@ -229,6 +231,12 @@ def main():
             else:
                 withdrawal['outcome'] = 'selection_preserved' if current == ORIGINAL else 'selection_changed'
                 proof['passed'] = current == ORIGINAL
+            if args.require_paste_events:
+                withdrawal['default_edit_skipped'] = (
+                    selection_updates == ['nil'] and withdrawal['clipboard_requests'] == 0
+                    and [(event['type'], event['inputType']) for event in edits] ==
+                    [('paste', None), ('beforeinput', 'insertFromPaste')])
+                proof['passed'] = bool(proof['passed'] and withdrawal['default_edit_skipped'])
     except Exception as error:
         proof['error'] = repr(error)
         raise
