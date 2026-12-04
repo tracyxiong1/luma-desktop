@@ -102,9 +102,13 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--bundled-browser', action='store_true',
                         help='exercise the bundled browser without a session executable override')
+    parser.add_argument('--use-active-bundle', action='store_true',
+                        help='launch the active selection and verify it matches --installed-bundle')
     args = parser.parse_args()
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
+    if args.use_active_bundle and not args.bundled_browser:
+        parser.error('--use-active-bundle requires --bundled-browser')
     binary = args.chromium.resolve(strict=True)
     portal = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
     helpers = portal['HELPERS']
@@ -114,10 +118,18 @@ def main():
     with binary.open('rb') as stream:
         result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
     if args.installed_bundle:
-        directory, manifest, launch = helpers['installed_launch'](*args.installed_bundle)
+        directory, manifest, launch = helpers['installed_launch'](*args.installed_bundle,
+                                                                   use_active=args.use_active_bundle)
         if args.bundled_browser and ('chromium' not in manifest or binary != directory/'.local/chromium/chrome'):
             parser.error('expected the Chromium executable from the selected bundle')
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
+        result['bundle']['selection'] = 'active' if args.use_active_bundle else 'explicit'
+
+    def verify_active_core(session):
+        if args.use_active_bundle:
+            executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+            expected = directory/'target'/manifest['profile']/'luma-compositor'
+            assert executable == expected, f'active compositor {executable} differs from {expected}'
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     prior = tuple(map(path_identity, reference))
 
@@ -148,6 +160,7 @@ def main():
             try:
                 with launch(run, home, profile, demo=False, remote=args.remote_input,
                             extra_args=flags) as (_, session):
+                    verify_active_core(session)
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
@@ -165,6 +178,7 @@ def main():
                     reopen_flags += ('--with-portal',)
                 with launch(reopened, home, profile, demo=False, remote=args.remote_input,
                             extra_args=reopen_flags) as (_, session):
+                    verify_active_core(session)
                     wait(lambda: any(entry['desktop_id'] == 'org.luma.Notes.desktop' for entry in catalog(reopened)),
                          'the reopened directory has populated')
                     assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == args.bundled_browser

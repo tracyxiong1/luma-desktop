@@ -30,13 +30,15 @@ def command(run, action, *, session_root=ROOT):
                           text=True, capture_output=True, timeout=5)
 
 
-def installed_launch(store, name):
+def installed_launch(store, name, *, use_active=False):
     from releasectl import Releases
 
     releases = Releases(Path(store))
     product, manifest = releases.validate(name)
-    command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
-               'launch', '--bundle', name, '--']
+    command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store), 'launch']
+    if not use_active:
+        command += ['--bundle', name]
+    command.append('--')
     return product, manifest, partial(launch, session_root=product, launcher=command)
 
 
