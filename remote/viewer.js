@@ -88,6 +88,7 @@ class ClearRFB extends RFB {
   constructor(...args) {
     super(...args);
     this.initialUpdateReceived = false;
+    this.pinchControlSent = null;
     this.previewView = 'all';
     this.previewRegions = {};
     this.previewFrame = document.createElement('div');
@@ -118,6 +119,15 @@ class ClearRFB extends RFB {
   }
 
   _handleGesture(event) {
+    if (event.type === 'gesturemove' && event.detail.type === 'pinch') {
+      this.pinchControlSent = false;
+      try {
+        super._handleGesture(event);
+      } finally {
+        this.pinchControlSent = null;
+      }
+      return;
+    }
     const before = this._mouseButtonMask;
     super._handleGesture(event);
     if (event.type === 'gesturestart' && ['drag', 'longpress'].includes(event.detail.type)) {
@@ -336,6 +346,16 @@ class ClearRFB extends RFB {
     }
   }
   _handleKeyEvent(keysym, code, down) {
+    if (this.pinchControlSent !== null && code === 'ControlLeft') {
+      // noVNC uses Ctrl+wheel for pinch and can emit a release without a press.
+      // Keep a keyboard-held Control and release only a key borrowed by the pinch.
+      if (down) {
+        const keys = this._keyboard._keyDownList;
+        this.pinchControlSent = !(keys.ControlLeft || keys.ControlRight);
+      }
+      if (!this.pinchControlSent) return;
+      this.pinchControlSent = down;
+    }
     super._handleKeyEvent(keysym, code, down);
     if (!down) this.resumeViewportResize();
   }

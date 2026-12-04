@@ -39,9 +39,52 @@ class Touch:
           }
         }''')
 
-    def send(self, action, point=None):
-        touches = [] if point is None else [dict(id=1, x=point[0], y=point[1])]
+    def send(self, action, *points):
+        touches = [dict(id=index, x=x, y=y) for index, (x, y) in enumerate(points, 1)]
         self.cdp.send('Input.dispatchTouchEvent', {'type': action, 'touchPoints': touches})
+
+
+def exercise_pinches(page, touch, metrics, packets, record):
+    canvas = page.locator('canvas').bounding_box()
+    x = round(canvas['x'] + canvas['width'] / 2)
+    y = round(canvas['y'] + canvas['height'] / 2)
+
+    def contacts(spread):
+        return (x - spread, y), (x + spread, y)
+
+    def control_events(frames):
+        return [frame['pressed'] for frame in frames if frame.get('key') in (0xffe3, 0xffe4)]
+
+    for control in ('Control', 'ControlRight', None):
+        if control:
+            page.keyboard.down(control)
+            wait(lambda: metrics()['keyboard_pressed_count'] == 1, 'the remote seat holds the physical Control')
+            page.evaluate('document.visibilityState')
+        start = len(packets)
+        touch.send('touchStart', *contacts(32))
+        try:
+            touch.send('touchMove', *contacts(100))
+            page.evaluate('document.visibilityState')
+            frames = packets[start:]
+            assert any(frame.get('pointer') == 8 for frame in frames), frames
+            # A pinch may borrow Control only when the keyboard is not holding it.
+            held = metrics()['keyboard_pressed_count']
+            assert control_events(frames) == ([] if control else [True, False]), dict(frames=frames, held=held)
+            assert held == int(bool(control)), frames
+            step = len(packets)
+            touch.send('touchMove', *contacts(103))
+            page.evaluate('document.visibilityState')
+            small_move = packets[step:]
+            assert not control_events(small_move), small_move
+            assert not any(frame.get('pointer', 0) for frame in small_move), small_move
+            assert metrics()['keyboard_pressed_count'] == int(bool(control)), small_move
+        finally:
+            touch.send('touchEnd')
+            if control:
+                page.keyboard.up(control)
+        wait(lambda: metrics()['keyboard_pressed_count'] == 0, 'the pinch leaves no held Control')
+        record('a two-finger pinch preserves keyboard Control and brackets only its own zoom steps',
+               held_control=control, zoom_frames=frames, smaller_move=small_move)
 
 
 def exercise(desk, browser, uri, args, result, record):
@@ -125,6 +168,8 @@ def exercise(desk, browser, uri, args, result, record):
             page.keyboard.press('Escape')
             wait(lambda: not gtk(WAYLAND)['dialog_open'], 'real dialog closes before drag tests')
             record('the next real touch still opens the target application dialog')
+
+            exercise_pinches(page, touch, metrics, packets, record)
 
             viewport = page.viewport_size
             resize = page.locator('#resize')
