@@ -1064,13 +1064,13 @@ impl Control {
                             }
                         }
                         "confirm_output_preview" => {
-                            if request["configuration_id"]
+                            let decision = request["configuration_id"]
                                 .as_u64()
-                                .is_some_and(|serial| state.confirm_output_preview(peer.id, serial))
-                            {
-                                reply["status"] = json!("accepted");
-                            } else {
-                                reply["reason"] = json!("stale_output_preview");
+                                .ok_or("stale_output_preview")
+                                .and_then(|serial| state.confirm_output_preview(peer.id, serial));
+                            match decision {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
                         "revert_output_preview" => {

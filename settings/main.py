@@ -229,7 +229,14 @@ class Displays(QObject):
                 self.scroll_error = '' if value.get('status') == 'accepted' else 'Could not apply scrolling preference.'
                 self.publish()
         elif command in DISPLAY_DECISIONS and value.get('id') == self.display_decision:
-            self.confirmation = self.display_decision = None
+            self.display_decision = None
+            if (command == 'confirm_output_preview' and value.get('reason') == 'output_preview_not_presented'
+                    and self.confirmation is not None
+                    and self.confirmation == (self.display_preview or {}).get('configuration_id')):
+                self.message = 'Wait for the resized display before confirming.'
+                self.publish()
+                return
+            self.confirmation = None
             if value.get('status') != 'accepted':
                 self.fail_change('The display preview is no longer available. Check the current display.')
             elif command == 'confirm_output_preview':
@@ -343,6 +350,7 @@ class Displays(QObject):
             retry_save = storage.get('status') == 'write_failed'
         elif not self.message and self.ready and not self.dirty and storage.get('startup') == 'invalid':
             profile_warning = 'Saved display settings could not be restored.'
+        can_decide = self.confirmation is not None and self.display_decision is None
         return dict(ready=self.ready, remote=self.remote is True, output=self.output,
                     scrolling=self.scrolling, scroll_pending=self.scroll_request is not None,
                     scroll_error=self.scroll_error,
@@ -350,7 +358,8 @@ class Displays(QObject):
                     outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
                     confirming=self.confirmation is not None,
-                    can_decide=self.confirmation is not None and self.display_decision is None,
+                    can_decide=can_decide,
+                    can_keep=can_decide and (self.display_preview or {}).get('presented', False),
                     confirmation_seconds=(self.display_preview or {}).get('seconds', 0),
                     can_edit=can_edit,
                     can_edit_virtual_primary=can_edit_virtual_primary,
@@ -465,7 +474,7 @@ class Displays(QObject):
 
     @Slot(bool)
     def decideDisplay(self, keep):
-        if not self.model['can_decide']:
+        if not self.model['can_keep' if keep else 'can_decide']:
             return
         self.display_decision = self.sequence + 1
         self.send('confirm_output_preview' if keep else 'revert_output_preview',

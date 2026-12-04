@@ -57,7 +57,14 @@ pub(crate) struct OutputPreview {
     serial: u64,
     previous: PreviewMode,
     deadline: Instant,
-    presented: bool,
+    frame: PreviewFrame,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewFrame {
+    Initial,
+    Presented,
+    Resizing,
 }
 
 enum PreviewMode {
@@ -488,24 +495,29 @@ impl Luma {
             serial,
             previous,
             deadline: Instant::now() + OUTPUT_PREVIEW_START_TIMEOUT,
-            presented: false,
+            frame: PreviewFrame::Initial,
         });
     }
 
-    pub(crate) fn confirm_output_preview(&mut self, peer: u64, serial: u64) -> bool {
+    pub(crate) fn confirm_output_preview(
+        &mut self,
+        peer: u64,
+        serial: u64,
+    ) -> Result<(), &'static str> {
         self.expire_output_preview();
-        if !self.output_preview.as_ref().is_some_and(|preview| {
-            preview.peer == peer && preview.serial == serial && preview.presented
-        }) {
-            return false;
+        let preview = self
+            .output_preview
+            .as_ref()
+            .filter(|preview| preview.peer == peer && preview.serial == serial)
+            .ok_or("stale_output_preview")?;
+        if preview.frame != PreviewFrame::Presented {
+            return Err("output_preview_not_presented");
         }
-        let Some(mode) = self.current_display_mode() else {
-            return false;
-        };
+        let mode = self.current_display_mode().ok_or("stale_output_preview")?;
         self.output_preview = None;
         self.display_profile.prepare(serial, mode);
         self.display_profile.presented(serial, Some(mode));
-        true
+        Ok(())
     }
 
     pub(crate) fn revert_output_preview(&mut self, peer: u64, serial: u64) -> Option<u64> {
@@ -561,7 +573,7 @@ impl Luma {
                 let remaining = preview.deadline.saturating_duration_since(Instant::now());
                 serde_json::json!({
                     "configuration_id": preview.serial,
-                    "presented": preview.presented,
+                    "presented": preview.frame == PreviewFrame::Presented,
                     "seconds": remaining.as_millis().div_ceil(1000) as u64,
                 })
             })
@@ -584,26 +596,30 @@ impl Luma {
             || output.current_scale().fractional_scale(),
             |request| request.scale,
         );
-        if self.pending_output.is_none()
-            && self.virtual_secondary.is_none()
-            && output.current_mode().is_some_and(|mode| mode.size != size)
-        {
-            // The host chose a new physical size, but did not confirm the trial scale.
-            if let Some(OutputPreview {
-                previous:
+        let canvas_changed =
+            self.host_canvas_size().map(|canvas| canvas.to_physical(1)) != Some(size);
+        if self.pending_output.is_none() && canvas_changed {
+            if let Some(preview) = self.output_preview.as_mut() {
+                match preview.previous {
                     PreviewMode::Single {
                         scale: previous, ..
-                    },
-                ..
-            }) = self.output_preview.take()
-            {
-                scale = previous;
+                    } => {
+                        // The host chose a size without confirming the trial scale.
+                        scale = previous;
+                        self.output_preview = None;
+                    }
+                    PreviewMode::Virtual(_) => {
+                        // The virtual modes survive a host resize. Wait for the
+                        // resized scene before allowing Keep at the same deadline.
+                        if preview.frame == PreviewFrame::Presented {
+                            preview.frame = PreviewFrame::Resizing;
+                        }
+                    }
+                }
             }
         }
         let right = self.space.outputs().nth(1).cloned();
-        if self.host_canvas_size().map(|canvas| canvas.to_physical(1)) != Some(size)
-            || output.current_scale().fractional_scale() != scale
-        {
+        if canvas_changed || output.current_scale().fractional_scale() != scale {
             // Finish the old stream before changing the coordinate space of client deltas.
             self.cancel_pointer_gestures_for_output_change();
         }
@@ -1524,7 +1540,12 @@ pub fn init_winit(
                         render::capture_screenshot_window(backend.renderer(), request, scale);
                     }
                     state.confirm_session_lock_frame(locked);
-                    if state.output_presented_serial != state.output_applied_serial
+                    let applied_serial = state.output_applied_serial;
+                    let pending_output_frame = state.output_presented_serial != applied_serial;
+                    let pending_preview = state.output_preview.as_mut().filter(|preview| {
+                        preview.serial == applied_serial && preview.frame != PreviewFrame::Presented
+                    });
+                    if (pending_output_frame || pending_preview.is_some())
                         && presented.iter().all(|window| {
                             state
                                 .window_layouts
@@ -1532,19 +1553,17 @@ pub fn init_winit(
                                 .is_none_or(|layout| !layout.is_pending())
                         })
                     {
-                        state.output_presented_serial = state.output_applied_serial;
-                        if let Some(preview) = state
-                            .output_preview
-                            .as_mut()
-                            .filter(|preview| preview.serial == state.output_presented_serial)
-                        {
-                            preview.presented = true;
-                            preview.deadline = Instant::now() + OUTPUT_PREVIEW_CONFIRM_TIMEOUT;
+                        if let Some(preview) = pending_preview {
+                            if preview.frame == PreviewFrame::Initial {
+                                preview.deadline = Instant::now() + OUTPUT_PREVIEW_CONFIRM_TIMEOUT;
+                            }
+                            preview.frame = PreviewFrame::Presented;
                         }
-                        let mode = state.current_display_mode();
-                        state
-                            .display_profile
-                            .presented(state.output_presented_serial, mode);
+                        if pending_output_frame {
+                            state.output_presented_serial = applied_serial;
+                            let mode = state.current_display_mode();
+                            state.display_profile.presented(applied_serial, mode);
+                        }
                     }
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;

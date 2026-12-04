@@ -180,7 +180,7 @@ ApplicationWindow {
                 id: keepDisplay
                 text: "Keep"
                 highlighted: true
-                enabled: window.displayState.can_decide
+                enabled: window.displayState.can_keep
                 onClicked: displays.decideDisplay(true)
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
             }

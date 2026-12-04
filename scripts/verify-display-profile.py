@@ -35,6 +35,19 @@ def physical(output):
     return (output['physical_width'], output['physical_height'], output['scale'])
 
 
+@contextmanager
+def paused_client(pid):
+    descriptor = os.pidfd_open(pid)
+    try:
+        signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+        try:
+            yield
+        finally:
+            signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+    finally:
+        os.close(descriptor)
+
+
 def settings(desk):
     return SESSION['read'](desk.run/MODEL)
 
@@ -164,9 +177,65 @@ def exercise_primary_preview(desk, path, retained, record):
     record('disconnecting in a mixed-DPI trial restores the retained primary scale and secondary mode')
 
     new_preview()
+    preview = desk.state()['display_preview']
+    with paused_client(note['pid']):
+        desk.send('windowsize', '--sync', desk.session['host_window'], 2080, 880)
+
+        def waiting_for_client():
+            snapshot = desk.state()
+            left = snapshot['outputs'][0]
+            window = desk.window('org.luma.Probe')
+            view = settings(desk)
+            model, ui = view['model'], view['ui']
+            if (left['physical_width'] == 1040 and left['physical_height'] == 880
+                    and window['layout_pending'] and model['output']['physical_width'] == 1040
+                    and ui['confirmation_visible']
+                    and ui['keep_display']['enabled'] == model.get('can_keep', model['can_decide'])):
+                return snapshot['display_preview'], ui
+
+        pending, ui = wait(waiting_for_client, 'the new host canvas awaits the original Notes buffer')
+        assert pending['configuration_id'] == preview['configuration_id']
+        assert ui['revert_display']['enabled'] and path.read_bytes() == previous
+        desk.click(desk.window(APP), ui['keep_display'])
+        if ui['keep_display']['enabled']:
+            saved(desk, path, updated)
+            raise AssertionError('Keep saved the trial while the resized Notes layout was pending')
+        assert not pending['presented']
+        elapsed = wait(lambda: trial if (trial := desk.state()['display_preview'])
+                       and trial['seconds'] < pending['seconds'] else None,
+                       'the original deadline counts down while the client is paused', 4)
+        assert not elapsed['presented'] and elapsed['configuration_id'] == preview['configuration_id']
+        assert path.read_bytes() == previous
+    wait(lambda: (trial := desk.state()['display_preview']) and trial['presented']
+         and settings(desk)['ui']['keep_display']['enabled'], 'Keep returns when the original Notes presents the resize')
+    presented = desk.state()['display_preview']
+    assert presented['configuration_id'] == preview['configuration_id']
+    assert presented['seconds'] <= elapsed['seconds']
+    record('host resize holds Keep until the new layout presents and leaves Revert available',
+           preview=preview, waiting=pending, elapsed=elapsed, presented=presented)
     confirm_if_preview(desk)
     saved(desk, path, updated)
     record('Keep writes both independent scales and the secondary orientation in one profile update')
+
+    retained_after_keep = path.read_bytes()
+    reply = desk.control.request('preview_virtual_output', output=secondary['name'], scale=1.25,
+                                 rotation=90, primary_scale=1.25)
+    assert reply['status'] == 'accepted', reply
+    serial = reply['configuration_id']
+    wait(lambda: (trial := desk.state()['display_preview']) and trial['presented'],
+         'the control peer presents its own trial')
+    with paused_client(note['pid']):
+        desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 920)
+        wait(lambda: physical(desk.state()['outputs'][0]) == (960, 920, 1.25)
+             and desk.window('org.luma.Probe')['layout_pending'], 'the second resize waits for the Qt client')
+        reply = desk.control.request('confirm_output_preview', configuration_id=serial)
+        assert reply['status'] == 'rejected' and reply['reason'] == 'output_preview_not_presented', reply
+        assert desk.control.request('revert_output_preview', configuration_id=serial)['status'] == 'accepted'
+    wait(lambda: (restored := dual_scales(desk, 1.5, 2.0, 0)) and note_fits(1.5, restored[0]),
+         'the owner can revert without waiting for the resized client to present')
+    assert desk.state()['display_preview'] is None and path.read_bytes() == retained_after_keep
+    record('the owning control peer cannot confirm an unpresented resize and can still revert', reply=reply)
+
     activate_window_menu(desk.control, desk.run, note['id'], desk.send)
     window = desk.window('org.luma.Probe')
     desk.send('mousemove', round((window['x'] + 100) * 1.5), round((window['y'] + 180) * 1.5),
