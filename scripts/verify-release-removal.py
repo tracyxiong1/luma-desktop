@@ -30,6 +30,9 @@ def exercise_candidate_prune(base, home, source, manifest, record):
     mismatch = 'candidate-0000000' if not commit.startswith('0000000') else 'candidate-1111111'
     cli = BUNDLE['cli']
 
+    def prune(*args, failure=''):
+        return cli(store, 'prune-candidates', *args, failure=failure, timeout=120)
+
     def manifest_for(name, fields):
         path = versions/name
         path.chmod(0o755)
@@ -49,24 +52,24 @@ def exercise_candidate_prune(base, home, source, manifest, record):
     old = time.time() - 96 * 3600
     os.utime(path, (old, old), follow_symlinks=False)
 
-    cli(store, 'prune-candidates', '--older-than-hours', '0', failure='at least one hour')
-    unselected = cli(store, 'prune-candidates', '--apply')
+    prune('--older-than-hours', '0', failure='at least one hour')
+    unselected = prune('--apply')
     assert unselected['kept'][stale] == 'no_active' and not unselected['removed']
     assert (versions/stale).is_dir()
     cli(store, 'activate', rollback)
     selected = cli(store, 'activate', active)
     manifest_for(active, dict(manifest, payload={}))
-    broken = cli(store, 'prune-candidates', '--apply')
+    broken = prune('--apply')
     assert not broken['removed'] and broken['kept'][stale] == 'invalid_active'
     manifest_for(active, manifest)
     record('pruning requires a valid default selection before retiring a candidate')
 
     with BUNDLE['launch'](store, base/'prune-session', home, base/'prune-profile', bundle=held) as session:
         BUNDLE['verify_compositor'](session, versions/held, manifest)
-        with subprocess.Popen(['/usr/bin/sleep', '120'], cwd=versions/legacy) as old_client:
+        with subprocess.Popen(['/usr/bin/sleep', 'infinity'], cwd=versions/legacy) as old_client:
             try:
                 assert old_client.poll() is None
-                preview = cli(store, 'prune-candidates', '--keep', pinned)
+                preview = prune('--keep', pinned)
                 assert preview['mode'] == 'preview' and preview['selection'] == selected
                 assert preview['candidates'] == [stale] and not preview['removed']
                 assert preview['kept'] == {
@@ -75,9 +78,9 @@ def exercise_candidate_prune(base, home, source, manifest, record):
                     symlink: 'invalid', 'manual-archive': 'named',
                 }
                 assert all((versions/name).is_dir() for name in (held, stale, fresh, legacy))
-                shorter = cli(store, 'prune-candidates', '--older-than-hours', '1', '--keep', pinned)
+                shorter = prune('--older-than-hours', '1', '--keep', pinned)
                 assert set(shorter['candidates']) == {stale, fresh} and not shorter['removed']
-                applied = cli(store, 'prune-candidates', '--apply', '--keep', pinned)
+                applied = prune('--apply', '--keep', pinned)
                 assert applied['removed'] == [stale] and applied['kept'] == preview['kept']
                 assert not (versions/stale).exists() and cli(store, 'status') == selected
                 with ControlClient(session['runtime']) as control:
@@ -88,9 +91,9 @@ def exercise_candidate_prune(base, home, source, manifest, record):
             finally:
                 old_client.terminate()
 
-    applied = cli(store, 'prune-candidates', '--apply', '--keep', pinned)
+    applied = prune('--apply', '--keep', pinned)
     assert set(applied['removed']) == {held, legacy}
-    assert cli(store, 'prune-candidates', '--apply', '--keep', pinned)['removed'] == []
+    assert prune('--apply', '--keep', pinned)['removed'] == []
     assert cli(store, 'status') == selected
     assert set(item.name for item in versions.iterdir()) == {
         active, rollback, fresh, pinned, invalid, mismatch, symlink, 'manual-archive'}

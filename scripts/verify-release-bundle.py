@@ -23,9 +23,9 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 REGISTRAR = runpy.run_path(str(ROOT/'scripts/verify-registrar-application-menu.py'))
 
 
-def cli(store, *args, failure=''):
+def cli(store, *args, failure='', timeout=20):
     result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store),
-                             *args], capture_output=True, text=True, timeout=20)
+                             *args], capture_output=True, text=True, timeout=timeout)
     if failure:
         assert result.returncode == 1 and failure in result.stderr, result
         return {}
