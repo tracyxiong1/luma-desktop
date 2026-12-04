@@ -461,7 +461,10 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     page.keyboard.press('F11')
     fullscreen('while the secondary is detached', only)
 
-    def replug_and_reconnect(cycle):
+    def replug_and_detach(cycle):
+        keep_lease = result['keep_hotplug_lease']
+        lease_count = len(leases)
+        former = leases[-1]
         process = os.pidfd_open(original['pid'])
         try:
             signal.pidfd_send_signal(process, signal.SIGSTOP)
@@ -514,7 +517,6 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         if cycle < result['requested_hotplug_cycles']:
             preview.select_option('secondary')
 
-        former = leases[-1]
         disconnect = page.locator('#disconnect')
         process = os.pidfd_open(original['pid'])
         try:
@@ -527,31 +529,44 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
                 assert pending['output_canvas']['presented_configuration_id'] < serial
                 assert desk.window(dual.APP)['layout_pending']
                 assert page.evaluate('document.querySelector("#desktop").inert')
-                assert disconnect.is_enabled(), 'Disconnect is unavailable during a pending hot-unplug'
-                disconnect.focus()
-                page.keyboard.press('Enter')
-                page.wait_for_selector('body[data-state=disconnected]', state='attached')
-                wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
-                     'toolbar Disconnect fences the browser while the application is paused')
-                assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+                if keep_lease:
+                    frame_count = len(input_frames)
+                    desk.mouse_click(*desk.point(110, 160))
+                    page.keyboard.type('unpresented layout')
+                    assert len(input_frames) == frame_count
+                else:
+                    assert disconnect.is_enabled(), 'Disconnect is unavailable during a pending hot-unplug'
+                    disconnect.focus()
+                    page.keyboard.press('Enter')
+                    page.wait_for_selector('body[data-state=disconnected]', state='attached')
+                    wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+                         'toolbar Disconnect fences the browser while the application is paused')
+                    assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
             finally:
                 signal.pidfd_send_signal(process, signal.SIGCONT)
         finally:
             os.close(process)
-        wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == serial,
-             'the accepted layout can present after the original browser disconnects')
-        assert page.locator('body').get_attribute('data-state') == 'disconnected'
-        assert desk.canvas.count() == 0
-        page.keyboard.press('Enter')
+        if not keep_lease:
+            wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == serial,
+                 'the accepted layout can present after the original browser disconnects')
+            assert page.locator('body').get_attribute('data-state') == 'disconnected'
+            assert desk.canvas.count() == 0
+            page.keyboard.press('Enter')
         detached, only = wait_single((width, height, 1.5))
-        active, qt_detached = fullscreen('after reconnect with the secondary detached', only, cycle=cycle)
+        active, qt_detached = fullscreen('after detaching the secondary', only, cycle=cycle)
         assert (active['id'], active['pid']) == (original['id'], original['pid'])
-        assert leases[-1] != former and detached['configuration_id'] >= serial
-        assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
-        position = click_probe(only, 135, 143)
-        record('keyboard Disconnect retires a pending hot-unplug and reconnect keeps the accepted layout',
-               cycle=cycle, interrupted_configuration=serial, configuration=detached['configuration_id'],
-               click=position)
+        if keep_lease:
+            assert len(leases) == lease_count and leases[-1] == former
+            assert detached['configuration_id'] == serial == final['configuration_id'] + 1
+            assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output', '/output/secondary']
+            record('the same browser connection continues on the resized primary after detaching the secondary',
+                   cycle=cycle, configuration=serial, click=click_probe(only, 135, 143))
+        else:
+            assert leases[-1] != former and detached['configuration_id'] >= serial
+            assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
+            record('keyboard Disconnect retires a pending hot-unplug and reconnect keeps the accepted layout',
+                   cycle=cycle, interrupted_configuration=serial, configuration=detached['configuration_id'],
+                   click=click_probe(only, 135, 143))
         return dict(cycle=cycle, original_id=original['id'],
                     replug_configuration=pending_replug, resize_configuration=final['configuration_id'],
                     detach_configuration=serial, reconnect_configuration=detached['configuration_id'],
@@ -567,7 +582,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             _, only = wait_single((detached['width'], detached['height'], 1.25))
             fullscreen('before the next replug', only, cycle=cycle)
             click_probe(only, 120, 138)
-        cycles.append(replug_and_reconnect(cycle))
+        cycles.append(replug_and_detach(cycle))
 
     if not result['interrupt_replug']:
         return
@@ -1309,6 +1324,8 @@ def main():
                         help='close a workspace with the original fullscreen client on the secondary')
     parser.add_argument('--hotplug-cycles', type=int, default=1,
                         help='repeat the queued fullscreen resize and reconnect under --hotplug')
+    parser.add_argument('--keep-hotplug-lease', action='store_true',
+                        help='keep the same browser connection across all repeated hotplug cycles')
     parser.add_argument('--interrupt-replug', action='store_true',
                         help='disconnect with a secondary replug and a viewport resize still pending')
     parser.add_argument('--delay-replug-encodings', action='store_true',
@@ -1325,6 +1342,8 @@ def main():
     args = parser.parse_args()
     if args.hotplug_cycles < 1 or (args.hotplug_cycles > 1 and not args.hotplug):
         parser.error('--hotplug-cycles requires a positive count and --hotplug to repeat')
+    if args.keep_hotplug_lease and not args.hotplug:
+        parser.error('--keep-hotplug-lease requires --hotplug')
     if args.interrupt_replug and not args.hotplug:
         parser.error('--interrupt-replug requires --hotplug')
     if args.delay_replug_encodings and not args.interrupt_replug:
@@ -1352,6 +1371,7 @@ def main():
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
+                  keep_hotplug_lease=args.keep_hotplug_lease,
                   interrupt_replug=args.interrupt_replug,
                   delay_replug_encodings=args.delay_replug_encodings,
                   reconnect_before_replug_presents=args.reconnect_before_replug_presents,
