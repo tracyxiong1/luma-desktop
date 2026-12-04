@@ -366,14 +366,15 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
 
     def fullscreen(stage, output, *, cycle=None):
         expected = dual.rect(output)
-        latest = None
+        latest = {}
 
         def committed():
             nonlocal latest
             state = desk.state()
             window = next((w for w in state['windows'] if w['id'] == original['id']), None)
-            latest = dict(canvas=state['output_canvas'], outputs=state['outputs'], window=window)
             probe = helpers.read(report)
+            latest = dict(observed_ns=time.monotonic_ns(), client=probe,
+                          compositor=dict(canvas=state['output_canvas'], outputs=state['outputs'], window=window))
             if (window and window['mapped'] and window['visible'] and window['buffer']
                     and window['fullscreen'] and not window['layout_pending']
                     and dual.rect(window) == expected and probe.get('fullscreen')
@@ -385,8 +386,9 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         try:
             return wait(committed, f'original probe commits fullscreen geometry {expected} {stage}')
         except AssertionError:
-            result['fullscreen_failure'] = dict(stage=stage, cycle=cycle, expected=expected, compositor=latest,
-                                                client=helpers.read(report))
+            result['fullscreen_failure'] = dict(stage=stage, cycle=cycle, expected=expected,
+                                                expected_output=output['name'], expected_dpr=output['scale'],
+                                                **latest)
             raise
 
     page.keyboard.press('F11')
@@ -1336,6 +1338,8 @@ def main():
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--trace-probe-wayland', action='store_true',
+                        help="record the Qt output probe's Wayland events in its verification directory")
     browsers = parser.add_mutually_exclusive_group()
     browsers.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
     browsers.add_argument('--chromium-executable', type=Path, help='use the selected Chromium for the CDP viewer')
@@ -1400,7 +1404,10 @@ def main():
             flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
         with helpers.launch(run, home, profile, remote=True, extra_args=flags,
                             session_root=product, launcher=launcher) as (_, session):
-            report = dual.install_probe(base, profile, run, session_root=product)
+            trace = base/'output-probe-wayland.log' if args.trace_probe_wayland else None
+            if trace is not None:
+                result['probe_wayland_trace'] = trace.name
+            report = dual.install_probe(base, profile, run, session_root=product, wayland_trace=trace)
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
                 result['installed_bundle']['runtime'] = checks['check_release'](session, product, bundle)

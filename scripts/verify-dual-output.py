@@ -24,11 +24,16 @@ APP = 'org.luma.OutputProbe'
 COLOR = (204, 40, 64)
 
 
-def install_probe(base, profile, run, *, paint_switch=False, close_marker=None, session_root=ROOT):
+def install_probe(base, profile, run, *, paint_switch=False, close_marker=None, session_root=ROOT,
+                  wayland_trace=None):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
-    script.write_text('''import json, sys, time
+    script.write_text('''import json, os, sys, time
 from pathlib import Path
+if WAYLAND_TRACE:
+    with open(WAYLAND_TRACE, 'xb') as trace:
+        os.dup2(trace.fileno(), 2)
+    os.environ['WAYLAND_DEBUG'] = 'client'
 sys.path.insert(0, SCRIPTS)
 from qt_runtime import preload_python_gui
 preload_python_gui()
@@ -77,7 +82,8 @@ timer.start()
 raise SystemExit(app.exec())
 '''.replace('SCRIPTS', repr(str(session_root/'scripts'))).replace('APP_ID', repr(APP))
        .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch))
-       .replace('CLOSE_MARKER', repr(str(close_marker) if close_marker else None)))
+       .replace('CLOSE_MARKER', repr(str(close_marker) if close_marker else None))
+       .replace('WAYLAND_TRACE', repr(str(wayland_trace) if wayland_trace else None)))
     data = profile/'data'
     entry = 'org.luma.Files.desktop'
     argv = read_entry(entry, data/'applications'/entry, os.environ).argv(os.environ)
