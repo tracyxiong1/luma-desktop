@@ -1652,6 +1652,11 @@ try:
 
             if args.max_layout:
                 result['stage'] = 'paced-max-same-extent'
+                # Measure the toolbar at the viewport that will request 2×.
+                # Its layout can wrap when going from 3204 to 1600 CSS pixels.
+                device(1600, 1200, 2)
+                settled(2)
+                scaled_view_height = 1200 + toolbar_height()
                 device(3204, 2600, 1)
                 page.locator('#resize').check()
                 before = settled(1, dynamic=True)
@@ -1674,7 +1679,7 @@ try:
                 input_diagnostics['frames'].clear()
                 input_diagnostics['active'] = True
                 begin = time.monotonic()
-                device(1600, 1200 + toolbar_height(), 2)
+                device(1600, scaled_view_height, 2)
                 try:
                     def layout_finished():
                         states = page.evaluate('maxLayoutTrace')
