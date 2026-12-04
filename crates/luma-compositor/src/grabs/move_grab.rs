@@ -14,6 +14,7 @@ use smithay::{
         GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData,
         MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
+    output::Output,
     utils::{Logical, Point, Rectangle, Size},
 };
 use std::{
@@ -34,6 +35,7 @@ pub struct MoveSurfaceGrab {
     pub initial_window_rect: Rectangle<i32, Logical>,
     pub(crate) pointer_remap: Cell<MovePointerRemap>,
     pub presentation_anchor: Option<Point<f64, Logical>>,
+    pub initial_output: Option<Output>,
     pub initial_work_area: Option<Rectangle<i32, Logical>>,
     pub deferred_output_fits: RefCell<HashSet<(i32, i32)>>,
     pub tile_drag: Option<TileDrag>,
@@ -58,17 +60,37 @@ impl Luma {
         if self.cancel_tile_drag() {
             return true;
         }
-        let Some((window, mut initial)) =
-            self.with_held_floating_move(|grab, window| (window.clone(), grab.initial_window_rect))
+        let Some((window, mut initial, output, previous_area)) =
+            self.with_held_floating_move(|grab, window| {
+                (
+                    window.clone(),
+                    grab.initial_window_rect,
+                    grab.initial_output.clone(),
+                    grab.initial_work_area,
+                )
+            })
         else {
             return false;
         };
         if self.space.element_location(&window).is_none() {
             return false;
         }
-        // Until a real button release, the position is only a drag preview.
-        // Fit the original location against the outputs still available.
-        initial.loc = self.clamp_window_location(&window, initial.loc);
+        // Until release, the old coordinates belong to the source output.
+        // A moving seam can put those coordinates on another display.
+        let area = output
+            .as_ref()
+            .and_then(|output| self.output_work_area(output))
+            .or_else(|| self.work_area());
+        initial.loc = if let Some((previous, area)) = previous_area.zip(area) {
+            initial.loc += area.loc - previous.loc;
+            if previous != area && self.can_restore_floating_position(&window) {
+                self.restore_floating_position(&window, initial, area)
+            } else {
+                fit_window_origin(initial, area)
+            }
+        } else {
+            self.clamp_window_location(&window, initial.loc)
+        };
         self.move_x11_floating_window(&window, initial);
         self.relocate_window(&window, initial.loc);
         self.cancel_window_interactions(&window);
