@@ -339,6 +339,24 @@ def exercise(base, home, desk, fixture, record):
     assert original.read_bytes() == b'long source'
     record('same-folder paste fits multibyte names and gives a new name to an original already ending in copy')
 
+    copy.write_bytes(b'occupied generated name')
+    wait(lambda: not state(2)['busy'] and any(row['name'] == copy.name for row in state(2)['rows']),
+         'the long conflicting generated name appears in the listing')
+
+    def paste_with_conflict():
+        click_action('pasteFiles')
+        click_box(wait(shown_conflict, 'the long generated name opens Keep Both')['keepBoth'])
+
+    paste_result(2, {'completed': 1}, paste_with_conflict)
+    [alternate] = [item for item in long_folder.iterdir() if item not in (original, copy)]
+    assert len(os.fsencode(alternate.name)) <= limit and alternate.name.endswith(' (2).txt')
+    assert alternate.read_bytes() == original.read_bytes() == b'long source'
+    assert copy.read_bytes() == b'occupied generated name'
+    click_action('undoTask')
+    wait(lambda: not alternate.exists() and not state(2)['task_busy'], 'Undo removes the numbered alternate')
+    assert copy.read_bytes() == b'occupied generated name' and original.read_bytes() == b'long source'
+    record('Keep Both fits a bounded alternate and Undo preserves the original and the occupied copy name')
+
     raw_folder = home/'raw-copy'
     raw_folder.mkdir()
     limit = os.pathconf(raw_folder, 'PC_NAME_MAX')

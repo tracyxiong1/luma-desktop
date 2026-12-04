@@ -85,6 +85,8 @@ python3 scripts/verify-files-reader.py
 
 文件列表中的 **Copy Files** 或 Ctrl+C 将所选文件、文件夹和符号链接写入当前 Wayland 会话的剪贴板。**Cut Files** 或 Ctrl+X 将同一组项目标记为剪切。进入目标目录后使用 **Paste Files** 或 Ctrl+V。Files 接受 `text/uri-list` 和 GNOME 文件动作格式，每次最多 4,096 项，列表上限为 4 MiB。复制到同目录会建议以 `copy` 命名副本，剪切到原目录会保留此次剪切。已有同名项时使用普通冲突对话框。地址栏和文本预览保留各自的文本操作。
 
+同目录粘贴、复制对话框和 **Keep both** 生成名称时会遵守目标目录的文件名字节上限。空间允许时保留扩展名，超出上限时按完整字符缩短文件名。已有同名副本时，可用 **Keep both** 继续选取空闲编号。[长文件名验证](../docs/verification/2026-12-04-m2-files-generated-names.md)
+
 Files 复制或剪切时记录选中项身份，粘贴时核对目标目录身份。外部应用提供的路径在入队时核对源文件身份。移动入队后消费该次剪切，取消冲突时原文件保留，可重新剪切。实际写入、进度、冲突和撤销使用下述文件任务队列。浏览器与宿主剪贴板同步仍待交付。
 
 拖动已选中的一行会一起提供当前选区。Files 可与支持 `text/uri-list` 的应用互相拖放文件，已验证原生 Wayland GTK 和 XWayland GTK。也可拖到同一 Luma 会话中 Chrome 网页的文件上传框。拖到高亮的可写子文件夹行或指向可写目录的链接行，会复制到对应目录。拖到列表空白或普通文件行，会复制到当前目录。只读目录、指向只读目录的链接和断开的链接拒绝投递。按 Escape 可取消拖动。[子文件夹及目录链接验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md) [Chrome 拖放验证](../docs/verification/2026-11-30-m3-chrome-file-drop.md)
