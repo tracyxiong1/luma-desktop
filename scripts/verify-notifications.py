@@ -1022,9 +1022,14 @@ async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, 
 
     outputs = desk.state()['outputs']
     if len(outputs) > 1:
-        send('windowsize', '--sync', desk.session['host_window'], 1600, 900)
-        wait(lambda: desk.state()['outputs'][0]['physical_width'] == 800, 'private host reaches 800 pixels per output')
-        outputs = desk.state()['outputs']
+        if desk.remote:
+            desk.remote.configure_output(1600, 900, 1)
+        else:
+            send('windowsize', '--sync', desk.session['host_window'], 1600, 900)
+        outputs = wait(lambda: rows if len(rows := desk.state()['outputs']) == 2 and all(
+            row['physical_width'] == 800 and row['physical_height'] == 900
+            and row['configuration_id'] == row['presented_configuration_id'] for row in rows) else None,
+            'both outputs present the resized canvas')
         assert outputs[0]['scale'] == 1 and outputs[1]['scale'] == 1.5
         window = wait(note, 'original active Notes')
         x, y = window['x'] + window['width']//2, window['y']+15
@@ -1032,7 +1037,18 @@ async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, 
              'mousemove', x+30, y, 'sleep', '.12', 'mousemove', 1260, 215, 'mouseup', 1)
         wait(lambda: (active := note()) and active['x'] >= outputs[1]['x'], 'real editor moves to scaled secondary')
 
-    record('Orca starts real Speech Dispatcher synthesis', speech=orca.start())
+    speech = orca.start()
+    required_events = {'object:statechanged:showing', 'object:statechanged:focused', 'window:activate'}
+
+    def reader_ready():
+        registered = {value.casefold().replace('-', '').rstrip(':')
+                      for value in a11y.request('registered_event_types')}
+        return registered if required_events <= registered else None
+
+    # The reader can speak its startup message before subscribing to banner events.
+    listeners = wait(reader_ready, 'Orca registers for notification showing and focus events')
+    record('Orca starts real Speech Dispatcher synthesis and subscribes to notification and focus events',
+           speech=speech, subscriptions=sorted(listeners))
     application = 'Harbor calendar'
     first_title, first_body = 'Blue lantern appointment', 'Meet by the northern gate'
     first = '. '.join((application, first_title, first_body))
@@ -1156,8 +1172,6 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.orca_runtime and args.remote_input:
-        parser.error('Orca uses the isolated native input session')
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
     if args.center_height != 480 and not args.compact_center:
@@ -1189,8 +1203,11 @@ def main():
     profile = base/'profile'
     preference = profile/'config/luma/notification-quiet'
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
-    output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5',
-                   '--max-output-size', '3200x2400') if args.dual_output else ()
+    output_args = ()
+    if args.dual_output:
+        output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5')
+        if not args.remote_input:
+            output_args += ('--max-output-size', '3200x2400')
     if args.compact_center:
         output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     options = dict(extra_args=(*output_args, '--profile', args.profile))
