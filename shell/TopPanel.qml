@@ -25,7 +25,8 @@ Window {
         color: Qt.rgba(panel.headerColor.r, panel.headerColor.g, panel.headerColor.b,
                        theme.translucentMenuBar && !theme.highContrast ? theme.tokens.material.menuBarTintAlpha : 1)
     }
-    readonly property bool notificationCenterOpen: notificationCenter.visible
+    readonly property var notificationCenter: notificationLoader.item
+    readonly property bool notificationCenterOpen: notificationCenter?.visible ?? false
     readonly property var controlCenter: controlLoader.item
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function popupBottom(left, popupWidth) {
@@ -101,9 +102,11 @@ Window {
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
             notification_button: {x: notificationButton.x + notificationButton.parent.x, y: notificationButton.y + notificationButton.parent.y,
                 width: notificationButton.width, height: notificationButton.height, focused: notificationButton.activeFocus},
-            notification_center: {visible: notificationCenter.visible, native_focused: bridge.windowMenuFocused(notificationCenter),
-                opening: bridge.windowMenuOpening(notificationCenter), quiet: notifications.doNotDisturb, count: notificationCenter.recentCount,
-                x: notificationCenter.parentPosition.x, y: notificationCenter.parentPosition.y},
+            notification_center: {instantiated: !!notificationCenter, visible: notificationCenterOpen,
+                native_focused: notificationCenter ? bridge.windowMenuFocused(notificationCenter) : false,
+                opening: notificationCenter ? bridge.windowMenuOpening(notificationCenter) : "",
+                quiet: notifications.doNotDisturb, count: notificationCenter?.recentCount ?? 0,
+                x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
             control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,
                 width: controlButton.width, height: controlButton.height, focused: controlButton.activeFocus},
             control_center: {visible: controlCenter?.visible ?? false,
@@ -429,8 +432,21 @@ Window {
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
             PopupTrigger { id: notificationPress; bridge: panel.bridge }
             Accessible.pressed: notificationPress.handle.length > 0
+            function ensurePopup() {
+                notificationLoader.active = true
+                return notificationLoader.item
+            }
             onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
-            onClicked: notificationCenter.openPair(notificationPress.take(), panel.bridge.capturePopupInput())
+            onClicked: {
+                const press = notificationPress.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
             onCanceled: notificationPress.cancel()
             onActiveFocusChanged: {
                 if (!activeFocus) notificationPress.cancel()
@@ -441,11 +457,11 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: notificationCenter.openKey()
-            Accessible.onPressAction: { notificationPress.cancel(); notificationCenter.openAccessible() }
+            onOpenFromKeyboard: ensurePopup()?.openKey()
+            Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
-                color: notificationButton.down || notificationButton.visualFocus || notificationCenter.visible
+                color: notificationButton.down || notificationButton.visualFocus || panel.notificationCenterOpen
                     ? theme.tokens.colors.selection : notificationButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
                 Rectangle {
                     visible: notifications.doNotDisturb
@@ -458,15 +474,20 @@ Window {
                     color: theme.tokens.colors.accent
                 }
             }
-            NotificationCenter {
-                id: notificationCenter
-                parent: notificationButton
-                bridge: panel.bridge
-                controller: notifications
-                bottomLimit: panel.popupBottom(parentPosition.x, width)
-                parentPosition: Qt.point(Math.max(0, notificationButton.x + notificationButton.parent.x
-                    + notificationButton.width - width), panel.height)
-                onDiagnosticsChanged: Qt.callLater(panel.record)
+            Loader {
+                id: notificationLoader
+                active: false
+                sourceComponent: Component {
+                    NotificationCenter {
+                        parent: notificationButton
+                        bridge: panel.bridge
+                        controller: notifications
+                        bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        parentPosition: Qt.point(Math.max(0, notificationButton.x + notificationButton.parent.x
+                            + notificationButton.width - width), panel.height)
+                        onDiagnosticsChanged: Qt.callLater(panel.record)
+                    }
+                }
             }
         }
         Label {

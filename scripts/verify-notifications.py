@@ -1151,6 +1151,8 @@ def main():
     parser.add_argument('--dual-output', action='store_true', help='run Orca with a focused editor on a scaled secondary')
     parser.add_argument('--center-height', type=int, choices=(240, 480), default=480,
                         help='set the primary output height in the compact center check')
+    parser.add_argument('--expect-deferred-center', action='store_true',
+                        help='verify creation on first opening and a cold center during banner-only use')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1235,9 +1237,20 @@ def verify_session(session, run, args, result, record, phase, preference):
         orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
         try:
             wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
+            def center_instantiated(expected):
+                top = helpers.read(run/'shell-state.json').get('top_panel', {})
+                return top.get('notification_center', {}).get('instantiated') is expected
+
+            if args.expect_deferred_center:
+                wait(lambda: center_instantiated(False), 'Notification Center starts without a popup')
             asyncio.run(exercise(desk, a11y, record, center=args.center, compact_center=args.compact_center,
                                  recovery=phase, preference=preference, orca=orca, center_height=result['center_height'],
                                  live_center=result['live_center']))
+            if args.expect_deferred_center:
+                opened = bool(args.center or args.compact_center or args.live_center or phase or orca)
+                wait(lambda: center_instantiated(opened), 'Notification Center popup follows its first opening')
+                record('Notification Center allocates its popup on first use and retains it through closing'
+                       if opened else 'banner delivery leaves Notification Center deferred', phase=phase)
         finally:
             if orca:
                 result['orca_cleanup'] = orca.close()
