@@ -13,6 +13,7 @@ import time
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -148,15 +149,15 @@ def exercise(desk, record):
     record('a pinyin result uses the original desktop-file ID and command arguments')
 
 
-def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False):
+def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False, right_dock=False):
     run = desk.run
     output_count = 2 if dual_output else 1
     wide = (1600, 800) if dual_output else (1280, 800)
     if dual_output:
-        narrow = (1280, 480) if desk.remote else (640, 320)
+        narrow = (1280, 480) if desk.remote and not right_dock else (640, 320)
     else:
         narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
-    query = 'Compact' if short_output else 'Luma Compact Fixture'
+    query = 'Compact' if short_output or right_dock else 'Luma Compact Fixture'
     entries = [f'org.luma.CompactFixture{index:02}.desktop' for index in range(12)]
     for index, identity in enumerate(entries):
         cmd = ([ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', 'compact-last']
@@ -178,7 +179,7 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         return desk.control.request('metrics').get('shell_popup_geometry')
 
     def request_resize(width, height):
-        if desk.remote:
+        if desk.remote and not right_dock:
             desk.remote.configure_output(width, height, 1)
         else:
             subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
@@ -202,9 +203,15 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     def output_topology():
         return [(out['name'], out['scale'], out['rotation']) for out in desk.state()['outputs']]
 
-    def open_launcher():
-        opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
-        desk.click(wait(dock, 'the Dock is visible'), opener)
+    def open_launcher(*, keyboard=False):
+        if keyboard:
+            desk.send('key', 'Super_L+F6')
+            wait(lambda: (view := shell()['switcher_ui'])['root_focused'] and view['dock_focus'] == 'launcher',
+                 'the actual Launcher button receives Dock keyboard focus')
+            desk.send('key', 'space')
+        else:
+            opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
+            desk.click(wait(dock, 'the Dock is visible'), opener)
         wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'the actual launcher receives focus')
         return wait(popup, 'the actual launcher popup geometry')
 
@@ -219,9 +226,13 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
             box = popup()
             tray = dock()
             if box and tray:
-                evidence[label] = dict(popup=box, dock_top=tray['y'])
+                height = desk.state()['outputs'][0]['height']
+                gap = tray['x'] - box['x'] - box['width'] if right_dock else tray['y'] - box['y'] - box['height']
+                evidence[label] = dict(popup=box, dock_top=tray['y'], dock_gap=gap)
+                below = height if right_dock else tray['y']
                 if (0 <= box['x'] < box['x']+box['width'] <= width
-                        and 28 <= box['y'] < box['y']+box['height'] <= tray['y']
+                        and 28 <= box['y'] < box['y']+box['height'] <= below
+                        and (not right_dock or gap == 8)
                         and (size is None or (box['width'], box['height']) == size)):
                     return box
         return wait(settled, label, 3)
@@ -328,7 +339,15 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
 
     resize(*wide)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
-    first = open_launcher()
+    if right_dock:
+        appearance = run/'config/luma/appearance.json'
+        appearance.parent.mkdir(mode=0o700, exist_ok=True)
+        write_private_json(appearance, dict(version=1, scheme='light', dock_position='right'))
+        wait(lambda: desk.state()['dock_position'] == shell()['state']['dock_position'] == 'right',
+             'Core and Shell apply the right Dock preference')
+    first = open_launcher(keyboard=right_dock)
+    if right_dock:
+        first = bounds('right_dock_wide', wide[0]//output_count)
     assert first['width'] == 480, first
     search()
     desk.send('key', 'Down')
@@ -381,9 +400,11 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'],
                                        viewport=view.get('result_viewport'), focused=view.get('result_focused'))
         box = view['result_popup_geometry']
+        lines = view['result_title']['lines']
+        title_fits = 1 <= lines <= 2 if right_dock else lines == (1 if desk.remote else 2)
         if (box and 0 <= box['x'] < box['x'] + box['width'] <= compact['width']
                 and 0 <= box['y'] < box['y'] + box['height'] <= compact['height']
-                and view['result_in_view'] and view['result_title']['lines'] == (1 if desk.remote else 2)
+                and view['result_in_view'] and title_fits
                 and not view['result_title']['truncated'] and view.get('result_focused', True)):
             return box
 
@@ -498,8 +519,11 @@ def main():
     modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
     modes.add_argument('--live-resize', action='store_true')
     modes.add_argument('--short-output', action='store_true', help='resize the live Launcher and return from Actions on a 320x240 native output')
+    parser.add_argument('--right-dock', action='store_true', help='check the Launcher beside the right Dock during dual-output resize')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.right_dock and not args.compact:
+        parser.error('--right-dock requires --compact')
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -513,7 +537,7 @@ def main():
     result = dict(passed=False, checks=[], source_sha256=hashes,
                   layout='short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
-                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in paths]
 
@@ -544,7 +568,7 @@ def main():
                     desk = helpers.Desktop(run, session, control, remote)
                     if args.compact or live_resize:
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
-                                         short_output=args.short_output)
+                                         short_output=args.short_output, right_dock=args.right_dock)
                     else:
                         exercise(desk, record)
                 finally:

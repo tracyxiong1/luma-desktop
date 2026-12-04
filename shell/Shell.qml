@@ -866,6 +866,10 @@ ApplicationWindow {
                     readonly property bool explicitPosition: true
                     readonly property point parentPosition: shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
+                    function reposition() {
+                        if (opened) desktop.repositionPopup(applicationDirectory)
+                    }
+                    onParentPositionChanged: if (opened) Qt.callLater(reposition)
                     readonly property rect layoutGeometry: {
                         const dock = desktop.dockGeometry
                         return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, height)
