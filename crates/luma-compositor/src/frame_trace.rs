@@ -11,6 +11,7 @@ pub struct FrameSample {
     start_us: u64,
     interval_us: Option<u64>,
     pending_commits: u64,
+    surface_commits: SurfaceCommits,
     oldest_commit_wait_us: Option<u64>,
     redraw_request_wait_us: Option<u64>,
     bind_render_us: u64,
@@ -20,6 +21,38 @@ pub struct FrameSample {
     physical_size: [i32; 2],
     #[serde(flatten)]
     render: FrameRender,
+}
+
+pub(crate) enum CommitSource {
+    MenuBar,
+    Dock,
+    OtherShell,
+    Application,
+    Unattributed,
+}
+
+#[derive(Default, Serialize)]
+struct SurfaceCommits {
+    #[serde(skip_serializing_if = "is_zero")]
+    menu_bar: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    dock: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    other_shell: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    application: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    unattributed: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
+impl SurfaceCommits {
+    fn total(&self) -> u64 {
+        self.menu_bar + self.dock + self.other_shell + self.application + self.unattributed
+    }
 }
 
 #[derive(Serialize)]
@@ -50,7 +83,7 @@ pub(crate) struct DamagePixels {
 pub struct FrameStart {
     instant: Instant,
     interval_us: Option<u64>,
-    pending_commits: u64,
+    surface_commits: SurfaceCommits,
     oldest_commit_wait_us: Option<u64>,
     redraw_request_wait_us: Option<u64>,
 }
@@ -63,7 +96,7 @@ pub struct FrameTrace {
     samples: VecDeque<FrameSample>,
     previous: Option<Instant>,
     oldest_commit: Option<Instant>,
-    pending_commits: u64,
+    surface_commits: SurfaceCommits,
     redraw_request: Option<Instant>,
 }
 
@@ -81,11 +114,20 @@ impl FrameTrace {
         };
     }
 
-    pub fn commit(&mut self) {
-        if self.enabled {
-            self.oldest_commit.get_or_insert_with(Instant::now);
-            self.pending_commits += 1;
-        }
+    pub(crate) fn commit_start(&self) -> Option<Instant> {
+        self.enabled.then(Instant::now)
+    }
+
+    pub(crate) fn commit(&mut self, started: Instant, source: CommitSource) {
+        self.oldest_commit.get_or_insert(started);
+        let counter = match source {
+            CommitSource::MenuBar => &mut self.surface_commits.menu_bar,
+            CommitSource::Dock => &mut self.surface_commits.dock,
+            CommitSource::OtherShell => &mut self.surface_commits.other_shell,
+            CommitSource::Application => &mut self.surface_commits.application,
+            CommitSource::Unattributed => &mut self.surface_commits.unattributed,
+        };
+        *counter += 1;
     }
 
     pub fn requested(&mut self) {
@@ -102,7 +144,7 @@ impl FrameTrace {
         let frame = FrameStart {
             instant,
             interval_us: self.previous.map(|previous| micros(instant - previous)),
-            pending_commits: std::mem::take(&mut self.pending_commits),
+            surface_commits: std::mem::take(&mut self.surface_commits),
             oldest_commit_wait_us: self.oldest_commit.take().map(|time| micros(instant - time)),
             redraw_request_wait_us: self
                 .redraw_request
@@ -131,7 +173,8 @@ impl FrameTrace {
             index: self.total,
             start_us: micros(frame.instant - session_start),
             interval_us: frame.interval_us,
-            pending_commits: frame.pending_commits,
+            pending_commits: frame.surface_commits.total(),
+            surface_commits: frame.surface_commits,
             oldest_commit_wait_us: frame.oldest_commit_wait_us,
             redraw_request_wait_us: frame.redraw_request_wait_us,
             bind_render_us: micros(render_done - frame.instant),

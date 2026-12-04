@@ -136,8 +136,10 @@ def main():
                 records = [samples[key] for key in sorted(samples)]
                 for item in records:
                     assert item['physical_size'] == [1280 * scale, 800 * scale]
+                    assert sum(item['surface_commits'].values()) == item['pending_commits'], item
                     parts = item['bind_render_us'] + item['submit_us'] + item['post_submit_us']
                     assert 0 <= item['total_us'] - parts <= 2
+                assert any(item['surface_commits'].get('application') for item in records)
                 timing = {name: summary([item[name] for item in records if item[name] is not None]) for name in
                     ('interval_us', 'oldest_commit_wait_us', 'redraw_request_wait_us', 'bind_render_us', 'submit_us',
                      'post_submit_us', 'total_us')}

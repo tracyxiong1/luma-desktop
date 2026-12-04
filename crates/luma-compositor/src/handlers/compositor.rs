@@ -1,5 +1,5 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use crate::{grabs::resize_grab, state::ClientState, Luma};
+use crate::{frame_trace::CommitSource, grabs::resize_grab, state::ClientState, Luma};
 use smithay::{
     backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_shm,
@@ -47,7 +47,7 @@ impl CompositorHandler for Luma {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        self.frame_trace.commit();
+        let traced_at = self.frame_trace.commit_start();
         self.needs_redraw = true;
         let buffer_attached = with_states(surface, |states| {
             matches!(
@@ -66,7 +66,8 @@ impl CompositorHandler for Luma {
         };
         on_commit_buffer_handler::<Self>(surface);
         let mut root_contents_committed = false;
-        if !is_sync_subsurface(surface) {
+        let synchronized = is_sync_subsurface(surface);
+        if !synchronized || traced_at.is_some() {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
                 root = parent;
@@ -76,7 +77,17 @@ impl CompositorHandler for Luma {
                 .keys()
                 .find(|w| w.wl_surface().is_some_and(|s| *s == root))
                 .cloned();
-            if let Some(window) = window {
+            if let Some(started) = traced_at {
+                let source = match &window {
+                    Some(window) if self.is_menu_bar(window) => CommitSource::MenuBar,
+                    Some(window) if self.is_dock(window) => CommitSource::Dock,
+                    Some(window) if self.is_shell(window) => CommitSource::OtherShell,
+                    Some(_) => CommitSource::Application,
+                    None => CommitSource::Unattributed,
+                };
+                self.frame_trace.commit(started, source);
+            }
+            if let Some(window) = window.filter(|_| !synchronized) {
                 window.on_commit();
                 if let Some(top) = window
                     .toplevel()
