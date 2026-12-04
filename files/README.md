@@ -156,6 +156,8 @@ GIF 和 WebP 动图打开时显示首帧。选择 **Play** 播放，选择 **Pau
 
 图片复制成功或失败时，预览会提供读屏通知。使用 Tab 或 Shift+Tab 移到结果，可以再次读取。更换文件或 TIFF 页时清除上一幅的结果。[复制通知与键盘复读验证](../docs/verification/2026-11-16-m2-file-preview.md#图片复制结果的读屏通知)
 
+已打开的文本预览会随符号链接的目标变化重新读取。目标暂时消失时清除旧文本，目标恢复后自动显示。已打开的图片或 PDF 在链接目标变化时清除原画面，暂停复制、翻页和缩放。选择 **Retry** 后读取当前目标，PDF 从第一页打开。[外部目标复验](../docs/verification/2026-12-04-m3-preview-link-target.md)
+
 JPEG 按 EXIF 方向显示转正后的宽高，复制转正后的原尺寸像素。[JPEG 方向验证](../docs/verification/2026-11-16-m2-file-preview.md#jpeg-的-exif-方向与缩放)
 
 PNG 和 WebP 也按 EXIF 方向预览和复制。WebP 动图的首帧、播放画面和复制使用相同方向。[PNG 和 WebP 方向验证](../docs/verification/2026-11-24-m3-animation-preview.md#png-和-webp-的-exif-方向)
