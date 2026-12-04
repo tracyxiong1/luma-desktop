@@ -22,6 +22,7 @@ from validation_remote import RemoteInput
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LONG_WORKSPACE_ID = 900000000000001
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 
 
@@ -439,7 +440,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
     assert browser_application['identity_source'] == 'window' and browser_application['desktop_id'] is None
     dock_key = next(row['key'] for row in view()['dock_buttons'] if row['application'] == chromium['application'])
     origin = notes['id']
-    activate_window(desk.control, desk.run, origin, desk.send)
+    activate_window(desk.control, desk.run, origin, desk.send, overflow='keyboard')
     wait(lambda: active_application_window() == origin, 'the original Notes window has focus')
     original = choose_window(start(), chromium['id'])
     original_dock = dock_frame()
@@ -575,6 +576,37 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
         record('the short sidebar also switches between two windows of one application', target=first['id'],
                **result['compact_switcher'])
 
+    resize(800, 600)
+    destination = f'Desktop {LONG_WORKSPACE_ID}'
+    activate_window(desk.control, desk.run, chromium['id'], desk.send, overflow='keyboard')
+    desk.send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: any(w['id'] == chromium['id'] and w['workspace'] == str(LONG_WORKSPACE_ID)
+                     and not w['visible'] for w in desk.state()['windows']),
+         'the original Chromium window moves to the saved desktop with a long label')
+    activate_window(desk.control, desk.run, origin, desk.send, overflow='keyboard')
+    wait(lambda: active_application_window() == origin, 'Notes is active on the original desktop')
+    dock = resize(320, 240 if sidebar else 360)
+    preview = choose_window(start(), chromium['id'])
+    current = wait(lambda: ui if (ui := view()).get('generation') == preview['generation']
+                   and ui.get('selected') == preview['selected'] and ui.get('workspaceLabel') == destination else None,
+                   'the compact switcher presents the original Chromium destination')
+    expected = f"{current['position']}/{len(preview['entries'])}"
+    result['workspace_ordinal_layout'] = {key: current.get(key) for key in
+        ('scopeText', 'scopeTruncated', 'workspaceLabel', 'scopePosition', 'scopePositionFits', 'scopePositionGeometry')}
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'workspace-ordinal.png', desk.session['host_window'])
+    assert current['scopeTruncated'] and current.get('scopePosition') == expected, result['workspace_ordinal_layout']
+    assert current['scopePositionFits'] is True
+    marker, track = current['scopePositionGeometry'], current['motion']['track']
+    assert marker['visible'] and 0 < marker['width'] and track['x'] <= marker['x']
+    assert marker['x'] + marker['width'] <= track['x'] + track['width'] <= dock['width']
+    assert 0 <= marker['y'] < marker['y'] + marker['height'] <= track['y']
+    click('confirm')
+    wait(lambda: not switcher()['active'] and active_application_window() == chromium['id']
+         and desk.state()['workspaces']['active'] == str(LONG_WORKSPACE_ID),
+         'the actual button activates Chromium on its saved destination desktop')
+    record('the compact switcher keeps the full position visible with an elided desktop name',
+           **result['workspace_ordinal_layout'])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -619,13 +651,17 @@ def main():
                         'launch', '--bundle', name, '--']
         result['product_shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
         profile = None
-        if args.short_sidebar or args.keyboard_pages:
+        if args.short_sidebar or args.keyboard_pages or args.compact_switcher:
             profile = base/'profile'
             SessionProfile(profile).close()
+        if args.short_sidebar or args.keyboard_pages:
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
             write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large',
                                                                dock_position=args.short_sidebar or args.keyboard_pages))
+        if args.short_sidebar or args.compact_switcher:
+            write_private_json(profile/'state/workspaces.json', dict(version=1, ids=[1, LONG_WORKSPACE_ID],
+                                                                    active=1, next=LONG_WORKSPACE_ID + 1))
         with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=flags,
                                launcher=launcher, session_root=product) as (process, session):
             result['compositor_build'] = session['compositor_build']

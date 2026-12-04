@@ -485,6 +485,10 @@ ApplicationWindow {
                 start: switcherProgress.startValue,
                 track: buttonGeometry(switcherTrack, switcherState.active)},
             scopeText: switcherScope.text, scopeTruncated: switcherScope.truncated,
+            scopePosition: switcherPosition.visible ? switcherPosition.text : "",
+            scopePositionFits: switcherPosition.visible && !switcherPosition.truncated
+                && switcherPosition.contentWidth <= switcherPosition.width,
+            scopePositionGeometry: buttonGeometry(switcherPosition, switcherState.active),
             workspaceLabel: switcherScope.workspaceName,
             confirmLabelFits: switchConfirm.implicitContentWidth > 0
                 && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth,
@@ -3811,28 +3815,51 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: theme.tokens.space.hairline
-                    Label {
+                    RowLayout {
                         id: switcherScope
                         readonly property bool windowMode: shellWindow.switcherState.mode === "windows"
                         readonly property int currentPosition: shellWindow.selectedIndex + 1
                         readonly property int entryCount: shellWindow.switcherState.entries.length
                         readonly property string workspaceName: desktop.switcherWorkspace
-                        readonly property string detail: (windowMode ? "Windows" : "Applications")
-                            + " · " + currentPosition + " / " + entryCount
-                            + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
+                        readonly property string modeLabel: windowMode ? "Windows" : "Applications"
+                        readonly property string sidebarHeading: workspaceName || (windowMode ? "Windows" : "Apps")
+                        readonly property string hints: (shellWindow.switcherState.truncated ? " · Recent subset" : "")
                             + (shellWindow.compactSwitcher ? " · " + shellWindow.switcherHint : "")
+                        readonly property string detail: modeLabel + " · " + currentPosition + " / " + entryCount + hints
                         readonly property string destinationDetail: workspaceName.length
                             ? workspaceName + " · " + detail : detail
+                        readonly property string positionText: currentPosition + "/" + entryCount
+                        readonly property string text: shellWindow.verticalDock
+                            ? sidebarHeading + " · " + positionText : destinationDetail
+                        readonly property bool truncated: switcherScopeHeading.truncated
                         Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        font.pixelSize: shellWindow.dockMetric(shellWindow.verticalDock
-                            ? theme.tokens.font.micro : theme.tokens.font.caption)
-                        color: theme.tokens.colors.muted
-                        text: shellWindow.verticalDock
-                            ? (workspaceName || (windowMode ? "Windows" : "Apps"))
-                                + " · " + currentPosition + "/" + entryCount
-                            : destinationDetail
-                        Accessible.name: destinationDetail
+                        spacing: theme.tokens.space.xs
+                        onTruncatedChanged: if (shellWindow.switcherState.active) Qt.callLater(shellWindow.recordSwitcherUi)
+                        Label {
+                            id: switcherScopeHeading
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                            font.pixelSize: shellWindow.dockMetric(shellWindow.verticalDock
+                                ? theme.tokens.font.micro : theme.tokens.font.caption)
+                            color: theme.tokens.colors.muted
+                            text: shellWindow.verticalDock ? switcherScope.sidebarHeading
+                                : shellWindow.compactSwitcher
+                                    ? (switcherScope.workspaceName.length ? switcherScope.workspaceName + " · " : "")
+                                        + switcherScope.modeLabel + switcherScope.hints
+                                    : switcherScope.destinationDetail
+                            textFormat: Text.PlainText
+                            Accessible.name: switcherScope.destinationDetail
+                        }
+                        Label {
+                            id: switcherPosition
+                            visible: shellWindow.compactSwitcher
+                            Layout.minimumWidth: implicitWidth
+                            text: switcherScope.positionText
+                            font: switcherScopeHeading.font
+                            color: theme.tokens.colors.muted
+                            Accessible.ignored: true
+                        }
                     }
                     Label {
                         Layout.fillWidth: true

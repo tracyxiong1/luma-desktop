@@ -23,7 +23,9 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
-def exercise(desk, accessibility, orca, result, standard, cross_workspace, short_sidebar):
+def exercise(desk, accessibility, orca, result, standard, cross_workspace, short_sidebar, saved_workspace=None):
+    second_workspace = str(saved_workspace or 2)
+    second_label = 'Desktop '+second_workspace
     def current_workspace():
         return desk.state()['workspaces']['active']
 
@@ -46,14 +48,15 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
     notes = wait(lambda: desk.window('org.luma.Probe'), 'original Notes is mapped')
     if cross_workspace:
         assert first['title'] == second['title'], (first, second)
-        create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
-        create_workspace(desk)
-        desk.send('key', 'Super_L+Left')
-        wait(lambda: current_workspace() == '1', 'return to Desktop 1')
+        if not saved_workspace:
+            create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+            create_workspace(desk)
+            desk.send('key', 'Super_L+Left')
+            wait(lambda: current_workspace() == '1', 'return to Desktop 1')
         focus(second)
         desk.send('key', 'Super_L+Shift_L+Right')
-        wait(lambda: any(w['id'] == second['id'] and w['workspace'] == '2' and not w['visible']
-                         for w in desk.state()['windows']), 'move the second Files window to Desktop 2')
+        wait(lambda: any(w['id'] == second['id'] and w['workspace'] == second_workspace and not w['visible']
+                         for w in desk.state()['windows']), 'move the second Files window to the other desktop')
         assert current_workspace() == '1'
     activate_window_menu(desk.control, desk.run, second['id'], desk.send, operation='minimize')
     wait(lambda: any(w['id'] == second['id'] and w['minimized'] for w in desk.state()['windows']),
@@ -124,7 +127,9 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
             if destination:
                 assert view['scopeText'].startswith(destination+' · '), view['scopeText']
                 if short_sidebar:
-                    assert not view['scopeTruncated'], view['scopeText']
+                    assert view['scopeTruncated'] == (saved_workspace is not None and destination == second_label)
+                    if saved_workspace:
+                        assert view['scopePositionFits'] and view['scopePosition'] == f"{position}/{len(preview['entries'])}"
                 title = accessibility.node(entry['name'], 'label')
                 assert destination in title['description'], title
                 if mode == 'windows' and target == second['id'] and 'cross_workspace_image' not in result:
@@ -175,20 +180,20 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
 
     checkpoint = mark()
     desk.send('keydown', 'Super_L', 'key', 'grave')
-    announce(checkpoint, 'windows', second['id'], first['id'], 'Desktop 2' if cross_workspace else '')
+    announce(checkpoint, 'windows', second['id'], first['id'], second_label if cross_workspace else '')
     if cross_workspace:
         checkpoint = mark()
         desk.send('key', 'grave')
         announce(checkpoint, 'windows', first['id'], first['id'], 'Desktop 1')
         checkpoint = mark()
         desk.send('key', 'grave')
-        announce(checkpoint, 'windows', second['id'], first['id'], 'Desktop 2')
+        announce(checkpoint, 'windows', second['id'], first['id'], second_label)
     assert result['observations'][-1]['entry']['minimized']
     desk.send('keyup', 'Super_L')
     wait(lambda: not desk.state()['switcher']['active'] and active() == second['id'],
          'release of Super activates the announced second window')
     assert any(w['id'] == second['id'] and w['visible'] and not w['minimized'] for w in desk.state()['windows'])
-    assert current_workspace() == ('2' if cross_workspace else '1')
+    assert current_workspace() == (second_workspace if cross_workspace else '1')
     result['checks'].append('release of Super restores the announced minimized Files window')
 
     if desk.remote is None:
@@ -220,10 +225,15 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--short-sidebar', action='store_true')
+    parser.add_argument('--long-workspace-label', action='store_true',
+                        help='restore a desktop whose full label needs more space than the sidebar')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.short_sidebar and not args.cross_workspace:
         parser.error('--short-sidebar requires --cross-workspace')
+    if args.long_workspace_label and not args.short_sidebar:
+        parser.error('--long-workspace-label requires --short-sidebar')
+    saved_workspace = 900000000000001 if args.long_workspace_label else None
     product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='switcher-accessibility-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -231,6 +241,7 @@ def main():
     home.mkdir(mode=0o700)
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
                   cross_workspace=args.cross_workspace, short_sidebar=args.short_sidebar,
+                  saved_workspace=saved_workspace,
                   standard_announcements=args.standard_announcements, orca_runtime=str(args.orca_runtime),
                   bundle={key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')},
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
@@ -243,6 +254,9 @@ def main():
             config.mkdir(mode=0o700)
             write_private_json(config/'appearance.json',
                                dict(version=1, scheme='light', dock_position='right', dock_size='large'))
+        if saved_workspace:
+            write_private_json(profile/'state/workspaces.json', dict(version=1, ids=[1, saved_workspace],
+                                                                    active=1, next=saved_workspace + 1))
         with launch(run, home, profile, remote=args.remote_input,
                     extra_args=('--profile', manifest['profile']),
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
@@ -260,7 +274,7 @@ def main():
                 cleanup.callback(lambda: result.update(orca_cleanup=orca.close(wake=lambda: desk.send('key', 'Shift_L'))))
                 wait(lambda: accessibility.request('locate'), 'real Qt AT-SPI registration')
                 exercise(desk, accessibility, orca, result, args.standard_announcements,
-                         args.cross_workspace, args.short_sidebar)
+                         args.cross_workspace, args.short_sidebar, saved_workspace)
         assert process.returncode == 0 and result['orca_cleanup']
         result['passed'] = True
     except Exception as error:
