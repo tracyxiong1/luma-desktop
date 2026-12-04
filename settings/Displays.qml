@@ -721,6 +721,7 @@ ApplicationWindow {
             ColumnLayout {
                 width: appearancePage.availableWidth
                 spacing: theme.tokens.space.panel
+                onHeightChanged: if (appearancePage.visible) Qt.callLater(window.revealFocusedControl)
                 Item { Layout.preferredHeight: theme.tokens.space.xs }
                 Label { text: "Appearance"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
                 Label {
@@ -914,7 +915,7 @@ ApplicationWindow {
                     id: reduceMotionCheck
                     Layout.leftMargin: theme.tokens.space.page
                     text: "Reduce motion"
-                    Accessible.description: "Skip movement in the switcher and window button icons."
+                    Accessible.description: "Skip animations in the Dock, app switcher, and window controls."
                     checked: theme.reduceMotion
                     // Keep the check mark tied to the saved setting on write failure.
                     nextCheckState: function() { return checkState }

@@ -157,12 +157,14 @@ def main():
                 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
                 actor=module.Accessibility(session,run)
                 result['settings_registration']=wait(lambda:actor.request('retarget',pid=app_pid),'original Settings actual AT-SPI registration')
+            fixed_controls = ('close', 'appearance', 'sections_button', 'keep_display')
+
             def tab_to(name):
                 for _ in range(28):
                     ui=settings()['ui']
                     result.setdefault('tab_steps',[]).append(dict(target=name,ui=ui))
                     if ui['native_focused']and ui[name]['focused']:
-                        wait(lambda:name in ('close','appearance')or(settings()['ui'][name]['y']>=settings()['ui']['viewport']['y']and settings()['ui'][name]['y']+settings()['ui'][name]['height']<=settings()['ui']['window_height']),'actual focused control scrolls into view')
+                        wait(lambda:name in fixed_controls or(settings()['ui'][name]['y']>=settings()['ui']['viewport']['y']and settings()['ui'][name]['y']+settings()['ui'][name]['height']<=settings()['ui']['window_height']),'actual focused control scrolls into view')
                         if name=='appearance'and 'keyboard_focus_pixel'not in result:
                             time.sleep(.12)
                             view=settings()['ui'];box=view[name];w=app();scale=state()['outputs'][0]['scale']
@@ -181,10 +183,16 @@ def main():
                     wait(lambda: settings()['ui']['focus_item'] != previous, 'real Tab changes Settings focus')
                 raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
+                if name == 'appearance' and settings()['ui']['compact_width'] and not settings()['ui']['sections_open']:
+                    click('sections_button')
+                    wait(lambda: settings()['ui']['sections_open'], 'actual compact Settings sections open')
                 if args.interaction=='atspi':
-                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','automatic':'Auto appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion','contrast_control':'Increase contrast','save_schedule':'Save schedule','reset_schedule':'Reset schedule'}
+                    names={'appearance':'Appearance','light':'Light appearance','dark':'Dark appearance','automatic':'Auto appearance','close':'Close System Settings','width':'Desktop width','height':'Desktop height','apply':'Apply','motion_control':'Reduce motion','contrast_control':'Increase contrast','save_schedule':'Save schedule','reset_schedule':'Reset schedule','sections_button':'Sections','keep_display':'Keep'}
                     roles={'light':'radio button','dark':'radio button','automatic':'radio button','width':'spin box','height':'spin box','motion_control':'check box','contrast_control':'check box'}
-                    node=actor.node(names[name],roles.get(name,'push button'))
+                    accessible_name, role = names[name], roles.get(name,'push button')
+                    if name not in fixed_controls and not actor.find(accessible_name, role):
+                        tab_to(name)
+                    node=actor.node(accessible_name,role)
                     result.setdefault('atspi_actions',[]).append(dict(control=name,node=node))
                     assert actor.request('press',path=node['path'])is True
                     return
@@ -215,10 +223,11 @@ def main():
                 for _ in range(16):
                     wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
                     diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
-                    if name in ('close','appearance') or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
+                    if name in fixed_controls or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
                     direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
                     scale=state()['outputs'][0]['scale']
-                    ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),round((w['y']+viewport['y']+viewport['height']/2)*scale),'click','--repeat',3,direction)
+                    ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),
+                       round((w['y']+viewport['y']+viewport['height']/2)*scale), *('click', direction)*3)
                     time.sleep(.08)
                 else:raise AssertionError('settings control never scrolled into view: '+name)
                 scale=state()['outputs'][0]['scale']
@@ -236,6 +245,10 @@ def main():
                         else:click(name);ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
                         wait(lambda:settings()['model']['draft'][name]==value,'original display draft changes through actual '+args.interaction)
                     click('apply')
+                    wait(lambda: settings()['ui']['confirmation_visible'], 'the small output opens its display preview')
+                    click('keep_display')
+                    wait(lambda: not settings()['ui']['confirmation_visible'] and not settings()['model']['busy'],
+                         'the user keeps the previewed output')
                 wait(lambda:state()['outputs'][0]['width']==640 and state()['outputs'][0]['height']==480 and not any(w['layout_pending']for w in state()['windows']if w['mapped']),'actual small output and client layouts commit')
                 wait(lambda:app()['width']<=640 and app()['height']<=state()['outputs'][0]['work_area']['height'],'Settings fits the actual small work area')
                 result['small_output_state']=state()['outputs'][0]
@@ -245,7 +258,9 @@ def main():
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
             result['original_note']=note
             activate_window_menu(control,run,note['id'],ev)
-            if args.interaction=='pointer':ev('mousemove',note['x']+100,note['y']+180,'click',1)
+            if args.interaction=='pointer':
+                scale = state()['outputs'][0]['scale']
+                ev('mousemove',round((note['x']+100)*scale),round((note['y']+180)*scale),'click',1)
             wait(lambda:json.loads((run/'qt-ime.json').read_text()).get('focused'),'actual Notes editor focus')
             ev('type','--clearmodifiers','appearance-original')
             expected_note='appearance-original'
@@ -506,10 +521,12 @@ def main():
                     reduce_expected = not reduce_expected
                     portal_change(mark, previous, 'dark', 'restoring motion signals only the standardized motion value')
             # Open the real desktop menu in dark mode and sample its native popup.
-            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
+            root=next(w for w in state()['windows']if w['shell_panel']=='dock'and w['mapped'])
             if args.interaction=='pointer':
                 desktop_button=shell()['switcher_ui']['buttons']['desktops']
-                ev('mousemove',round(root['x']+desktop_button['x']+desktop_button['width']/2),round(root['y']+desktop_button['y']+desktop_button['height']/2),'click',1)
+                scale = state()['outputs'][0]['scale']
+                ev('mousemove',round((root['x']+desktop_button['x']+desktop_button['width']/2)*scale),
+                   round((root['y']+desktop_button['y']+desktop_button['height']/2)*scale),'click',1)
             else:
                 ev('keydown','Super_L','key','F6','keyup','Super_L')
                 wait(lambda:shell()['switcher_ui']['root_focused']and shell()['switcher_ui']['dock_focus']=='launcher','new actual Dock keyboard entry')
