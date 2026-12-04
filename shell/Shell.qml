@@ -468,8 +468,8 @@ ApplicationWindow {
                     && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area)),
                 geometry: geometry}
         })
-        desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
-            catalog_actions: applicationDirectory.actionSnapshot(),
+        desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
+            active: switcherState.active, mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
             generation: switcherState.generation, selected: switcherState.selected,
             dock_name_hint: dockNameHint.visible ? {text: dockNameHint.text, source: dockNameHint.source,
                 x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
@@ -518,8 +518,9 @@ ApplicationWindow {
                 cancel: buttonGeometry(switchCancel, switcherState.active)}})
     }
     onSwitcherStateChanged: {
-        if (switcherState.active && applicationDirectory) applicationDirectory.close()
+        if (switcherState.active) launcherPopup?.close()
     }
+    readonly property Popup launcherPopup: launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
 
@@ -843,6 +844,10 @@ ApplicationWindow {
                     pressedSwitcher = false
                     launcherCancelGesture.cancel()
                 }
+                function ensureLauncher() {
+                    if (!launcherLoader.active) launcherLoader.active = true
+                    return shellWindow.launcherPopup
+                }
                 onPressed: {
                     cancelPopupPress()
                     pressedSwitcher = shellWindow.switcherState.active
@@ -857,7 +862,14 @@ ApplicationWindow {
                         desktop.releasePopupCapture(press)
                         launcherCancelGesture.complete()
                     } else if (!shellWindow.switcherState.active) {
-                        applicationDirectory.openPair(press, desktop.capturePopupInput())
+                        const release = desktop.capturePopupInput()
+                        const popup = ensureLauncher()
+                        if (popup) {
+                            popup.openPair(press, release)
+                        } else {
+                            desktop.releasePopupCapture(press)
+                            desktop.releasePopupCapture(release)
+                        }
                     } else {
                         desktop.releasePopupCapture(press)
                     }
@@ -866,14 +878,19 @@ ApplicationWindow {
                     cancelPopupPress()
                     if (shellWindow.switcherState.active)
                         launcherCancelGesture.accessible()
-                    else applicationDirectory.openAccessible()
+                    else ensureLauncher()?.openAccessible()
                 }
                 onCanceled: cancelPopupPress()
                 onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
                 onVisibleChanged: if (!visible) cancelPopupPress()
                 onEnabledChanged: if (!enabled) cancelPopupPress()
                 Component.onDestruction: cancelPopupPress()
-                Popup {
+                Loader {
+                    id: launcherLoader
+                    active: false
+                    sourceComponent: launcherButton.launcherComponent
+                }
+                property Component launcherComponent: Popup {
                     id: applicationDirectory
                     readonly property string title: showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")
@@ -2253,7 +2270,7 @@ ApplicationWindow {
                                 hoverEnabled: true
                                 readonly property bool allowFeedback: visible && desktop.dockGeometry.visible
                                     && !shellWindow.switcherState.active && !applicationEntry.windowMenu?.visible
-                                    && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
+                                    && !shellWindow.launcherPopup?.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag
                                 // An empty desktop can return Qt focus to the Dock after
