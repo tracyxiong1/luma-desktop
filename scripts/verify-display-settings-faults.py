@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 import shutil
@@ -19,20 +20,22 @@ from validation import wait
 from validation_dock import activate_window_menu
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
+from releasectl import Releases
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def prepare_private(prepared):
+def prepare_private(prepared, product):
     private = prepared/'settings'
     private.mkdir(parents=True)
-    (prepared/'ui').symlink_to(ROOT/'ui', target_is_directory=True)
+    (prepared/'ui').symlink_to(product/'ui', target_is_directory=True)
     gate = prepared/'control-fault'
     gate.mkdir()
-    for path in (ROOT/'settings').glob('*.*'):
-        if path.is_file():shutil.copy2(path, private/path.name)
+    for path in (product/'settings').glob('*.*'):
+        if path.is_file():
+            shutil.copyfile(path, private/path.name)
     path = private/'main.py'
-    source = path.read_text().replace('ROOT = Path(__file__).resolve().parents[1]', f'ROOT = Path({str(ROOT)!r})')
+    source = path.read_text().replace('ROOT = Path(__file__).resolve().parents[1]', f'ROOT = Path({str(product)!r})')
     needle = '        self.connect()\n\n    def connect(self):'
     assert source.count(needle) == 1
     source = source.replace(needle, '''        self._fault_timer = QTimer(self)
@@ -86,10 +89,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', action='store_true', help='retain an old UI outcome failure without changing its result')
     parser.add_argument('--profile', choices=('debug','release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product = ROOT
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(bundle_name)
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
     run = ROOT/'.local/verification'/f'display-settings-faults-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     prepared = run.with_name(run.name+'-source')
-    private, gate = prepare_private(prepared)
+    private, gate = prepare_private(prepared, product)
     sources = [Path(__file__), private/'main.py', private/'Displays.qml', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/WorkspaceMenu.qml', ROOT/'shell/Probe.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
@@ -100,11 +112,14 @@ def main():
     result = dict(scope='original Qt Notes pending layouts, real output supersession and original settings socket EOF', gpu_validation=False,
         input_mode='Native XTEST', baseline=args.baseline, stages=[], checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
+    if args.installed_bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['bundle_settings_sha256'] = digest(product/'settings/main.py')
     process = session = app_pid = held_fd = watchdog = None
     try:
         flags = ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        process = subprocess.Popen([*launcher, '--with-demo', *flags, '--output-dir', str(run)],
+            cwd=product, stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()
@@ -114,6 +129,9 @@ def main():
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
         assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        if args.installed_bundle:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == (
+                product/'target'/bundle['profile']/'luma-compositor')
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
             subprocess.run(['xdotool',*map(str,values)],check=True,capture_output=True,
@@ -131,7 +149,7 @@ def main():
             wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             entry_path = run/'data/applications/org.luma.Settings.desktop'
             argv = read_entry('org.luma.Settings.desktop', entry_path, os.environ).argv(os.environ)
-            original_main = argv.index(str(ROOT/'settings/main.py'))
+            original_main = argv.index(str(product/'settings/main.py'))
             argv[original_main] = str(private/'main.py')
             argv.insert(1, 'LUMA_SETTINGS_FAULT_DIR='+str(gate))
             install_fixture_entry(run/'data', 'org.luma.Settings.desktop', 'System Settings', argv,
@@ -335,6 +353,9 @@ def main():
             ev('mousemove',round((note['x']+100)*scale),round((note['y']+180)*scale),'click',1,'type','--clearmodifiers','settings-survived')
             wait(lambda:(run/'input.txt').read_text()=='settings-survived','original Notes still accepts input')
             record('original editor still accepts real input after display changes and settings exit')
+            if args.installed_bundle:
+                assert releases.validate(bundle_name)[1] == bundle
+                result['installed_bundle']['sealed_after_run'] = True
             result['passed']=all(check['passed'] for check in result['checks'])
     except BaseException as error:
         result.update(passed=False,error=str(error),traceback=traceback.format_exc())

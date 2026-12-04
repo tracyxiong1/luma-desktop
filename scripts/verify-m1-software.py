@@ -22,7 +22,8 @@ def input_lane(mode, electron):
     return [
         (f'{mode}-recovery', 'verify-recovery.py',
          ('--profile', 'release', '--toolkits', '--large-snapshot', '--cycles', '100', '--startup-trace',
-          '--expect-deferred-workspace-menus', '--expect-deferred-application-menu', *remote)),
+          '--expect-deferred-workspace-menus', '--expect-deferred-application-menu', *remote,
+          *(('--idle-at-clock-rollover',) if remote else ()))),
         (f'{mode}-dock-recovery', 'verify-recovery.py',
          ('--profile', 'release', '--toolkits', '--pointer-menu-held-key', '--unfocused', '--cycles', '8', *remote)),
         (f'{mode}-window-state', 'verify-window-state-toolkits.py',
@@ -33,6 +34,17 @@ def input_lane(mode, electron):
          ('--bundled-browser', '--sensitive-menu-control', '--require-sensitive-menu-preservation',
           '--sensitive-menu-live-empty', '--sensitive-menu-boundaries', '--sensitive-menu-source-exit', *remote)),
     ]
+
+
+def display_regressions():
+    return (
+        [
+            ('native-display-preview', 'verify-display-settings.py', ('--preview-recovery',)),
+            ('native-display-faults', 'verify-display-settings-faults.py', ()),
+        ],
+        [('rfb-display-settings', 'verify-display-settings.py', ('--remote-input',))],
+        [('mixed-output-profile', 'verify-display-profile.py', ('--virtual-primary-scale',))],
+    )
 
 
 def browser_lane(chromium, firefox, gesture_host):
@@ -68,12 +80,15 @@ def interaction_regressions(firefox):
 def run_lane(report, bundle, cases):
     results = []
     for key, verifier, options in cases:
-        argv = [sys.executable, '-B', str(ROOT/'scripts'/verifier), *options, *bundle]
+        script = ROOT/'scripts'/verifier
+        argv = [sys.executable, '-B', str(script), *options, *bundle]
+        verifier_sha256 = hashlib.sha256(script.read_bytes()).hexdigest()
         log = report/f'{key}.log'
         started = time.monotonic()
         with log.open('xb') as out:
             process = subprocess.run(argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, check=False)
         results.append(dict(case=key, command=argv, exit_code=process.returncode, log=log.name,
+                            verifier_sha256=verifier_sha256,
                             seconds=round(time.monotonic()-started, 3)))
         print(f'{key} {"passed" if process.returncode == 0 else "failed"}', flush=True)
     return results
@@ -114,6 +129,8 @@ def main():
         bundle = ('--installed-bundle', str(releases.store), name)
         lanes = (input_lane('native', electron), input_lane('rfb', electron),
                  browser_lane(chromium, firefox, gesture_host))
+        for lane, cases in zip(lanes, display_regressions(), strict=True):
+            lane.extend(cases)
         if args.interaction_regressions:
             for lane, cases in zip(lanes, interaction_regressions(firefox), strict=True):
                 lane.extend(cases)
