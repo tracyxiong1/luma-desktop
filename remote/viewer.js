@@ -87,6 +87,7 @@ class BrowserGestures extends GestureHandler {
 class ClearRFB extends RFB {
   constructor(...args) {
     super(...args);
+    this.initialUpdateReceived = false;
     this.previewView = 'all';
     this.previewRegions = {};
     this.previewFrame = document.createElement('div');
@@ -169,6 +170,12 @@ class ClearRFB extends RFB {
         }
         this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
         RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+      }
+      if (!this.initialUpdateReceived) {
+        // ServerInit is followed by SetEncodings on the RFB stream. An
+        // update proves the exporter has read it before we resize over HTTP.
+        this.initialUpdateReceived = true;
+        this.dispatchEvent(new Event('initialupdate'));
       }
     } else if (this._FBU.rects > 0) {
       this.health?.frameFragment();
@@ -874,8 +881,10 @@ async function connect() {
       client.transportConnected = true;
       showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame());
-      updateOutput(client, connectionLease);
     });
+    client.addEventListener('initialupdate', () => {
+      updateOutput(client, connectionLease);
+    }, { once: true });
     client.addEventListener('disconnect', event => {
       if (rfb !== client) return;
       const clean = event.detail.clean && closeDetails?.cleanClose && closeDetails.closeCode === 1000;
@@ -893,7 +902,7 @@ async function connect() {
 }
 
 async function updateOutput(client, connectionLease, secondaryChange = null) {
-  if (rfb !== client || !client.transportConnected) return;
+  if (rfb !== client || !client.transportConnected || !client.initialUpdateReceived) return;
   if (secondaryChange) {
     // A viewport update can be awaiting capabilities while the toolbar is still usable.
     const interruptedResize = !client.changingSecondary && outputAbort?.signal.aborted === false;
@@ -1075,7 +1084,7 @@ function scheduleOutput(force = false) {
   if (!force && !resizeDesktop.checked) return;
   const client = rfb;
   const connectionLease = lease;
-  if (!client?.transportConnected) return;
+  if (!client?.transportConnected || !client.initialUpdateReceived) return;
   if (client.changingSecondary) {
     client.resizeAfterSecondary = true;
     return;

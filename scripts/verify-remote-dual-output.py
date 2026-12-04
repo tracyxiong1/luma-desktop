@@ -568,6 +568,115 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             click_probe(only, 120, 138)
         cycles.append(replug_and_reconnect(cycle))
 
+    if not result['interrupt_replug']:
+        return
+
+    viewport(1356, 900, 1.25)
+    _, only = wait_single((detached['width'], detached['height'], 1.25))
+    fullscreen('before disconnecting during replug', only)
+    former = leases[-1]
+    first_request = len(requests)
+    process = os.pidfd_open(original['pid'])
+    try:
+        signal.pidfd_send_signal(process, signal.SIGSTOP)
+        try:
+            desk.browser_click(toggle)
+            pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
+                           'the reattached secondary is accepted while the fullscreen client is paused')
+            canvas = pending['output_canvas']
+            replug_id = canvas['configuration_id']
+            assert canvas['presented_configuration_id'] < replug_id
+            assert desk.window(dual.APP)['layout_pending']
+            viewport(1480, 900, 1.5)
+            wait(lambda: page.evaluate('devicePixelRatio') == 1.5, 'the interrupted viewer acquires its new DPR')
+            page.wait_for_timeout(300)
+            assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
+            page.locator('#disconnect').focus()
+            page.keyboard.press('Enter')
+            page.wait_for_selector('body[data-state=disconnected]', state='attached')
+            wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+                 'the interrupted replug loses its original browser lease')
+            assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+            viewport(1440, 920, 1.5)
+        finally:
+            signal.pidfd_send_signal(process, signal.SIGCONT)
+    finally:
+        os.close(process)
+
+    wait(lambda: (canvas := desk.state()['output_canvas'])['presented_configuration_id'] == replug_id,
+         'the accepted replug presents while its originating browser remains disconnected')
+    assert page.locator('body').get_attribute('data-state') == 'disconnected'
+    assert desk.canvas.count() == 0
+    assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
+
+    pending_messages = []
+    handshake_released = False
+    handshake_server = None
+
+    def hold_encodings(route):
+        nonlocal handshake_server
+        handshake_server = route.connect_to_server()
+
+        def forward(message):
+            set_encodings = (isinstance(message, bytes) and message.startswith(b'\x02\x00')
+                             and len(message) >= 8 and len(message) == 4 + 4 * int.from_bytes(message[2:4], 'big')
+                             and (-223).to_bytes(4, 'big', signed=True) in message[4:])
+            if not handshake_released and (pending_messages or set_encodings):
+                pending_messages.append(message)
+            else:
+                handshake_server.send(message)
+
+        route.on_message(forward)
+
+    if result['delay_replug_encodings']:
+        page.route_web_socket(lambda url: urlsplit(url).path == '/websocket', hold_encodings)
+    page.keyboard.press('Enter')
+    handshake = result['replug_handshake'] = {'configuration_before_reconnect': replug_id}
+    if result['delay_replug_encodings']:
+        wait(lambda: pending_messages, 'the new connection reaches its real SetEncodings message')
+        page.wait_for_timeout(500)
+        handshake.update(submitted_while_encodings_held=[path for path, _ in requests[first_request + 1:]],
+                         configuration_while_held=desk.state()['output_canvas']['configuration_id'])
+        assert page.evaluate('document.querySelector("#desktop").inert')
+        handshake_released = True
+        for message in pending_messages:
+            handshake_server.send(message)
+
+    def viewer_finished():
+        state = page.locator('body').get_attribute('data-state')
+        return state if state in ('connected', 'failed', 'blocked', 'lost') else None
+
+    state = wait(viewer_finished, 'the fresh viewer finishes its negotiated resize')
+    handshake.update(state=state, status=page.locator('#status').inner_text(),
+                     canvas=desk.canvas.evaluate('(canvas) => [canvas.width, canvas.height]') if desk.canvas.count() else None,
+                     compositor=desk.state()['output_canvas'], client=helpers.read(report))
+    assert state == 'connected', handshake
+    assert not handshake.get('submitted_while_encodings_held'), handshake
+    box = page.locator('#desktop').bounding_box()
+    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+    final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
+    active, client = fullscreen('after a fresh lease reconnects the interrupted replug', left)
+    assert (active['id'], active['pid']) == (original['id'], original['pid'])
+    assert final['configuration_id'] > replug_id and leases[-1] != former
+    assert desk.state()['output_canvas']['presented_configuration_id'] == final['configuration_id']
+    new_requests = requests[first_request + 1:]
+    assert new_requests and all(path == '/output' and body['lease'] == leases[-1] for path, body in new_requests)
+    assert {key: new_requests[-1][1][key] for key in ('width', 'height', 'scale')} == {
+        'width': width, 'height': height, 'scale': 1.5,
+    }
+    assert post('/output/secondary', dict(lease=former, sequence=10000, connected=False)) == 409
+    assert toggle.inner_text() == '断开副屏'
+    screens = qt_output_geometry(report, left, right)['screens']
+    preview.select_option('all')
+    colors = [list(dual.COLOR), list(mixed.RIGHT)]
+    wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
+         'fresh browser framebuffer shows both outputs and the original fullscreen client')
+    position = click_probe(left, 101, 122)
+    record('a fresh browser resumes the accepted replug and uses its latest viewport and original fullscreen window',
+           interrupted_configuration=replug_id, configuration=final['configuration_id'],
+           window=active['id'], qt_surface_size=client['surface_size'], qt_screens=screens,
+           click=position, pixels=colors)
+
 
 def exercise_fullscreen_desktop_close(desk, report, click_probe, record):
     page = desk.page
@@ -1050,6 +1159,10 @@ def main():
                         help='close a workspace with the original fullscreen client on the secondary')
     parser.add_argument('--hotplug-cycles', type=int, default=1,
                         help='repeat the queued fullscreen resize and reconnect under --hotplug')
+    parser.add_argument('--interrupt-replug', action='store_true',
+                        help='disconnect with a secondary replug and a viewport resize still pending')
+    parser.add_argument('--delay-replug-encodings', action='store_true',
+                        help='hold the fresh RFB SetEncodings briefly before releasing it in order')
     parser.add_argument('--churn-cycles', type=int, default=0,
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -1060,6 +1173,10 @@ def main():
     args = parser.parse_args()
     if args.hotplug_cycles < 1 or (args.hotplug_cycles > 1 and not args.hotplug):
         parser.error('--hotplug-cycles requires a positive count and --hotplug to repeat')
+    if args.interrupt_replug and not args.hotplug:
+        parser.error('--interrupt-replug requires --hotplug')
+    if args.delay_replug_encodings and not args.interrupt_replug:
+        parser.error('--delay-replug-encodings requires --interrupt-replug')
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -1081,6 +1198,8 @@ def main():
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
+                  interrupt_replug=args.interrupt_replug,
+                  delay_replug_encodings=args.delay_replug_encodings,
                   requested_churn_cycles=args.churn_cycles,
                   requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
