@@ -609,38 +609,46 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert desk.canvas.count() == 0
     assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
 
-    pending_messages = []
-    handshake_released = False
-    handshake_server = None
-
-    def hold_encodings(route):
-        nonlocal handshake_server
-        handshake_server = route.connect_to_server()
-
-        def forward(message):
-            set_encodings = (isinstance(message, bytes) and message.startswith(b'\x02\x00')
-                             and len(message) >= 8 and len(message) == 4 + 4 * int.from_bytes(message[2:4], 'big')
-                             and (-223).to_bytes(4, 'big', signed=True) in message[4:])
-            if not handshake_released and (pending_messages or set_encodings):
-                pending_messages.append(message)
-            else:
-                handshake_server.send(message)
-
-        route.on_message(forward)
-
     if result['delay_replug_encodings']:
-        page.route_web_socket(lambda url: urlsplit(url).path == '/websocket', hold_encodings)
+        page.evaluate('''() => {
+            const original = WebSocket.prototype.send;
+            const messages = [];
+            let held = null;
+            let released = false;
+            WebSocket.prototype.send = function (message) {
+                const bytes = ArrayBuffer.isView(message) ? new Uint8Array(
+                    message.buffer, message.byteOffset, message.byteLength) : null;
+                if (!released && !held && bytes?.length >= 8 && bytes[0] === 2 && bytes[1] === 0 &&
+                    bytes.length === 4 + 4 * (bytes[2] * 256 + bytes[3])) {
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                    for (let offset = 4; offset < bytes.length; offset += 4) {
+                        if (view.getInt32(offset) === -223) held = this;
+                    }
+                }
+                if (!released && held === this) {
+                    messages.push(bytes ? bytes.slice() : message);
+                    return;
+                }
+                return original.call(this, message);
+            };
+            window.replugProbe = {
+                pending: () => messages.length,
+                release() {
+                    released = true;
+                    WebSocket.prototype.send = original;
+                    for (const message of messages) original.call(held, message);
+                },
+            };
+        }''')
     page.keyboard.press('Enter')
     handshake = result['replug_handshake'] = {'configuration_before_reconnect': replug_id}
     if result['delay_replug_encodings']:
-        wait(lambda: pending_messages, 'the new connection reaches its real SetEncodings message')
+        page.wait_for_function('() => window.replugProbe.pending() > 0')
         page.wait_for_timeout(500)
         handshake.update(submitted_while_encodings_held=[path for path, _ in requests[first_request + 1:]],
                          configuration_while_held=desk.state()['output_canvas']['configuration_id'])
         assert page.evaluate('document.querySelector("#desktop").inert')
-        handshake_released = True
-        for message in pending_messages:
-            handshake_server.send(message)
+        page.evaluate('window.replugProbe.release()')
 
     def viewer_finished():
         state = page.locator('body').get_attribute('data-state')
