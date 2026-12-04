@@ -49,6 +49,25 @@ def startup_phases(log, started):
             for name, stamp, previous in zip(order, stamps[1:], stamps[:-1], strict=True)}
 
 
+def measure_idle_scene(control, run, samples):
+    def snapshot():
+        clock = json.loads((run/'shell-state.json').read_text())['top_panel']['clock']
+        return clock, control.request('metrics')['rendered_frames']
+
+    def sample():
+        before_clock, before_frames = snapshot()
+        time.sleep(.8)
+        after_clock, after_frames = snapshot()
+        clock_changed = before_clock != after_clock
+        frames = after_frames - before_frames
+        measured = dict(clock_before=before_clock, clock_after=after_clock, frames_in_800ms=frames)
+        samples.append(measured)
+        assert frames <= 1 + clock_changed, measured
+        return measured if not clock_changed else None
+
+    return wait(sample, 'an idle sample with the same menu-bar clock text', 4)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cycles', type=int, default=3)
@@ -461,24 +480,24 @@ def main():
                 invalid.sendall(b'{"command":"hello","version":1,"token":"invalid"}\n')
                 assert invalid.recv(1) == b''
             record('stale epoch and invalid token remain rejected')
+            if not args.dock_startup:
+                durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
+                result['over_budget_cycles'] = [c['cycle'] for c in result['cycles'] if c['detected_to_pixels_seconds'] >= 2]
+                result.update(maximum_seconds=max(durations), median_seconds=statistics.median(durations),
+                              p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
+                              p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
             send('mousemove', 1200, 100, 'click', 1)
+            wait(lambda: (control.request('metrics')['pointer_window'] is None
+                          and not any(w['active'] for w in state()['windows'])),
+                 'the pointer and focus have reached the empty desktop')
             time.sleep(.3)
-            frames = control.request('metrics')['rendered_frames']
-            time.sleep(.8)
-            additional = control.request('metrics')['rendered_frames'] - frames
-            assert additional <= 1, additional
-            record('idle scene does not redraw continuously', frames_in_800ms=additional)
+            result['idle_scene_samples'] = []
+            idle = measure_idle_scene(control, run, result['idle_scene_samples'])
+            record('idle scene does not redraw continuously', **idle)
             if remote:
                 result['remote_terminal'] = remote.close(control)
             capture(session['display'], session['xauthority'], run/'recovered.png', session['host_window'])
-        result['passed'] = True
-        if not args.dock_startup:
-            durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
-            result['over_budget_cycles'] = [c['cycle'] for c in result['cycles'] if c['detected_to_pixels_seconds'] >= 2]
-            result['passed'] = not result['over_budget_cycles']
-            result.update(maximum_seconds=max(durations), median_seconds=statistics.median(durations),
-                          p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
-                          p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
+        result['passed'] = not result.get('over_budget_cycles')
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     finally:
