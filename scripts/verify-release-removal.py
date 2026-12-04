@@ -142,9 +142,12 @@ def main():
                     pass
                 return super().validate_directory(directory, name, seal=seal)
 
-        with ObservedReleases(store).use_bundle('unused') as (name, directory, manifest, _):
+        observed = ObservedReleases(store)
+        with observed.use_bundle('unused') as (name, directory, manifest, _):
             assert name == manifest['name'] == 'unused' and directory == versions/name
-        record('bundle validation holds the shared version lease while the store lock stays available')
+        listing = {row['name']: row for row in observed.inventory()['versions']}
+        assert listing['unused']['removable'] and listing['current']['protection'] == ['active']
+        record('launch and inventory hash the pinned version while the store lock stays available')
 
     def run_export_check():
         output = base/'busy-export.tar.gz'

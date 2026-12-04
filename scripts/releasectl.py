@@ -799,22 +799,40 @@ class Releases:
             yield name, directory, manifest, lease
 
     def inventory(self):
+        validated = {}
+        for directory in sorted(self.versions.iterdir()):
+            try:
+                name = version_name(directory.name)
+            except ValueError:
+                continue
+            try:
+                # Hash only the pinned directory. Other versions and the
+                # default selection can be opened while this read is in progress.
+                with bundle_lock(directory, fcntl.LOCK_SH) as lease:
+                    identity = os.fstat(lease)
+                    if not os.path.samestat(identity, directory.lstat()):
+                        raise ValueError(f'Bundle directory changed: {name}')
+                    manifest = self.validate_directory(directory, name)
+                    validated[name] = (identity, manifest)
+            except (OSError, ValueError):
+                validated[name] = (None, None)
+
         with self.locked():
             state = self.state()
             running = running_bundles(self.versions)
             versions = []
-            for directory in sorted(self.versions.iterdir()):
-                try:
-                    name = version_name(directory.name)
-                except ValueError:
-                    continue
+            for name, (identity, manifest) in validated.items():
+                directory = self.versions/name
                 labels = []
                 if name == state['active']:
                     labels.append('active')
                 if name == state['previous']:
                     labels.append('previous')
                 try:
-                    _, manifest = self.validate(name)
+                    current = directory.lstat()
+                    if (identity is None or not os.path.samestat(identity, current)
+                            or identity.st_ctime_ns != current.st_ctime_ns):
+                        raise ValueError(f'Bundle directory changed during inventory: {name}')
                     # A shared lock holder may still be starting and have
                     # no child process referring to the bundle yet.
                     busy = name in running
@@ -827,6 +845,8 @@ class Releases:
                         labels.append('in_use')
                     versions.append(dict(name=name, commit=manifest['commit'], profile=manifest['profile'],
                                          protection=labels, removable=not labels))
+                except FileNotFoundError:
+                    continue
                 except (OSError, ValueError):
                     versions.append(dict(name=name, protection=labels+['invalid'], removable=False))
             return dict(selection=state, versions=versions)
