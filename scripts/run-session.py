@@ -2046,7 +2046,15 @@ def launch_generation(parser, args, core_recovery=None):
                     stop_gateway()
                 manifest['remote_pids'] = remote_pids()
                 save_manifest()
-            time.sleep(0.1)
+            if (shell_health is not None and shell_stop_reason is None and manifest['shell_ready_ns'] is None
+                    and watchdog_reply(shell_health, socket.MSG_PEEK) != b''):
+                # Observe the replacement's readiness as soon as it arrives.
+                # Keep checking the other supervised services every 100 ms.
+                startup = select.poll()
+                startup.register(shell_health, select.POLLIN)
+                startup.poll(100)
+            else:
+                time.sleep(0.1)
     except KeyboardInterrupt:
         operator_stop = True
         return 0
