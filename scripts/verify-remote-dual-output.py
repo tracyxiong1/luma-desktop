@@ -323,7 +323,7 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
         rotate(0)
 
 
-def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record):
+def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record, result):
     page = desk.page
     toggle = page.locator('#secondary-display')
     preview = page.locator('#preview-output')
@@ -358,16 +358,34 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             return canvas, state['outputs'][0]
         return wait(ready, 'browser returns to input after the actual detached output is drawn')
 
-    def fullscreen(output):
-        return wait(lambda: w if (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
-                    and dual.rect(w) == dual.rect(output) else None, 'actual probe fullscreen geometry is committed')
-
     page.on('request', track)
     initial = desk.state()
     before, right = initial['output_canvas'], initial['outputs'][1]
     original = desk.window(dual.APP)
+
+    def fullscreen(stage, output):
+        expected = dual.rect(output)
+        latest = None
+
+        def committed():
+            nonlocal latest
+            state = desk.state()
+            window = next((w for w in state['windows'] if w['id'] == original['id']), None)
+            latest = dict(canvas=state['output_canvas'], outputs=state['outputs'], window=window)
+            if (window and window['mapped'] and window['visible'] and window['buffer']
+                    and window['fullscreen'] and not window['layout_pending']
+                    and dual.rect(window) == expected):
+                return window
+
+        try:
+            return wait(committed, f'original probe commits fullscreen geometry {expected} {stage}')
+        except AssertionError:
+            result['fullscreen_failure'] = dict(stage=stage, expected=expected, compositor=latest,
+                                                client=helpers.read(report))
+            raise
+
     page.keyboard.press('F11')
-    fullscreen(right)
+    fullscreen('before hot-unplug', right)
     assert toggle.is_visible() and toggle.inner_text() == '断开副屏'
     preview.select_option('secondary')
     assert page.locator('.preview-frame').get_attribute('data-cropped') is not None
@@ -436,7 +454,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
 
     click_probe(only, 120, 138)
     page.keyboard.press('F11')
-    fullscreen(only)
+    fullscreen('while the secondary is detached', only)
     process = os.pidfd_open(original['pid'])
     try:
         signal.pidfd_send_signal(process, signal.SIGSTOP)
@@ -465,7 +483,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     box = page.locator('#desktop').bounding_box()
     width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
     final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
-    assert fullscreen(left)['id'] == original['id']
+    fullscreen('after replug and queued resize', left)
     assert final['configuration_id'] > pending['output_canvas']['configuration_id']
     assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
     assert {key: requests[count + 1][1][key] for key in ('width', 'height', 'scale')} == {
@@ -515,7 +533,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert desk.canvas.count() == 0
     page.keyboard.press('Enter')
     detached, only = wait_single((width, height, 1.5))
-    active = fullscreen(only)
+    active = fullscreen('after reconnect with the secondary detached', only)
     assert (active['id'], active['pid']) == (original['id'], original['pid'])
     assert leases[-1] != former and detached['configuration_id'] >= serial
     assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
@@ -895,7 +913,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     record('a fresh authenticated lease preserves both outputs and the original window',
            click=position, rect=dual.rect(restored))
     if hotplug:
-        exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record)
+        exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record, result)
         assert not errors, errors
 
 
