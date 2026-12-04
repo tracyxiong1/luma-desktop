@@ -13,6 +13,7 @@ Popup {
     readonly property var nativeMenuWindow: centerContent.Window.window
     readonly property int recentCount: history.count
     property bool historyMounted: false
+    property bool initialFocusPending: false
     property bool previousQuiet: controller.doNotDisturb
     property string quietAnnouncement: ""
     property var historyFocus: null
@@ -53,8 +54,14 @@ Popup {
     function openAccessible() {
         if (bridge.beginPopupAccessible(center)) open()
     }
-    function mountHistory() {
-        if (!opened || historyMounted || !bridge.windowMenuFocused(center)) return
+    function prepareNativePopup() {
+        if (!opened || !bridge.windowMenuFocused(center)) return
+        if (initialFocusPending) {
+            initialFocusPending = false
+            if (quietButton.enabled) quietButton.forceActiveFocus(Qt.TabFocusReason)
+            else centerContent.forceActiveFocus()
+        }
+        if (historyMounted) return
         // Building the history delegates must not delay the native popup grab.
         historyMounted = true
         if (scroll.contentItem) scroll.contentItem.contentY = scroll.contentItem.originY
@@ -66,7 +73,7 @@ Popup {
     }
     Connections {
         target: center.bridge
-        function onNativeFocusChanged() { Qt.callLater(center.mountHistory) }
+        function onNativeFocusChanged() { Qt.callLater(center.prepareNativePopup) }
     }
     Connections {
         target: center.nativeMenuWindow
@@ -87,15 +94,18 @@ Popup {
     onOpened: {
         Qt.callLater(reposition)
         previousQuiet = controller.doNotDisturb
-        if (quietButton.enabled) quietButton.forceActiveFocus(Qt.TabFocusReason)
-        else centerContent.forceActiveFocus()
-        Qt.callLater(mountHistory)
+        initialFocusPending = true
+        // Let the native window activation settle before publishing child focus.
+        Qt.callLater(prepareNativePopup)
         diagnosticsChanged()
     }
     onClosed: {
         quietStatus.visible = false
+        initialFocusPending = false
         historyFocus = null
         historyMounted = false
+        // Drop the previous control's scoped focus before reopening the native window.
+        centerContent.forceActiveFocus(Qt.OtherFocusReason)
         diagnosticsChanged()
     }
 
@@ -124,7 +134,8 @@ Popup {
     }
 
     function restoreFocus() {
-        if (!opened || !quietButton.enabled || !nativeMenuWindow) return
+        if (initialFocusPending || !opened || !bridge.windowMenuFocused(center)
+                || !quietButton.enabled || !nativeMenuWindow) return
         const item = nativeMenuWindow.activeFocusItem
         if (!item || item === centerContent || item === scroll.contentItem) quietButton.forceActiveFocus()
     }
