@@ -2720,6 +2720,8 @@ ApplicationWindow {
                                             focused: item.activeFocus, index: i,
                                             title: item.text, workspace_label: item.workspaceLabel.text,
                                             workspace_truncated: item.workspaceLabel.truncated,
+                                            workspace_stacked: item.stackWorkspace,
+                                            title_geometry: shellWindow.buttonGeometry(item.titleLabel, windowsMenu.visible),
                                             workspace_geometry: shellWindow.buttonGeometry(item.workspaceLabel, windowsMenu.visible),
                                             in_view: windowsMenu.itemInView(item, windowFlick)
                                                 && windowsMenu.itemInView(item, windowMenuViewport),
@@ -2800,7 +2802,9 @@ ApplicationWindow {
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
-                                readonly property real preferredWindowListHeight: Math.min(96, windowList.implicitHeight)
+                                // A pair of windows can use the remaining preview space when their labels wrap.
+                                readonly property real preferredWindowListHeight: windowItems.count <= 2
+                                    ? windowList.implicitHeight : Math.min(96, windowList.implicitHeight)
                                 readonly property real previewHeight: Math.max(0, Math.min(116,
                                     Math.floor(contentHeightLimit / 3),
                                     contentHeightLimit - preferredWindowListHeight - windowMenuContent.spacing))
@@ -3391,6 +3395,10 @@ ApplicationWindow {
                                                     ? windowThumbnail.Layout.preferredHeight + windowMenuContent.spacing : 0)), 320)
                                         contentWidth: width
                                         contentHeight: windowList.implicitHeight
+                                        onContentHeightChanged: if (windowsMenu.opened) {
+                                            windowsMenu.cancelPresses()
+                                            Qt.callLater(windowsMenu.revealFocusedControl)
+                                        }
                                         clip: true
                                         boundsBehavior: Flickable.StopAtBounds
                                         ScrollBar.vertical: ScrollBar { }
@@ -3408,7 +3416,10 @@ ApplicationWindow {
                                                     required property int index
                                                     required property var windowInfo
                                                     required property string windowTarget
+                                                    property alias titleLabel: windowCaption
                                                     property alias workspaceLabel: windowWorkspace
+                                                    readonly property bool stackWorkspace: windowWorkspace.text.length > 0
+                                                        && workspaceMetrics.advanceWidth > Math.floor(availableWidth / 2)
                                                     readonly property string windowTitle: windowInfo.title || qsTr("Untitled window")
                                                     width: windowList.width
                                                     text: (windowInfo.minimized ? "↙ " : "") + windowTitle
@@ -3424,9 +3435,12 @@ ApplicationWindow {
                                                     Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
                                                         ? (windowsMenu.windowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index
-                                                    contentItem: RowLayout {
-                                                        spacing: theme.tokens.space.sm
+                                                    contentItem: GridLayout {
+                                                        columns: windowItem.stackWorkspace ? 1 : 2
+                                                        columnSpacing: theme.tokens.space.sm
+                                                        rowSpacing: theme.tokens.space.hairline
                                                         Label {
+                                                            id: windowCaption
                                                             Layout.fillWidth: true
                                                             Layout.minimumWidth: 1
                                                             text: windowItem.text
@@ -3440,14 +3454,22 @@ ApplicationWindow {
                                                         Label {
                                                             id: windowWorkspace
                                                             visible: text.length > 0
-                                                            Layout.maximumWidth: Math.floor(windowItem.availableWidth / 2)
+                                                            Layout.fillWidth: windowItem.stackWorkspace
+                                                            Layout.maximumWidth: windowItem.stackWorkspace
+                                                                ? windowItem.availableWidth : Math.floor(windowItem.availableWidth / 2)
                                                             text: windowItem.windowInfo.workspace_label || ""
                                                             textFormat: Text.PlainText
                                                             font.pixelSize: theme.tokens.font.small
-                                                            elide: Text.ElideRight
+                                                            wrapMode: windowItem.stackWorkspace ? Text.Wrap : Text.NoWrap
+                                                            elide: windowItem.stackWorkspace ? Text.ElideNone : Text.ElideRight
                                                             color: windowItem.highlighted ? windowItem.palette.highlightedText
                                                                 : windowItem.palette.text
                                                             Accessible.ignored: true
+                                                        }
+                                                        TextMetrics {
+                                                            id: workspaceMetrics
+                                                            font: windowWorkspace.font
+                                                            text: windowWorkspace.text
                                                         }
                                                     }
                                                     property string activationHandle: ""
