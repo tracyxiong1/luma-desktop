@@ -262,7 +262,7 @@ def measure(output, compare_rfb, switch_presentation, gateway_signaling, retrans
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(output / 'qt-config'), XDG_CACHE_HOME=str(output / 'qt-cache')),
             'luma')
-        load_command = [session_root / '.local/venv/bin/python', session_root / 'tests/clients/render_probe.py']
+        load_command = [session_root / '.local/venv/bin/python', '-B', session_root / 'tests/clients/render_probe.py']
         if not use_rfb:
             load_command.append('--background-load')
         elif hold_seconds:
