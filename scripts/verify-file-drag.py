@@ -421,13 +421,13 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         if location_drop:
             next_target = source.parent/'Retargeted documents'
             next_target.mkdir()
-            marker = source/'.refresh-location-during-drag'
+            marker = source/'Refresh sidebar fixture.txt'
 
             def redirect_location(target):
                 generation = files()['generation']
                 documents.unlink()
                 documents.symlink_to(target)
-                # Force the existing reader to rescan via a file in the displayed folder.
+                # Polling readers also need a change to the visible listing.
                 if marker.exists():
                     marker.unlink()
                 else:
