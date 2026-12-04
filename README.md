@@ -240,7 +240,13 @@ scripts/run-session.sh --profile release --with-portal \
 ```
 
 Chromium 使用当前 Luma 配置目录下的 `luma-chromium` 浏览器配置。通过 `--session-profile` 选定的桌面配置会保留这份浏览器数据。启用门户后，可在 System Settings 的默认应用中选择 Luma Chromium 接收 Web 链接。[Chromium 补丁与验证](docs/verification/2026-12-04-m1-chromium-empty-plain-paste.md)
-当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
+
+也可把支持的 Chromium 构建随一个 Luma 版本封存。装配器只拷贝 Chromium 的运行依赖，核对源码、补丁和运行时摘要。启动该版本后，Launcher 自动提供 **Luma Chromium**。已有的默认浏览器设置继续优先；会话没有其他有效默认设置时会优先提供包内浏览器。
+
+```bash
+scripts/releasectl.py stage desktop-chromium --chromium-build "$chromium_src/out/luma-paste"
+scripts/releasectl.py launch --bundle desktop-chromium -- --with-portal
+```
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 

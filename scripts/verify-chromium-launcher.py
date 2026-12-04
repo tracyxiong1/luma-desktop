@@ -12,6 +12,7 @@ import tempfile
 from threading import Thread
 from uuid import uuid4
 
+from application_model import install_fixture_entry
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DESKTOP_ID = 'org.luma.Chromium.desktop'
 TITLE = 'Luma private Chromium link'
 LINK_PATH = '/private?paste=ready&view=browser'
+WEB_TYPES = ('x-scheme-handler/http', 'x-scheme-handler/https')
 
 
 class Page(BaseHTTPRequestHandler):
@@ -75,8 +77,23 @@ def exercise(portal, desk, profile, binary, url, record):
     destination = wait(lambda: next((w for w in desk.state()['windows']
                                     if TITLE in w['title'] and w['visible'] and w['buffer']), None),
                        'the real Chromium loads the original link')
-    assert destination['pid'] == window['pid']
+    assert destination['pid'] == window['pid'], 'OpenURI selected another browser process'
     record('OpenURI sends the exact web link to the original Chromium process')
+
+
+def check_explicit_default(portal, desk, profile, url, record):
+    alternative = 'org.luma.OtherBrowser.desktop'
+    marker = profile/'opened-web-link'
+    install_fixture_entry(profile/'data', alternative, 'Test Web Handler',
+                          ['/usr/bin/python3', '-c',
+                           'from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2])',
+                           str(marker)], uri_argument=True, mime_types=WEB_TYPES)
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+
+                                              ''.join(f'{mime}={alternative};\n' for mime in WEB_TYPES))
+    asyncio.run(open_link(portal, desk.session, url))
+    wait(lambda: marker.is_file() and marker.read_text() == url,
+         'an explicit default still receives the link instead of bundled Chromium')
+    record('a saved default application takes precedence over bundled Chromium')
 
 
 def main():
@@ -84,7 +101,11 @@ def main():
     parser.add_argument('chromium', type=Path)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--bundled-browser', action='store_true',
+                        help='exercise the bundled browser without a session executable override')
     args = parser.parse_args()
+    if args.bundled_browser and not args.installed_bundle:
+        parser.error('--bundled-browser requires --installed-bundle')
     binary = args.chromium.resolve(strict=True)
     portal = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
     helpers = portal['HELPERS']
@@ -94,7 +115,9 @@ def main():
     with binary.open('rb') as stream:
         result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
     if args.installed_bundle:
-        _, manifest, launch = helpers['installed_launch'](*args.installed_bundle)
+        directory, manifest, launch = helpers['installed_launch'](*args.installed_bundle)
+        if args.bundled_browser and ('chromium' not in manifest or binary != directory/'.local/chromium/chrome'):
+            parser.error('expected the Chromium executable from the selected bundle')
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     prior = tuple(map(path_identity, reference))
@@ -115,21 +138,24 @@ def main():
             home, profile, run = (base/name for name in ('home', 'profile', 'desktop'))
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
-            preference = profile/'config/mimeapps.list'
-            preference.write_text('[Default Applications]\n'+
-                                  ''.join(f'x-scheme-handler/{scheme}={DESKTOP_ID};\n'
-                                          for scheme in ('http', 'https')))
+            flags = ('--profile', 'release', '--with-portal')
+            if not args.bundled_browser:
+                (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+
+                                                          ''.join(f'{mime}={DESKTOP_ID};\n' for mime in WEB_TYPES))
+                flags += ('--chromium-executable', binary)
             url = f'http://127.0.0.1:{server.server_port}{LINK_PATH}'
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
                 with launch(run, home, profile, demo=False, remote=args.remote_input,
-                            extra_args=('--profile', 'release', '--with-portal', '--chromium-executable', binary)) as (_, session):
+                            extra_args=flags) as (_, session):
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
                             desktop = helpers['Desktop'](run, session, control, remote)
                             exercise(portal, desktop, profile, binary, url, record)
+                            if args.bundled_browser:
+                                check_explicit_default(portal, desktop, profile, url, record)
                         finally:
                             if remote:
                                 remote.close(control)
@@ -141,9 +167,10 @@ def main():
             with launch(reopened, home, profile, demo=False, extra_args=('--profile', 'release')):
                 wait(lambda: any(entry['desktop_id'] == 'org.luma.Notes.desktop' for entry in catalog(reopened)),
                      'the reopened directory has populated')
-                assert all(entry['desktop_id'] != DESKTOP_ID for entry in catalog(reopened))
+                assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == args.bundled_browser
                 assert (profile/'config/luma-chromium/Default/Preferences').is_file()
-                record('reopening without the option retains browser data and removes the session entry')
+                record('reopening the same bundle keeps its browser entry and data' if args.bundled_browser else
+                       'reopening without the option retains browser data and removes the session entry')
         assert prior == tuple(map(path_identity, reference))
         result['passed'] = True
     finally:

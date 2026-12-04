@@ -1052,8 +1052,11 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--desktop-browser', nargs=2, metavar=('DESKTOP_ID', 'EXECUTABLE'),
-                        help='launch a packaged Chrome or Chromium from the private session Launcher')
+    browser_choice = parser.add_mutually_exclusive_group()
+    browser_choice.add_argument('--desktop-browser', nargs=2, metavar=('DESKTOP_ID', 'EXECUTABLE'),
+                                help='launch a packaged Chrome or Chromium from the private session Launcher')
+    browser_choice.add_argument('--bundled-browser', action='store_true',
+                                help='use the selected sealed bundle Chromium through --with-chromium')
     parser.add_argument('--exposed-control', action='store_true',
                         help='reproduce the unprepared paste on an older build')
     parser.add_argument('--late-copy', action='store_true',
@@ -1081,6 +1084,8 @@ def main():
     parser.add_argument('--sensitive-menu-boundaries', action='store_true',
                         help='also observe source withdrawal before Paste and keyboard focus loss during a read')
     args = parser.parse_args()
+    if args.bundled_browser and not args.installed_bundle:
+        parser.error('--bundled-browser requires --installed-bundle')
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
@@ -1111,7 +1116,11 @@ def main():
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
               'sensitive_menu_live_empty': args.sensitive_menu_live_empty}
     if args.installed_bundle:
-        _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        directory, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        if args.bundled_browser:
+            if 'chromium' not in bundle:
+                parser.error('the selected release does not contain Chromium')
+            browser = directory/'.local/chromium/chrome'
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
     try:
         result['browser'] = subprocess.check_output([browser, '--version'], text=True).strip()
@@ -1123,6 +1132,10 @@ def main():
                     extra_args=extra_args,
                     extra_env={'LUMA_CHROMIUM_INPUT_TRACE': '1'}) as (process, session):
             result['compositor'] = session['compositor_build']
+            if args.bundled_browser:
+                assert Path('/proc', str(session['chromium_pid']), 'exe').resolve(strict=True) == browser
+                with browser.open('rb') as stream:
+                    result['browser_sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as source:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:

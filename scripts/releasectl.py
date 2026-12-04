@@ -34,6 +34,9 @@ QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
+CHROMIUM_LOCK = 'dependencies/chromium/runtime-lock.json'
+CHROMIUM_RUNTIME = '.local/chromium'
+CHROMIUM_PATCH = 'dependencies/chromium/0001-preserve-selection-when-plain-paste-is-empty.patch'
 STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
 INSTALL_PREFIX = '.install-'
@@ -553,6 +556,41 @@ def fingerprint(directory, *, seal=False):
     return dict(entries=count, sha256=digest.hexdigest())
 
 
+def prepare_chromium(candidate, build, work):
+    lock = json.loads((candidate/CHROMIUM_LOCK).read_text())
+    patch = candidate/CHROMIUM_PATCH
+    if hashlib.sha256(patch.read_bytes()).hexdigest() != lock['patch_sha256']:
+        raise ValueError('Chromium runtime lock does not match the selected clipboard patch')
+    source = Path(work.output(['git', 'rev-parse', '--show-toplevel'], cwd=build, text=True).strip())
+    revision = work.output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+    if revision != lock['source_commit'] or not build.is_relative_to(source):
+        raise ValueError('Chromium build must come from the locked source checkout')
+    work.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=source, check=True)
+    gn = source/'buildtools/linux64/gn'
+    dependencies = work.output([str(gn), 'desc', str(build.relative_to(source)), '//chrome:chrome', 'runtime_deps'],
+                               cwd=source, text=True)
+
+    runtime = candidate/CHROMIUM_RUNTIME
+    runtime.mkdir(mode=0o755)
+    runtime.chmod(0o755)
+    for relative in sorted({Path(row) for row in dependencies.splitlines() if row}):
+        file = build/relative
+        if (relative.is_absolute() or '..' in relative.parts or file.resolve() != file
+                or not file.is_file()):
+            raise ValueError(f'Chromium runtime dependency must be a regular build output: {relative}')
+        output = runtime/relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, output)
+        output.chmod(0o755 if file.stat().st_mode & 0o111 else 0o644)
+    for directory in (path for path in runtime.rglob('*') if path.is_dir()):
+        directory.chmod(0o755)
+    shutil.copyfile(source/'LICENSE', runtime/'LICENSE')
+    (runtime/'LICENSE').chmod(0o644)
+    if fingerprint(runtime, seal=True) != lock['payload']:
+        raise ValueError('Chromium runtime contents differ from the selected revision lock')
+    return lock
+
+
 class Releases:
     def __init__(self, store, system_root=SYSTEM_ROOT):
         store = store.expanduser().absolute()
@@ -587,10 +625,14 @@ class Releases:
         return value
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
-              with_screen_cast=False, without_gtk3=False, work=None):
+              with_screen_cast=False, without_gtk3=False, chromium_build=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         work = work if work is not None else BundleWork()
+        if chromium_build is not None:
+            chromium_build = chromium_build.expanduser().resolve(strict=True)
+            if not (chromium_build/'chrome').is_file():
+                raise ValueError('--chromium-build requires an existing Chromium build directory')
         target = self.versions/name
         commit = resolve_revision(revision, work)
 
@@ -602,6 +644,7 @@ class Releases:
                     or ('remote' in manifest) != with_remote
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
                     or ('screencast' in manifest) != with_screen_cast
+                    or ('chromium' in manifest) != (chromium_build is not None)
                     or ('gtk3' in manifest) != with_gtk3):
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
             if prefix := os.environ.get(QT_RUNTIME_ENV):
@@ -620,6 +663,7 @@ class Releases:
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
                 prepare_runtime(candidate, work)
+                chromium = prepare_chromium(candidate, chromium_build, work) if chromium_build else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work) if with_remote else None
                 if with_remote_video:
@@ -634,6 +678,8 @@ class Releases:
                     manifest['remote'] = remote
                 if screencast is not None:
                     manifest['screencast'] = screencast
+                if chromium is not None:
+                    manifest['chromium'] = chromium
                 with (candidate/MANIFEST).open('x') as file:
                     json.dump(manifest, file, indent=2)
                     file.write('\n')
@@ -679,6 +725,15 @@ class Releases:
         executable = directory/'target'/manifest['profile']/'luma-compositor'
         if executable.is_symlink() or not executable.is_file() or not os.access(executable, os.X_OK):
             raise ValueError(f'Bundle is missing its selected compositor: {name}')
+        chromium = directory/CHROMIUM_RUNTIME
+        if ('chromium' in manifest) != chromium.is_dir():
+            raise ValueError(f'Invalid bundled Chromium declaration: {name}')
+        if 'chromium' in manifest:
+            browser = chromium/'chrome'
+            if (chromium.is_symlink() or browser.is_symlink() or not browser.is_file()
+                    or not os.access(browser, os.X_OK)
+                    or manifest['chromium'] != json.loads((directory/CHROMIUM_LOCK).read_text())):
+                raise ValueError(f'Invalid bundled Chromium runtime: {name}')
         return manifest
 
     def validate(self, name):
@@ -966,6 +1021,9 @@ class Releases:
             arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
         if 'gtk3' in manifest and not any(option.split('=', 1)[0]=='--gtk3' for option in arguments):
             arguments = [*arguments, '--gtk3', 'luma']
+        if 'chromium' in manifest and not any(option.split('=', 1)[0] == '--chromium-executable'
+                                              for option in arguments):
+            arguments = [*arguments, '--chromium-executable', str(directory/CHROMIUM_RUNTIME/'chrome')]
         run = self.store/'runs'/f'{name}-{os.getpid()}-{os.urandom(4).hex()}'
         launch = directory/'scripts/run-session.sh'
         # Resolve the selected release once. All children and restarts use
@@ -987,6 +1045,8 @@ def main():
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
+    stage.add_argument('--chromium-build', type=Path, metavar='DIR',
+                       help='include the locked patched Chromium runtime from this GN output directory')
     stage.add_argument('--without-gtk3', action='store_true', help='keep the system GTK3 runtime in this release')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
@@ -1026,7 +1086,7 @@ def main():
                 result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
                                         with_remote_video=args.with_remote_video,
                                         with_screen_cast=args.with_screen_cast,
-                                        without_gtk3=args.without_gtk3, work=work)
+                                        without_gtk3=args.without_gtk3, chromium_build=args.chromium_build, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():

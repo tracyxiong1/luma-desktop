@@ -829,14 +829,17 @@ def launch_generation(parser, args, core_recovery=None):
                                f"--user-data-dir={browser_profile}"]
             if args.with_ime:
                 browser_command.extend(("--enable-wayland-ime", "--wayland-text-input-version=3"))
-            install_fixture_entry(browser_catalog, "org.luma.Chromium.desktop", "Luma Chromium",
-                                  browser_command, visible=True, icon="chromium",
-                                  app_ids=("chromium", "chromium-browser", "org.chromium.Chromium"),
-                                  keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
-                                  uri_argument=True, mime_types=("text/html", "x-scheme-handler/http",
-                                                                 "x-scheme-handler/https"))
+            web_types = ("text/html", "x-scheme-handler/http", "x-scheme-handler/https")
+            browser_entry = install_fixture_entry(browser_catalog, "org.luma.Chromium.desktop", "Luma Chromium",
+                                                  browser_command, visible=True, icon="chromium",
+                                                  app_ids=("chromium", "chromium-browser", "org.chromium.Chromium"),
+                                                  keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
+                                                  uri_argument=True, mime_types=web_types)
+            # GIO uses MIME caches to discover fallback handlers for OpenURI.
+            browser_entry.with_name('mimeinfo.cache').write_text(
+                '[MIME Cache]\n' + ''.join(f'{mime}={browser_entry.name};\n' for mime in web_types))
             data_dirs = env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
-            env["XDG_DATA_DIRS"] = os.pathsep.join((data_dirs, str(browser_catalog)))
+            env["XDG_DATA_DIRS"] = os.pathsep.join((str(browser_catalog), data_dirs))
 
         keyboard_path = (Path(env['XDG_CONFIG_HOME']) / keyboard_profile.NAME
                          if session_profile else None)
@@ -1312,7 +1315,7 @@ def launch_generation(parser, args, core_recovery=None):
                 chromium_page += '?luma-input-trace=1'
                 chromium_env['WAYLAND_DEBUG'] = 'client'
                 trace_flags = ['--enable-logging=stderr']
-            chromium = launch(["chromium", "--ozone-platform=wayland", "--disable-gpu",
+            chromium = launch([str(args.chromium_executable or 'chromium'), "--ozone-platform=wayland", "--disable-gpu",
                                *ime_flags, *trace_flags,
                                "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                                "--disable-component-update", "--password-store=basic",
