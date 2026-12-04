@@ -170,6 +170,8 @@ def reference_browser(stack, runtime, reference, binary, output, url):
     profile.mkdir(mode=0o700)
     (profile/'user.js').write_text('user_pref("browser.shell.checkDefaultBrowser", false);\n'
                                  'user_pref("browser.aboutwelcome.enabled", false);\n'
+                                 'user_pref("browser.preonboarding.enabled", false);\n'
+                                 'user_pref("termsofuse.bypassNotification", true);\n'
                                  'user_pref("browser.startup.homepage_override.mstone", "ignore");\n')
     connection = runtime/'connection.html'
     connection.touch(mode=0o600)

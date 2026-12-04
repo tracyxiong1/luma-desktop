@@ -1015,6 +1015,8 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
         'user_pref("browser.shell.checkDefaultBrowser", false);\n'
         'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
         'user_pref("browser.aboutwelcome.enabled", false);\n'
+        'user_pref("browser.preonboarding.enabled", false);\n'
+        'user_pref("termsofuse.bypassNotification", true);\n'
         'user_pref("browser.translations.automaticallyPopup", false);\n')
     connection = directory/'connect.html'
     connection.write_text('<script>location.replace('+
