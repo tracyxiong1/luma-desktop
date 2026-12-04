@@ -54,6 +54,26 @@ impl MoveSurfaceGrab {
 }
 
 impl Luma {
+    pub(crate) fn cancel_remote_window_move(&mut self) {
+        if self.cancel_tile_drag() {
+            return;
+        }
+        let Some((window, mut initial)) =
+            self.with_held_floating_move(|grab, window| (window.clone(), grab.initial_window_rect))
+        else {
+            return;
+        };
+        if self.space.element_location(&window).is_none() {
+            return;
+        }
+        // Until a real button release, the position is only a drag preview.
+        // Fit the original location against the outputs still available.
+        initial.loc = self.clamp_window_location(&window, initial.loc);
+        self.move_x11_floating_window(&window, initial);
+        self.relocate_window(&window, initial.loc);
+        self.cancel_window_interactions(&window);
+    }
+
     pub(crate) fn with_held_floating_move<T>(
         &self,
         f: impl FnOnce(&MoveSurfaceGrab, &Window) -> T,

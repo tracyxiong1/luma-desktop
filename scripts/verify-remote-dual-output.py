@@ -17,6 +17,7 @@ from playwright.sync_api import sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from network_fault import FaultProxy
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
@@ -817,7 +818,93 @@ def exercise_fullscreen_desktop_close(desk, report, click_probe, record):
            window=migrated['id'], geometry=dual.rect(migrated), click=position, note=note['id'])
 
 
-def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None):
+def exercise_seam_drag_loss(desk, viewport, secondary_scale, record, proxy):
+    page = desk.page
+    app = 'org.luma.Probe'
+    before = desk.state()
+    left, right = before['outputs']
+    original = desk.window(app)
+    note_report = desk.run/'qt-ime.json'
+    original_text = helpers.read(note_report)['text']
+    canvas = before['output_canvas']
+
+    def owner():
+        return desk.control.request('remote_input_status')['remote_input']
+
+    def begin_drag(window, left, right):
+        desk.mouse_move(*desk.window_point(window, left, 146, 15))
+        page.mouse.down()
+        target = desk.point(left['physical_width'] + round(315 * right['scale']), round(175 * right['scale']))
+        desk.mouse_move(*target, steps=12)
+
+        def moved():
+            metrics = desk.control.request('metrics')
+            window = desk.window(app)
+            if (metrics['pointer_move_window'] == original['id'] and metrics['pointer_buttons_pressed'] == 1
+                    and window['x'] >= right['x']):
+                return window
+
+        return wait(moved, 'the real browser drag brings the original Notes window across the seam')
+
+    page.keyboard.down('Shift')
+    dragged = begin_drag(original, left, right)
+    wait(lambda: desk.control.request('metrics')['keyboard_modifiers']['shift'], 'Shift is held on the remote seat')
+    active = owner()
+    viewport(1340, 880, 1.5)
+    page.wait_for_timeout(350)  # The normal resize debounce must expire with the drag still held.
+    assert desk.state()['output_canvas']['configuration_id'] == canvas['configuration_id']
+    assert desk.control.request('metrics')['pointer_move_window'] == original['id']
+
+    connection = proxy.latest()
+    connection['blocked'] = {'up', 'down'}
+    try:
+        page.wait_for_selector('body[data-state=lost]', timeout=15000)
+        fenced = wait(lambda: state if (state := owner())['phase'] == 'fenced' else None, 'the old browser is fenced')
+        metrics = desk.control.request('metrics')
+        restored = desk.window(app)
+        assert fenced['terminal_count'] == active['expected_terminal']
+        assert not any(metrics[key] for key in ('keyboard_pressed_count', 'pointer_buttons_pressed',
+                                                'pointer_grabbed', 'pointer_move_window')), metrics
+        assert not metrics['keyboard_modifiers']['shift']
+        assert (restored['id'], restored['pid']) == (original['id'], original['pid'])
+        assert dual.rect(restored) == dual.rect(original) and restored['tile'] == original['tile'], (
+            dual.rect(original), dual.rect(dragged), dual.rect(restored))
+        assert helpers.read(note_report)['text'] == original_text
+        viewport(1440, 920, 1.25)
+        page.keyboard.up('Shift')
+        page.mouse.up()
+        assert desk.state()['output_canvas']['configuration_id'] == canvas['configuration_id']
+    finally:
+        connection['blocked'] = set()
+    record('a lost browser with Shift and a cross-screen drag held restores Notes and retires its input',
+           window=original['id'], initial=dual.rect(original), dragged=dual.rect(dragged),
+           restored=dual.rect(restored), terminal=fenced['terminal_count'])
+
+    assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+    page.keyboard.press('Enter')
+    page.wait_for_selector('body[data-state=connected]', state='attached')
+    box = page.locator('#desktop').bounding_box()
+    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+    final, left, right = wait_mode(desk, width, height, 1.25, secondary_scale or 1.25)
+    old_id = active['lease_generation']
+    assert owner()['lease_generation'] > old_id and final['configuration_id'] > canvas['configuration_id']
+    restored = desk.window(app)
+    assert (restored['id'], restored['pid']) == (original['id'], original['pid']) and restored['active']
+    page.keyboard.press('Control+a')
+    page.keyboard.type('fresh input after crossing displays')
+    wait(lambda: helpers.read(note_report)['text'] == 'fresh input after crossing displays',
+         'the original Notes accepts lowercase input immediately after reconnect')
+    try:
+        dragged = begin_drag(restored, left, right)
+    finally:
+        page.mouse.up()
+    landed = desk.window_after_drag(app)
+    assert dual.rect(landed) == dual.rect(dragged) and landed['id'] == original['id']
+    record('a fresh browser applies the latest viewport and can type and drag the same Notes window',
+           configuration=final['configuration_id'], window=landed['id'], landed=dual.rect(landed))
+
+
+def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None, proxy=None):
     page = desk.page
     leases = []
     sockets = []
@@ -843,7 +930,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     page.on('websocket', socket_opened)
     page.on('pageerror', lambda error: errors.append(str(error)))
     viewport(1520, 1020, 1.25)
-    page.goto((desk.run/'remote-url').read_text().strip())
+    url = (desk.run/'remote-url').read_text().strip()
+    page.goto(proxy.url(url) if proxy else url)
     canvas, left, right = wait_mode(desk, 1280, 800, 1.25, secondary_scale or 1.25)
     assert len(leases) == 1
     assert desk.control.request('configure_output', width=1280, height=800, scale=1)['status'] == 'rejected'
@@ -1201,13 +1289,18 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
                  'restore the original window before the hotplug checks')
     if hotplug:
         exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record, result)
+    if proxy:
+        exercise_seam_drag_loss(desk, viewport, secondary_scale, record, proxy)
     assert not errors, errors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
-    parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    exercises = parser.add_mutually_exclusive_group()
+    exercises.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    exercises.add_argument('--seam-drag-loss', action='store_true',
+                           help='lose the browser connection while a title drag crosses the output seam')
     parser.add_argument('--fullscreen-desktop-close', action='store_true',
                         help='close a workspace with the original fullscreen client on the secondary')
     parser.add_argument('--hotplug-cycles', type=int, default=1,
@@ -1251,13 +1344,14 @@ def main():
              'scripts/verify-dual-wallpaper.py', 'scripts/verify-wallpaper.py', 'scripts/browser_fixture.py',
              'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'remote/input_owner.py', 'remote/gateway.py',
              'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js',
-             'dependencies/smithay/source.json')
+             'dependencies/smithay/source.json', 'scripts/network_fault.py')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
                   interrupt_replug=args.interrupt_replug,
                   delay_replug_encodings=args.delay_replug_encodings,
                   reconnect_before_replug_presents=args.reconnect_before_replug_presents,
+                  seam_drag_loss=args.seam_drag_loss,
                   requested_churn_cycles=args.churn_cycles,
                   requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
@@ -1293,6 +1387,7 @@ def main():
                                          firefox_prefs=FirefoxViewport.preferences if firefox else None,
                                          firefox_native_viewport=firefox,
                                          chromium_executable=args.chromium_executable)
+                proxy = None
                 try:
                     result['browser'] = 'firefox' if firefox else 'chromium'
                     result['browser_version'] = browser.browser.version
@@ -1306,11 +1401,15 @@ def main():
                         with running.open('rb') as executable:
                             result['browser_executable_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
                     desk = Viewer(run, session, control, browser.page, native_browser_zoom=firefox)
+                    if args.seam_drag_loss:
+                        proxy = FaultProxy(session['remote']['port'], path='/websocket')
                     exercise(desk, report, args.secondary_scale, record,
-                             hotplug=args.hotplug, result=result,
+                             hotplug=args.hotplug, result=result, proxy=proxy,
                              viewport=FirefoxViewport(browser) if firefox else None)
                 finally:
                     browser.close()
+                    if proxy:
+                        proxy.close()
         if bundle:
             assert releases.validate(name) == (product, bundle)
             result['installed_bundle']['sealed_after_run'] = True
