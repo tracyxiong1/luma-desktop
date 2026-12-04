@@ -144,6 +144,7 @@ impl Luma {
                 let position =
                     self.host_to_logical(event.position_transformed(size).to_physical(1.0));
                 self.cancel_workspace_swipe_on_motion(position);
+                self.cancel_work_rail_scroll_on_motion(position);
                 self.x11_title_clicks.moved(position);
                 self.overview_motion(position);
                 self.update_dock_reveal(position);
@@ -193,6 +194,7 @@ impl Luma {
             InputEvent::PointerAxis { event, .. } => {
                 self.finish_deferred_pointer_motion();
                 let source = event.source();
+                let finger = source == AxisSource::Finger;
 
                 let horizontal_axis = event.amount(Axis::Horizontal);
                 let vertical_axis = event.amount(Axis::Vertical);
@@ -204,7 +206,7 @@ impl Luma {
                     .unwrap_or_else(|| vertical_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
                 let horizontal_stop = event.axis_stopped(Axis::Horizontal);
                 let vertical_stop = event.axis_stopped(Axis::Vertical);
-                if source == AxisSource::Finger
+                if finger
                     && !self.scrolling.accept_finger_frame(
                         (horizontal_amount, vertical_amount),
                         (horizontal_stop, vertical_stop),
@@ -213,7 +215,7 @@ impl Luma {
                     return;
                 }
                 if self.overview.scene.is_some() {
-                    if source == AxisSource::Finger {
+                    if finger {
                         // A scroll started in the overview stays there until
                         // all of its physical axes stop, even if it closes first.
                         self.interrupt_finger_scroll();
@@ -291,8 +293,11 @@ impl Luma {
                     .scrolling
                     .project_frame(frame, scroll_host_scale, scale, transform);
                 if !pointer.is_grabbed()
-                    && self.scroll_grouped_work(position, scroll_rows, vertical_stop)
+                    && self.scroll_grouped_work(position, scroll_rows, vertical_stop, finger)
                 {
+                    return;
+                }
+                if finger && self.cancel_work_rail_finger_scroll() {
                     return;
                 }
                 pointer.axis(self, frame);

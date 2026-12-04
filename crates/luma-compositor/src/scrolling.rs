@@ -120,6 +120,14 @@ impl Scrolling {
         !discard
     }
 
+    pub(crate) fn has_active_finger_axis(&self) -> bool {
+        self.finger_axes.0 || self.finger_axes.1
+    }
+
+    pub(crate) fn has_finger_delivery(&self) -> bool {
+        self.delivered_finger.is_some()
+    }
+
     fn interrupt_finger_sequence(&mut self) {
         self.discard_finger = self.finger_axes.0 || self.finger_axes.1;
         self.finger_direction = [None; 2];
@@ -210,6 +218,7 @@ impl Luma {
     }
 
     pub(crate) fn end_finger_scroll_delivery(&mut self) {
+        self.grouped_work.end_finger_scroll();
         if let Some(delivery) = self.scrolling.delivered_finger.take() {
             let seat = self.seat.clone();
             let frame = AxisFrame {

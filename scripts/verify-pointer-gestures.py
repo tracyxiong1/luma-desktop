@@ -1196,6 +1196,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--scroll', action='store_true', help='also observe the host Wayland scroll frames')
     parser.add_argument('--scroll-lock', action='store_true', help='exercise held finger scrolling across lock and unlock')
+    parser.add_argument('--scroll-work-rail', action='store_true',
+                        help='exercise two-axis finger scrolling across the grouped-work rail')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
@@ -1310,6 +1312,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
     scroll_host_focus_checks = result['scroll_host_focus_boundary'] = []
     scroll_overview_checks = result['scroll_overview_boundary'] = []
+    scroll_work_rail_checks = result['scroll_work_rail_boundary'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -2163,6 +2166,82 @@ def verify(args, product, launcher, build_profile, bundle=None):
                                    f'(starts inside: {start_covered}, stops inside: {stop_covered})')
                 stop(preview_probe)
 
+            if args.scroll_work_rail:
+                probe_env = dict(session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
+                                 XDG_RUNTIME_DIR=model['runtime'])
+                probes = {}
+                for index in range(12):
+                    log = run/f'work-rail-probe-{index}.log'
+                    child = launch(stack, log, [probe, '--scroll'], probe_env)
+                    window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                                if w['pid'] == child.pid and w['visible'] and w['buffer']), None),
+                                  'each Wayland probe maps before enabling grouped work')
+                    probes[window['id']] = window, log
+                for point_window, _ in reversed(probes.values()):
+                    native_click(point_window['x']+point_window['width']/2,
+                                 point_window['y']+point_window['height']/2)
+                    active = next((w['id'] for w in guest_control.state()['state']['windows'] if w['active']), None)
+                    if active in probes:
+                        window, rail_log = probes[active]
+                        break
+                else:
+                    raise AssertionError('A real click did not focus any of the scroll probes')
+                native_keyboard('key', 'Super_L+F12')
+
+                def rail():
+                    return guest_control.state()['state'].get('grouped_work') or {}
+
+                state_rail = wait(lambda: scene if (scene := rail()).get('scroll') and scene['anchor'] == window['id']
+                                  else None, 'the active probe has a populated work rail')
+                assert state_rail['scroll']['total'] >= state_rail['scroll']['visible'] + 2
+                card = state_rail['cards'][0]
+                rail_point = card['x']+card['width']/2, card['y']+card['height']/2
+
+                def offset():
+                    return rail()['scroll']['offset']
+
+                def observed_scroll(start):
+                    return re.findall(r'^axis (?:value|stop|ticks) .+$',
+                                      rail_log.read_text()[start:], re.MULTILINE)
+
+                def complete_old_scroll():
+                    send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                    send('scroll', source='finger', horizontal={}, vertical=dict(value=80))
+                    send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                    send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+
+                def fresh_scroll():
+                    send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=14))
+                    send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                    return ['axis value 1 5.000', 'axis value 0 14.000', 'axis stop 1', 'axis stop 0']
+
+                for return_to_rail in (False, True):
+                    start = rail_log.stat().st_size
+                    move(*rail_point)
+                    send('scroll', source='finger', horizontal=dict(value=3), vertical=dict(value=-40))
+                    wait(lambda: offset() == 0, 'finger scroll returns the rail to its first page')
+                    send('scroll', source='finger', horizontal=dict(value=4), vertical=dict(value=40))
+                    wait(lambda: offset() == 1, 'the same two-axis gesture scrolls the rail forward')
+                    destination(window)
+                    if return_to_rail:
+                        move(*rail_point)
+                    send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=40))
+                    destination(window)
+                    complete_old_scroll()
+                    fresh = fresh_scroll()
+                    wait(lambda: observed_scroll(start)[-len(fresh):] == fresh,
+                         'the first new two-axis app scroll completes')
+                    expected = ['axis ticks 1 120', 'axis value 1 15.000', *fresh]
+                    observed = observed_scroll(start)
+                    actual_offset = offset()
+                    passed = observed == expected and actual_offset == 1
+                    scroll_work_rail_checks.append(dict(return_to_rail=return_to_rail, offset=actual_offset,
+                                                        observed=observed, expected=expected, passed=passed))
+                    if passed:
+                        record('a rail scroll ends at the original boundary '
+                               f'(pointer returns to rail: {return_to_rail})')
+                native_keyboard('key', 'Super_L+F12')
+
             if args.browser_pinch:
                 def leave_host_surface(*, reenter=None):
                     output = outer_control.state()['state']['outputs'][0]
@@ -2443,6 +2522,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         assert all(row['passed'] for row in scroll_host_focus_checks), scroll_host_focus_checks
         assert all(row['passed'] for row in scroll_overview_checks), scroll_overview_checks
+        assert all(row['passed'] for row in scroll_work_rail_checks), scroll_work_rail_checks
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']
             assert all(row['passed'] for row in locked_scroll), locked_scroll

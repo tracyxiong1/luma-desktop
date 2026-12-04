@@ -178,6 +178,7 @@ impl WorkRail {
 struct RailScroll {
     offset: usize,
     remainder: f64,
+    finger_active: bool,
 }
 
 impl RailScroll {
@@ -235,6 +236,12 @@ impl GroupedWork {
 
     pub(crate) fn reset_rail_scroll(&mut self) {
         self.scroll = RailScroll::default();
+    }
+
+    pub(crate) fn end_finger_scroll(&mut self) {
+        if std::mem::take(&mut self.scroll.finger_active) {
+            self.scroll.remainder = 0.0;
+        }
     }
 
     pub(crate) fn keyboard_active(&self) -> bool {
@@ -582,17 +589,8 @@ impl Luma {
             .find(|card| card.rect.to_f64().contains(point))
     }
 
-    pub(crate) fn scroll_grouped_work(
-        &mut self,
-        point: Point<f64, Logical>,
-        delta: f64,
-        stopped: bool,
-    ) -> bool {
-        if !self.grouped_work.enabled {
-            return false;
-        }
-        let rail = self
-            .output_at(point)
+    fn scrollable_work_rail_at(&self, point: Point<f64, Logical>) -> Option<WorkRail> {
+        self.output_at(point)
             .and_then(|output| self.work_rail_area(output))
             .filter(|&area| {
                 let mut bounds = area;
@@ -602,11 +600,50 @@ impl Luma {
                 bounds.to_f64().contains(point)
             })
             .map(|area| self.build_work_rail(area))
-            .filter(|rail| rail.max_offset() != 0 && rail.scroll_region().to_f64().contains(point));
-        let Some(rail) = rail else {
+            .filter(|rail| rail.max_offset() != 0 && rail.scroll_region().to_f64().contains(point))
+    }
+
+    pub(crate) fn cancel_work_rail_scroll_on_motion(&mut self, point: Option<Point<f64, Logical>>) {
+        if self.grouped_work.scroll.finger_active
+            && point
+                .and_then(|point| self.scrollable_work_rail_at(point))
+                .is_none()
+        {
+            self.interrupt_finger_scroll();
+        }
+    }
+
+    pub(crate) fn cancel_work_rail_finger_scroll(&mut self) -> bool {
+        if !self.grouped_work.scroll.finger_active {
+            return false;
+        }
+        self.interrupt_finger_scroll();
+        true
+    }
+
+    pub(crate) fn scroll_grouped_work(
+        &mut self,
+        point: Point<f64, Logical>,
+        delta: f64,
+        stopped: bool,
+        finger: bool,
+    ) -> bool {
+        if !self.grouped_work.enabled {
+            return false;
+        }
+        let Some(rail) = self.scrollable_work_rail_at(point) else {
             self.grouped_work.scroll.remainder = 0.0;
             return false;
         };
+        if finger {
+            // The scroll track and card gaps can still lie over a focused app.
+            // End that delivery before the same gesture can scroll any cards.
+            if self.scrolling.has_finger_delivery() {
+                self.interrupt_finger_scroll();
+                return true;
+            }
+            self.grouped_work.scroll.finger_active = self.scrolling.has_active_finger_axis();
+        }
         if stopped {
             self.grouped_work.scroll.remainder = 0.0;
         } else if self
