@@ -248,6 +248,12 @@ scripts/releasectl.py stage desktop-chromium --chromium-build "$chromium_src/out
 scripts/releasectl.py launch --bundle desktop-chromium -- --with-portal
 ```
 
+如果新版本沿用同一份 Chromium 运行时锁，可直接从已安装的封存包复制经过校验的浏览器运行时。这个入口无需 Chromium 源码、GN 输出目录或再次精简符号。新版本拥有独立的运行时副本，可以单独启动、导出和回退。
+
+```bash
+scripts/releasectl.py stage desktop-next --revision HEAD --chromium-from desktop-chromium
+```
+
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 
 `scripts/verify-live-touchpad.py` 在独立会话内引导实体触控板操作，记录应用收到的手势与工作区变化。[验收入口与操作说明](docs/verification/2026-12-04-m1-live-touchpad-verifier.md)
