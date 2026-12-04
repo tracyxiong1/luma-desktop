@@ -247,6 +247,22 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
 
         return wait(selected, f'catalog result {index + 1} has actual focus and is fully visible')
 
+    def visible_heading(text, width, *, with_back=False):
+        def ready():
+            heading = shell()['switcher_ui']['catalog_actions']['heading']
+            if not heading or heading['text'] != text or not heading['geometry']['visible']:
+                return None
+            evidence.setdefault('headings', {})[text] = heading
+            title, close, back = heading['geometry'], heading['close'], heading['back']
+            if (not heading['truncated'] and 1 <= heading['lines'] <= 2
+                    and close['visible'] and close['enabled'] and back['visible'] == with_back
+                    and 0 <= title['x'] < title['x'] + title['width'] <= close['x']
+                    and close['x'] + close['width'] <= width
+                    and (not with_back or back['x'] + back['width'] <= title['x'])):
+                return heading
+
+        return wait(ready, f'{text} fits in the popup without overlapping its controls')
+
     def press_and_page(expected, opening):
         desk.send('keydown', 'Return')
         try:
@@ -391,6 +407,8 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     compact = resize_with_held_return(narrow)
     assert compact['height'] < first['height'] and shell()['catalog_query'] == query
     assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+    if right_dock:
+        visible_heading('Applications', compact['width'])
     record('shrinking keeps the result and query and retires its held Return')
 
     def last_result():
@@ -517,6 +535,35 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         desk.send('keyup', 'Shift_L')
     assert desk.window(APP_ID)['id'] == window['id']
     record('resizing with an unrelated held key still restores the original application')
+    if right_dock:
+        open_launcher()
+        compact = bounds('right_dock_headings', narrow[0]//output_count, size=(compact['width'], compact['height']))
+        opening = wait(lambda: shell()['switcher_ui']['catalog_actions']['opening'], 'the compact Launcher opening')
+        for marker, title in (('?', 'Search Files'), ('??', 'Search File Contents'), ('>', 'Desktop Actions')):
+            desk.send('key', 'ctrl+a')
+            desk.send('type', '--clearmodifiers', marker)
+            visible_heading(title, compact['width'])
+            view = shell()['switcher_ui']['catalog_actions']
+            assert view['opening'] == opening and view['search_focused']
+        search()
+        desk.send('key', 'Down', 'End')
+        focused_result(len(entries) - 1, opening=opening)
+        desk.send('key', 'Right')
+        actions = visible_heading(f'{query} 11', compact['width'], with_back=True)
+        assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+        if desk.remote:
+            desk.send('key', 'Left')
+        else:
+            back = actions['back']
+            desk.send('mousemove', round(compact['x'] + back['x'] + back['width']/2),
+                      round(compact['y'] + back['y'] + back['height']/2), 'click', 1)
+        heading = visible_heading('Applications', compact['width'])
+        focused_result(len(entries) - 1, opening=opening)
+        close = heading['close']
+        desk.send('mousemove', round(compact['x'] + close['x'] + close['width']/2),
+                  round(compact['y'] + close['y'] + close['height']/2), 'click', 1)
+        wait(lambda: not popup() and desk.window(APP_ID)['active'], 'closing the compact heading restores the app')
+        record('compact headings identify file, desktop and application actions in the same popup')
     if dual_output:
         open_launcher()
         desk.send('key', 'Down', 'End')

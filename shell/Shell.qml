@@ -881,6 +881,7 @@ ApplicationWindow {
                         catalogPinButton.cancelPin()
                     }
                     readonly property bool compactLayout: width < 360
+                    readonly property bool narrowHeading: width < 240
                     readonly property bool shortLayout: height < 260
                     readonly property bool veryShortLayout: height < 140
                     readonly property bool shortActions: shortLayout && showingActions
@@ -945,6 +946,7 @@ ApplicationWindow {
                     function actionSnapshot() {
                         const item = applicationList.currentItem
                         const surface = item?.Window.window?.contentItem
+                        const headerSurface = directoryClose.Window.window?.contentItem
                         const planSurface = automationMode && opened ? applicationSearch.Window.window?.contentItem : null
                         return {
                             desktop_id: desktop.directory.actionDesktop,
@@ -963,6 +965,14 @@ ApplicationWindow {
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
                             plan_preview: planSurface && planPreview.visible ? planPreview.snapshot(planSurface) : null,
                             search: shellWindow.buttonGeometry(applicationSearch, opened),
+                            heading: headerSurface && opened ? {
+                                text: directoryHeading.text,
+                                truncated: directoryHeading.truncated,
+                                lines: directoryHeading.lineCount,
+                                geometry: shellWindow.buttonGeometry(directoryHeading, true, headerSurface),
+                                close: shellWindow.buttonGeometry(directoryClose, true, headerSurface),
+                                back: shellWindow.buttonGeometry(actionBack, true, headerSurface)
+                            } : null,
                             opening: openingKey,
                             search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
@@ -1131,27 +1141,40 @@ ApplicationWindow {
                                 visible: !applicationDirectory.inlineSearch
                                 ToolButton {
                                     id: actionBack
+                                    Layout.preferredWidth: applicationDirectory.narrowHeading ? 24 : implicitWidth
                                     Layout.preferredHeight: applicationDirectory.shortActions ? 24 : implicitHeight
                                     topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
                                     bottomPadding: topPadding
                                     visible: applicationDirectory.showingActions
-                                    text: "Back"
+                                    text: applicationDirectory.narrowHeading ? "‹" : qsTr("Back")
                                     Accessible.name: "Back to applications"
+                                    ToolTip.visible: applicationDirectory.narrowHeading && hovered
+                                    ToolTip.text: Accessible.name
                                     onClicked: applicationDirectory.showApplications()
                                     Keys.onLeftPressed: applicationDirectory.showApplications()
                                     Keys.onTabPressed: applicationList.focusResult(applicationList.currentIndex)
                                     Keys.onBacktabPressed: directoryClose.forceActiveFocus()
                                 }
                                 Label {
+                                    id: directoryHeading
                                     text: applicationDirectory.title
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     elide: Text.ElideRight
+                                    wrapMode: applicationDirectory.narrowHeading ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                                    maximumLineCount: applicationDirectory.narrowHeading ? 2 : 1
                                     textFormat: Text.PlainText
-                                    font.pixelSize: applicationDirectory.shortActions ? theme.tokens.font.body : theme.tokens.font.title
+                                    font.pixelSize: applicationDirectory.shortActions
+                                        || (applicationDirectory.narrowHeading && applicationDirectory.showingActions)
+                                        ? theme.tokens.font.body : applicationDirectory.narrowHeading
+                                        ? theme.tokens.font.subtitle : theme.tokens.font.title
                                     font.bold: true
                                     color: theme.tokens.colors.text
                                     Accessible.role: Accessible.Heading
                                     Accessible.name: text
+                                    onTruncatedChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                    onLineCountChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                    onWidthChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                             }
                             ToolButton {
