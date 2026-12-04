@@ -21,6 +21,11 @@ from file_names import with_name_suffix
 
 class Cancelled(Exception): pass
 
+
+class DestinationOccupied(FileExistsError):
+    """A no-replace rename rejected before moving the recorded source."""
+
+
 FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
 TRASH_ITEM_CHANGED = 'The item in Trash changed; it has been kept'
@@ -235,6 +240,11 @@ def to_trash(source, mutate=rename_new, prepared=None):
         sync_directory(infos)
         if prepared:prepared(item)
         mutate(source,target)
+    except DestinationOccupied:
+        if trash_info_matches(item):
+            info.unlink(missing_ok=True)
+            sync_directory(infos)
+        raise
     except BaseException:
         if not exists(target):info.unlink(missing_ok=True)
         raise
@@ -508,17 +518,25 @@ class Task:
         if trash_info:step['trash_info']=trash_info
         if getattr(self,'recovery_action',None):
             step['action_id']=self.recovery_action
-            self.value.setdefault('recovery_mutations',[]).append(step)
-        else:self.value['mutations'].append(step)
+            steps = self.value.setdefault('recovery_mutations', [])
+        else:
+            steps = self.value['mutations']
+        steps.append(step)
         self.update()
         if folder_creation is None:
-            rename_new(source,target)
+            try:
+                rename_new(source, target)
+            except FileExistsError as error:
+                if identity(source) != step['identity']:
+                    raise
+                steps.pop()
+                raise DestinationOccupied('The destination became occupied; nothing was overwritten') from error
         else:
             try:
                 self.publish_folder(Path(source), Path(target), folder_creation)
             except (ValueError, FileExistsError) as error:
                 # The rename did not publish anything and the stage still owns the payload.
-                self.value['mutations'].pop()
+                steps.pop()
                 if isinstance(error, FileExistsError):
                     raise ValueError(FOLDER_EXISTS) from error
                 raise
@@ -841,7 +859,9 @@ def undo(request, channel, directory):
     channel.poll()
     task=object.__new__(Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
-    task.update('undoing',undo_available=False,undo_start=len(value['mutations']))
+    previous = value.copy()
+    undo_start = len(value['mutations'])
+    task.update('undoing', undo_available=False, undo_start=undo_start)
     try:
         if operation in ('copy','mkdir'):value['undo_trash']=task.trash(output,'undo_trash')
         elif operation == 'trash':
@@ -855,7 +875,11 @@ def undo(request, channel, directory):
             task.restore(replaced, output, expected_contents=trash_receipts.get(replaced['path']))
         task.update('undone')
     except BaseException as error:
-        task.update('needs_attention',message=str(error))
+        if len(value['mutations']) == undo_start:
+            task.value = previous
+            task.update()
+        else:
+            task.update('needs_attention', message=str(error))
         raise
 
 

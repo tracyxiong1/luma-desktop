@@ -83,6 +83,26 @@ def main():
             return (tasks[-1] if tasks else None),job[1],events
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
         def undo(task):return operate('undo',target_id=task['id'])[0]
+        def occupy_before_rename(request, destination, choice=None, *, any_child=False):
+            code = f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+original = w.rename_new
+def rename(source, target, **options):
+    path = Path(target)
+    expected = Path({str(destination)!r})
+    competing = path.parent == expected if {any_child!r} else path == expected
+    if competing:
+        with open(target, 'xb') as intruder:
+            intruder.write(b'other writer')
+    return original(source, target, **options)
+w.rename_new = rename
+raise SystemExit(w.main())
+'''
+            events = finish(start(request, code), choice)
+            return [event['task'] for event in events if event.get('event') == 'task'][-1], events
+
         def linked_tree(folder):
             (folder/'nested').mkdir(parents=True)
             (folder/'original').write_text('shared bytes')
@@ -166,6 +186,30 @@ raise SystemExit(w.main())
             assert task['state']=='completed' and source.read_bytes()==target.read_bytes()
             assert undo(task)['state']=='undone' and not target.exists() and source.exists()
             check('copy and undo preserve original and retain output in private Trash')
+            occupied = base/'appears-before-publish.txt'
+            request = dict(operation='copy', source=str(source), destination=str(occupied))
+            rejected, _ = occupy_before_rename(request, occupied)
+            assert rejected['state'] == 'failed', rejected
+            assert not rejected['mutations'] and rejected['stage_removed']
+            assert occupied.read_bytes() == b'other writer' and source.read_bytes() == b'original\n'
+            check('a rejected no-replace Copy cleans its stage and leaves a retryable failure')
+            before = occupied.stat().st_ino
+            rejected, _ = occupy_before_rename(request, occupied, 'replace')
+            assert rejected['state'] == 'needs_attention'
+            assert [step['state'] for step in rejected['mutations']] == ['applied']
+            backup = Path(rejected['replaced']['path'])
+            assert backup.stat().st_ino == before and occupied.stat().st_ino != before
+            assert backup.read_bytes() == b'other writer'
+            assert occupied.read_bytes() == b'other writer' and source.read_bytes() == b'original\n'
+            partial_replacement = rejected
+            check('a rejected publication after moving the replaced item retains the applied Trash receipt')
+            rejected, _ = occupy_before_rename(dict(operation='trash', source=str(source)),
+                                               data/'Trash/files', any_child=True)
+            assert rejected['state'] == 'failed' and not rejected['mutations']
+            assert not Path(rejected['trash']['info']).exists()
+            assert Path(rejected['trash']['path']).read_bytes() == b'other writer'
+            assert source.read_bytes() == b'original\n'
+            check('a collision inside Trash removes the unpublished metadata and preserves both files')
             task,_,_=operate('copy',source,target)
             rename_task,_,_=operate('rename',target,base/'renamed-copy.txt')
             assert undo(rename_task)['state']=='undone' and target.exists()
@@ -387,7 +431,15 @@ raise SystemExit(w.main())
             moved=base/'moved.txt'
             task,_,_=operate('move',source,moved)
             assert task['state']=='completed' and not source.exists() and moved.exists()
+            undone, events = occupy_before_rename(dict(operation='undo', target_id=task['id']), source)
+            assert any(event.get('event') == 'error' for event in events)
+            assert undone == task, undone
+            assert moved.read_bytes() == b'original\n' and source.read_bytes() == b'other writer'
+            saved = base/'saved-original-path-occupant.txt'
+            source.rename(saved)
+            check('a rejected Undo leaves its completed receipt and remains available after the occupant is moved aside')
             assert undo(task)['state']=='undone' and source.exists() and not moved.exists()
+            assert saved.read_bytes() == b'other writer'
             task,_,_=operate('rename',source,moved)
             assert task['state']=='completed' and undo(task)['state']=='undone'
             check('same filesystem move and rename plus undo')
@@ -628,6 +680,17 @@ raise SystemExit(w.main())
                 _,_,events=operate('inspect_recovery',target_id=task_id)
                 return next(e['plan'] for e in events if e.get('event')=='recovery_plan')
             def recover(task_id,plan):return operate('recover',target_id=task_id,receipt=plan['receipt'])
+            raced_target = Path(partial_replacement['destination'])
+            assert not preview(partial_replacement['id'])['can_apply']
+            occupant = base/'raced-replacement-occupant.txt'
+            raced_target.rename(occupant)
+            plan = preview(partial_replacement['id'])
+            assert plan['can_apply'], plan
+            recovered,_,_=recover(partial_replacement['id'],plan)
+            assert recovered['state']=='recovered'
+            assert raced_target.stat().st_ino == partial_replacement['replaced']['identity']['ino']
+            assert raced_target.read_bytes() == occupant.read_bytes() == b'other writer'
+            check('explicit recovery restores the archived replacement after the competing file is moved aside')
             task,_,_=operate('copy',incoming,replaced,choice='replace')
             child = Path(task['replaced']['path'])/'child'
             before = child.stat()

@@ -132,6 +132,7 @@ def apply(request, channel, directory):
             elif kind=='retrash':
                 item=action['item'];info=Path(item['info'])
                 w.secure_dir(info.parent);w.secure_dir(Path(item['path']).parent)
+                created_info = False
                 try:
                     fd=os.open(info,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                     with os.fdopen(fd,'w') as output:
@@ -139,7 +140,15 @@ def apply(request, channel, directory):
                     w.sync_directory(info.parent)
                 except FileExistsError:
                     if info.read_text()!=item['info_text']:raise Blocked('Trash metadata changed; nothing was overwritten.')
-                task.mutate(source,action['destination'],dict(action='trash',item=item))
+                else:
+                    created_info = True
+                try:
+                    task.mutate(source,action['destination'],dict(action='trash',item=item))
+                except w.DestinationOccupied:
+                    if created_info and w.trash_info_matches(item):
+                        info.unlink(missing_ok=True)
+                        w.sync_directory(info.parent)
+                    raise
             else:task.mutate(source,action['destination'])
         # If a restore syscall completed before its metadata unlink, complete
         # that bookkeeping only for exact metadata in our recorded receipts.

@@ -73,7 +73,10 @@ def main():
     parser.add_argument('--batch-status', action='store_true', help='verify accessible multi-file task outcomes')
     parser.add_argument('--batch-keyboard-caret', action='store_true',
                         help='verify caret events and batch outcomes while typing the destination with real keys')
-    parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
+    retries = parser.add_mutually_exclusive_group()
+    retries.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
+    retries.add_argument('--retry-destination-race', action='store_true',
+                         help='retry a Copy rejected when the destination appeared just before publication')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--compact-queue', action='store_true', help='exercise Queue on a 320-pixel primary output')
     parser.add_argument('--preview', action='store_true')
@@ -259,8 +262,10 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir = _scan
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
+        task_gate_needed = args.task_recovery or args.batch_tasks or args.retry_destination_race
         if args.task_recovery or args.batch_tasks:
-            assert args.tasks, '--task-recovery requires --tasks'
+            assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
+        if task_gate_needed:
             if not reader_gates:
                 gate=run/'task-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             task_gate=run/'task-gate-control';task_gate.mkdir()
@@ -281,6 +286,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         library=_cdll(*args,**kwargs)
         native=library.renameat2
         def _rename(*values):
+            destination = Path(os.fsdecode(values[3]))
+            race = _task_gate/'occupy-destination'
+            if race.is_file() and destination == Path(race.read_text()):
+                race.unlink()
+                with destination.open('xb') as occupant:
+                    occupant.write(b'other writer')
             result=native(*values)
             if result==0 and (_task_gate/'arm').exists():
                 _hold(source=os.fsdecode(values[1]),destination=os.fsdecode(values[3]))
@@ -316,7 +327,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             if args.preview_animation:
                 animated(preview_folder)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
-            if not reader_gates and not args.task_recovery and not args.batch_tasks:
+            if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             preview_gate=run/'preview-gate-control';preview_gate.mkdir()
             module.write_text(module.read_text()+"""
@@ -380,7 +391,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if reader_gates or args.task_recovery or args.batch_tasks or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
+            if reader_gates or task_gate_needed or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             def open_files():
@@ -3140,11 +3151,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'alt+Left')
                 loaded(fixture)
                 record('the actual Queue action undoes both completed items and preserves the skipped destination')
-            if args.retry_file_item:
-                directory = fixture/'Readonly'
+            if args.retry_file_item or args.retry_destination_race:
+                directory = fixture if args.retry_destination_race else fixture/'Readonly'
                 target = directory/'retry-result.txt'
                 source = fixture/'a.txt'
                 before = {b['id'] for b in files()['batches']}
+                if args.retry_destination_race:
+                    (task_gate/'occupy-destination').write_text(str(target))
                 choose(source.name, False)
                 click('copyTask')
                 wait(lambda: files()['ui']['operationVisible'], 'actual Copy confirmation opens')
@@ -3155,8 +3168,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 failed = wait(lambda: next((b for b in files()['batches'] if b['id'] not in before and b['state']=='failed'), None)
                               if not files()['task_busy'] else None, 'the real worker reports the write failure')
                 first = files()['task_history'][0]
-                assert first['state']=='failed' and first['destination']==str(target) and not target.exists()
-                directory.chmod(0o700)
+                assert first['state']=='failed' and first['destination']==str(target)
+                if args.retry_destination_race:
+                    assert 'destination became occupied' in first['message'] and target.read_bytes() == b'other writer'
+                    occupant = directory/'preserved-competing-file.txt'
+                    target.rename(occupant)
+                else:
+                    assert not target.exists()
+                    directory.chmod(0o700)
                 click('queueButton')
                 wait(lambda: files()['ui']['queueVisible'], 'real Queue opens')
                 details = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
@@ -3185,7 +3204,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      for b in files()['batches']), 'Undo affects the retried output')
                 assert source.read_text()=='abc' and not target.exists()
                 loaded(fixture)
-                record('Queue Details retries a failed item after permissions are restored and Undo removes only the retry output')
+                if args.retry_destination_race:
+                    assert occupant.read_bytes() == b'other writer'
+                    record('Queue Details retries a Copy rejected by a competing writer, and Undo leaves the competing file intact')
+                else:
+                    record('Queue Details retries a failed item after permissions are restored and Undo removes only the retry output')
             if args.tasks:
                 if args.tasks_narrow:
                     assert remote, '--tasks-narrow requires --remote-input'
