@@ -243,6 +243,8 @@ def preview(request):
         if ((playing and (clipboard or searching or password is not None or 'target_identity' not in request))
                 or target != request.get('target_identity', target)):
             raise ValueError('The image changed. Reopen its preview and try again.')
+        if target != request.get('listed_target_identity', target):
+            raise ValueError('The linked file changed. Choose Retry to preview the current target.')
         if not stat.S_ISREG(target['mode']):return dict(status='unsupported',kind='special',message='Preview is available for regular files only.')
         if identity(os.lstat(path))!=before:raise ValueError('The selected item changed while opening it.')
         head=bytearray();head_limit=min(target['size'],TEXT_BYTES+4)
@@ -316,7 +318,8 @@ def preview(request):
                           else 'Enter the password to preview this PDF.')
         except Exception as error:
             result=dict(status='error',message=str(error)or 'This preview could not be read.')
-        if identity(os.fstat(fd))!=target or identity(os.lstat(path))!=before:
+        if (identity(os.fstat(fd)) != target or identity(os.lstat(path)) != before
+                or stat.S_ISLNK(before['mode']) and identity(os.stat(path)) != target):
             raise ValueError('The file changed while its preview was being read. Try again.')
         return dict(result,source_identity=before,target_identity=target,bytes_read=os.lseek(fd,0,os.SEEK_CUR))
     finally:os.close(fd)

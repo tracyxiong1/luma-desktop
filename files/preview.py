@@ -170,7 +170,12 @@ class Preview(QObject):
         return self.adjacent_file(1) >= 0
 
     @staticmethod
-    def signature(row):return (row['_path'],tuple(sorted((row.get('_identity')or {}).items())))
+    def signature(row):
+        link = (row.get('_target_identity'), row['readable']) if row.get('link') else None
+        return row['_path'], row.get('_identity'), link
+
+    def same_entry(self, signature):
+        return self._signature is not None and signature[:2] == self._signature[:2]
 
     @Slot()
     def showSelected(self):
@@ -183,15 +188,44 @@ class Preview(QObject):
         if not self._opened:return
         row=self.selected()
         if row is None:self.close();return
-        if not self.browser.busy and self.signature(row)!=self._signature:
-            self._page=0;self.refresh()
+        signature = self.signature(row)
+        if self.browser.busy or signature == self._signature:
+            return
+        if self._target_identity is not None and self.same_entry(signature):
+            if not self._result.get('target_changed'):
+                self.invalidate_target()
+            return
+        self._page=0;self.refresh()
+
+    def clear_image(self):
+        self._image_url = ''
+        self.provider.image = QImage()
+        self.provider.key = ''
+        self.imageChanged.emit()
+
+    def invalidate_target(self):
+        message = ('The PDF changed. Choose Retry to preview the current target.' if self.kind == 'pdf'
+                   else 'The image changed. Choose Retry to preview the current target.')
+        self.cancel()
+        self._generation += 1
+        self._page = self._pages_hint = 0
+        self._pdf_password = None
+        self._password_needed = False
+        self._copy_message = ''
+        self._view_revision += 1
+        self._result = dict(status='error', message=message, target_changed=True)
+        self.resetAnimation()
+        self.clear_image()
+        self.reset_find_scope()
+        self.changed.emit()
 
     @Slot(int,int)
     def viewport(self,width,height):
         width=max(64,min(2048,width));height=max(64,min(2048,height))
         if(width,height)==(self._width,self._height):return
         self._width,self._height=width,height
-        if self._opened and not self._copying and self.kind!='text' and not self.passwordRequired:
+        if (self._opened and not self._copying and self.kind!='text' and not self.passwordRequired
+                and not self._result.get('target_changed')):
             self.pauseAnimation()
             self._resize.start()
             self.changed.emit()
@@ -211,7 +245,7 @@ class Preview(QObject):
 
     @Slot()
     def close(self):
-        self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
+        self.cancel();self._opened=False;self._generation+=1;self._result={};self._kind_hint='';self._pages_hint=0
         self.resetAnimation()
         self._target_identity = None
         self.reset_find_scope()
@@ -219,7 +253,7 @@ class Preview(QObject):
         self._password_needed = False
         self._view_key = None
         self._copy_message=''
-        self.provider.image=QImage();self.provider.key='';self.imageChanged.emit();self.changed.emit()
+        self.clear_image();self.changed.emit()
 
     def shutdown(self):self.closing=True;self.close()
 
@@ -391,6 +425,8 @@ class Preview(QObject):
         if not self._opened or self.closing:return
         row=self.selected()
         if not row or not row.get('_identity'):self.close();return
+        if self._result.get('target_changed') and self.same_entry(self.signature(row)):
+            return
         self.start(row,copy_image=False)
 
     @Slot()
@@ -547,8 +583,8 @@ class Preview(QObject):
             self._copying=True;self._copy_message='Copying image…'
         else:
             self.resetAnimation()
-            self._result={};self._image_url='';self.provider.image=QImage();self.provider.key=''
-            self.imageChanged.emit()
+            self._result={}
+            self.clear_image()
         viewport=(self._width,self._height)
         attempting_password = self._password_needed
         process=QProcess(self);self._process=process
@@ -667,6 +703,8 @@ class Preview(QObject):
                 self.settled.emit()
 
         request = dict(path=row['_path'], identity=row['_identity'], parent_pid=os.getpid(), **operation)
+        if '_target_identity' in row:
+            request['listed_target_identity'] = row['_target_identity']
 
         def send():
             process.write(json.dumps(request, ensure_ascii=True).encode() + b'\n')

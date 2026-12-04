@@ -197,10 +197,13 @@ def scan(request):
                 if row['link']:
                     target, attributes = inspect_link(entry.path)
                     # A filtered-out link can become eligible after its target changes.
-                    links.append((entry.path, link_signature(target, attributes)))
+                    snapshot = link_signature(target, attributes)
+                    links.append((entry.path, snapshot))
                     row.update(attributes)
                     if target is None:
                         target = own
+                    else:
+                        row['_target_identity'] = snapshot[0]
                 else:
                     row.update(entry_access(entry.path, stat.S_ISDIR(target.st_mode)))
                 row.update(directory=stat.S_ISDIR(target.st_mode), size=target.st_size,

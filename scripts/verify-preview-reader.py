@@ -420,6 +420,47 @@ raise SystemExit(w.main())
             assert process.returncode==0 and json.loads(out)['status']=='error'and'changed while'in json.loads(out)['message']
             result['held_source']=dict(wrapper=code,wrapper_sha256=hashlib.sha256(code.encode()).hexdigest(),request=req,response=json.loads(out))
             check('actual first read held while source changes cannot publish the old preview')
+
+            outside = folder/'external-link'
+            outside.mkdir()
+            bridge = outside/'bridge'
+            bridge.symlink_to(source)
+            link = folder/'displayed-link.txt'
+            link.symlink_to(bridge)
+            next_target = outside/'new.txt'
+            next_target.write_text('new external target')
+            new_bridge = outside/'replacement'
+            new_bridge.symlink_to(next_target)
+            link_ready = folder/'linked-read-held'
+            link_code = code.replace(str(ready), str(link_ready))
+            link_request = dict(path=str(link), identity=identity(link), parent_pid=os.getpid(),
+                                listed_target_identity=identity(source))
+            process = subprocess.Popen([str(ROOT/'.local/venv/bin/python'), '-c', link_code],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            children.append(process)
+            process.stdin.write(json.dumps(link_request).encode() + b'\n')
+            process.stdin.flush()
+            deadline = time.monotonic() + 10
+            process_stat = Path('/proc', str(process.pid), 'stat')
+            while not (link_ready.exists() and process_stat.read_text().rsplit(') ', 1)[1].startswith('T ')):
+                assert process.poll() is None and time.monotonic() < deadline
+                time.sleep(.02)
+            new_bridge.replace(bridge)
+            assert identity(link) == link_request['identity'] and identity(source) == link_request['listed_target_identity']
+            process.send_signal(signal.SIGCONT)
+            out, err = process.communicate(timeout=20)
+            response = json.loads(out)
+            assert process.returncode == 0 and not err
+            assert response['status'] == 'error' and 'changed while' in response['message'] and 'text' not in response
+            result['held_link_target'] = dict(request=link_request, response=response,
+                                             wrapper_sha256=hashlib.sha256(link_code.encode()).hexdigest())
+            check('retargeting an intermediate symlink during a real read discards bytes from the old open descriptor')
+            stale_target = read(link.name, listed_target_identity=link_request['listed_target_identity'])
+            assert stale_target['status'] == 'error' and 'linked file changed' in stale_target['message']
+            current_target = read(link.name, listed_target_identity=identity(next_target))
+            assert current_target['status'] == 'ready' and current_target['text'] == 'new external target'
+            check('a new worker rejects a stale listing target and can render the newly listed target')
+
             parent_ready=folder/'parent-ready.json';child_ready=folder/'parent-child-held'
             parent_code=f"""import json,os,signal,subprocess,time
 from pathlib import Path

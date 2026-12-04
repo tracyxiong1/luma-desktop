@@ -49,6 +49,7 @@ def main():
     parser.add_argument('--address-path', action='store_true', help='verify address drafts and literal paths')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
     parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
+    parser.add_argument('--preview-link-target', action='store_true', help='verify live text and invalidated image previews for external symlink targets')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
@@ -1019,35 +1020,128 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                 preview = settled_pdf()
                 assert preview['page'] == 1 and preview['pages'] == 2 and preview['target_identity']['ino'] == first
-                second = replace_pdf(['green', 'yellow', 'blue'])
-                assert second != first
-                click('previewPageNext')
-                refused = settled_pdf(preview['generation'])
-                result['linked_pdf_first_turn'] = {key: refused.get(key) for key in
-                                                   ('status', 'page', 'pages', 'message', 'target_identity')}
-                assert refused['status'] == 'error', result['linked_pdf_first_turn']
-                assert 'PDF changed' in refused['message'] and not refused['image_url']
-                click('previewPagePrevious')
-                again = settled_pdf(refused['generation'])
-                assert again['status'] == 'error' and not again['image_url'] and 'PDF changed' in again['message']
-                record('Next and Previous cannot display pages from a replacement PDF through an unchanged link')
+                # The render worker must still reject a replacement before the listing notices it.
+                reader = files()['worker_pid']
+                with os.fdopen(os.pidfd_open(reader), 'rb') as reader_fd:
+                    reader_stat = Path('/proc', str(reader), 'stat')
+                    assert int(reader_stat.read_text().rsplit(') ', 1)[1].split()[1]) == app_pid
+                    signal.pidfd_send_signal(reader_fd.fileno(), signal.SIGSTOP)
+                    try:
+                        wait(lambda: reader_stat.read_text().rsplit(') ', 1)[1].startswith('T '),
+                             'the isolated listing reader is stopped')
+                        second = replace_pdf(['green', 'yellow', 'blue'])
+                        assert second != first
+                        click('previewPageNext')
+                        refused = settled_pdf(preview['generation'])
+                        result['linked_pdf_first_turn'] = {key: refused.get(key) for key in
+                                                           ('status', 'page', 'pages', 'message', 'target_identity')}
+                        assert refused['status'] == 'error', result['linked_pdf_first_turn']
+                        assert 'PDF changed' in refused['message'] and not refused['image_url']
+                        click('previewPagePrevious')
+                        again = settled_pdf(refused['generation'])
+                        assert again['status'] == 'error' and not again['image_url'] and 'PDF changed' in again['message']
+                    finally:
+                        signal.pidfd_send_signal(reader_fd.fileno(), signal.SIGCONT)
+                record('Next and Previous reject a replacement PDF before the listing reader reports it')
 
+                stale = settled_pdf(again['generation'])
+                assert stale['target_changed'] and not stale['pages'] and not stale['image_url']
                 click('previewRetry')
-                preview = settled_pdf(again['generation'])
+                preview = settled_pdf(stale['generation'])
                 assert preview['status'] == 'ready' and preview['page'] == 1 and preview['pages'] == 3
                 assert preview['target_identity']['ino'] == second
                 third = replace_pdf(['purple', 'orange'])
                 assert third != second
-                click('previewZoomIn')
                 refused = settled_pdf(preview['generation'])
-                assert refused['status'] == 'error' and 'PDF changed' in refused['message'] and not refused['image_url']
+                assert refused['target_changed'] and not refused['image_url']
+                wait(lambda: not (ui := files()['ui'])['previewZoomIn']['enabled']
+                     and not ui['previewPageNext']['enabled'] and ui['previewImageStatus'] != 1,
+                     'the stale PDF view clears its image, page and zoom controls')
                 click('previewRetry')
                 preview = settled_pdf(refused['generation'])
                 assert preview['status'] == 'ready' and preview['page'] == 1 and preview['pages'] == 2
                 assert preview['target_identity']['ino'] == third
-                record('zoom cannot substitute a different PDF and explicit Retry opens the latest target from page one')
+                record('the changed link clears PDF rendering and disables page and zoom actions until Retry opens page one')
                 click('previewClose')
                 wait(lambda: not files()['ui']['previewVisible'], 'close linked PDF preview')
+                ev('key', 'alt+Left')
+                loaded(fixture)
+            if args.preview_link_target:
+                from PIL import Image
+
+                links = fixture/'Preview links'
+                links.mkdir()
+                text_target = run/'linked-content.txt'
+                image_target = run/'linked-image.png'
+                text_link = links/'Linked text.txt'
+                image_link = links/'Linked image.png'
+                text_link.symlink_to(text_target)
+                image_link.symlink_to(image_target)
+                text_target.write_text('original')
+                Image.new('RGB', (160, 100), 'red').save(image_target)
+
+                def rendered_link(link, after=-1, *, text=None, status='ready'):
+                    def rendered():
+                        view = files()
+                        preview, ui = view['preview'], view['ui']
+                        if (view['busy'] or not ui['previewOpened'] or preview['name'] != link.name
+                                or preview['generation'] <= after or preview['status'] != status):
+                            return None
+                        if text is not None and ui['previewTextPrefix'] != text:
+                            return None
+                        if status == 'ready' and text is None and ui['previewImageStatus'] != 1:
+                            return None
+                        assert [view['rows'][i]['name'] for i in view['selected_rows']] == [link.name]
+                        return view
+                    return wait(rendered, f'the original {link.name} preview shows {text or status}')
+
+                wait(lambda: not files()['busy'] and any(row['name'] == links.name for row in files()['rows']),
+                     'the directory reader lists the linked preview fixtures')
+                choose(links.name)
+                loaded(links)
+                choose(text_link.name, False)
+                ev('key', 'space')
+                original_text = rendered_link(text_link, text='original')
+                stat_before = text_target.stat()
+                replacement = run/'linked-replacement'
+                replacement.write_text('new text')
+                os.utime(replacement, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+                replacement.replace(text_target)
+                assert text_target.stat().st_size == stat_before.st_size
+                assert text_target.stat().st_mtime_ns == stat_before.st_mtime_ns
+                changed = rendered_link(text_link, original_text['preview']['generation'], text='new text')
+                record('an open text preview follows external inode replacement with unchanged size and mtime',
+                       old_inode=stat_before.st_ino, new_inode=changed['preview']['target_identity']['ino'])
+                text_target.unlink()
+                missing = rendered_link(text_link, changed['preview']['generation'], status='error')
+                assert not missing['preview']['image_url']
+                wait(lambda: not files()['ui']['previewTextPrefix'], 'the painted preview clears the missing text')
+                text_target.write_text('returned')
+                rendered_link(text_link, missing['preview']['generation'], text='returned')
+                record('a missing external text target clears stale content and renders again when restored')
+                click('previewClose')
+                wait(lambda: not files()['ui']['previewVisible'], 'close the linked text preview')
+
+                choose(image_link.name, False)
+                ev('key', 'space')
+                preview = rendered_link(image_link)
+                assert preview['ui']['previewCopyImage']['enabled']
+                old_inode = preview['preview']['target_identity']['ino']
+                Image.new('RGB', (160, 100), 'blue').save(replacement, format='PNG')
+                replacement.replace(image_target)
+                stale = rendered_link(image_link, preview['preview']['generation'], status='error')
+                assert not stale['preview']['image_url']
+                wait(lambda: not (ui := files()['ui'])['previewCopyImage']['enabled'] and ui['previewImageStatus'] != 1,
+                     'the stale image clears its paint and disables Copy Image')
+                assert 'Retry' in stale['preview']['message']
+                click('previewRetry')
+                reopened = rendered_link(image_link, stale['preview']['generation'])
+                new_inode = reopened['preview']['target_identity']['ino']
+                assert new_inode != old_inode and new_inode == image_target.stat().st_ino
+                record('an external image replacement clears the old render and disables copying until Retry',
+                       old_inode=old_inode, new_inode=new_inode)
+                click('previewClose')
+                wait(lambda: not files()['ui']['previewVisible'], 'close the linked image preview')
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if args.parent_selection:
