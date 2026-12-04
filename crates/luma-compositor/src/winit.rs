@@ -400,6 +400,42 @@ impl Luma {
         Some(serial)
     }
 
+    pub fn set_scale(&mut self, scale: f64) -> bool {
+        if !OUTPUT_SCALES.contains(&scale)
+            || self.pending_output.is_some()
+            || self.virtual_secondary.is_some()
+            || self.space.outputs().nth(1).is_some()
+        {
+            return false;
+        }
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return false;
+        };
+        if let Some(OutputPreview {
+            previous: PreviewMode::Single { size, .. },
+            ..
+        }) = &self.output_preview
+        {
+            // A scale-only request supersedes the trial without adopting
+            // the trial's unconfirmed physical dimensions.
+            if self.queue_output(*size, scale, false).is_none() {
+                return false;
+            }
+            self.output_preview = None;
+            return true;
+        }
+        let scale_changed = output.current_scale().fractional_scale() != scale;
+        if scale_changed {
+            self.cancel_pointer_gestures_for_output_change();
+        }
+        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        self.refresh_output_surfaces();
+        if scale_changed {
+            self.cancel_resize_for_output_change();
+        }
+        true
+    }
+
     fn queue_output(
         &mut self,
         size: Size<i32, Physical>,

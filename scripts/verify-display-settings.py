@@ -301,6 +301,32 @@ def main():
                 assert saved.read_bytes()==previous
                 record('Escape reverts a visible preview and leaves the confirmed profile intact')
 
+                def set_scale(scale):
+                    result = subprocess.run([sys.executable, '-B', str(product/'scripts/lumactl.py'),
+                                             str(run), 'set-scale', str(scale)],
+                                            check=True, capture_output=True, timeout=5)
+                    reply = json.loads(result.stdout)
+                    assert reply['status'] == 'accepted', reply
+
+                def visible_scale(scale):
+                    actual = state()
+                    output = actual['outputs'][0]
+                    if (output['scale'] == scale and output['configuration_id'] == output['presented_configuration_id']
+                            and actual['display_preview'] is None and not settings()['ui']['confirmation_visible']):
+                        return output
+
+                trial = preview(896, 576, 1.25)
+                set_scale(1.5)
+                superseded = wait(lambda: visible_scale(1.5), 'a scale-only command supersedes the visible trial')
+                result['scale_during_preview'] = superseded
+                assert (superseded['physical_width'], superseded['physical_height']) == (1280, 800), superseded
+                assert saved.read_bytes() == previous
+                assert control.request('confirm_output_preview', configuration_id=trial)['reason'] == 'stale_output_preview'
+                set_scale(1.0)
+                wait(lambda: visible_scale(1.0), 'ordinary scale changes still work after retiring the trial')
+                record('a scale-only command cancels the trial size and uses the confirmed physical dimensions',
+                       output=superseded)
+
                 trial = preview(896, 576, 1.25)
                 ev('windowsize', '--sync', session['host_window'], 1040, 680)
                 resized = wait(lambda: output if

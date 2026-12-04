@@ -1,7 +1,6 @@
 use smithay::{
     delegate_fractional_scale, delegate_viewporter,
     desktop::{find_popup_root_surface, Window},
-    output::Scale,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Rectangle, Transform},
     wayland::{
@@ -111,30 +110,6 @@ impl Luma {
         if self.window_scale(window) != old_scale {
             self.update_window_scale(window);
         }
-    }
-
-    pub fn set_scale(&mut self, scale: f64) -> bool {
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
-            || self.pending_output.is_some()
-            || self.virtual_secondary.is_some()
-            || self.space.outputs().nth(1).is_some()
-        {
-            return false;
-        }
-        let Some(output) = self.space.outputs().next().cloned() else {
-            return false;
-        };
-        self.output_preview = None;
-        let scale_changed = output.current_scale().fractional_scale() != scale;
-        if scale_changed {
-            self.cancel_pointer_gestures_for_output_change();
-        }
-        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
-        self.refresh_output_surfaces();
-        if scale_changed {
-            self.cancel_resize_for_output_change();
-        }
-        true
     }
 
     pub fn refresh_output_surfaces(&mut self) {
