@@ -100,7 +100,22 @@ def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,ap
     wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
          'actual Launcher receives native focus')
     send_input('key','ctrl+a');send_input('type','--clearmodifiers',name)
-    wait(lambda:len(diagnostic().get('filtered_catalog',[]))==1 and diagnostic()['filtered_catalog'][0]['desktop_id']==desktop_id,'actual fixture search result')
+
+    def fixture_selected():
+        state = diagnostic()
+        matches = state.get('filtered_catalog', [])
+        ui = state.get('switcher_ui', {})
+        actions = ui.get('catalog_actions', {})
+        result = actions.get('result') or {}
+        # A fixture can replace the original application's entry under the
+        # same desktop ID. Wait for the new name and the active search view.
+        return (state.get('catalog_query') == name and len(matches) == 1
+                and matches[0]['desktop_id'] == desktop_id and matches[0]['name'] == name
+                and ui.get('catalog_popup_native_focused') and actions.get('search_focused')
+                and actions.get('result_desktop_id') == desktop_id
+                and result.get('visible') and result.get('enabled'))
+
+    wait(fixture_selected, 'the new fixture is the active Launcher search result')
     send_input('key','Return')
     def launched():
         current=json.loads((run/'application-service-state.json').read_text())
