@@ -95,8 +95,9 @@ def inspect(request, channel, directory):
             payload=value.get('stage') and step['source']==str(Path(value['stage'])/'payload')
             info=step.get('trash_info')
             if payload:
+                label = 'Keep created folder in Trash: ' if value['operation'] == 'mkdir' else 'Keep published copy in Trash: '
                 action=dict(id=action_id,kind='trash_copy',source=target,destination=None,
-                            label='Keep published copy in Trash: '+target)
+                            label=label+target)
             else:
                 if snapshot(source) is not None:
                     raise Blocked('A previous location is now occupied. Recovery will not overwrite it: '+source)

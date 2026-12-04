@@ -277,7 +277,7 @@ if sys.argv[0].endswith('/files/scan.py'):
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
         task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
                             or args.rename_draft or args.publication_replacement or args.undo_source_race
-                            or args.target_parent_race or args.relocated_publication_recovery)
+                            or args.target_parent_race or args.relocated_publication_recovery or args.new_folder)
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -2596,6 +2596,41 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert {batch['id'] for batch in files()['batches']} == saved_batches
                 parent.rmdir()
                 displaced.rename(parent)
+                record('replacing the parent while the dialog is open cannot enqueue creation in either location')
+
+                target = parent/'Created during relocation'
+                (task_gate/'relocate-destination').write_text(json.dumps(dict(destination=str(target), retained=str(displaced))))
+                set_name(open_mkdir(), target.name)
+                click('operationAccept')
+                moved_task = task_finished('needs_attention', target, empty_task['id'])
+                published = displaced/target.name
+                inode = published.stat().st_ino
+                assert moved_task['stage_removed'] and not list(displaced.glob('.luma-task-*'))
+                assert list(parent.iterdir()) == [parent/'other.txt']
+                click('taskHistory')
+                review = wait(lambda: next((item for item in files()['ui']['recoveryButtons']
+                                            if item['id'] == moved_task['id'] and item['geometry']['enabled']), None),
+                              'the relocated directory creation is offered for review')
+                click_box(review['geometry'])
+                plan = wait(lambda: ui['recoveryPlan'] if (ui := files()['ui'])['recoveryVisible']
+                            and ui['recoveryPlan']['target_id'] == moved_task['id'] else None,
+                            'the real New Folder recovery plan opens')
+                assert plan['can_apply'] and str(published) in plan['actions'][0], plan
+                click('recoveryAccept')
+                recovered = wait(lambda: task if not (value := files())['task_busy']
+                                 and (task := value['task']).get('state') == 'recovered'
+                                 and task.get('id') == moved_task['id'] else None,
+                                 'the actual recovery preserves the original new folder')
+                assert Path(recovered['recovery_saved_0']['path']).stat().st_ino == inode
+                assert not published.exists() and not target.exists() and (parent/'other.txt').read_text() == 'unchanged'
+                assert (displaced/folder.name/inside.name).read_bytes() == b'keep original directory'
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['historyVisible'], 'History closes after New Folder recovery')
+                (parent/'other.txt').unlink()
+                parent.rmdir()
+                displaced.rename(parent)
+                record('History reviews the relocated New Folder and keeps its original inode in Trash')
+
                 actor.close()
                 actor = None
                 if remote:
@@ -2604,7 +2639,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                          'New Folder restores the original output for later checks')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-                record('replacing the parent while the dialog is open cannot enqueue creation in either location')
             if args.favorites:
                 alpha, empty = fixture/'Alpha', fixture/'Empty'
                 saved = run/'state/luma/files-favorites.json'

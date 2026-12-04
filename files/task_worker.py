@@ -518,6 +518,16 @@ class Task:
     def fingerprints(self, path, channel=None):
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
 
+    def open_destination_parent(self, parent, expected, message):
+        try:
+            self.destination_parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise ValueError(message) from error
+        opened = os.fstat(self.destination_parent_fd)
+        if (opened.st_dev, opened.st_ino) != (expected['dev'], expected['ino']):
+            raise ValueError(message)
+        return opened
+
     def destination_parent_matches(self, parent):
         try:
             named = os.lstat(parent)
@@ -538,10 +548,11 @@ class Task:
                                                        dev=info.st_dev, ino=info.st_ino)
 
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
-               folder_creation=None, expected_source=None, expected_contents=None, published_copy=None,
+               expected_source=None, expected_contents=None, published_copy=None,
                publish_to_destination=False):
         target = Path(target)
         source_path = Path(source)
+        creating_folder = publish_to_destination and self.value['operation'] == 'mkdir'
         bound_source = publish_to_destination and source_path.is_relative_to(target.parent)
         if bound_source:
             relative_source = source_path.relative_to(target.parent)
@@ -568,7 +579,7 @@ class Task:
         self.update()
         if publish_to_destination and not self.destination_parent_matches(target.parent):
             steps.pop()
-            raise ValueError(DESTINATION_FOLDER_CHANGED)
+            raise ValueError(FOLDER_CHANGED if creating_folder else DESTINATION_FOLDER_CHANGED)
         if published_copy is not None:
             destination, expected = published_copy
             try:
@@ -585,32 +596,22 @@ class Task:
         if current != original:
             steps.pop()
             raise SourceChanged(SOURCE_CHANGED)
-        if folder_creation is None:
-            try:
-                if publish_to_destination:
-                    # A rename of the parent after the check must not redirect publication.
-                    if bound_source:
-                        rename_new(relative_source, target.name, directory_fd=self.destination_parent_fd)
-                    else:
-                        rename_new(source, target.name, target_directory_fd=self.destination_parent_fd)
+        try:
+            if publish_to_destination:
+                # A rename of the parent after the check must not redirect publication.
+                if bound_source:
+                    rename_new(relative_source, target.name, directory_fd=self.destination_parent_fd)
                 else:
-                    rename_new(source, target)
-            except FileExistsError as error:
-                if identity(source_path) != step['identity']:
-                    raise
-                steps.pop()
-                raise DestinationOccupied('The destination became occupied; nothing was overwritten') from error
-        else:
-            try:
-                self.publish_folder(Path(source), Path(target), folder_creation)
-            except (ValueError, FileExistsError) as error:
-                # The rename did not publish anything and the stage still owns the payload.
-                steps.pop()
-                if isinstance(error, FileExistsError):
-                    raise ValueError(FOLDER_EXISTS) from error
+                    rename_new(source, target.name, target_directory_fd=self.destination_parent_fd)
+            else:
+                rename_new(source, target)
+        except FileExistsError as error:
+            if identity(source_path) != step['identity']:
                 raise
-            if folder_creation_destination(folder_creation) != Path(target):
-                raise ValueError(FOLDER_CHANGED)
+            steps.pop()
+            if creating_folder:
+                raise ValueError(FOLDER_EXISTS) from error
+            raise DestinationOccupied('The destination became occupied; nothing was overwritten') from error
         sync_directory(source_path.parent)
         if publish_to_destination:
             os.fsync(self.destination_parent_fd)
@@ -619,7 +620,7 @@ class Task:
             sync_directory(target.parent)
             result = identity(target)
         if any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
-            raise ValueError(FOLDER_CHANGED if folder_creation is not None else MOVED_ITEM_CHANGED)
+            raise ValueError(FOLDER_CHANGED if creating_folder else MOVED_ITEM_CHANGED)
         if publish_to_destination and not self.destination_parent_matches(target.parent):
             self.record_relocated_destination(target.parent)
             raise ValueError('The destination folder moved during publication. Review the recorded locations.')
@@ -766,22 +767,6 @@ class Task:
             return stage
         return Path(f'/proc/self/fd/{self.destination_parent_fd}') / stage.name
 
-    def publish_folder(self, source, target, request):
-        if folder_creation_destination(request) != target:
-            raise ValueError(FOLDER_CHANGED)
-        parent = target.parent
-        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            info = os.fstat(fd)
-            expected = request['folder_identity']
-            if (info.st_dev, info.st_ino) != (expected['dev'], expected['ino']):
-                raise ValueError(FOLDER_CHANGED)
-            # Both operands use the same open parent, even if its name is reused
-            # while the kernel performs the no-replace rename.
-            rename_new(source.relative_to(parent), target.name, directory_fd=fd)
-        finally:
-            os.close(fd)
-
     def create_folder(self, request):
         destination = folder_creation_destination(request)
         if destination != Path(request['destination']):
@@ -789,15 +774,18 @@ class Task:
         if exists(destination):
             raise ValueError(FOLDER_EXISTS)
         self.channel.poll()
+        self.open_destination_parent(destination.parent, request['folder_identity'], FOLDER_CHANGED)
         # The private stage inherits the parent's default ACL and setgid. Create
         # the new directory inside it so the inode can be journaled before publication.
-        payload = self.make_stage(destination.parent)/'payload'
+        stage = self.make_stage(destination.parent)
+        payload = self.stage_location(stage)/'payload'
         payload.mkdir()
         sync_directory(payload)
         fingerprints = self.fingerprints(payload, self.channel)
         self.channel.poll()
         self.update('committing')
-        output = self.mutate(payload, destination, folder_creation=request)
+        output = self.mutate(stage/'payload', destination, expected_contents=fingerprints,
+                             publish_to_destination=True)
         self.update('completed', published=True, output_identity=output,
                     undo_available=True, message='Folder created.', **fingerprints)
 
@@ -839,10 +827,7 @@ class Task:
         if expected_parent and any(parent_identity[k]!=expected_parent[k] for k in ('dev','ino')):
             raise ValueError('The queued destination folder changed; no file was published')
         self.channel.poll()
-        self.destination_parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        opened = os.fstat(self.destination_parent_fd)
-        if (opened.st_dev, opened.st_ino) != (parent_identity['dev'], parent_identity['ino']):
-            raise ValueError(DESTINATION_FOLDER_CHANGED)
+        opened = self.open_destination_parent(parent, parent_identity, DESTINATION_FOLDER_CHANGED)
         same_device=os.lstat(source).st_dev==opened.st_dev
         copy_snapshot=None
         if operation=='copy'or not same_device:

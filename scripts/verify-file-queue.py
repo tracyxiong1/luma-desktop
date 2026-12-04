@@ -955,6 +955,33 @@ raise SystemExit(w.main())
                 assert rows(interrupted_id)[0][3] == 'recovered'
                 check('interruption after publishing a directory keeps its inode recoverable through the journal')
 
+                early_id = creation('at prepared intent')
+                early_moved = base/'parent at prepared intent'
+                replace_parent_before_publish = f"""import os, sys
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+original = w.Task.update
+displaced = False
+def update(self, state=None, **options):
+    global displaced
+    original(self, state, **options)
+    steps = self.value['mutations']
+    if not displaced and self.value['state'] == 'committing' and steps and steps[-1]['state'] == 'prepared':
+        displaced = True
+        os.rename({str(folder_parent)!r}, {str(early_moved)!r})
+        os.mkdir({str(folder_parent)!r})
+w.Task.update = update
+raise SystemExit(w.main())
+"""
+                events = finish(start(dict(operation='run_batch', target_id=early_id), replace_parent_before_publish))
+                receipt = next(event['task'] for event in reversed(events) if event.get('event') == 'task')
+                assert batch(events, early_id)['counts'] == {'failed': 1} and 'parent folder changed' in receipt['message']
+                assert receipt['stage_removed'] and not receipt['mutations'] and not list(early_moved.glob('.luma-task-*'))
+                assert list(folder_parent.iterdir()) == [] and not (early_moved/'at prepared intent').exists()
+                folder_parent.rmdir()
+                early_moved.rename(folder_parent)
+                check('replacing the parent after the intent prevents New Folder publication and cleans the moved stage')
+
                 final_id = creation('at final rename')
                 moved = base/'parent at final rename'
                 rename_parent = f"""import os
@@ -971,10 +998,35 @@ raise SystemExit(w.main())
 """
                 events = finish(start(dict(operation='run_batch', target_id=final_id), rename_parent))
                 assert batch(events, final_id)['counts'] == {'needs_attention': 1}
-                assert list(folder_parent.iterdir()) == [] and (moved/'at final rename').is_dir()
+                published = moved/'at final rename'
+                assert list(folder_parent.iterdir()) == [] and published.is_dir()
                 receipt = next(event['task'] for event in reversed(events) if event.get('event') == 'task')
                 assert not receipt['undo_available'] and receipt['mutations'][0]['state'] == 'prepared'
+                assert receipt['stage_removed'] and not list(moved.glob('.luma-task-*'))
                 check('renaming the open parent at publication cannot create anything in its replacement')
+
+                child_id = rows(final_id)[0][0]
+                recovery = command('inspect_recovery', target_id=child_id)
+                plan = next(event['plan'] for event in recovery if event.get('event') == 'recovery_plan')
+                assert plan['can_apply'] and plan['actions'][0]['source'] == str(published), plan
+                inode = published.stat()
+                child = published/'added.txt'
+                child.write_text('work after creation')
+                refused = command('recover', target_id=child_id, receipt=plan['receipt'])
+                assert any(event['event'] == 'error' for event in refused) and child.read_text() == 'work after creation'
+                check('New Folder recovery refuses a directory populated after review')
+                child.unlink()
+                os.utime(published, ns=(inode.st_atime_ns, inode.st_mtime_ns))
+                recovery = command('inspect_recovery', target_id=child_id)
+                plan = next(event['plan'] for event in recovery if event.get('event') == 'recovery_plan')
+                assert plan['can_apply']
+                command('recover', target_id=child_id, receipt=plan['receipt'])
+                receipt_path = Path(env['XDG_STATE_HOME'])/'luma/file-tasks'/(child_id+'.json')
+                recovered = json.loads(receipt_path.read_text())
+                assert recovered['state'] == 'recovered' and not published.exists() and not list(folder_parent.iterdir())
+                assert Path(recovered['recovery_saved_0']['path']).stat().st_ino == inode.st_ino
+                assert rows(final_id)[0][3] == 'recovered'
+                check('New Folder recovery finds the relocated directory and keeps its original inode in Trash')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)
