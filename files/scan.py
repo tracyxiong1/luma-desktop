@@ -16,6 +16,7 @@ import unicodedata
 POLL_INTERVAL = 2.0
 LINKED_ENTRIES_PER_POLL = 128
 BREADCRUMB_TARGETS_PER_POLL = 32
+VOLUME_TARGETS_PER_POLL = 16
 METADATA_POLL_BUDGET = 0.025
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
@@ -77,11 +78,9 @@ def read_mounts(table):
     return mounts
 
 
-def inspect_places(entries):
-    for item in entries:
-        item.update(directory_target(item['path'], item.get('read_only', False)))
-        item['label'] = display(item['label'])
-    return entries
+def inspect_place(item):
+    return dict(item, label=display(item['label']),
+                **directory_target(item['path'], item.get('read_only', False)))
 
 
 def ordinary_places(initial, desktop):
@@ -105,10 +104,10 @@ def ordinary_places(initial, desktop):
                 result.append(dict(label='Remote ' + label, path=path, mount=False))
     if initial != home and initial != desktop:
         result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
-    return inspect_places(result)
+    return [inspect_place(item) for item in result]
 
 
-def volume_places(mounts):
+def volume_candidates(mounts):
     root_place = dict(label='Filesystem', path='/', mount=True, read_only=False)
     result = [root_place]
     pseudo = {'proc', 'sysfs', 'devtmpfs', 'devpts', 'tmpfs', 'cgroup', 'cgroup2',
@@ -121,11 +120,19 @@ def volume_places(mounts):
         if (path.startswith(('/proc/', '/sys/', '/dev/')) or
                 (path.startswith('/run/') and not path.startswith('/run/media/'))):
             continue
-        if path in seen or filesystem in pseudo or not os.path.isdir(path):
+        if path in seen or filesystem in pseudo:
             continue
         seen.add(path)
         result.append(dict(label=Path(path).name or path, path=path, mount=True, read_only=read_only))
-    return inspect_places(result)
+    return result
+
+
+def inspect_volume(candidate, known=False):
+    # mountinfo also includes file bind mounts. Keep known directory volumes
+    # visible as unavailable if a permission change prevents resolving them.
+    if known or os.path.isdir(candidate['path']):
+        return inspect_place(candidate)
+    return None
 
 
 def mount_change_affects_folder(previous, current, paths):
@@ -298,27 +305,46 @@ def main():
         return 1
     watched = table = None
     mounted = {}
-    locations, volumes = [], []
+    locations, candidates, volumes = [], [], []
+    volume_cursor = 0
     paths = set()
     breadcrumb_paths = ()
     breadcrumbs = []
     breadcrumb_cursor = 0
 
-    def refresh_places(*, check_mounts=False, publish=False):
-        nonlocal locations, volumes, mounted
+    def refresh_volume_permissions():
+        nonlocal volume_cursor
+        changed = False
+        deadline = time.monotonic() + METADATA_POLL_BUDGET
+        for _ in range(min(VOLUME_TARGETS_PER_POLL, len(candidates))):
+            index = volume_cursor
+            current = inspect_volume(candidates[index], known=volumes[index] is not None)
+            if current != volumes[index]:
+                volumes[index] = current
+                changed = True
+            volume_cursor = (index + 1) % len(candidates)
+            if time.monotonic() >= deadline:
+                break
+        return changed
+
+    def refresh_places(*, check_mounts=False, periodic=False, publish=False):
+        nonlocal locations, candidates, volumes, volume_cursor, mounted
         current_locations = ordinary_places(request['initial'], request.get('desktop'))
         changed = current_locations != locations
         locations = current_locations
         affects_folder = False
-        if check_mounts:
-            current_mounts = read_mounts(table)
-            if publish or current_mounts != mounted:
-                current_volumes = volume_places(current_mounts)
-                changed |= current_volumes != volumes
-                affects_folder = mount_change_affects_folder(mounted, current_mounts, paths)
-                volumes, mounted = current_volumes, current_mounts
+        current_mounts = read_mounts(table) if check_mounts else mounted
+        if publish or current_mounts != mounted:
+            candidates = volume_candidates(current_mounts)
+            current_volumes = [inspect_volume(candidate) for candidate in candidates]
+            changed |= current_volumes != volumes
+            affects_folder = mount_change_affects_folder(mounted, current_mounts, paths)
+            volumes, mounted = current_volumes, current_mounts
+            volume_cursor = 0
+        elif periodic:
+            changed |= refresh_volume_permissions()
         if publish or changed:
-            emit(dict(event='places', places=locations + volumes))
+            emit(dict(event='places', places=locations + [item for item in volumes if item is not None]))
         if affects_folder:
             emit(dict(event='changed'))
 
@@ -382,20 +408,21 @@ def main():
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
         locations = ordinary_places(request['initial'], request.get('desktop'))
-        volumes = volume_places(mounted)
+        candidates = volume_candidates(mounted)
+        volumes = [inspect_volume(candidate) for candidate in candidates]
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   directory_entry_identity=entry_identity,
                   name_max=os.pathconf(path, 'PC_NAME_MAX'),
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
-                  watch_errno=watch_error, places=locations + volumes,
+                  watch_errno=watch_error, places=locations + [item for item in volumes if item is not None],
                   breadcrumb_targets=breadcrumbs))
 
         while watched is None:
             # Per-user inotify limits can be exhausted by unrelated processes.
             # Install the replacement watch before the final check to cover the gap.
             time.sleep(POLL_INTERVAL)
-            refresh_places(check_mounts=table is not None)
+            refresh_places(check_mounts=table is not None, periodic=True)
             current = os.stat(path)
             current_entry = os.lstat(path) if entry is not None else None
             watched, _ = watch(path)
@@ -440,7 +467,7 @@ def main():
                     refresh_breadcrumbs()
             mount_notice = table is not None and table.fileno() in ready
             if periodic or mount_notice:
-                refresh_places(check_mounts=mount_notice)
+                refresh_places(check_mounts=mount_notice, periodic=periodic)
             if watched in ready:
                 if not os.read(watched, 65536):
                     break
@@ -464,7 +491,7 @@ def main():
                     notifications.register(table, select.POLLPRI)
                 while True:
                     ready = notifications.poll(round(POLL_INTERVAL * 1000))
-                    refresh_places(check_mounts=bool(ready))
+                    refresh_places(check_mounts=bool(ready), periodic=True)
                     if os.path.isdir(path) and access(path, os.R_OK | os.X_OK):
                         emit(dict(event='changed'))
                         break
