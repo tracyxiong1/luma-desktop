@@ -49,23 +49,48 @@ def startup_phases(log, started):
             for name, stamp, previous in zip(order, stamps[1:], stamps[:-1], strict=True)}
 
 
-def measure_idle_scene(control, run, samples):
-    def snapshot():
-        clock = json.loads((run/'shell-state.json').read_text())['top_panel']['clock']
-        return clock, control.request('metrics')['rendered_frames']
+def measure_idle_scene(control, run, samples, *, require_clock_rollover=False):
+    def clock():
+        return json.loads((run/'shell-state.json').read_text())['top_panel']['clock']
 
-    def sample():
-        before_clock, before_frames = snapshot()
-        time.sleep(.8)
-        after_clock, after_frames = snapshot()
-        clock_changed = before_clock != after_clock
-        frames = after_frames - before_frames
-        measured = dict(clock_before=before_clock, clock_after=after_clock, frames_in_800ms=frames)
-        samples.append(measured)
-        assert frames <= 1 + clock_changed, measured
-        return measured if not clock_changed else None
+    def set_trace(enabled):
+        assert control.request('trace_frames', enabled=enabled)['status'] == 'accepted'
 
-    return wait(sample, 'an idle sample with the same menu-bar clock text', 4)
+    already_tracing = control.request('metrics')['frame_trace']['enabled']
+    if not already_tracing:
+        set_trace(True)
+    saw_rollover = False
+    try:
+        before = control.request('metrics')
+        before_clock = clock()
+        deadline = time.monotonic() + (67 if require_clock_rollover else 4)
+        while time.monotonic() < deadline:
+            time.sleep(.8)
+            after_clock = clock()
+            after = control.request('metrics')
+            start, end = before['frame_trace'], after['frame_trace']
+            frames = after['rendered_frames'] - before['rendered_frames']
+            commits = [dict(index=frame['index'], surface_commits=frame.get('surface_commits'))
+                       for frame in end['samples'] if frame['index'] > start['total']]
+            complete_trace = (end['enabled'] and end['generation'] == start['generation']
+                              and end['total'] - start['total'] == frames and len(commits) == frames)
+            clock_changed = before_clock != after_clock
+            menu_only = any(set(frame['surface_commits'] or {}) == {'menu_bar'} for frame in commits)
+            clock_credit = int(complete_trace and clock_changed and menu_only)
+            measured = dict(clock_before=before_clock, clock_after=after_clock, frames_in_800ms=frames,
+                            trace_complete=complete_trace, frames=commits, clock_credit=clock_credit)
+            samples.append(measured)
+            assert complete_trace and frames <= 1 + clock_credit, measured
+            saw_rollover |= clock_changed
+            if not clock_changed and (saw_rollover or not require_clock_rollover):
+                return measured
+            # Share the endpoint so a rollover cannot fall between samples.
+            before, before_clock = after, after_clock
+        expectation = 'clock rollover and a stable idle sample' if require_clock_rollover else 'stable idle sample'
+        raise AssertionError(f'Timed out waiting for {expectation}')
+    finally:
+        if not already_tracing:
+            set_trace(False)
 
 
 def main():
@@ -91,6 +116,8 @@ def main():
                         help='check that all three workspace popups are still lazy after Shell startup')
     parser.add_argument('--expect-deferred-application-menu', action='store_true',
                         help='check that the application popup is absent after Shell startup')
+    parser.add_argument('--idle-at-clock-rollover', action='store_true',
+                        help='keep sampling the recovered idle desktop across the next real minute')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -492,7 +519,8 @@ def main():
                  'the pointer and focus have reached the empty desktop')
             time.sleep(.3)
             result['idle_scene_samples'] = []
-            idle = measure_idle_scene(control, run, result['idle_scene_samples'])
+            idle = measure_idle_scene(control, run, result['idle_scene_samples'],
+                                      require_clock_rollover=args.idle_at_clock_rollover)
             record('idle scene does not redraw continuously', **idle)
             if remote:
                 result['remote_terminal'] = remote.close(control)
