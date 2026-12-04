@@ -21,6 +21,8 @@ class Cancelled(Exception): pass
 
 FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
+CONTENT_FINGERPRINT = 'sha256-file-blocks-v1'
+FINGERPRINT_BLOCK_SIZE = 1024 * 1024
 
 
 def task_error_message(error):
@@ -279,7 +281,9 @@ def copy_metadata(source, target):
     raise ValueError(message)
 
 
-def tree_fingerprints(path, channel=None):
+def tree_fingerprints(path, channel=None, *, algorithm=CONTENT_FINGERPRINT):
+    if algorithm not in (None, CONTENT_FINGERPRINT):
+        raise ValueError('This task has an unsupported content fingerprint')
     digest=hashlib.sha256()
     link_digest=hashlib.sha256()
     metadata_digest=hashlib.sha256()
@@ -305,9 +309,12 @@ def tree_fingerprints(path, channel=None):
             with os.fdopen(fd,'rb')as source:
                 if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
                     raise ValueError('The item changed while checking its contents')
-                while data:=source.read(1024*1024):
-                    if channel:channel.poll()
-                    digest.update(data)
+                if algorithm == CONTENT_FINGERPRINT and s.st_size >= FINGERPRINT_BLOCK_SIZE:
+                    digest.update(block_fingerprint(source.fileno(), s.st_size, channel))
+                else:
+                    while data:=source.read(1024*1024):
+                        if channel:channel.poll()
+                        digest.update(data)
                 if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
                     raise ValueError('The item changed while checking its contents')
         else:raise ValueError('This file type cannot be copied or undone yet')
@@ -358,6 +365,35 @@ def file_data_ranges(fd, size):
         position = end
 
 
+def block_fingerprint(fd, size, channel):
+    """Hash numbered logical blocks, treating allocated zeros and holes alike."""
+    digest = hashlib.sha256()
+    next_block = 0
+    for start, end in file_data_ranges(fd, size):
+        offset = max(next_block, start // FINGERPRINT_BLOCK_SIZE * FINGERPRINT_BLOCK_SIZE)
+        while end is None or offset < end:
+            if channel:
+                channel.poll()
+            data = os.pread(fd, FINGERPRINT_BLOCK_SIZE, offset)
+            # A regular file read can be short even before EOF.
+            while data and len(data) < FINGERPRINT_BLOCK_SIZE:
+                extra = os.pread(fd, FINGERPRINT_BLOCK_SIZE - len(data), offset + len(data))
+                if not extra:
+                    break
+                data += extra
+            if not data:
+                break
+            nonzero = data.rstrip(b'\0')
+            if nonzero:
+                digest.update(offset.to_bytes(8, 'big'))
+                digest.update(len(nonzero).to_bytes(4, 'big'))
+                digest.update(nonzero)
+            offset += FINGERPRINT_BLOCK_SIZE
+        # A block can span several extents. It has already been fully read.
+        next_block = offset
+    return digest.digest()
+
+
 def copy_inventory(path, channel=None):
     digest = hashlib.sha256()
 
@@ -395,7 +431,7 @@ class Task:
         self.conflict_rules = {} if conflict_rules is None else conflict_rules
         self.has_remaining = has_remaining
         self.batch_uses_source = batch_uses_source
-        self.value=dict(version=2,id=request['id'],operation=request['operation'],state='preparing',
+        self.value=dict(version=2,content_fingerprint=CONTENT_FINGERPRINT,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
         self.path=directory/(self.value['id']+'.json')
         if self.path.exists():raise ValueError('This task ID already exists; it will not be executed twice')
@@ -431,10 +467,13 @@ class Task:
         if state is not None or final:
             self.update(state, **final)
 
+    def fingerprints(self, path, channel=None):
+        return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
+
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *, folder_creation=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
-                  state='prepared',**tree_fingerprints(source))
+                  state='prepared',**self.fingerprints(source))
         if copy_snapshot is not None:
             check_copy_inventory(source, copy_snapshot, 'The copy finished, but the original changed and was kept')
         if identity(source)!=step['identity']:
@@ -611,7 +650,7 @@ class Task:
         payload = self.make_stage(destination.parent)/'payload'
         payload.mkdir()
         sync_directory(payload)
-        fingerprints = tree_fingerprints(payload, self.channel)
+        fingerprints = self.fingerprints(payload, self.channel)
         self.channel.poll()
         self.update('committing')
         self.mutate(payload, destination, folder_creation=request)
@@ -631,7 +670,7 @@ class Task:
         if operation=='trash':
             self.channel.poll();self.update('committing')
             item=self.trash(source,'trash');self.update(trash=item,destination=item['path'])
-            fingerprints=tree_fingerprints(item['path'])
+            fingerprints=self.fingerprints(item['path'])
             self.update('completed',output_identity=identity(item['path']),undo_available=True,**fingerprints)
             return
         destination=absolute_item(request['destination'])
@@ -667,9 +706,9 @@ class Task:
             for name in file_attributes(stage):
                 os.removexattr(stage,name,follow_symlinks=False)
             payload=stage/'payload';self.copy(source,payload,{})
-            fingerprints=tree_fingerprints(payload,self.channel)
+            fingerprints=self.fingerprints(payload,self.channel)
             check_copy_inventory(source,copy_snapshot,'The source changed during the copy; no destination was published',self.channel)
-        else:fingerprints=tree_fingerprints(source,self.channel)
+        else:fingerprints=self.fingerprints(source,self.channel)
         self.channel.poll()
         if (identity(parent)['dev'],identity(parent)['ino'])!=(parent_identity['dev'],parent_identity['ino']):
             raise ValueError('The destination folder changed')
@@ -742,7 +781,7 @@ def undo(request, channel, directory):
     # A later task's rename and undo legitimately update ctime. The same inode,
     # remaining metadata and full content digest still identify this result.
     if (any(current[k]!=v for k,v in value['output_identity'].items() if k!='ctime')
-            or not same_tree(tree_fingerprints(output,channel),value)):
+            or not same_tree(tree_fingerprints(output,channel,algorithm=value.get('content_fingerprint')),value)):
         raise ValueError('The result changed since the task completed; it has been kept')
     operation=value['operation'];source=value['source']
     if operation not in ('copy','mkdir') and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')

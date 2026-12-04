@@ -26,7 +26,8 @@ def inspect(request, channel, directory):
         if location not in plan['locations']:
             channel.poll()
             if w.exists(location):
-                before=w.identity(location);fingerprints=w.tree_fingerprints(location,channel)
+                before=w.identity(location)
+                fingerprints=w.tree_fingerprints(location,channel,algorithm=value.get('content_fingerprint'))
                 if w.identity(location)!=before:raise Blocked('An item changed while it was inspected. Review again.')
                 item=dict(identity=before,**fingerprints)
             else:item=None
@@ -119,7 +120,7 @@ def apply(request, channel, directory):
         for index,action in enumerate(plan['actions']):
             task.recovery_action=action['id']
             source=action['source'];kind=action['kind']
-            current=dict(identity=w.identity(source),**w.tree_fingerprints(source))
+            current=dict(identity=w.identity(source),**task.fingerprints(source))
             if not same_item(current,action['expected']['identity']) or not w.same_tree(current,action['expected']):
                 raise Blocked('A recovery item changed before its move. It has been kept.')
             if kind in ('trash_copy','trash_staging'):

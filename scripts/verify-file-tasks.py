@@ -113,6 +113,12 @@ def main():
                 end=os.lseek(fd,second,os.SEEK_HOLE)
             info=path.stat()
             return dict(size=info.st_size,blocks=info.st_blocks,data=[[first,middle],[second,end]])
+        def edit_sparse_gap(path, data):
+            info = path.stat()
+            with path.open('r+b') as output:
+                output.seek(3 * 1024**3 + 137)
+                output.write(data)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
         def edit_during_copy(operation, source, target, boundary='staged'):
             ready=base/('copy-edit-'+uuid.uuid4().hex)
             code=f'''import os,signal,sys
@@ -131,8 +137,8 @@ def copy(self,source,target,*args):
 def update(self,state=None,**values):
     real_update(self,state,**values)
     if values.get('published'):hold()
-def fingerprints(path,channel=None):
-    result=real_fingerprints(path,channel)
+def fingerprints(path,channel=None,**kwargs):
+    result=real_fingerprints(path,channel,**kwargs)
     if Path(path)==Path({str(source)!r}):hold()
     return result
 if {boundary!r}=='published':w.Task.update=update
@@ -293,6 +299,28 @@ raise SystemExit(w.main())
             result['holes_only']=dict(size=empty_copy.stat().st_size,blocks=empty_copy.stat().st_blocks)
             assert undo(task)['state']=='undone' and not empty_copy.exists()
             check('all-hole copy retains logical size, zero allocated data blocks and Undo')
+            large_sparse = sparse_file(base/'large-sparse.bin', 8 * 1024**3)
+            large_copy = base/'large-sparse-copy.bin'
+            started = time.monotonic()
+            task, _, _ = operate('copy', large_sparse, large_copy)
+            assert task['state'] == 'completed' and task['content_fingerprint'] == 'sha256-file-blocks-v1'
+            assert task['bytes_done'] == task['bytes_total'] == large_sparse.stat().st_size
+            assert sparse_layout(large_copy) == sparse_layout(large_sparse)
+            copy_seconds = time.monotonic() - started
+            started = time.monotonic()
+            assert undo(task)['state'] == 'undone' and not large_copy.exists()
+            result['large_sparse'] = dict(source=sparse_layout(large_sparse), copy_seconds=copy_seconds,
+                                          undo_seconds=time.monotonic()-started)
+            check('Copy and Undo complete on a sparse 8 GiB file with 8 KiB allocated')
+            task, _, _ = operate('copy', large_sparse, large_copy)
+            edit_sparse_gap(large_copy, b'edit')
+            _, _, events = operate('undo', target_id=task['id'])
+            assert any(event.get('event') == 'error' for event in events)
+            with large_copy.open('rb') as reader:
+                reader.seek(3 * 1024**3 + 137)
+                assert reader.read(4) == b'edit'
+            large_copy.unlink()
+            check('Undo keeps a later nonzero edit inside a hole even when file size and mtime match')
             virtual=Path('/proc/version');virtual_copy=base/'virtual-file'
             assert virtual.stat().st_size==0 and virtual.read_bytes()
             task,_,_=operate('copy',virtual,virtual_copy)
@@ -533,6 +561,21 @@ raise SystemExit(w.main())
                 _,_,events=operate('inspect_recovery',target_id=task_id)
                 return next(e['plan'] for e in events if e.get('event')=='recovery_plan')
             def recover(task_id,plan):return operate('recover',target_id=task_id,receipt=plan['receipt'])
+            large_task = interrupt(dict(operation='copy', source=str(large_sparse), destination=str(large_copy)))
+            plan = preview(large_task)
+            assert plan['can_apply'], plan
+            before = large_copy.stat()
+            edit_sparse_gap(large_copy, b'edit')
+            assert not preview(large_task)['can_apply']
+            _, _, events = recover(large_task, plan)
+            assert any(event.get('event') == 'error' for event in events) and large_copy.exists()
+            edit_sparse_gap(large_copy, bytes(4))
+            assert large_copy.stat().st_blocks > before.st_blocks
+            plan = preview(large_task)
+            assert plan['can_apply'], plan
+            recovered, _, _ = recover(large_task, plan)
+            assert recovered['state'] == 'recovered' and large_sparse.exists() and not large_copy.exists()
+            check('Recovery detects nonzero bytes added to a hole but accepts the same logical zeros allocated on disk')
             if os.stat('/dev/shm').st_dev!=os.stat(base).st_dev:
                 with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='luma-edited-move-') as other:
                     other=Path(other)
@@ -687,10 +730,12 @@ raise SystemExit(w.main())
             (prior_root/'file_queue.py').write_bytes(subprocess.check_output(
                 ['git','show','a6ebb63:files/file_queue.py'],cwd=ROOT))
             prior_source=linked_tree(base/'prior-source');prior_target=base/'prior-target'
+            sparse_file(prior_source/'legacy-sparse', 8 * 1024**2)
             rename=dict(operation='rename',source=str(prior_source),destination=str(prior_target))
             events=finish(start(rename,worker=prior))
             prior_task=[e['task'] for e in events if e.get('event')=='task'][-1]
             assert prior_task['state']=='completed' and 'hardlink_fingerprint' not in prior_task
+            assert 'content_fingerprint' not in prior_task
             assert undo(prior_task)['state']=='undone' and (prior_source/'original').samefile(prior_source/'nested'/'alias')
             interrupted_id=interrupt(rename,legacy_path=prior)
             plan=preview(interrupted_id);assert plan['can_apply'],plan

@@ -3352,8 +3352,18 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     result['recovered_files']=files()
                 linked=fixture/'Linked folder';nested=linked/'Nested';nested.mkdir(parents=True)
                 original_link=linked/'one.bin'
+                logical_size = 8 * 1024**3
+                samples = {
+                    4096: b'linked content',
+                    512 * 1024 + 17: b'next extent in the same block',
+                    1024 * 1024 - 4: b'across a block boundary',
+                    logical_size // 2 + 37: b'after the hole',
+                }
                 with original_link.open('wb') as writer:
-                    writer.seek(4096);writer.write(b'linked content');writer.truncate(4*1024*1024)
+                    for offset, content in samples.items():
+                        writer.seek(offset)
+                        writer.write(content)
+                    writer.truncate(logical_size)
                 os.setxattr(original_link,'user.luma.fixture',b'copy comment')
                 os.link(original_link,nested/'alias.txt')
                 wait(lambda:any(row['name']==linked.name for row in files()['rows']),'hard-linked folder is listed')
@@ -3361,12 +3371,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 task_start('copy',linked.name,link_copy);copied_links=task_done(link_copy,'copy')
                 copy_file=link_copy/'one.bin'
                 assert copy_file.samefile(link_copy/'Nested'/'alias.txt') and not copy_file.samefile(original_link)
-                assert copy_file.read_bytes()==original_link.read_bytes()
-                assert 0<copy_file.stat().st_blocks*512<copy_file.stat().st_size//4
+                with copy_file.open('rb') as reader:
+                    for offset, content in samples.items():
+                        reader.seek(offset)
+                        assert reader.read(len(content)) == content
+                    for offset in (0, logical_size // 4, logical_size - 32):
+                        reader.seek(offset)
+                        assert reader.read(32) == bytes(32)
+                assert copy_file.stat().st_size == logical_size
+                assert 0 < copy_file.stat().st_blocks <= original_link.stat().st_blocks
                 assert os.getxattr(copy_file,'user.luma.fixture')==b'copy comment'
                 click('undoTask');undone(copied_links['id'])
                 assert not link_copy.exists() and original_link.samefile(nested/'alias.txt')
-                record('actual Copy dialog and Undo preserve attributes, hard links and sparse allocation')
+                record('actual Copy dialog and Undo preserve attributes, hard links and 8 GiB sparse files')
 
             if args.batch_tasks:
                 batch_folder=fixture/'Batch';batch_folder.mkdir()
