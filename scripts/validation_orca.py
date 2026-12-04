@@ -86,7 +86,8 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             raise RuntimeError('Speech Dispatcher exited, see speech-dispatcher.out')
         environment = self.runtime.reader_environment(dict(environment,
             DISPLAY=self.session['display'], XAUTHORITY=self.session['xauthority'],
-            DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address']))
+            DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'],
+            LUMA_ORCA_LOCK=str(directory / 'reader.lock')))
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
         arguments = [str(self.runtime.bin / 'orca'), '--user-prefs', str(directory / 'prefs')]
