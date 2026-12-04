@@ -64,8 +64,18 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
         physical = [target[key] for key in ('width', 'height')]
         before, after = (list(bytes.fromhex(window_fixture[key][1:]))
                          for key in ('WINDOW_START_COLOR', 'WINDOW_UPDATED_COLOR'))
-    desk.open_app('Chrome ScreenCast check', 'google-chrome', desktop_id=DESKTOP_ID)
-    wait(debug.is_file, 'the owned Chrome debugging endpoint')
+    def browser_window():
+        state = desk.state()
+        ids = {window_id for app in state['applications'] if app['desktop_id'] == DESKTOP_ID
+               for window_id in app['mapped_window_ids']}
+        return next((window for window in state['windows'] if window['id'] in ids
+                     and window['backend'] == 'wayland' and window['visible'] and window['buffer']), None)
+
+    desk.request_app(DESKTOP_ID)
+    browser = wait(browser_window, 'the Launcher maps the owned Wayland browser')
+    result['browser_app_id'] = browser['app_id']
+    result['browser_executable_sha256'] = digest(Path('/proc', str(browser['pid']), 'exe'))
+    wait(debug.is_file, 'the owned browser debugging endpoint')
     port = int(debug.read_text().splitlines()[0])
     session = desk.session
     if not window_fixture:
@@ -124,7 +134,7 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
         assert page.evaluate('document.querySelector("video").srcObject === null') and not indicator()
         if page.evaluate('captureResult.status') == 'requesting':
             # Chrome can offer another source after the compositor cancels.
-            wait(lambda: desk.window('google-chrome')['active'], 'Chrome regains focus')
+            wait(lambda: (window := browser_window()) and window['active'], 'Chrome regains focus')
             desk.send('key', 'Escape')
         page.wait_for_function("captureResult.status === 'error'", timeout=8000)
         result['denial'] = page.evaluate('captureResult')
@@ -134,7 +144,7 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
         request_consent()
         approve()
         wait(lambda: not desk.window(CONSENT) and indicator()
-             and (browser := desk.window('google-chrome')) and browser['active'],
+             and (browser := browser_window()) and browser['active'],
              'Chrome regains focus with the approved capture source')
 
         def browser_confirmation():
@@ -142,7 +152,9 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
                 return 'finished'
             # Native Chrome Views controls are outside the web document. The
             # blue Share button is the only filled accent in the lower right.
-            browser = desk.window('google-chrome')
+            browser = browser_window()
+            if not browser:
+                return None
             image = capture(None)
             left, right = (round((browser['x']+browser['width']*fraction)*scale) for fraction in (.55, .92))
             top, bottom = (round((browser['y']+browser['height']*fraction)*scale) for fraction in (.68, 1))
@@ -204,7 +216,7 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
 
         banner = wait(indicator, 'the desktop exposes Stop sharing')
         if window_fixture:
-            browser = wait(lambda: (window := desk.window('google-chrome')) and window['active'] and window,
+            browser = wait(lambda: (window := browser_window()) and window['active'] and window,
                            'Chrome keeps keyboard focus during the window share')
             if stop_key != 'F7':
                 generation = desk.state()['screencast_generation']
@@ -220,7 +232,7 @@ def exercise(work, base, desk, url, record, result, window_fixture=None, stop_ke
         page.wait_for_function("captureResult.status === 'ended'", timeout=12000)
         wait(lambda: not indicator(), 'the sharing indicator is gone after stopping')
         if window_fixture:
-            current = desk.window('google-chrome')
+            current = browser_window()
             assert current['id'] == browser['id'] and current['active']
             record(f'Super+{stop_key} ends the JavaScript video track and preserves Chrome focus')
         else:
@@ -273,7 +285,7 @@ def main():
                  '--window-position=30,100', '--window-size=880,600', '--enable-logging',
                  f'--log-file={base/"chrome.log"}',
                  '--vmodule=shared_screencast_stream=4,screencast_portal=2,base_capturer_pipewire=4,desktop_capture_device=4', url],
-                 visible=True, app_ids=('google-chrome',))
+                visible=True, app_ids=('google-chrome', 'chromium', 'chromium-browser', 'org.chromium.Chromium'))
             live = base/'live'
             with HELPERS['launch'](live, home, profile, remote=options.remote_input,
                                    demo=not options.window, session_root=product_root, launcher=launcher,
