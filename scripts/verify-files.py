@@ -53,6 +53,8 @@ def main():
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
     parser.add_argument('--publication-replacement', action='store_true',
                         help='verify recovery when another inode takes the name immediately after Rename')
+    parser.add_argument('--undo-source-race', action='store_true',
+                        help='verify Undo can retry after the result is replaced while the worker records its intent')
     parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
     parser.add_argument('--preview-link-target', action='store_true', help='verify live text and invalidated image previews for external symlink targets')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
@@ -270,7 +272,7 @@ if sys.argv[0].endswith('/files/scan.py'):
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
         task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
-                            or args.rename_draft or args.publication_replacement)
+                            or args.rename_draft or args.publication_replacement or args.undo_source_race)
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -307,6 +309,20 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         library.renameat2=_rename
         return library
     ctypes.CDLL=_load
+    _replace=os.replace
+    def _replace_receipt(source,target,*args,**kwargs):
+        result=_replace(source,target,*args,**kwargs)
+        path=Path(os.fsdecode(target))
+        arm=_task_gate/'arm-undo'
+        if arm.is_file() and path.parent.name=='file-tasks' and path.suffix=='.json':
+            receipt=json.loads(path.read_text())
+            steps=receipt.get('mutations',[])
+            if (receipt.get('state')=='undoing' and len(steps)>receipt['undo_start']
+                    and steps[-1]['state']=='prepared'):
+                arm.unlink()
+                _hold(source=steps[-1]['source'],destination=steps[-1]['destination'])
+        return result
+    os.replace=_replace_receipt
     _open=builtins.open
     def _open_payload(file,mode='r',*args,**kwargs):
         if mode=='xb' and (_task_gate/'arm-copy').exists():
@@ -1741,6 +1757,59 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: not files()['ui']['recoveryVisible'], 'the recovery dialog closes')
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['historyVisible'], 'History closes')
+                ev('key', 'alt+Left')
+                loaded(fixture)
+            if args.undo_source_race:
+                folder = fixture/'Undo source'
+                folder.mkdir()
+                source, output = folder/'before.txt', folder/'after.txt'
+                source.write_bytes(b'the same bytes in a different inode')
+                original_inode = source.stat().st_ino
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(folder))
+                ev('key', 'Return')
+                loaded(folder)
+                choose(source.name, False)
+                ev('key', 'F2')
+                wait(lambda: files()['ui']['destination']['focused'], 'the real Rename dialog accepts input')
+                ev('type', '--clearmodifiers', output.stem)
+                wait(lambda: files()['ui']['destinationText'] == output.name, 'the real Rename draft holds the new name')
+                ev('key', 'Return')
+                wait(lambda: output.exists() and not files()['task_busy'], 'the rename completes normally')
+                task = files()['task']
+                assert task['state'] == 'completed' and output.stat().st_ino == original_inode
+                (task_gate/'held.json').unlink(missing_ok=True)
+                (task_gate/'arm-undo').touch()
+                click('undoTask')
+                held = wait(lambda: read('task-gate-control/held.json'), 'Undo pauses after writing its original move intent')
+                assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                pidfd = os.pidfd_open(held['pid'])
+                genuine, substitute = (fixture/name for name in ('genuine-result.txt', 'kept-replacement.txt'))
+                try:
+                    assert not source.exists() and output.stat().st_ino == original_inode
+                    output.rename(genuine)
+                    shutil.copy2(genuine, output)
+                    replacement_inode = output.stat().st_ino
+                finally:
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                    finally:
+                        os.close(pidfd)
+                wait(lambda: not files()['task_busy'] and 'verified item changed' in files()['task_message'],
+                     'Files reports that Undo stopped before moving the changed result')
+                assert files()['task']['id'] == task['id'] and files()['task']['state'] == 'completed'
+                assert files()['task']['undo_available'] and files()['task']['mutations'] == task['mutations']
+                assert not source.exists() and output.stat().st_ino == replacement_inode
+                assert genuine.stat().st_ino == original_inode != replacement_inode
+                record('the real Undo rejects a replacement introduced after recording the move intent')
+                output.rename(substitute)
+                genuine.rename(output)
+                click('undoTask')
+                wait(lambda: source.exists() and not files()['task_busy'] and files()['task']['state'] == 'undone',
+                     'Undo retries with the original inode restored')
+                assert source.stat().st_ino == original_inode and not output.exists()
+                assert substitute.stat().st_ino == replacement_inode
+                record('the original Undo becomes usable again after the verified inode returns')
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if args.preview_neighbors:

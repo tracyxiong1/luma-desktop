@@ -124,10 +124,11 @@ def apply(request, channel, directory):
             if not same_item(current,action['expected']['identity']) or not w.same_tree(current,action['expected']):
                 raise Blocked('A recovery item changed before its move. It has been kept.')
             if kind in ('trash_copy','trash_staging'):
-                task.trash(source,'recovery_saved_'+str(index))
+                task.trash(source, 'recovery_saved_'+str(index), expected_source=current['identity'],
+                           expected_contents=action['expected'])
             elif kind=='restore_trash':
                 # The prepared trash receipt may predate its post-rename ctime.
-                item=dict(action['item'],identity=w.identity(source))
+                item=dict(action['item'],identity=current['identity'])
                 task.restore(item, action['destination'], expected_contents=action['expected'], allow_missing_info=True)
             elif kind=='retrash':
                 item=action['item'];info=Path(item['info'])
@@ -143,13 +144,16 @@ def apply(request, channel, directory):
                 else:
                     created_info = True
                 try:
-                    task.mutate(source,action['destination'],dict(action='trash',item=item))
-                except w.DestinationOccupied:
+                    task.mutate(source, action['destination'], dict(action='trash', item=item),
+                                expected_source=current['identity'], expected_contents=action['expected'])
+                except (w.DestinationOccupied, w.SourceChanged):
                     if created_info and w.trash_info_matches(item):
                         info.unlink(missing_ok=True)
                         w.sync_directory(info.parent)
                     raise
-            else:task.mutate(source,action['destination'])
+            else:
+                task.mutate(source, action['destination'], expected_source=current['identity'],
+                            expected_contents=action['expected'])
         # If a restore syscall completed before its metadata unlink, complete
         # that bookkeeping only for exact metadata in our recorded receipts.
         for step in value.get('mutations',[])[value.get('undo_start',0):]:

@@ -26,8 +26,13 @@ class DestinationOccupied(FileExistsError):
     """A no-replace rename rejected before moving the recorded source."""
 
 
+class SourceChanged(ValueError):
+    """The verified source changed before any rename was attempted."""
+
+
 FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
+SOURCE_CHANGED = 'The verified item changed before it could be moved. It has been kept.'
 TRASH_ITEM_CHANGED = 'The item in Trash changed; it has been kept'
 TRASH_ENTRY_CHANGED = 'A required item in Trash changed or is missing; nothing was overwritten'
 MOVED_ITEM_CHANGED = 'The destination changed during the move. Review the recorded locations.'
@@ -242,7 +247,7 @@ def to_trash(source, mutate=rename_new, prepared=None):
         sync_directory(infos)
         if prepared:prepared(item)
         moved = mutate(source,target)
-    except DestinationOccupied:
+    except (DestinationOccupied, SourceChanged):
         if trash_info_matches(item):
             info.unlink(missing_ok=True)
             sync_directory(infos)
@@ -507,16 +512,19 @@ class Task:
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
 
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
-               folder_creation=None, expected_contents=None, published_copy=None):
+               folder_creation=None, expected_source=None, expected_contents=None, published_copy=None):
         # Persist intent before the syscall, including both recoverable locations.
-        step=dict(source=str(source),destination=str(target),identity=identity(source),
+        original = identity(source)
+        if expected_source is not None and original != expected_source:
+            raise SourceChanged(SOURCE_CHANGED)
+        step=dict(source=str(source),destination=str(target),identity=original,
                   state='prepared',**self.fingerprints(source))
         if expected_contents is not None and not same_tree(step, expected_contents):
-            raise ValueError(TRASH_ITEM_CHANGED)
+            raise SourceChanged(SOURCE_CHANGED)
         if copy_snapshot is not None:
             check_copy_inventory(source, copy_snapshot, 'The copy finished, but the original changed and was kept')
         if identity(source)!=step['identity']:
-            raise ValueError('The item changed before its move was recorded')
+            raise SourceChanged(SOURCE_CHANGED)
         if trash_info:step['trash_info']=trash_info
         if getattr(self,'recovery_action',None):
             step['action_id']=self.recovery_action
@@ -534,6 +542,13 @@ class Task:
             if current != expected:
                 steps.pop()
                 raise ValueError(PUBLISHED_COPY_CHANGED)
+        try:
+            current = identity(source)
+        except OSError:
+            current = None
+        if current != original:
+            steps.pop()
+            raise SourceChanged(SOURCE_CHANGED)
         if folder_creation is None:
             try:
                 rename_new(source, target)
@@ -562,16 +577,19 @@ class Task:
         self.update()
         return result
 
-    def trash(self, source, field, copy_snapshot=None, *, published_copy=None):
+    def trash(self, source, field, copy_snapshot=None, *,
+              expected_source=None, expected_contents=None, published_copy=None):
         def commit(src, dst):
             return self.mutate(src, dst, dict(action='trash', item=self.value[field]), copy_snapshot,
+                               expected_source=expected_source, expected_contents=expected_contents,
                                published_copy=published_copy)
 
         return to_trash(source, commit, lambda item: self.update(**{field: item}))
 
-    def restore(self, item, destination, *, expected_contents=None, allow_missing_info=False):
+    def restore(self, item, destination, *, expected_source=None, expected_contents=None, allow_missing_info=False):
         def commit(source, target):
-            self.mutate(source, target, dict(action='restore', item=item), expected_contents=expected_contents)
+            self.mutate(source, target, dict(action='restore', item=item),
+                        expected_source=expected_source or item.get('identity'), expected_contents=expected_contents)
 
         restore_trash(item, destination, commit, allow_missing_info=allow_missing_info)
 
@@ -737,7 +755,8 @@ class Task:
         if expected is not None and identity(source)!=expected:raise ValueError('The selected item changed; select it again')
         if operation=='trash':
             self.channel.poll();self.update('committing')
-            item=self.trash(source,'trash');self.update(trash=item,destination=item['path'])
+            item = self.trash(source, 'trash', expected_source=expected)
+            self.update(trash=item, destination=item['path'])
             step = self.value['mutations'][-1]
             fingerprints = {key: step[key] for key in ('fingerprint', 'hardlink_fingerprint', 'metadata_fingerprint')}
             self.update('completed', output_identity=item['identity'], undo_available=True, **fingerprints)
@@ -791,14 +810,17 @@ class Task:
             if identity(destination)!=replacement:raise ValueError('The destination changed while you were choosing')
             if replace_error := self.replacement_error(source, destination, replacement):
                 raise ValueError(replace_error)
-            backup=self.trash(destination,'replaced');self.update(replaced=backup)
+            backup = self.trash(destination, 'replaced', expected_source=replacement)
+            self.update(replaced=backup)
         try:
-            output = self.mutate(payload if operation == 'copy' or not same_device else source, destination)
+            staged = operation == 'copy' or not same_device
+            output = self.mutate(payload if staged else source, destination,
+                                 expected_source=None if staged else expected, expected_contents=fingerprints)
             self.update(published=True, output_identity=output, **fingerprints)
             if operation=='move'and not same_device:
                 check_copy_inventory(source,copy_snapshot,'The copy finished, but the original changed and was kept')
                 self.update(source_trash=self.trash(source, 'source_trash', copy_snapshot,
-                                                    published_copy=(destination, output)))
+                                                    expected_source=expected, published_copy=(destination, output)))
         except BaseException:
             # Keep both locations and the journal for explicit recovery after partial commit.
             raise
@@ -858,13 +880,16 @@ def undo(request, channel, directory):
         step['destination']: step for step in value.get('mutations', [])
         if 'fingerprint' in step and step.get('trash_info', {}).get('action') == 'trash'
     }
+    backup_identities = {}
     for key in ('replaced','source_trash','trash'):
         item = value.get(key)
         if not item:
             continue
         backup = item['path']
-        if (not exists(backup) or not trash_info_matches(item)
-                or (item.get('identity') and identity(backup) != item['identity'])):
+        if not exists(backup) or not trash_info_matches(item):
+            raise ValueError(TRASH_ENTRY_CHANGED)
+        backup_identities[key] = identity(backup)
+        if item.get('identity') and backup_identities[key] != item['identity']:
             raise ValueError(TRASH_ENTRY_CHANGED)
         # The output of a Trash task has already been checked above.
         if backup != output and (receipt := trash_receipts.get(backup)) is not None:
@@ -878,16 +903,20 @@ def undo(request, channel, directory):
     undo_start = len(value['mutations'])
     task.update('undoing', undo_available=False, undo_start=undo_start)
     try:
-        if operation in ('copy','mkdir'):value['undo_trash']=task.trash(output,'undo_trash')
+        if operation in ('copy', 'mkdir'):
+            value['undo_trash'] = task.trash(output, 'undo_trash', expected_source=current, expected_contents=value)
         elif operation == 'trash':
-            task.restore(value['trash'], source, expected_contents=value)
+            task.restore(value['trash'], source, expected_source=current, expected_contents=value)
         elif value.get('source_trash'):
             original = value['source_trash']
-            task.restore(original, source, expected_contents=trash_receipts.get(original['path']))
-            value['undo_trash']=task.trash(output,'undo_trash')
-        else:task.mutate(output,source)
+            task.restore(original, source, expected_source=backup_identities['source_trash'],
+                         expected_contents=trash_receipts.get(original['path']))
+            value['undo_trash'] = task.trash(output, 'undo_trash', expected_source=current, expected_contents=value)
+        else:
+            task.mutate(output, source, expected_source=current, expected_contents=value)
         if replaced := value.get('replaced'):
-            task.restore(replaced, output, expected_contents=trash_receipts.get(replaced['path']))
+            task.restore(replaced, output, expected_source=backup_identities['replaced'],
+                         expected_contents=trash_receipts.get(replaced['path']))
         task.update('undone')
     except BaseException as error:
         if len(value['mutations']) == undo_start:

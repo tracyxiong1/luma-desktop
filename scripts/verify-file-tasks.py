@@ -141,6 +141,40 @@ raise SystemExit(w.main())
             events = finish(start(dict(operation=operation, source=str(source), destination=str(target)), code))
             return [event['task'] for event in events if event.get('event') == 'task'][-1]
 
+        def edit_during_undo(task, target, displaced=None, *, after_intent=False):
+            code = f'''import os, shutil, sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+target = Path({str(target)!r})
+displaced = {str(displaced) if displaced is not None else None!r}
+real_update = w.Task.update
+edited = False
+def update(self, state=None, **values):
+    global edited
+    result = real_update(self, state, **values)
+    if edited or self.value['state'] != 'undoing':
+        return result
+    steps = self.value['mutations']
+    if {after_intent!r}:
+        ready = len(steps) > self.value['undo_start'] and steps[-1]['state'] == 'prepared'
+    else:
+        ready = state == 'undoing'
+    if ready:
+        edited = True
+        if displaced is None:
+            target.write_bytes(b'edited during Undo')
+        else:
+            duplicate = target.with_name(target.name+'.replacement')
+            shutil.copy2(target, duplicate)
+            os.rename(target, displaced)
+            os.rename(duplicate, target)
+    return result
+w.Task.update = update
+raise SystemExit(w.main())
+'''
+            return finish(start(dict(operation='undo', target_id=task['id']), code))
+
         def linked_tree(folder):
             (folder/'nested').mkdir(parents=True)
             (folder/'original').write_text('shared bytes')
@@ -218,6 +252,34 @@ raise SystemExit(w.main())
             events=finish(job)
             return [event['task'] for event in events if event.get('event')=='task'][-1]
         try:
+            for after_intent in (False, True):
+                label = 'intent' if after_intent else 'review'
+                original, output, displaced = (base/f'undo-{label}-{suffix}' for suffix in ('source', 'output', 'displaced'))
+                original.write_bytes(b'undo preserves this content')
+                original_inode = original.stat().st_ino
+                task, _, _ = operate('rename', original, output)
+                assert task['state'] == 'completed'
+                events = edit_during_undo(task, output, displaced, after_intent=after_intent)
+                latest = json.loads((state/'luma/file-tasks'/(task['id']+'.json')).read_text())
+                observation = dict(state=latest['state'], output_exists=output.exists(),
+                                   original_exists=original.exists(), undo_error=any(e['event']=='error' for e in events))
+                result[f'undo_source_after_{label}'] = observation
+                assert observation['undo_error'] and observation['output_exists'] and not observation['original_exists'], observation
+                assert displaced.stat().st_ino == original_inode != output.stat().st_ino
+                assert latest['state'] == 'completed' and latest['mutations'] == task['mutations']
+                check('Undo keeps a same-content replacement at its own path after '+label)
+
+            original, output = base/'undo-tree', base/'undo-tree-output'
+            original.mkdir()
+            (original/'child').write_bytes(b'original content')
+            task, _, _ = operate('copy', original, output)
+            root_identity = output.stat()
+            events = edit_during_undo(task, output/'child')
+            assert any(event['event'] == 'error' for event in events)
+            assert output.stat().st_ctime_ns == root_identity.st_ctime_ns
+            assert (output/'child').read_bytes() == b'edited during Undo'
+            check('Undo keeps a descendant edit after review even with unchanged root identity')
+
             for operation, boundary in (('rename', 'syscall'), ('copy', 'mutation')):
                 original = base/f'original-{operation}'
                 original.write_bytes(b'a different inode can have identical contents')
