@@ -182,6 +182,57 @@ try:
         record('the receipt window keeps control responsive and resumes byte-exact framebuffer delivery', stats)
 
     with connection(receipts=True) as (client, backend, _, stats, thread):
+        window = LIMITS['receipt_window_bytes']
+        original = bytes(range(256)) * (6 * window // 256)
+        graphics_written = threading.Event()
+
+        def write_graphics():
+            try:
+                backend.sendall(original)
+            except OSError:
+                return
+            graphics_written.set()
+
+        def next_graphics():
+            while True:
+                opcode, payload = read_frame(client)
+                if opcode == 2:
+                    return payload
+                assert opcode == 9
+                client.sendall(frame(payload, opcode=10))
+
+        writer = threading.Thread(target=write_graphics)
+        writer.start()
+        received = bytearray()
+        while len(received) < window - CHUNK:
+            received.extend(next_graphics())
+        assert len(received) <= window and writer.is_alive()
+
+        request = struct.pack('>BBHHHH', 3, 1, 0, 0, 3200, 2400)
+        client.sendall(frame(request))
+        assert backend.recv(len(request), socket.MSG_PEEK) == request
+        assert not graphics_written.wait(.25), 'a framebuffer request increased read-ahead'
+
+        # A synchronous exporter cannot read the release until its graphics
+        # write returns. Keep withholding receipts while that write drains.
+        release = struct.pack('>BBHI', 4, 0, 0, ord('x'))
+        client.sendall(frame(release))
+        assert graphics_written.wait(2), 'graphics backpressure blocked a queued key release'
+        writer.join()
+        assert read_exact(backend, len(request + release)) == request + release
+
+        while len(received) < len(original):
+            receipt = f'luma-received:{len(received):016x}'.encode()
+            client.sendall(frame(receipt, opcode=1))
+            received.extend(next_graphics())
+        assert received == original
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed', 'socket_error'})
+        assert window < stats['peak_output_bytes'] <= LIMITS['output_bytes']
+        assert window - CHUNK <= stats['peak_unconfirmed_bytes'] <= window
+        record('pending exporter input permits bounded graphics read-ahead without increasing the browser window', stats)
+
+    with connection(receipts=True) as (client, backend, _, stats, thread):
         backend.sendall(b'one framebuffer chunk')
         while True:
             try:

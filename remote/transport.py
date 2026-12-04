@@ -5,11 +5,13 @@ On expiry we terminate the connection, discard its queues, and let the
 gateway release its input lease. Desktop processes have a separate lifetime.
 """
 from collections import deque
+import fcntl
 import re
 import secrets
 import select
 import socket
 import struct
+import termios
 import time
 
 from websockify.websockifyserver import CompatibleWebSocket
@@ -170,6 +172,12 @@ class BoundedWebSocket(CompatibleWebSocket):
             raise
 
 
+def is_key_release(data):
+    # noVNC flushes one standard or extended RFB key message per key event.
+    return ((len(data) == 8 and data[:2] == b'\x04\0') or
+            (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
+
+
 def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
@@ -179,9 +187,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
     started = time.monotonic()
     next_ping = started + LIMITS['heartbeat_interval_s']
     websocket.receipt_window = receipts
-    # Read ahead by one receipt window. Once the browser is pacing delivery,
-    # let the backend socket carry the rest of the backpressure.
-    output_limit = LIMITS['receipt_window_bytes'] if receipts else LIMITS['output_bytes']
+    output_budget = LIMITS['receipt_window_bytes'] if receipts else LIMITS['output_bytes']
+    watch_key_releases = receipts and target.family == socket.AF_UNIX
+    forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
              'peak_input_chunks': 0, 'peak_output_chunks': 0, 'peak_unconfirmed_bytes': 0}
     websocket.setblocking(False)
@@ -234,6 +242,15 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                                    + len(outgoing[0][0]) <= LIMITS['receipt_window_bytes']):
                     pending = ('data', outgoing[0][0])
             reads = [websocket]
+            output_limit = output_budget
+            if forwarded_release_waiting:
+                forwarded_release_waiting = fcntl.ioctl(target, termios.TIOCOUTQ, bytes(4)) != bytes(4)
+            if watch_key_releases and output_size >= output_budget:
+                # The exporter uses the same thread for socket output and input
+                # dispatch. Allow extra read-ahead while a key release waits
+                # in the gateway or remains unread in the Unix socket.
+                if forwarded_release_waiting or any(release for _, _, release in incoming):
+                    output_limit = LIMITS['output_bytes']
             if output_size < output_limit and len(outgoing) < LIMITS['queue_chunks']:
                 reads.append(target)
             writes = ([websocket] if pending else []) + ([target] if incoming else [])
@@ -248,7 +265,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                     if data:
                         if input_size + len(data) > LIMITS['input_bytes'] or len(incoming) >= LIMITS['queue_chunks']:
                             raise Expired('input_limit')
-                        incoming.append((data, time.monotonic()))
+                        incoming.append((data, time.monotonic(), watch_key_releases and is_key_release(data)))
                         input_size += len(data)
                         stats['peak_input_bytes'] = max(stats['peak_input_bytes'], input_size)
                         stats['peak_input_chunks'] = max(stats['peak_input_chunks'], len(incoming))
@@ -263,16 +280,18 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
             check_deadlines(time.monotonic())
 
             if target in writable:
-                data, received = incoming[0]
+                data, received, release = incoming[0]
                 try:
                     sent = target.send(data)
                     if not sent:
                         raise Expired('target_closed')
                     input_size -= sent
+                    if release:
+                        forwarded_release_waiting = True
                     if sent == len(data):
                         incoming.popleft()
                     else:
-                        incoming[0] = (data[sent:], received)
+                        incoming[0] = (data[sent:], received, release)
                 except BlockingIOError:
                     pass
             if websocket in writable:
