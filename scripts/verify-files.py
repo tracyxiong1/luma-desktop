@@ -3417,8 +3417,20 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 task_start('trash','task-renamed.txt')
                 wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('operation')=='trash' and files().get('task',{}).get('state')=='completed','actual Trash completion')
                 trash_result=files()['task'];assert not renamed.exists()
+                info = Path(trash_result['trash']['info'])
+                original_info = info.read_bytes()
+                changed_info = original_info + b'Edited=true\n'
+                info.write_bytes(changed_info)
+                click('undoTask')
+                wait(lambda:not files()['task_busy'] and 'required item in Trash changed' in files()['task_message'],
+                     'the real Undo shows that the Trash entry changed')
+                assert not renamed.exists() and info.read_bytes() == changed_info
+                assert Path(trash_result['trash']['path']).read_text() == 'abc'
+                assert any(task['id'] == trash_result['id'] and task['state'] == 'completed' and task['undo']
+                           for task in files()['task_history'])
+                info.write_bytes(original_info)
                 click('undoTask');undone(trash_result['id']);assert renamed.read_text()=='abc'
-                record('actual Trash confirmation and Undo preserve the original file bytes')
+                record('actual Trash Undo reports changed metadata, preserves the archived file, and succeeds after repair')
                 task_start('copy','a.txt',conflict)
                 wait(lambda:files()['ui'].get('conflictVisible'),'second original conflict')
                 click('cancelConflict')

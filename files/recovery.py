@@ -128,7 +128,7 @@ def apply(request, channel, directory):
             elif kind=='restore_trash':
                 # The prepared trash receipt may predate its post-rename ctime.
                 item=dict(action['item'],identity=w.identity(source))
-                task.restore(item,action['destination'])
+                task.restore(item, action['destination'], expected_contents=action['expected'], allow_missing_info=True)
             elif kind=='retrash':
                 item=action['item'];info=Path(item['info'])
                 w.secure_dir(info.parent);w.secure_dir(Path(item['path']).parent)

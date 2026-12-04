@@ -23,6 +23,8 @@ class Cancelled(Exception): pass
 
 FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
+TRASH_ITEM_CHANGED = 'The item in Trash changed; it has been kept'
+TRASH_ENTRY_CHANGED = 'A required item in Trash changed or is missing; nothing was overwritten'
 CONTENT_FINGERPRINT = 'sha256-file-blocks-v1'
 FINGERPRINT_BLOCK_SIZE = 1024 * 1024
 
@@ -240,10 +242,30 @@ def to_trash(source, mutate=rename_new, prepared=None):
     return item
 
 
-def restore_trash(item, destination, mutate=rename_new):
+def trash_info_matches(item, *, allow_missing=False):
+    try:
+        fd = os.open(item['info'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return False
+            if 'info_text' not in item:
+                return True  # Older receipts only recorded the metadata path.
+            expected = item['info_text'].encode('utf-8')
+            return stream.read(len(expected) + 1) == expected
+    except FileNotFoundError:
+        return allow_missing
+    except OSError:
+        return False
+
+
+def restore_trash(item, destination, mutate=rename_new, *, allow_missing_info=False):
     if item.get('identity') and identity(item['path'])!=item['identity']:
-        raise ValueError("The item in Trash changed; it has been kept")
+        raise ValueError(TRASH_ITEM_CHANGED)
+    if not trash_info_matches(item, allow_missing=allow_missing_info):
+        raise ValueError(TRASH_ENTRY_CHANGED)
     mutate(item['path'],destination)
+    if not trash_info_matches(item, allow_missing=allow_missing_info):
+        raise ValueError('Trash information changed during restoration; it has been kept')
     Path(item['info']).unlink(missing_ok=True)
     sync_directory(Path(item['info']).parent)
 
@@ -472,10 +494,13 @@ class Task:
     def fingerprints(self, path, channel=None):
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
 
-    def mutate(self, source, target, trash_info=None, copy_snapshot=None, *, folder_creation=None):
+    def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
+               folder_creation=None, expected_contents=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
                   state='prepared',**self.fingerprints(source))
+        if expected_contents is not None and not same_tree(step, expected_contents):
+            raise ValueError(TRASH_ITEM_CHANGED)
         if copy_snapshot is not None:
             check_copy_inventory(source, copy_snapshot, 'The copy finished, but the original changed and was kept')
         if identity(source)!=step['identity']:
@@ -511,8 +536,11 @@ class Task:
         return to_trash(source,lambda src,dst:self.mutate(src,dst,dict(action='trash',item=self.value[field]),copy_snapshot),
                         lambda item:self.update(**{field:item}))
 
-    def restore(self, item, destination):
-        restore_trash(item,destination,lambda src,dst:self.mutate(src,dst,dict(action='restore',item=item)))
+    def restore(self, item, destination, *, expected_contents=None, allow_missing_info=False):
+        def commit(source, target):
+            self.mutate(source, target, dict(action='restore', item=item), expected_contents=expected_contents)
+
+        restore_trash(item, destination, commit, allow_missing_info=allow_missing_info)
 
     def progress(self, amount=0):
         self.channel.poll();self.value['bytes_done']+=amount
@@ -793,23 +821,38 @@ def undo(request, channel, directory):
         raise ValueError('The result changed since the task completed; it has been kept')
     operation=value['operation'];source=value['source']
     if operation not in ('copy','mkdir') and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')
+    trash_receipts = {
+        step['destination']: step for step in value.get('mutations', [])
+        if 'fingerprint' in step and step.get('trash_info', {}).get('action') == 'trash'
+    }
     for key in ('replaced','source_trash','trash'):
-        item=value.get(key)
-        if item and (not exists(item['path']) or not Path(item['info']).is_file() or
-                     (item.get('identity') and identity(item['path'])!=item['identity'])):
-            raise ValueError('A required item in Trash changed or is missing; nothing was overwritten')
+        item = value.get(key)
+        if not item:
+            continue
+        backup = item['path']
+        if (not exists(backup) or not trash_info_matches(item)
+                or (item.get('identity') and identity(backup) != item['identity'])):
+            raise ValueError(TRASH_ENTRY_CHANGED)
+        # The output of a Trash task has already been checked above.
+        if backup != output and (receipt := trash_receipts.get(backup)) is not None:
+            fingerprints = tree_fingerprints(backup, channel, algorithm=value.get('content_fingerprint'))
+            if not same_tree(fingerprints, receipt):
+                raise ValueError(TRASH_ENTRY_CHANGED)
     channel.poll()
     task=object.__new__(Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
     task.update('undoing',undo_available=False,undo_start=len(value['mutations']))
     try:
         if operation in ('copy','mkdir'):value['undo_trash']=task.trash(output,'undo_trash')
-        elif operation=='trash':task.restore(value['trash'],source)
+        elif operation == 'trash':
+            task.restore(value['trash'], source, expected_contents=value)
         elif value.get('source_trash'):
-            task.restore(value['source_trash'],source)
+            original = value['source_trash']
+            task.restore(original, source, expected_contents=trash_receipts.get(original['path']))
             value['undo_trash']=task.trash(output,'undo_trash')
         else:task.mutate(output,source)
-        if value.get('replaced'):task.restore(value['replaced'],output)
+        if replaced := value.get('replaced'):
+            task.restore(replaced, output, expected_contents=trash_receipts.get(replaced['path']))
         task.update('undone')
     except BaseException as error:
         task.update('needs_attention',message=str(error))

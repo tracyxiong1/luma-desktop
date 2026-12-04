@@ -176,6 +176,28 @@ raise SystemExit(w.main())
             assert target.read_text()=='original\n' and Path(task['replaced']['path']).read_text()=='old destination'
             assert undo(task)['state']=='undone' and target.read_text()=='old destination'
             check('replace retains old destination and undo restores it')
+            incoming, replaced = base/'incoming-tree', base/'replaced-tree'
+            incoming.mkdir()
+            replaced.mkdir()
+            (incoming/'child').write_bytes(b'new data')
+            (replaced/'child').write_bytes(b'old data')
+            task,_,_=operate('copy',incoming,replaced,choice='replace')
+            backup = Path(task['replaced']['path'])
+            child = backup/'child'
+            before = child.stat()
+            child.write_bytes(b'new edit')
+            os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert backup.stat().st_ctime_ns == task['replaced']['identity']['ctime']
+            journal = state/'luma/file-tasks'/(task['id']+'.json')
+            receipt = journal.read_bytes()
+            _,_,events=operate('undo',target_id=task['id'])
+            assert any(event.get('event')=='error' for event in events), 'Undo accepted the modified backup'
+            assert journal.read_bytes() == receipt
+            assert (replaced/'child').read_bytes() == b'new data' and child.read_bytes() == b'new edit'
+            child.write_bytes(b'old data')
+            os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert undo(task)['state'] == 'undone' and (replaced/'child').read_bytes() == b'old data'
+            check('Undo rejects a changed descendant of a replaced folder in Trash, then accepts its restored contents')
             task,_,_=operate('copy',source,target,choice='keep_both')
             assert Path(task['destination']).name=='copy (2).txt' and target.read_text()=='old destination'
             check('keep both publishes a distinct name without overwriting conflict')
@@ -375,6 +397,23 @@ raise SystemExit(w.main())
             assert 'Path='+urllib.parse.quote_from_bytes(os.fsencode(str(source)),safe='/') in info
             assert undo(task)['state']=='undone' and source.read_text()=='original\n'
             check('Trash metadata preserves URL escaped original bytes and restores source')
+            task,_,_=operate('trash',source)
+            metadata = Path(task['trash']['info'])
+            good = metadata.read_bytes()
+            altered = good + b'Edited=true\n'
+            metadata.write_bytes(altered)
+            _,_,events=operate('undo',target_id=task['id'])
+            assert any(event.get('event')=='error' for event in events), 'Undo accepted changed Trash metadata'
+            assert not source.exists() and Path(task['trash']['path']).read_bytes() == b'original\n'
+            assert metadata.read_bytes() == altered
+            metadata.unlink()
+            os.mkfifo(metadata)
+            _,_,events=operate('undo',target_id=task['id'])
+            assert any(event.get('event')=='error' for event in events) and not source.exists()
+            metadata.unlink()
+            metadata.write_bytes(good)
+            assert undo(task)['state']=='undone' and source.read_bytes() == b'original\n' and not metadata.exists()
+            check('Undo preserves altered Trash metadata and rejects a FIFO in its place without blocking')
             changed=base/'changed.txt';task,_,_=operate('copy',source,changed);changed.write_text('later edit')
             _,_,events=operate('undo',target_id=task['id'])
             assert any(e.get('event')=='error' for e in events) and changed.read_text()=='later edit'
@@ -458,6 +497,17 @@ raise SystemExit(w.main())
                     task,_,_=operate('move',origin,cross)
                     assert task['state']=='completed' and not origin.exists()
                     assert (cross/'original').samefile(cross/'nested'/'alias')
+                    archived = Path(task['source_trash']['path'])/'original'
+                    before = archived.stat()
+                    archived.write_bytes(b'later bytes!')
+                    os.utime(archived, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    _,_,events=operate('undo',target_id=task['id'])
+                    assert any(event.get('event')=='error' for event in events)
+                    assert not origin.exists() and (cross/'original').read_bytes()==b'shared bytes'
+                    assert archived.read_bytes()==b'later bytes!'
+                    archived.write_bytes(b'shared bytes')
+                    os.utime(archived, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    check('cross filesystem Undo rejects modified contents in the original directory in Trash')
                     env['XDG_DATA_HOME']=str(other/'private-data')
                     try:undone=undo(task)
                     finally:env['XDG_DATA_HOME']=original_data
@@ -578,6 +628,38 @@ raise SystemExit(w.main())
                 _,_,events=operate('inspect_recovery',target_id=task_id)
                 return next(e['plan'] for e in events if e.get('event')=='recovery_plan')
             def recover(task_id,plan):return operate('recover',target_id=task_id,receipt=plan['receipt'])
+            task,_,_=operate('copy',incoming,replaced,choice='replace')
+            child = Path(task['replaced']['path'])/'child'
+            before = child.stat()
+            edit_before_restore = f'''import os, sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+restore = w.Task.restore
+def change(self, item, destination, **options):
+    child = Path(item['path'])/'child'
+    before = child.stat()
+    child.write_bytes(b'new edit')
+    os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+    return restore(self, item, destination, **options)
+w.Task.restore = change
+raise SystemExit(w.main())
+'''
+            events = finish(start(dict(operation='undo', target_id=task['id']), edit_before_restore))
+            attention = [event['task'] for event in events if event.get('event')=='task'][-1]
+            assert attention['state'] == 'needs_attention' and not replaced.exists()
+            kept = Path(attention['undo_trash']['path'])
+            assert (kept/'child').read_bytes() == b'new data' and child.read_bytes() == b'new edit'
+            Path(attention['undo_trash']['info']).unlink()
+            plan = preview(task['id'])
+            assert plan['can_apply'] and plan['warnings'], plan
+            recovered,_,_=recover(task['id'],plan)
+            assert recovered['state']=='completed' and (replaced/'child').read_bytes()==b'new data'
+            assert child.read_bytes()==b'new edit'
+            child.write_bytes(b'old data')
+            os.utime(child, ns=(before.st_atime_ns, before.st_mtime_ns))
+            assert undo(recovered)['state']=='undone' and (replaced/'child').read_bytes()==b'old data'
+            check('Undo rechecks a Trash backup at restore time and explicit recovery can return the published copy')
             large_task = interrupt(dict(operation='copy', source=str(large_sparse), destination=str(large_copy)))
             plan = preview(large_task)
             assert plan['can_apply'], plan
@@ -754,6 +836,18 @@ raise SystemExit(w.main())
             assert prior_task['state']=='completed' and 'hardlink_fingerprint' not in prior_task
             assert 'content_fingerprint' not in prior_task
             assert undo(prior_task)['state']=='undone' and (prior_source/'original').samefile(prior_source/'nested'/'alias')
+            legacy_input = base/'old-worker-input.txt'
+            legacy_input.write_text('incoming old worker data')
+            for worker in (legacy, prior):
+                existing = base/'old-worker-replacement.txt'
+                existing.write_text('before old worker replacement')
+                request = dict(operation='copy', source=str(legacy_input), destination=str(existing))
+                events = finish(start(request, worker=worker), 'replace')
+                replacement = [event['task'] for event in events if event.get('event')=='task'][-1]
+                assert replacement['state'] == 'completed'
+                assert undo(replacement)['state'] == 'undone'
+                assert existing.read_text() == 'before old worker replacement'
+            check('completed v1 and early v2 replacements still support Undo with their original Trash receipts')
             interrupted_id=interrupt(rename,legacy_path=prior)
             plan=preview(interrupted_id);assert plan['can_apply'],plan
             settled,_,_=recover(interrupted_id,plan)
