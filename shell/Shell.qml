@@ -2220,64 +2220,31 @@ ApplicationWindow {
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
-                            function menuSnapshot() {
-                                const items = []
-                                for (let i = 0; i < windowItems.count; ++i) {
-                                    const item = windowItems.itemAt(i)
-                                    if (item) items.push({window: item.windowTarget,
-                                        focused: item.activeFocus, index: i,
-                                        title: item.text, workspace_label: item.workspaceLabel.text,
-                                        workspace_truncated: item.workspaceLabel.truncated,
-                                        workspace_geometry: shellWindow.buttonGeometry(item.workspaceLabel, windowsMenu.visible),
-                                        in_view: windowsMenu.itemInView(item, windowFlick)
-                                            && windowsMenu.itemInView(item, windowMenuViewport),
-                                        geometry: shellWindow.buttonGeometry(item, true)})
-                                }
-                                const stateControls = []
-                                const desktopActions = []
-                                const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
-                                actionToggle.focused = dockActionToggle.activeFocus
-                                if (windowsMenu.visible) {
-                                    for (let i = 0; i < windowStateItems.count; ++i) {
-                                        const control = windowStateItems.itemAt(i)
-                                        if (control) stateControls.push({window: control.windowTarget,
-                                            operation: control.operation, focused: control.activeFocus,
-                                            visible: control.visible,
-                                            in_view: windowsMenu.itemInView(control, windowMenuViewport),
-                                            geometry: shellWindow.buttonGeometry(control, true)})
-                                    }
-                                    for (let i = 0; i < desktopActionItems.count; ++i) {
-                                        const control = desktopActionItems.itemAt(i)
-                                        if (control) desktopActions.push({action: control.launchDesktopAction,
-                                            name: control.text, focused: control.activeFocus, hovered: control.hovered,
-                                            in_view: windowsMenu.itemInView(control, desktopActionFlick)
-                                                && windowsMenu.itemInView(control, windowMenuViewport),
-                                            geometry: shellWindow.buttonGeometry(control, true)})
-                                    }
-                                }
-                                return {application: applicationInfo.application_id,
-                                    dock_id: applicationInfo.id,
-                                    visible: windowsMenu.visible, opening: windowsMenu.openingKey,
-                                    native_focused: desktop.windowMenuFocused(windowsMenu),
-                                    current_index: windowList.currentIndex, items: items,
-                                    action_heading: shellWindow.buttonGeometry(windowActionHeading, windowsMenu.visible),
-                                    thumbnail_enabled: windowThumbnail.visible,
-                                    error: windowsMenu.actionError, state_controls: stateControls,
-                                    desktop_actions: desktopActions,
-                                    launch_failure: windowsMenu.launchFailure,
-                                    retry_action: preferenceSnapshot(dockRetry),
-                                    desktop_action_toggle: actionToggle,
-                                    pin_action: preferenceSnapshot(dockPinButton),
-                                    pin_move_left: preferenceSnapshot(dockPinLeftButton),
-                                    pin_move_right: preferenceSnapshot(dockPinRightButton)}
+                            readonly property Popup windowMenu: windowMenuLoader.item
+                            Loader {
+                                id: windowMenuLoader
+                                active: false
+                                sourceComponent: applicationEntry.windowMenuComponent
                             }
-                            function preferenceSnapshot(button) {
-                                const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
-                                geometry.focused = button.activeFocus
-                                geometry.down = button.down
-                                geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
-                                geometry.name = button.text
-                                return geometry
+                            function ensureWindowMenu() {
+                                if (!windowMenuLoader.active) windowMenuLoader.active = true
+                                return windowMenu
+                            }
+                            function openWindowMenu(press, release, opener = null) {
+                                const menu = ensureWindowMenu()
+                                if (menu) {
+                                    menu.openPair(press, release, opener)
+                                } else {
+                                    desktop.releasePopupCapture(press)
+                                    desktop.releasePopupCapture(release)
+                                }
+                            }
+                            function menuSnapshot() {
+                                return windowMenu ? windowMenu.snapshot() : {
+                                    application: applicationInfo.application_id, dock_id: applicationInfo.id,
+                                    visible: false, opening: "", native_focused: false, items: [],
+                                    state_controls: [], desktop_actions: []
+                                }
                             }
                             DockButton {
                                 id: applicationButton
@@ -2285,7 +2252,7 @@ ApplicationWindow {
                                 dockEntry: true
                                 hoverEnabled: true
                                 readonly property bool allowFeedback: visible && desktop.dockGeometry.visible
-                                    && !shellWindow.switcherState.active && !windowsMenu.visible
+                                    && !shellWindow.switcherState.active && !applicationEntry.windowMenu?.visible
                                     && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag
@@ -2312,7 +2279,7 @@ ApplicationWindow {
                                 }
                                 keyboardMenu: function() {
                                     applicationButton.cancelActivation()
-                                    if (applicationEntry.hasMenu) windowsMenu.openKey(applicationButton)
+                                    if (applicationEntry.hasMenu) applicationEntry.ensureWindowMenu()?.openKey(applicationButton)
                                 }
                                 anchors.fill: parent
                                 anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
@@ -2576,7 +2543,8 @@ ApplicationWindow {
                                 onPressAndHold: {
                                     const press = applicationPopupPress.take()
                                     cancelActivation()
-                                    if (applicationEntry.hasMenu) windowsMenu.openHeld(press)
+                                    const menu = applicationEntry.hasMenu ? applicationEntry.ensureWindowMenu() : null
+                                    if (menu) menu.openHeld(press)
                                     else desktop.releasePopupCapture(press)
                                 }
                                 TapHandler {
@@ -2597,7 +2565,7 @@ ApplicationWindow {
                                         const press = rightPopupPress.take()
                                         applicationButton.cancelActivation()
                                         if (applicationEntry.hasMenu)
-                                            windowsMenu.openPair(press, desktop.capturePopupInput())
+                                            applicationEntry.openWindowMenu(press, desktop.capturePopupInput())
                                         else desktop.releasePopupCapture(press)
                                     }
                                 }
@@ -2608,7 +2576,7 @@ ApplicationWindow {
                                 cancelDockPress: function() { cancelPopupPress() }
                                 keyboardMenu: function() {
                                     windowChooser.cancelPopupPress()
-                                    windowsMenu.openKey(windowChooser)
+                                    applicationEntry.ensureWindowMenu()?.openKey(windowChooser)
                                 }
                                 dockEntry: true
                                 anchors.right: parent.right
@@ -2629,10 +2597,10 @@ ApplicationWindow {
                                 PopupPress { id: chooserPopupPress }
                                 function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
                                 onPressed: chooserPopupPress.begin()
-                                onClicked: windowsMenu.openPair(chooserPopupPress.take(), desktop.capturePopupInput(), windowChooser)
+                                onClicked: applicationEntry.openWindowMenu(chooserPopupPress.take(), desktop.capturePopupInput(), windowChooser)
                                 Accessible.onPressAction: {
                                     cancelPopupPress()
-                                    windowsMenu.openAccessible()
+                                    applicationEntry.ensureWindowMenu()?.openAccessible()
                                 }
                                 onCanceled: cancelPopupPress()
                                 onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
@@ -2711,9 +2679,68 @@ ApplicationWindow {
                                 onVisibleChanged: if (!visible) cancelDrag()
                                 Component.onDestruction: cancelDrag()
                             }
-                            Popup {
+                            property Component windowMenuComponent: Popup {
                                 id: windowsMenu
                                 parent: applicationEntry
+                                function snapshot() {
+                                    const items = []
+                                    for (let i = 0; i < windowItems.count; ++i) {
+                                        const item = windowItems.itemAt(i)
+                                        if (item) items.push({window: item.windowTarget,
+                                            focused: item.activeFocus, index: i,
+                                            title: item.text, workspace_label: item.workspaceLabel.text,
+                                            workspace_truncated: item.workspaceLabel.truncated,
+                                            workspace_geometry: shellWindow.buttonGeometry(item.workspaceLabel, windowsMenu.visible),
+                                            in_view: windowsMenu.itemInView(item, windowFlick)
+                                                && windowsMenu.itemInView(item, windowMenuViewport),
+                                            geometry: shellWindow.buttonGeometry(item, true)})
+                                    }
+                                    const stateControls = []
+                                    const desktopActions = []
+                                    const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
+                                    actionToggle.focused = dockActionToggle.activeFocus
+                                    if (windowsMenu.visible) {
+                                        for (let i = 0; i < windowStateItems.count; ++i) {
+                                            const control = windowStateItems.itemAt(i)
+                                            if (control) stateControls.push({window: control.windowTarget,
+                                                operation: control.operation, focused: control.activeFocus,
+                                                visible: control.visible,
+                                                in_view: windowsMenu.itemInView(control, windowMenuViewport),
+                                                geometry: shellWindow.buttonGeometry(control, true)})
+                                        }
+                                        for (let i = 0; i < desktopActionItems.count; ++i) {
+                                            const control = desktopActionItems.itemAt(i)
+                                            if (control) desktopActions.push({action: control.launchDesktopAction,
+                                                name: control.text, focused: control.activeFocus, hovered: control.hovered,
+                                                in_view: windowsMenu.itemInView(control, desktopActionFlick)
+                                                    && windowsMenu.itemInView(control, windowMenuViewport),
+                                                geometry: shellWindow.buttonGeometry(control, true)})
+                                        }
+                                    }
+                                    return {application: applicationInfo.application_id,
+                                        dock_id: applicationInfo.id,
+                                        visible: windowsMenu.visible, opening: windowsMenu.openingKey,
+                                        native_focused: desktop.windowMenuFocused(windowsMenu),
+                                        current_index: windowList.currentIndex, items: items,
+                                        action_heading: shellWindow.buttonGeometry(windowActionHeading, windowsMenu.visible),
+                                        thumbnail_enabled: windowThumbnail.visible,
+                                        error: windowsMenu.actionError, state_controls: stateControls,
+                                        desktop_actions: desktopActions,
+                                        launch_failure: windowsMenu.launchFailure,
+                                        retry_action: preferenceSnapshot(dockRetry),
+                                        desktop_action_toggle: actionToggle,
+                                        pin_action: preferenceSnapshot(dockPinButton),
+                                        pin_move_left: preferenceSnapshot(dockPinLeftButton),
+                                        pin_move_right: preferenceSnapshot(dockPinRightButton)}
+                                }
+                                function preferenceSnapshot(button) {
+                                    const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
+                                    geometry.focused = button.activeFocus
+                                    geometry.down = button.down
+                                    geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
+                                    geometry.name = button.text
+                                    return geometry
+                                }
                                 popupType: Popup.Window
                                 palette: Luma.ControlPalette { appearance: theme }
                                 width: shellWindow.dockWindowMenuWidth
