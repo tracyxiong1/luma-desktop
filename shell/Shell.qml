@@ -2642,7 +2642,14 @@ ApplicationWindow {
                                     heightLimit - topPadding - bottomPadding)
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
-                                property point parentPosition: Qt.point(0, 0)
+                                property point openingPosition: Qt.point(0, 0)
+                                // Keep the menu's right edge by the Dock as its width changes.
+                                readonly property point parentPosition: desktop.dockPosition === "right"
+                                    ? Qt.point(-width - theme.tokens.space.md, openingPosition.y) : openingPosition
+                                function reposition() {
+                                    if (opened) desktop.repositionPopup(windowsMenu)
+                                }
+                                onParentPositionChanged: if (opened) Qt.callLater(reposition)
                                 readonly property rect layoutGeometry: {
                                     const dock = desktop.dockGeometry
                                     return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, heightLimit)
@@ -2863,7 +2870,7 @@ ApplicationWindow {
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
                                     // On the side, let Wayland constrain the top using the actual size.
-                                    parentPosition = shellWindow.popupAlongDockButton(applicationEntry,
+                                    openingPosition = shellWindow.popupAlongDockButton(applicationEntry,
                                         shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
                                     open()
                                 }

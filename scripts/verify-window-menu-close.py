@@ -13,6 +13,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
@@ -25,7 +26,7 @@ ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
 def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu,
-             dual_resize_menu=False, scale_menu_return=False):
+             dual_resize_menu=False, scale_menu_return=False, right_dock=False):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -360,12 +361,19 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         if dual_resize_menu:
             assert len(desk.state()['outputs']) == 2
             wide = (1600, 800)
-            narrow = (1280, 480) if desk.remote else (640, 320)
+            if desk.remote:
+                narrow = (640, 480) if right_dock else (1280, 480)
+            else:
+                narrow = (640, 320)
         scale = output['scale']
         layout = [(entry['name'], entry['scale'], entry['rotation']) for entry in desk.state()['outputs']]
 
         def resize(width, height):
-            if desk.remote:
+            if right_dock:
+                physical = (round(width * scale), round(height * scale))
+                subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                                *map(str, physical)], env=desk.env, check=True, timeout=5)
+            elif desk.remote:
                 desk.remote.configure_output(width, height, scale)
             else:
                 desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
@@ -393,8 +401,22 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
 
         if dual_resize_menu:
             resize(*wide)
+        if right_dock:
+            appearance = Path(desk.session['session_profile'])/'config/luma/appearance.json'
+            appearance.parent.mkdir(mode=0o700, exist_ok=True)
+            write_private_json(appearance, dict(version=1, scheme='light', dock_position='right'))
+            wait(lambda: desk.state()['dock_position'] == shell()['state']['dock_position'] == 'right',
+                 'Core and Shell apply the live right Dock preference')
         menu, opened = focus_dock_close(first['id'])
         popup_before = desk.control.request('metrics')['shell_popup_geometry']
+
+        def right_gap(popup):
+            dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+            return dock['x'] - popup['x'] - popup['width']
+
+        expected_gap = right_gap(popup_before) if right_dock else None
+        if right_dock:
+            assert expected_gap == 8, popup_before
         resize(*narrow)
 
         def focused_close():
@@ -415,9 +437,21 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
 
         try:
             close_button = wait(focused_close, 'resizing keeps the focused Close Window within the original menu viewport')
+            dimension = 'width' if right_dock else 'height'
             popup_after = wait(lambda: rect if (rect := desk.control.request('metrics')['shell_popup_geometry'])
-                               and rect['height'] < popup_before['height'] else None,
+                               and rect[dimension] < popup_before[dimension] else None,
                                'Core presents the resized geometry for the original popup')
+            if right_dock:
+                def anchored():
+                    box = desk.control.request('metrics')['shell_popup_geometry']
+                    return box if box and box['width'] < popup_before['width'] and right_gap(box) == expected_gap else None
+
+                try:
+                    popup_after = wait(anchored, 'the resized menu stays next to the right Dock', 4)
+                except AssertionError as error:
+                    box = desk.control.request('metrics')['shell_popup_geometry']
+                    raise AssertionError(dict(before=popup_before, after=box, expected_gap=expected_gap,
+                                              actual_gap=right_gap(box))) from error
             resize(*wide)
             wait(lambda: focused_close()
                  and desk.control.request('metrics')['shell_popup_geometry'] == popup_before,
@@ -433,7 +467,11 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
             assert primary['x'] <= popup_after['x']
             assert popup_after['x'] + popup_after['width'] <= primary['x'] + primary['width']
             assert bar['y'] + bar['height'] <= popup_after['y']
-            assert popup_after['y'] + popup_after['height'] <= dock['y']
+            if right_dock:
+                assert popup_after['y'] + popup_after['height'] <= primary['y'] + primary['height']
+                assert right_gap(popup_after) == expected_gap
+            else:
+                assert popup_after['y'] + popup_after['height'] <= dock['y']
             if desk.remote:
                 desk.send('key', 'Return')
             else:
@@ -462,7 +500,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
             raise
         record('the focused Close Window follows the narrowed viewport and still targets the original window',
                before=list(wide), after=list(narrow), button=close_button, outputs=len(state['outputs']),
-               popup_before=popup_before, popup_after=popup_after, reply=reply)
+               popup_before=popup_before, popup_after=popup_after, gap_to_right_dock=expected_gap, reply=reply)
     else:
         reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
                                      pointer=not desk.remote)['window_action']
@@ -757,15 +795,18 @@ def main():
     modes.add_argument('--hotplug-menu', action='store_true', help='unplug and replug the secondary with the Dock window menu open')
     modes.add_argument('--scale-menu-return', action='store_true',
                        help='change scale during a held Dock confirmation, then check keyboard focus and reopen')
+    parser.add_argument('--right-dock', action='store_true', help='test width changes next to the right-side Dock')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.right_dock and not args.dual_resize_menu:
+        parser.error('--right-dock requires --dual-resize-menu')
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
                   shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu,
                   hotplug_menu=args.hotplug_menu, dual_resize_menu=args.dual_resize_menu,
-                  scale_menu_return=args.scale_menu_return, checks=[])
+                  scale_menu_return=args.scale_menu_return, right_dock=args.right_dock, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -804,7 +845,7 @@ def main():
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
                              args.shell_recovery, args.minimized, args.resize_menu or args.dual_resize_menu,
-                             args.hotplug_menu, args.dual_resize_menu, args.scale_menu_return)
+                             args.hotplug_menu, args.dual_resize_menu, args.scale_menu_return, args.right_dock)
                 finally:
                     if remote:
                         remote.close(control)
