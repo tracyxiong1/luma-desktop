@@ -2804,8 +2804,15 @@ ApplicationWindow {
                                         cancelPresses()
                                         selectedWindowTarget = ""
                                     }
+                                    // Capture the focused row before Column repositions the survivors.
+                                    const focusedRow = removedTarget.length && !lostSelection
+                                        ? windowList.children.find(item => item.activeFocus
+                                            && item.windowTarget === selectedWindowTarget) : null
+                                    const keepInView = focusedRow && itemInView(focusedRow, windowFlick)
+                                        && itemInView(focusedRow, windowMenuViewport)
                                     const original = openingKey
                                     Qt.callLater(function() {
+                                        if (!visible || openingKey !== original) return
                                         if (selectedWindowTarget.length) {
                                             for (let i = 0; i < windowItems.count; ++i) {
                                                 const item = windowItems.itemAt(i)
@@ -2819,7 +2826,7 @@ ApplicationWindow {
                                             windowList.currentIndex = windowItems.count - 1
                                         refreshSelectedWindow()
                                         const row = windowItems.itemAt(windowList.currentIndex)
-                                        if (visible && openingKey === original && desktop.windowMenuFocused(windowsMenu)
+                                        if (desktop.windowMenuFocused(windowsMenu)
                                                 && !footerControls().some(control => control.activeFocus)) {
                                             if (showingDesktopActions) {
                                                 // Window updates can hide Back or replace the focused action.
@@ -2831,6 +2838,9 @@ ApplicationWindow {
                                                         && String(applicationInfo.id) === dockActionRow
                                                     if (samePinnedApplication || sameInstance) focusEmptyMenu()
                                                 }
+                                            } else if (keepInView && row === focusedRow && row.activeFocus) {
+                                                windowList.forceLayout()
+                                                revealFocusedControl()
                                             }
                                         }
                                         shellWindow.recordSwitcherUi()

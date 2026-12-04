@@ -93,6 +93,9 @@ def tick():
                 new_window()
             elif command['command'] == 'hide_window':
                 windows[command['index']].hide()
+            elif command['command'] == 'hide_windows':
+                for index in command['indices']:
+                    windows[index].hide()
             elif command['command'] == 'destroy_windows':
                 for window in windows:
                     window.hide()

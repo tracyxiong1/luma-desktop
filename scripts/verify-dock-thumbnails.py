@@ -417,7 +417,7 @@ def exercise(base, run, desk, record, backend, dual_output=False):
 
 
 def exercise_compact(base, desk, record, result):
-    count = 10
+    count = 14
     app_id = 'org.luma.LauncherProbe'
     desktop_id = app_id+'.desktop'
     install_fixture_entry(base/'profile/data', desktop_id, 'Window Menu Probe',
@@ -450,9 +450,13 @@ def exercise_compact(base, desk, record, result):
     def windows():
         return [row for row in desk.state()['windows'] if row['pid'] == first['pid'] and row['mapped']]
 
-    def menu():
+    def focused_menu():
         return next((row for row in ui()['window_menus'] if row['application'] == application
-                     and row['visible'] and row['native_focused'] and len(row['items']) == count), None)
+                     and row['visible'] and row['native_focused']), None)
+
+    def menu():
+        row = focused_menu()
+        return row if row and len(row['items']) == count else None
 
     def open_menu():
         def target():
@@ -471,7 +475,7 @@ def exercise_compact(base, desk, record, result):
             if left < right:
                 return ((left + right) / 2, button['y'] + button['height'] / 2)
 
-        x, y = wait(target, 'the real activation area for the Dock entry with all ten windows')
+        x, y = wait(target, 'the real activation area for the Dock entry with all its windows')
         tray = wait(dock, 'the actual Dock is visible')
         offset = tray['geometry_offset']
         desk.send('mousemove', round(tray['x'] - offset['x'] + x),
@@ -675,6 +679,43 @@ def exercise_compact(base, desk, record, result):
     wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['active'] for row in windows()),
          'Escape returns focus to the original window')
     record('the wide window menu restores the preview and Escape returns focus')
+
+    resize(640, 480)
+    opened = open_menu()
+    initial_rows = opened['items']
+    page_size = sum(item['in_view'] for item in initial_rows)
+    assert 2 <= page_size <= count - 4, page_size
+    select_row(page_size + 2)
+    first_visible = next(item for item in menu()['items'] if item['in_view'])
+    assert first_visible['index'] >= 2, first_visible
+    for _ in range(page_size + 2 - first_visible['index']):
+        desk.send('key', 'Up')
+    survivor = wait(lambda: (row := menu()) and (item := row['items'][first_visible['index']])['focused']
+                    and item['in_view'] and item, 'the first visible row holds keyboard focus')
+    removed = {item['window'] for item in initial_rows[:2]}
+    staged = command_path.with_suffix('.tmp')
+    staged.write_text(json.dumps(dict(sequence=count, command='hide_windows', indices=[0, 1])))
+    staged.replace(command_path)
+
+    def revealed_survivor():
+        row = focused_menu()
+        if not row or len(row['items']) != count - len(removed):
+            return None
+        item = next(item for item in row['items'] if item['window'] == survivor['window'])
+        result['live_removal_observed'] = dict(opening=row['opening'], window=item['window'],
+                                              focused=item['focused'], in_view=item['in_view'],
+                                              index=item['index'])
+        assert row['opening'] == opened['opening']
+        assert not removed.intersection(item['window'] for item in row['items'])
+        return item if item['focused'] and item['in_view'] else None
+
+    revealed = wait(revealed_survivor, 'the same focused window stays in view after earlier rows close')
+    assert revealed['index'] == survivor['index'] - len(removed)
+    desk.send('key', 'Return')
+    wait(lambda: not popup() and any(str(row['id']) == survivor['window'] and row['active'] for row in windows()),
+         'Return activates the surviving window by identity')
+    record('the compact menu keeps the focused window visible and activates it after earlier windows close',
+           window=survivor['window'], previous_index=survivor['index'], new_index=revealed['index'])
 
 
 def main():
