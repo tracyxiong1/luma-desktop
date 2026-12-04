@@ -1324,6 +1324,10 @@ pub fn init_winit(
                     state.interrupt_finger_scroll();
                     state.cancel_touch_sequence();
                     state.cancel_interactive_resize();
+                    // Remote moves follow the authenticated input lease.
+                    if !state.remote_input.enabled() {
+                        state.cancel_interactive_move();
+                    }
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.clear_dock_folder_release();
                     state.retire_xwayland_file_drag_input(

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Move fitted native and XWayland windows between real virtual outputs."""
 import argparse
+from contextlib import closing, nullcontext
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
+from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
@@ -87,7 +89,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         left, right = output(800)
         notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
         gtk = wait(lambda: window('Gtk_probe.py'), 'the real GTK XWayland window')
-        exercise_cancel_floating_move(desk, result, left, right, (notes, gtk), state_of)
+        exercise_cancel_floating_move(desk, result, left, right, (notes, gtk), state_of, cancel_floating_move)
         return
 
     def capture(label, original, target, size):
@@ -433,7 +435,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
-def exercise_cancel_floating_move(desk, result, left, right, windows, state_of):
+def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, trigger):
     def geometry(window):
         return [window[key] for key in RECT]
 
@@ -443,7 +445,7 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of):
     def metrics():
         return desk.control.request('metrics')
 
-    def move(original, source, target, cancel):
+    def move(original, source, target, cancel, focus_target):
         window = state_of(original)
         initial = geometry(window)
         start_x = source['x'] + round((window['x'] - source['x'] + 146) * source['scale'])
@@ -468,20 +470,27 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of):
 
             sample['held'] = geometry(wait(crossed, 'the floating title drag reaches the other output'))
             if cancel:
-                desk.send('key', 'Escape')
+                if focus_target is None:
+                    desk.send('key', 'Escape')
+                else:
+                    desk.send('windowfocus', '--sync', focus_target)
+                    assert subprocess.check_output(['xdotool', 'getwindowfocus'], env=desk.env,
+                                                   text=True, timeout=5).strip() == str(focus_target)
 
                 def cancelled():
                     current = state_of(original)
                     pointer = metrics()
-                    sample['escape'] = dict(rect=geometry(current), move=pointer['pointer_move_window'],
-                                            buttons=pointer['pointer_buttons_pressed'])
+                    sample[trigger] = dict(rect=geometry(current), move=pointer['pointer_move_window'],
+                                           buttons=pointer['pointer_buttons_pressed'])
                     return (geometry(current) == initial and pointer['pointer_move_window'] is None
                             and pointer['pointer_buttons_pressed'] == 1)
 
-                wait(cancelled, 'Escape restores the original rectangle while the physical button is still held')
+                wait(cancelled, f'{trigger} restores the original rectangle while the physical button is still held')
                 desk.send('mousemove', target_x + 34, target_y + 24)
         finally:
             desk.send('mouseup', 1)
+            if cancel and focus_target is not None:
+                desk.send('windowfocus', '--sync', desk.session['host_window'])
         wait(lambda: not (m := metrics())['pointer_grabbed'] and not m['pointer_buttons_pressed'],
              'the physical mouse release drains the old grab')
         target = source if cancel else target
@@ -495,16 +504,23 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of):
             assert sample['released'] == initial, sample
         return sample
 
-    for original in windows:
-        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
-        window = state_of(original)
-        source, target = (left, right) if on_output(window, left) else (right, left)
-        cancelled = move(original, source, target, True)
-        desk.send('sleep', .45)  # Keep a new title press out of the double-click interval.
-        confirmed = move(original, source, target, False)
-        reverse = move(original, target, source, True)
-        result['checks'].append(dict(backend=window['backend'], initial_cancel=cancelled,
-                                     fresh_drop=confirmed, reverse_cancel=reverse))
+    peer = (closing(X11Windows(desk.session['display'], desk.session['xauthority']))
+            if trigger == 'host-focus' else nullcontext())
+    with peer as host:
+        focus_target = host.create('Luma isolated move focus target') if host else None
+        if host:
+            desk.send('windowmove', focus_target, 0, 590)
+            host.map(focus_target)
+        for original in windows:
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+            window = state_of(original)
+            source, target = (left, right) if on_output(window, left) else (right, left)
+            cancelled = move(original, source, target, True, focus_target)
+            desk.send('sleep', .45)  # Keep a new title press out of the double-click interval.
+            confirmed = move(original, source, target, False, focus_target)
+            reverse = move(original, target, source, True, focus_target)
+            result['checks'].append(dict(backend=window['backend'], initial_cancel=cancelled,
+                                         fresh_drop=confirmed, reverse_cancel=reverse))
 
 
 def exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug):
@@ -1773,15 +1789,19 @@ def main():
                        help='roll back a held primary resize when connector changes revert a display trial')
     modes.add_argument('--switcher-window-gesture', action='store_true',
                        help='combine the application switcher with real title drags and edge resizes')
-    modes.add_argument('--cancel-floating-move', action='store_true',
+    modes.add_argument('--cancel-floating-move', action='store_const', const='escape',
                        help='cancel a real floating title drag across the output seam with Escape')
+    modes.add_argument('--blur-host-during-move', dest='cancel_floating_move', action='store_const', const='host-focus',
+                       help='cancel a native floating title drag by focusing another host window')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.resize_preview_hotplug and args.remote_input:
         parser.error('--resize-preview-hotplug requires a native display trial')
+    if args.cancel_floating_move == 'host-focus' and args.remote_input:
+        parser.error('--blur-host-during-move requires native input')
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
-    paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py',
+    paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py', 'scripts/x11_test_client.py',
              'scripts/capture.py',
              'scripts/validation_dock.py', 'scripts/validation_remote.py',
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
@@ -1807,7 +1827,7 @@ def main():
                   resize_mode_change=args.resize_mode_change,
                   resize_preview_hotplug=args.resize_preview_hotplug,
                   switcher_window_gesture=args.switcher_window_gesture,
-                  cancel_floating_move=args.cancel_floating_move,
+                  cancel_floating_move=bool(args.cancel_floating_move), move_cancel_trigger=args.cancel_floating_move,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11')
