@@ -185,7 +185,7 @@ def exercise(desk, a11y, record):
            surviving_overview=view)
 
 
-def exercise_compact_menus(desk, record, result, profile, *, recovery=False, long_labels=False):
+def exercise_compact_menus(desk, record, result, profile, *, recovery=False, long_labels=False, a11y=None):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
@@ -322,15 +322,17 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
             if menu['focused_action'] == name and menu['focused_visible']:
                 return next((row for row in menu['actions'] if row['name'] == name and row['visible']), None)
 
-        for desktop in LONG_DESKTOPS:
-            name = f'Switch to Desktop {desktop}'
+        def focus_row(name):
             for _ in range(15):
                 focused = dock_ui()[view]['focused_action']
                 if focused == name:
                     break
                 desk.send('key', 'Down')
                 wait(lambda: dock_ui()[view]['focused_action'] != focused, 'Down moves to another desktop action')
-            rows[str(desktop)] = wait(lambda: visible_row(name), 'the full target action is in view')
+            return wait(lambda: visible_row(name), 'the full target action is in view')
+
+        for desktop in LONG_DESKTOPS:
+            rows[str(desktop)] = focus_row(f'Switch to Desktop {desktop}')
             capture(desk.session['display'], desk.session['xauthority'],
                     desk.run/f'desktop-{desktop}.png', desk.session['host_window'])
             assert dock_ui()[view]['opening'] == opening
@@ -351,6 +353,44 @@ def exercise_compact_menus(desk, record, result, profile, *, recovery=False, lon
         wait(lambda: desk.state()['workspaces']['active'] == str(LONG_DESKTOPS[-1]) and not popup(),
              'Return enters the second desktop with the same label prefix')
         record('the actual keyboard action enters the focused desktop', desktop=LONG_DESKTOPS[-1])
+
+        def indicator(index):
+            label = wait(lambda: data if (data := dock_ui().get('desktop_indicator'))
+                         and data['text'] == f'D{index}' else None,
+                         'the Dock exposes the current desktop position')
+            assert label['fits'], label
+            if a11y:
+                node = a11y.node('Desktops', 'push button')
+                assert f'Desktop {LONG_DESKTOPS[-1]}' in node['description'], node
+                label['accessible_description'] = node['description']
+            return label
+
+        try:
+            before = indicator(3)
+        finally:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'active-desktop-indicator.png',
+                    desk.session['host_window'])
+        record('the Dock indicator uses a complete position and exposes the original desktop name', indicator=before)
+        open_dock(button, view)
+        focus_row(f'Switch to Desktop {LONG_DESKTOPS[0]}')
+        desk.send('key', 'Return')
+        wait(lambda: desk.state()['workspaces']['active'] == str(LONG_DESKTOPS[0]) and not popup(),
+             'the middle desktop becomes current')
+        open_dock(button, view)
+        desk.send('key', 'End')
+        wait(lambda: visible_row('Close current Desktop'), 'the actual close action gains focus')
+        desk.send('key', 'Return')
+        wait(lambda: len(desk.state()['workspaces']['entries']) == 2 and not popup(), 'the middle desktop closes')
+        assert str(LONG_DESKTOPS[0]) not in {entry['id'] for entry in desk.state()['workspaces']['entries']}
+        if desk.state()['workspaces']['active'] != str(LONG_DESKTOPS[-1]):
+            open_dock(button, view)
+            focus_row(target)
+            desk.send('key', 'Return')
+            wait(lambda: desk.state()['workspaces']['active'] == str(LONG_DESKTOPS[-1]) and not popup(),
+                 'the original numbered desktop becomes current again')
+        after = indicator(2)
+        record('removing a preceding desktop updates the displayed position without changing the selected identity',
+               indicator=after, desktop=LONG_DESKTOPS[-1])
         return
 
     if recovery:
@@ -1100,13 +1140,15 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
-                a11y = None if (remote or args.dock_recovery or args.live_resize or args.held_resize or args.keyboard_pages) else Accessibility(session, run)
+                uses_a11y = args.long_desktop_labels or not (
+                    remote or args.dock_recovery or args.live_resize or args.held_resize or args.keyboard_pages)
+                a11y = Accessibility(session, run) if uses_a11y else None
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
                     if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
                         exercise_compact_menus(desk, record, result, profile,
-                                               recovery=args.dock_recovery, long_labels=args.long_desktop_labels)
+                                               recovery=args.dock_recovery, long_labels=args.long_desktop_labels, a11y=a11y)
                     elif args.live_resize or args.held_resize:
                         exercise_live_resize(desk, record, result, held_confirmation=args.held_resize)
                     elif args.keyboard_pages:

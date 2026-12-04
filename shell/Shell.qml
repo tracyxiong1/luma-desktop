@@ -496,6 +496,8 @@ ApplicationWindow {
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             top_menu: topMenusButton.menuSnapshot(),
             workspace_menu: workspaceButton.menuSnapshot(),
+            desktop_indicator: {text: workspaceButton.text,
+                fits: workspaceButton.visible && workspaceButtonMetrics.advanceWidth <= workspaceButton.availableWidth},
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_magnification: theme.dockMagnification,
             dock_controls: controls,
@@ -2023,14 +2025,23 @@ ApplicationWindow {
                 spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
                 DockWorkspaceMenuButton {
                     id: workspaceButton
+                    readonly property var entries: desktop.workspaces.entries || []
+                    readonly property int activeIndex: entries.findIndex(entry => entry.id === desktop.workspaces.active)
+                    readonly property string activeName: activeIndex < 0 ? "" : entries[activeIndex].name
                     dockKey: "desktops"
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
-                    text: "D" + (desktop.workspaces.active || "1")
+                    text: qsTr("D%1").arg(Math.max(1, activeIndex + 1))
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     Accessible.name: "Desktops"
+                    Accessible.description: activeName ? qsTr("%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
                         shellWindow.dockWorkspaceMenuWidth, shellWindow.dockWorkspaceMenuHeight)
+                    TextMetrics {
+                        id: workspaceButtonMetrics
+                        font: workspaceButton.font
+                        text: workspaceButton.text
+                    }
                 }
                 DockWorkspaceMenuButton {
                     id: topMenusButton
