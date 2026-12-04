@@ -18,6 +18,7 @@ PATCHES = (
     ROOT / 'dependencies/orca/43.1-serialize-focus-speech-and-shutdown.patch',
     ROOT / 'dependencies/orca/43.1-responsive-startup-and-shutdown.patch',
     ROOT / 'dependencies/orca/43.1-protect-qt-focus-speech-from-delayed-keys.patch',
+    ROOT / 'dependencies/orca/43.1-avoid-name-queries-during-event-flood.patch',
 )
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
@@ -25,6 +26,7 @@ EVENT_MANAGER = ORCA / 'event_manager.py'
 INPUT_EVENT = ORCA / 'input_event.py'
 DEFAULT_SCRIPT = ORCA / 'scripts/default.py'
 QT_SCRIPT = ORCA / 'scripts/toolkits/Qt/script.py'
+SCRIPT = ORCA / 'script.py'
 ORCA_MAIN = ORCA / 'orca.py'
 ORCA_ENTRY = Path('usr/bin/orca')
 STOCK_HASHES = {
@@ -33,14 +35,16 @@ STOCK_HASHES = {
     INPUT_EVENT: 'eb02d1feac8ec108a654e3a686b42b5c563b9d2559984eb6d4bf76bf62cb7f01',
     DEFAULT_SCRIPT: '69eb01e1813f0c1b3a92baca11829ca402a8bdd232a458ab3551c887254cdac7',
     QT_SCRIPT: '3788ebb85b7f37cac127b944cd5d583e1c224fdd960e664104a9161b5e6f8f08',
+    SCRIPT: '3d73f552a1f9126d3fec4ec9ea53c91a91898475c53dcdb061dedd8b223bf55a',
     ORCA_MAIN: 'b1f318ceeaeb044afec19552e8caa72a5682dfa37797e68a547f5b36488f27f9',
 }
 PATCHED_HASHES = {
     ORCA_ENTRY: '940f4badb27647e8cdb6689d2cf042f9e858de3b3465618faf18d76bb382fc85',
-    EVENT_MANAGER: '839fcb2772db133be75088955fe5e1bb482a0108c53dcbd3af220bd0fef6806f',
+    EVENT_MANAGER: '25fa1cc903f7afa651baee420a3071cde3136546da55678b5e8a17da5555e521',
     INPUT_EVENT: '9d5be11de8c7c1160d8ab52ee1eee8e57d446228083305a32881e5d46146ff78',
     DEFAULT_SCRIPT: '0c448269b09065db01a60b45537141286959a3b07af034c9b23fa5dda2304200',
     QT_SCRIPT: '92c4e49b580cb844d015c01ca669c210678288cbb7c3f3e85f74baca25ec23d4',
+    SCRIPT: '1a00add5e109adad83ff9483c8e5b3e88a9baa7ad7e47ad848997bd4e54c5bc7',
     ORCA_MAIN: 'dc3139b4428ad1df4315fdb678b76fe63f9d5fa7251ad84dc8ac908c02814e09',
 }
 RUNTIME_DIRECTORIES = (
