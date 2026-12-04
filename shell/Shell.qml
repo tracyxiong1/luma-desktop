@@ -490,16 +490,8 @@ ApplicationWindow {
                 && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth,
             dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
-            top_menu: {visible: keyboardTopMenu.visible, native_focused: desktop.windowMenuFocused(keyboardTopMenu),
-                opening: desktop.launchMenuOpening(keyboardTopMenu), focused_action: keyboardTopMenu.focusedAction,
-                actions: keyboardTopMenu.actionSnapshot(shellWindow.contentItem)},
-            workspace_menu: {visible: workspaceMenu.visible,
-                native_focused: desktop.windowMenuFocused(workspaceMenu),
-                opening: desktop.launchMenuOpening(workspaceMenu),
-                focused_action: workspaceMenu.focusedAction, focused_visible: workspaceMenu.focusedVisible,
-                actions: workspaceMenu.actionSnapshot(shellWindow.contentItem),
-                pending: workspaceMenu.pendingAction, error: workspaceMenu.actionError,
-                storage_error: workspaceMenu.storageError},
+            top_menu: topMenusButton.menuSnapshot(),
+            workspace_menu: workspaceButton.menuSnapshot(),
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_magnification: theme.dockMagnification,
             dock_controls: controls,
@@ -608,6 +600,64 @@ ApplicationWindow {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
         DockFocusRing {}
+    }
+    component DockWorkspaceMenuButton: DockButton {
+        id: utilityButton
+        required property point menuPosition
+        readonly property var menu: workspaceLoader.item
+        function ensureMenu() {
+            workspaceLoader.active = true
+            return menu
+        }
+        function menuSnapshot() {
+            return {instantiated: !!menu, visible: menu?.visible ?? false,
+                native_focused: menu ? desktop.windowMenuFocused(menu) : false,
+                opening: menu ? desktop.launchMenuOpening(menu) : "",
+                focused_action: menu?.focusedAction ?? "", focused_visible: menu?.focusedVisible ?? false,
+                actions: menu ? menu.actionSnapshot(shellWindow.contentItem) : [],
+                pending: menu?.pendingAction ?? "", error: menu?.actionError ?? "",
+                storage_error: menu?.storageError ?? ""}
+        }
+        Loader {
+            id: workspaceLoader
+            active: false
+            sourceComponent: WorkspaceMenu {
+                bridge: desktop
+                dockMenu: true
+                parent: utilityButton
+                explicitPosition: true
+                width: shellWindow.dockWorkspaceMenuWidth
+                height: shellWindow.dockWorkspaceMenuHeight
+                parentPosition: utilityButton.menuPosition
+                onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+            }
+        }
+        PopupPress { id: workspacePress }
+        cancelDockPress: function() { workspacePress.cancel() }
+        keyboardMenu: function() {
+            workspacePress.cancel()
+            ensureMenu()?.openKey()
+        }
+        onPressed: workspacePress.begin()
+        onClicked: {
+            const press = workspacePress.take()
+            const release = desktop.capturePopupInput()
+            const popup = ensureMenu()
+            if (popup) {
+                popup.openPair(press, release)
+            } else {
+                desktop.releasePopupCapture(press)
+                desktop.releasePopupCapture(release)
+            }
+        }
+        Accessible.onPressAction: {
+            workspacePress.cancel()
+            ensureMenu()?.openAccessible()
+        }
+        onCanceled: workspacePress.cancel()
+        onVisibleChanged: if (!visible) workspacePress.cancel()
+        onEnabledChanged: if (!enabled) workspacePress.cancel()
+        onActiveFocusChanged: if (!activeFocus) workspacePress.cancel()
     }
     component DockToolButton: ToolButton {
         id: dockToolButton
@@ -1967,74 +2017,27 @@ ApplicationWindow {
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
-                DockButton {
+                DockWorkspaceMenuButton {
                     id: workspaceButton
                     dockKey: "desktops"
-                    cancelDockPress: function() { cancelPopupPress() }
-                    keyboardMenu: function() {
-                        cancelPopupPress()
-                        workspaceMenu.openKey()
-                    }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "D" + (desktop.workspaces.active || "1")
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     Accessible.name: "Desktops"
-                    PopupPress { id: workspacePopupPress }
-                    function cancelPopupPress() { workspacePopupPress.cancel() }
-                    onPressed: workspacePopupPress.begin()
-                    onClicked: workspaceMenu.openPair(workspacePopupPress.take(), desktop.capturePopupInput())
-                    Accessible.onPressAction: { cancelPopupPress(); workspaceMenu.openAccessible() }
-                    onCanceled: cancelPopupPress()
-                    onVisibleChanged: if (!visible) cancelPopupPress()
-                    onEnabledChanged: if (!enabled) cancelPopupPress()
-                    onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
-                    Component.onDestruction: cancelPopupPress()
-                    WorkspaceMenu {
-                        id: workspaceMenu
-                        bridge: desktop
-                        dockMenu: true
-                        onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
-                        parent: workspaceButton
-                        explicitPosition: true
-                        width: shellWindow.dockWorkspaceMenuWidth
-                        parentPosition: shellWindow.popupAlongDockButton(
-                            workspaceButton, shellWindow.dockWorkspaceMenuWidth, shellWindow.dockWorkspaceMenuHeight)
-                        height: shellWindow.dockWorkspaceMenuHeight
-                    }
+                    menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
+                        shellWindow.dockWorkspaceMenuWidth, shellWindow.dockWorkspaceMenuHeight)
                 }
-                DockButton {
+                DockWorkspaceMenuButton {
                     id: topMenusButton
                     dockKey: "top-menus"
-                    cancelDockPress: function() { cancelPopupPress() }
-                    keyboardMenu: function() {
-                        cancelPopupPress()
-                        keyboardTopMenu.openKey()
-                    }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Menus"
                     font.pixelSize: shellWindow.dockUtilityCaption
                     Accessible.name: "Menu bar desktops"
-                    PopupPress { id: topMenuPress }
-                    function cancelPopupPress() { topMenuPress.cancel() }
-                    onPressed: topMenuPress.begin()
-                    onClicked: keyboardTopMenu.openPair(topMenuPress.take(), desktop.capturePopupInput())
-                    onCanceled: cancelPopupPress()
-                    onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
-                    Accessible.onPressAction: { cancelPopupPress(); keyboardTopMenu.openAccessible() }
-                    WorkspaceMenu {
-                        id: keyboardTopMenu
-                        bridge: desktop
-                        dockMenu: true
-                        parent: topMenusButton
-                        explicitPosition: true
-                        width: shellWindow.dockWorkspaceMenuWidth
-                        parentPosition: shellWindow.dockPopupPosition(
-                            theme.tokens.space.section, topPanel.height, shellWindow.dockWorkspaceMenuWidth)
-                        height: shellWindow.dockWorkspaceMenuHeight
-                        onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
-                    }
+                    menuPosition: shellWindow.dockPopupPosition(
+                        theme.tokens.space.section, topPanel.height, shellWindow.dockWorkspaceMenuWidth)
                 }
             }
             Flickable {
@@ -2273,7 +2276,7 @@ ApplicationWindow {
                                 hoverEnabled: true
                                 readonly property bool allowFeedback: visible && desktop.dockGeometry.visible
                                     && !shellWindow.switcherState.active && !applicationEntry.windowMenu?.visible
-                                    && !shellWindow.launcherPopup?.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
+                                    && !shellWindow.launcherPopup?.visible && !workspaceButton.menu?.visible && !topMenusButton.menu?.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag
                                 // An empty desktop can return Qt focus to the Dock after

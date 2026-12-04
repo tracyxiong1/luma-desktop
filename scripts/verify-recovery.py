@@ -68,6 +68,8 @@ def main():
                           help='replace the Shell while a key is held in a right-click Dock menu')
     parser.add_argument('--unfocused', action='store_true',
                         help='open the right-click menu from a desktop without a focused window')
+    parser.add_argument('--expect-deferred-workspace-menus', action='store_true',
+                        help='check that all three workspace popups are still lazy after Shell startup')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -165,6 +167,21 @@ def main():
             result['initial_ready_ns'] = initial[0]['shell_ready_ns']
             last_generation = initial[3]
             epoch = control.epoch
+
+            def workspace_menu_instances(diagnostic):
+                dock = diagnostic.get('switcher_ui', {})
+                bar = diagnostic.get('top_panel', {})
+                menus = {
+                    'dock_desktops': dock.get('workspace_menu', {}).get('instantiated'),
+                    'dock_menus': dock.get('top_menu', {}).get('instantiated'),
+                    'menu_bar': bar.get('menu', {}).get('instantiated'),
+                }
+                assert all(value is False for value in menus.values()), menus
+                return menus
+
+            if args.expect_deferred_workspace_menus:
+                result['initial_workspace_menus'] = workspace_menu_instances(initial[2])
+                record('the original Shell presents both panels before creating the workspace menus')
 
             def long_windows(snapshot):
                 return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
@@ -350,6 +367,8 @@ def main():
                 if args.startup_trace:
                     result['cycles'][-1]['startup_phases_seconds'] = startup_phases(
                         run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns'])
+                if args.expect_deferred_workspace_menus:
+                    result['cycles'][-1]['workspace_menus'] = workspace_menu_instances(ui)
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
                     image.save(run/'over-budget.png')

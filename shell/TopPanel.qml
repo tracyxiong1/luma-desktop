@@ -28,6 +28,8 @@ Window {
     readonly property var notificationCenter: notificationLoader.item
     readonly property bool notificationCenterOpen: notificationCenter?.visible ?? false
     readonly property var controlCenter: controlLoader.item
+    readonly property var desktopMenu: desktopMenuLoader.item
+    readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
@@ -46,9 +48,9 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const count = desktopMenu.visible ? 2 : appMenuButton.visible ? 5 : 4
+        const count = desktopMenuOpen ? 2 : appMenuButton.visible ? 5 : 4
         const next = (selectedMenu + direction + count) % count
-        if (desktopMenu.visible) {
+        if (desktopMenuOpen) {
             selectedMenu = next
             desktopMenu.alternatePage = selectedMenu === 1
             record()
@@ -61,22 +63,35 @@ Window {
     }
     function pressMenu(index, button, trigger) {
         const same = selectedMenu === index
-        prepareMenu(index)
-        if (desktopMenu.visible) {
-            desktopMenu.closeOnHeaderRelease = same && !desktopMenu.pointerGestureActive
-            desktopMenu.pressedHeaderIndex = index
-            if (bridge.armPointerMenu(desktopMenu, button)) desktopMenu.pointerGestureActive = true
+        if (!desktopMenuOpen) trigger?.begin()
+        const menu = prepareMenu(index)
+        if (!menu) {
+            trigger?.cancel()
             return
         }
-        trigger.begin()
-        if (bridge.popupCaptureTrigger(trigger.handle) === 2) {
-            if (desktopMenu.openPointer(trigger.take())) bridge.releaseMenuButtonGrab(button)
+        if (menu.visible) {
+            menu.closeOnHeaderRelease = same && !menu.pointerGestureActive
+            menu.pressedHeaderIndex = index
+            if (bridge.armPointerMenu(menu, button)) menu.pointerGestureActive = true
+            return
         }
+        if (trigger && bridge.popupCaptureTrigger(trigger.handle) === 2) {
+            if (menu.openPointer(trigger.take())) bridge.releaseMenuButtonGrab(button)
+        }
+    }
+    function clickMenu(trigger) {
+        if (!desktopMenu || desktopMenuOpen) trigger.cancel()
+        else desktopMenu.openPair(trigger.take(), bridge.capturePopupInput())
     }
     function prepareMenu(index) {
         selectedMenu = index
-        desktopMenu.alternatePage = index === 1
-        if (!desktopMenu.visible) desktopMenu.originalWindow = bridge.menuInfo.window
+        desktopMenuLoader.active = true
+        const menu = desktopMenu
+        if (menu) {
+            menu.alternatePage = index === 1
+            if (!menu.visible) menu.originalWindow = bridge.menuInfo.window
+        }
+        return menu
     }
     function record() {
         const app = currentApp.mapToItem(panel.contentItem, 0, 0)
@@ -114,9 +129,13 @@ Window {
                 opening: controlCenter ? bridge.windowMenuOpening(controlCenter) : "",
                 lock_button: controlCenter ? controlCenter.lockGeometry() : null,
                 clipboard: controlCenter ? controlCenter.clipboardGeometry() : {}},
-            menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
-                opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
-                focused_action: desktopMenu.focusedAction}})
+            menu: {instantiated: !!desktopMenu, pointer_gesture: desktopMenu?.pointerGestureActive ?? false,
+                pointer_release: desktopMenu?.lastPointerRelease ?? {}, page: desktopMenu?.alternatePage ? "window" : "desktops",
+                window: desktopMenu?.originalWindow ?? "", visible: desktopMenuOpen,
+                native_focused: desktopMenu ? bridge.windowMenuFocused(desktopMenu) : false,
+                opening: desktopMenu ? bridge.launchMenuOpening(desktopMenu) : "",
+                actions: desktopMenu ? desktopMenu.actionSnapshot(panel.contentItem) : [],
+                focused_action: desktopMenu?.focusedAction ?? ""}})
     }
     onFrameSwapped: record()
     Connections {
@@ -132,7 +151,7 @@ Window {
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
         }
         function onPopupPointerMoved(popup, x, y, held) {
-            if (popup !== desktopMenu || !desktopMenu.visible || desktopMenu.pendingAction.length) return
+            if (popup !== desktopMenu || !desktopMenuOpen || desktopMenu.pendingAction.length) return
             const point = panel.contentItem.mapFromGlobal(x, y)
             const buttons = [desktopButton, windowButton]
             for (let index = 0; index < buttons.length; ++index) {
@@ -148,7 +167,7 @@ Window {
             desktopMenu.movePointerAt(x, y, held)
         }
         function onPopupPointerReleased(popup, x, y, receipt) {
-            if (popup === desktopMenu) desktopMenu.releasePointerAt(x, y, receipt)
+            if (popup && popup === desktopMenu) desktopMenu.releasePointerAt(x, y, receipt)
         }
         function onPanelRootEntered(root) {
             if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
@@ -265,7 +284,7 @@ Window {
             text: showIcon ? "" : qsTr("Desktops")
             hoverEnabled: true
             onHoveredChanged: {
-                if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
+                if (hovered && panel.desktopMenuOpen && !desktopMenu.pendingAction.length) {
                     panel.selectedMenu = 0
                     desktopMenu.alternatePage = false
                 }
@@ -273,47 +292,51 @@ Window {
             Accessible.name: "Desktops menu"
             PopupTrigger { id: desktopPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(0, desktopButton, desktopPress)
-            onClicked: { if (!desktopMenu.visible) desktopMenu.openPair(desktopPress.take(), panel.bridge.capturePopupInput()); else desktopPress.cancel() }
+            onClicked: panel.clickMenu(desktopPress)
             onCanceled: desktopPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) desktopPress.cancel(); panel.record() }
             Keys.onLeftPressed: panel.selectMenu(-1)
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: { panel.prepareMenu(0); desktopMenu.openKey() }
-            Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0); desktopMenu.openAccessible() }
-            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (desktopMenu.visible && !desktopMenu.alternatePage)) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
-            WorkspaceMenu {
-                id: desktopMenu
-                bridge: panel.bridge
-                property string originalWindow: ""
-                pointerHeaders: [desktopButton, windowButton]
-                navigationEnabled: true
-                onNavigate: direction => panel.selectMenu(direction)
-                alternateContent: Component {
-                    WindowMenuContent { bridge: panel.bridge; menu: desktopMenu; windowTarget: desktopMenu.originalWindow }
-                }
-                parent: desktopButton
-                explicitPosition: true
-                parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                    windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
-                readonly property int heightLimit: Math.max(1, Math.min(480, panel.bridge.outputHeight - 48,
-                    panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
-                height: heightLimit
-                function fitHeight() {
-                    // The Wayland window can finish resizing before the popup frame.
-                    if (!opened || nativeMenuWindow?.height !== heightLimit) return
-                    const frame = contentItem.parent
-                    if (frame && frame === background.parent && frame.height !== heightLimit)
-                        frame.height = heightLimit
-                    Qt.callLater(revealFocus)
-                }
-                onHeightLimitChanged: Qt.callLater(fitHeight)
-                onDiagnosticsChanged: Qt.callLater(panel.record)
-                Connections {
-                    target: desktopMenu.nativeMenuWindow
-                    function onHeightChanged() { Qt.callLater(desktopMenu.fitHeight) }
-                    function onXChanged() { Qt.callLater(panel.record) }
+            onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
+            Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
+            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
+            Loader {
+                id: desktopMenuLoader
+                active: false
+                sourceComponent: WorkspaceMenu {
+                    id: barWorkspaceMenu
+                    bridge: panel.bridge
+                    property string originalWindow: ""
+                    pointerHeaders: [desktopButton, windowButton]
+                    navigationEnabled: true
+                    onNavigate: direction => panel.selectMenu(direction)
+                    alternateContent: Component {
+                        WindowMenuContent { bridge: panel.bridge; menu: barWorkspaceMenu; windowTarget: barWorkspaceMenu.originalWindow }
+                    }
+                    parent: desktopButton
+                    explicitPosition: true
+                    parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
+                        windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
+                    readonly property int heightLimit: Math.max(1, Math.min(480, panel.bridge.outputHeight - 48,
+                        panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
+                    height: heightLimit
+                    function fitHeight() {
+                        // The Wayland window can finish resizing before the popup frame.
+                        if (!opened || nativeMenuWindow?.height !== heightLimit) return
+                        const frame = contentItem.parent
+                        if (frame && frame === background.parent && frame.height !== heightLimit)
+                            frame.height = heightLimit
+                        Qt.callLater(revealFocus)
+                    }
+                    onHeightLimitChanged: Qt.callLater(fitHeight)
+                    onDiagnosticsChanged: Qt.callLater(panel.record)
+                    Connections {
+                        target: barWorkspaceMenu.nativeMenuWindow
+                        function onHeightChanged() { Qt.callLater(barWorkspaceMenu.fitHeight) }
+                        function onXChanged() { Qt.callLater(panel.record) }
+                    }
                 }
             }
         }
@@ -323,7 +346,7 @@ Window {
             text: showIcon ? "" : qsTr("Window")
             hoverEnabled: true
             onHoveredChanged: {
-                if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
+                if (hovered && panel.desktopMenuOpen && !desktopMenu.pendingAction.length) {
                     panel.selectedMenu = 1
                     desktopMenu.alternatePage = true
                 }
@@ -331,18 +354,18 @@ Window {
             Accessible.name: "Window menu"
             PopupTrigger { id: windowPress; bridge: panel.bridge }
             onPressed: panel.pressMenu(1, windowButton, windowPress)
-            onClicked: { if (!desktopMenu.visible) desktopMenu.openPair(windowPress.take(), panel.bridge.capturePopupInput()); else windowPress.cancel() }
+            onClicked: panel.clickMenu(windowPress)
             onCanceled: windowPress.cancel()
             onActiveFocusChanged: { if (!activeFocus) windowPress.cancel(); panel.record() }
             Keys.onLeftPressed: panel.selectMenu(-1)
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: { panel.prepareMenu(1); desktopMenu.openKey() }
-            Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1); desktopMenu.openAccessible() }
+            onOpenFromKeyboard: panel.prepareMenu(1)?.openKey()
+            Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1)?.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
-                color: (windowButton.down || windowButton.visualFocus || (desktopMenu.visible && desktopMenu.alternatePage))
+                color: (windowButton.down || windowButton.visualFocus || (panel.desktopMenuOpen && desktopMenu.alternatePage))
                     ? theme.tokens.colors.selection : windowButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
             }
         }
