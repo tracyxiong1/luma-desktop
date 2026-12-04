@@ -19,6 +19,7 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 VERIFICATION = ROOT/'.local/verification'
 HOST_SWIPE = re.compile(r'zwp_pointer_gesture_swipe_v1[#@]\d+\.(begin|update|end)\(([^\n]+)\)')
+HOST_PINCH = re.compile(r'zwp_pointer_gesture_pinch_v1[#@]\d+\.(begin|update|end)\(([^\n]+)\)')
 HOST_AXIS = re.compile(r'wl_pointer[#@]\d+\.(axis_source|axis|axis_stop|frame)\(([^\n]*)\)')
 
 
@@ -87,6 +88,15 @@ def host_axis_events(trace):
     return events
 
 
+def host_pinch_events(trace):
+    events = []
+    for event, fields in HOST_PINCH.findall(trace):
+        values = fields.split(', ')
+        payload = values[-4:] if event == 'update' else values[-1:]
+        events.append(' '.join(('pinch', event, *payload)))
+    return events
+
+
 def read_since(path, offset):
     with path.open('rb') as stream:
         stream.seek(offset)
@@ -111,9 +121,11 @@ def gestures(lines, kind, fingers, cancelled):
 
 def reversed_pinch(lines):
     for updates in gestures(lines, 'pinch', 2, False):
-        scales = [update[2] for update in updates]
-        if any(left > 1.03 and left-right > .03 for left, right in zip(scales, scales[1:])):
-            return True
+        peak = 1.0
+        for _, _, scale, _ in updates:
+            if peak > 1.03 and peak - scale > .03:
+                return True
+            peak = max(peak, scale)
     return False
 
 
@@ -148,7 +160,7 @@ def observe(control, window, app_log, host_log, checks, timeout):
         status = '通过' if result['passed'] else f"未通过（{result['error']}）"
         print(f"{result['name']} {status}", flush=True)
 
-    def app_phase(name, instruction, verify, *, verify_host_scroll=False):
+    def app_phase(name, instruction, verify, *, host_events=None):
         result = dict(name=name, passed=False)
         checks.append(result)
         print('把光标放到 Luma 内的 Gesture Probe 窗口。', flush=True)
@@ -161,22 +173,24 @@ def observe(control, window, app_log, host_log, checks, timeout):
             def complete():
                 if not verify(read_since(app_log, offset).splitlines()):
                     return False
-                return not verify_host_scroll or diagonal_scroll(host_axis_events(read_since(host_log, host_offset)))
+                return host_events is None or verify(host_events[1](read_since(host_log, host_offset)))
 
             try:
                 wait(complete, name, timeout)
                 result['passed'] = True
             finally:
                 result['events'] = read_since(app_log, offset).splitlines()
-                if verify_host_scroll:
-                    result['host_axis'] = host_axis_events(read_since(host_log, host_offset))
+                if host_events is not None:
+                    evidence_key, parse = host_events
+                    result[evidence_key] = parse(read_since(host_log, host_offset))
         except AssertionError as error:
             result['error'] = str(error)
         show_result(result)
 
     app_phase('finger_scroll', '双指斜向滚动一次，让横向和纵向同时移动，再抬手。', diagonal_scroll,
-              verify_host_scroll=True)
-    app_phase('pinch_reverse', '双指向外捏合，同一次手势中反向收回一段，再抬手。', reversed_pinch)
+              host_events=('host_axis', host_axis_events))
+    app_phase('pinch_reverse', '双指向外捏合，同一次手势中反向收回一段，再抬手。', reversed_pinch,
+              host_events=('host_pinch', host_pinch_events))
     app_phase('pinch_cancel', '双指开始捏合，保持接触并用鼠标把光标移出探针窗口，再抬手。也可用宿主的切窗键交出焦点。',
               lambda lines: any(gestures(lines, 'pinch', 2, True)))
     starting_workspace = workspaces()
