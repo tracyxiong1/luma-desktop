@@ -16,6 +16,7 @@ import traceback
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -46,6 +47,11 @@ def exercise(desk, remote, home, xterm, result):
     def query(*args):
         return subprocess.check_output(args, env=x11, text=True, timeout=5)
 
+    def server_rect(window):
+        fields = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
+        info = query('xwininfo', '-id', str(window['x11_id']))
+        return [int(re.search(r'^\s*' + field + r':\s*(-?\d+)', info, re.M)[1]) for field in fields]
+
     def observed(title, original, size, area):
         w = window(title)
         if (not w or w['layout_pending'] or w['maximized_horizontal']
@@ -57,10 +63,7 @@ def exercise(desk, remote, home, xterm, result):
         if (not area['x'] <= w['x'] <= area['x'] + max(0, area['width'] - size[0])
                 or not area['y'] <= w['y'] <= area['y'] + max(0, area['height'] - size[1])):
             return None
-        fields = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
-        info = query('xwininfo', '-id', str(w['x11_id']))
-        rect = [int(re.search(r'^\s*' + field + r':\s*(-?\d+)', info, re.M)[1]) for field in fields]
-        return w if rect == [w['x'], w['y'], *size] else None
+        return w if server_rect(w) == [w['x'], w['y'], *size] else None
 
     def snapshot(label, title, original, size, area):
         win = wait(lambda: observed(title, original, size, area), f'{title} server and buffer are {size}')
@@ -346,11 +349,68 @@ def exercise(desk, remote, home, xterm, result):
     snapshot('expanded_after_one_axis_restore', GTK, gtk, (896, 672), wide)
     result['checks'].append('leaving_fullscreen_refits_the_axis_that_can_fit_and_keeps_the_original_size')
 
+    set_hints(minimum=[180, 120])
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    results = result['one_axis_fullscreen_restore'] = {}
+    for axis, dock_side in (('horizontal', 'bottom'), ('vertical', 'right')):
+        if dock_side == 'right':
+            appearance = desk.run/'config/luma/appearance.json'
+            appearance.parent.mkdir(parents=True, exist_ok=True)
+            write_private_json(appearance, dict(version=1, scheme='light', dock_position=dock_side))
+            wait(lambda: desk.state()['dock_position'] == dock_side
+                 and desk.state()['outputs'][0]['work_area']['width'] < 1280,
+                 'the live right Dock reserves its work area')
+        original_area = desk.state()['outputs'][0]['work_area']
+        floating = snapshot('axis_start_'+axis, GTK, gtk, (896, 672), original_area)
+        state = 'maximized_'+axis
+
+        def axis_size(area):
+            width, height = (area['width'], area['height'])
+            if axis == 'horizontal':
+                return width, min(floating['height'], height)
+            return min(floating['width'], width), height
+
+        request_state(gtk, 'add', axis)
+        wide_max = server_rect(mode(GTK, state, axis_size(original_area)))
+        request_state(gtk, 'add', 'fullscreen')
+        mode(GTK, 'fullscreen', (1280, 900))
+        compact = output(640, 480)
+        mode(GTK, 'fullscreen', (640, 480))
+        request_state(gtk, 'remove', 'fullscreen')
+        restored = mode(GTK, state, axis_size(compact))
+        expected = [compact[k] for k in ('x', 'y', 'width', 'height')]
+        restored_rect = server_rect(restored)
+        assert restored_rect == [restored[k] for k in ('x', 'y', 'width', 'height')]
+        results[axis] = dict(expected=expected, observed=restored_rect, passed=restored_rect == expected)
+
+        if restored_rect == expected:
+            x, y, _, height = SESSION['read'](desk.run/'x11-geometry.json')['entry']
+            offset = restored['geometry_offset']
+            move(restored['x']-offset['x']+x+18, restored['y']-offset['y']+y+height/2)
+            desk.send('click', 1, 'key', 'ctrl+a', 'type', '--clearmodifiers', '--', axis)
+            wait(lambda: SESSION['read'](desk.run/'x11-state.json')['text'] == axis,
+                 'the restored GTK window receives pointer and keyboard input')
+
+        assert output(1280, 900) == original_area
+        expanded = mode(GTK, state, axis_size(original_area))
+        assert server_rect(expanded) == wide_max
+        assert [expanded[k] for k in ('x', 'y', 'width', 'height')] == wide_max
+        request_state(gtk, 'remove', axis)
+        final = snapshot('axis_floating_'+axis, GTK, gtk, (896, 672), original_area)
+        assert (final['x'], final['y']) == (floating['x'], floating['y'])
+        if results[axis]['passed']:
+            result['checks'].append(f'{axis}_maximization_refits_inside_the_dock_after_fullscreen_and_recovers_on_growth')
+    assert all(case['passed'] for case in results.values()), results
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
     report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py', 'scripts/capture.py',
@@ -361,8 +421,11 @@ def main():
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/window_owners.rs')
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
-        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
-    flags = ('--profile', 'release', '--with-x11')
+        path: hashlib.sha256(((ROOT if path.startswith('scripts/') else product)/path).read_bytes()).hexdigest()
+        for path in paths})
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
+    flags = ('--profile', bundle['profile'] if bundle else 'release', '--with-x11')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
     try:
@@ -372,8 +435,10 @@ def main():
             home = Path(directory)
             (home/'.bashrc').write_text("PS1='luma$ '\n")
             run = report/'session'
-            with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
-                                   extra_args=flags) as (process, session):
+            with launch(run, home, None, demo=False, remote=args.remote_input, extra_args=flags) as (process, session):
+                if bundle:
+                    core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                    assert core == product/'target'/bundle['profile']/'luma-compositor'
                 result['core'] = session['compositor_build']
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None

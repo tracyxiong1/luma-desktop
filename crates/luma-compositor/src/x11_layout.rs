@@ -297,30 +297,22 @@ impl Luma {
                 rect.size,
             )));
         }
-        let output = self.space.output_geometry(&output)?;
-        if layout.maximized.0 {
-            rect.loc.x = work.loc.x;
-            rect.size.w = work.size.w;
+        if layout.maximized != (false, false) {
+            rect.size.w = if layout.maximized.0 {
+                work.size.w
+            } else {
+                rect.size.w.min(work.size.w)
+            };
+            rect.size.h = if layout.maximized.1 {
+                work.size.h
+            } else {
+                rect.size.h.min(work.size.h)
+            };
+            // The other axis can also need repositioning after a desktop resize.
+            rect.loc = crate::window_state::fit_window_origin(rect, work);
         } else {
-            if layout.maximized.1 {
-                rect.size.w = rect.size.w.min(work.size.w);
-            }
-            rect.loc.x = rect.loc.x.clamp(
-                output.loc.x,
-                output.loc.x + (output.size.w - rect.size.w).max(0),
-            );
-        }
-        if layout.maximized.1 {
-            rect.loc.y = work.loc.y;
-            rect.size.h = work.size.h;
-        } else {
-            if layout.maximized.0 {
-                rect.size.h = rect.size.h.min(work.size.h);
-            }
-            rect.loc.y = rect.loc.y.clamp(
-                output.loc.y,
-                output.loc.y + (output.size.h - rect.size.h).max(0),
-            );
+            rect.loc =
+                crate::window_state::fit_window_origin(rect, self.space.output_geometry(&output)?);
         }
         Some(X11LayoutTarget::exact(rect))
     }
