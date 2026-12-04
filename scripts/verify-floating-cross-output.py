@@ -89,7 +89,8 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         left, right = output(800)
         notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
         gtk = wait(lambda: window('Gtk_probe.py'), 'the real GTK XWayland window')
-        exercise_cancel_floating_move(desk, result, left, right, (notes, gtk), state_of, output, cancel_floating_move)
+        exercise_cancel_floating_move(desk, result, left, right, (notes, gtk), state_of, output, hotplug,
+                                      cancel_floating_move)
         return
 
     def capture(label, original, target, size):
@@ -435,7 +436,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
-def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, output, trigger):
+def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, output, hotplug, trigger):
     def geometry(window):
         return [window[key] for key in RECT]
 
@@ -471,24 +472,29 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
 
             sample['held'] = geometry(wait(crossed, 'the floating title drag reaches the other output'))
             if cancel:
+                old_area = source['work_area']
                 if widened_height is not None:
-                    old = source
                     _, source = output(widened_height, 3200)
-                    assert source['name'] == old['name'] and source['x'] > initial[0] + initial[2] / 2
+                    assert source['name'] == sample['start_output'] and source['x'] > initial[0] + initial[2] / 2
+                    assert metrics()['pointer_move_window'] == original['id']
+                elif trigger == 'unplug':
+                    source, = hotplug(False)
+                if widened_height is not None or trigger == 'unplug':
                     area = source['work_area']
                     for index, (origin, size) in enumerate((('x', 'width'), ('y', 'height'))):
                         assert expected[index + 2] <= area[size]
-                        translated = expected[index] + area[origin] - old['work_area'][origin]
+                        translated = expected[index] + area[origin] - old_area[origin]
                         expected[index] = min(max(translated, area[origin]),
                                               area[origin] + area[size] - expected[index + 2])
-                    sample.update(new_seam=source['x'], new_work_area=area, expected=expected)
-                    assert metrics()['pointer_move_window'] == original['id']
-                if focus_target is None:
-                    desk.send('key', 'Escape')
-                else:
+                    sample.update(new_work_area=area, expected=expected)
+                    if widened_height is not None:
+                        sample['new_seam'] = source['x']
+                if focus_target is not None:
                     desk.send('windowfocus', '--sync', focus_target)
                     assert subprocess.check_output(['xdotool', 'getwindowfocus'], env=desk.env,
                                                    text=True, timeout=5).strip() == str(focus_target)
+                elif trigger != 'unplug':
+                    desk.send('key', 'Escape')
 
                 def cancelled():
                     current = state_of(original)
@@ -529,6 +535,8 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
             window = state_of(original)
             source, target = (left, right) if on_output(window, left) else (right, left)
             cancelled = move(original, source, target, True, focus_target)
+            if trigger == 'unplug':
+                source, target = hotplug(True)
             desk.send('sleep', .45)  # Keep a new title press out of the double-click interval.
             confirmed = move(original, source, target, False, focus_target)
             height = None
@@ -543,6 +551,8 @@ def exercise_cancel_floating_move(desk, result, left, right, windows, state_of, 
                                 and geometry(current) == confirmed['released'] and not current['layout_pending'] else None,
                                 'the restored window follows its output when the canvas returns to its original size')
                 reverse['after_output_restore'] = geometry(restored)
+            if trigger == 'unplug':
+                left, right = hotplug(True)
 
 
 def exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug):
@@ -1817,6 +1827,8 @@ def main():
                        help='cancel a native floating title drag by focusing another host window')
     modes.add_argument('--cancel-move-after-seam-shift', dest='cancel_floating_move', action='store_const',
                        const='seam-shift', help='restore the original display after shifting the seam mid-drag')
+    modes.add_argument('--cancel-move-on-unplug', dest='cancel_floating_move', action='store_const',
+                       const='unplug', help='cancel a cross-screen title drag when the secondary disconnects')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.resize_preview_hotplug and args.remote_input:

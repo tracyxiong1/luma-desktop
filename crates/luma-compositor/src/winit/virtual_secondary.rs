@@ -74,12 +74,6 @@ impl Luma {
             .held_resize_window()
             .filter(|window| self.window_output(window) == Some(&primary));
         let cancel_resize = scale_changed && primary_resize.is_some();
-        // Protect the primary resize through the output refresh. If the trial
-        // changes its coordinates, restore the original extent after refresh.
-        let held_window = primary_resize.clone().or_else(|| {
-            self.with_held_floating_move(|_, window| window.clone())
-                .filter(|window| !scale_changed && self.window_output(window) == Some(&primary))
-        });
         let host_position = self.pointer_host_position();
         let previous_work_origin = self
             .output_work_area(right.as_ref().unwrap_or(&primary))?
@@ -113,6 +107,23 @@ impl Luma {
                 )
                 .ok()?;
         }
+        // Roll back a floating preview before choosing which windows belong to
+        // the disappearing display. Migrate the committed placement instead.
+        let cancel_move = self.with_held_floating_move(|grab, window| {
+            scale_changed
+                || right.as_ref().is_some_and(|output| {
+                    grab.initial_output.as_ref() == Some(output)
+                        || self.window_output(window) == Some(output)
+                })
+        }) == Some(true);
+        if cancel_move {
+            self.cancel_interactive_move();
+        }
+        // Keep a primary resize through the refresh so its original extent can
+        // be restored after a scale change. An unaffected move can continue.
+        let held_window = primary_resize
+            .clone()
+            .or_else(|| self.with_held_floating_move(|_, window| window.clone()));
         let affected: Vec<_> = self
             .window_ids
             .iter()
