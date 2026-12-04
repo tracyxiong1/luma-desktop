@@ -284,6 +284,54 @@ raise SystemExit(w.main())
                 if operation == 'copy':
                     assert receipt['stage_removed']
 
+        def relocate_copy_stage(restore_parent):
+            case = base/f'copy-stage-parent-{restore_parent}'
+            source, parent, moved = (case/name for name in ('source', 'target', 'moved'))
+            source.mkdir(parents=True)
+            parent.mkdir()
+            original_inode = parent.stat().st_ino
+            for name, contents in (('one', b'first file'), ('two', b'second file')):
+                (source/name).write_bytes(contents)
+            destination = parent/'copy'
+            code = f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+parent, moved = Path({str(parent)!r}), Path({str(moved)!r})
+original_stage, original_copy = w.Task.make_stage, w.Task.copy
+def make_stage(self, folder):
+    stage = original_stage(self, folder)
+    parent.rename(moved)
+    return stage
+def copy(self, source, target, hardlinks):
+    original_copy(self, source, target, hardlinks)
+    if Path(source) == Path({str(source)!r}):
+        assert Path(target).resolve().parent.parent == moved
+        if {restore_parent!r}:
+            moved.rename(parent)
+w.Task.make_stage, w.Task.copy = make_stage, copy
+raise SystemExit(w.main())
+'''
+            request = dict(operation='copy', source=str(source), destination=str(destination))
+            receipt = [event['task'] for event in finish(start(request, code)) if event.get('event')=='task'][-1]
+            result[f'copy_stage_parent_{restore_parent}'] = dict(
+                state=receipt['state'], bytes_done=receipt['bytes_done'], message=receipt.get('message'),
+                stage_removed=receipt.get('stage_removed', False))
+            assert receipt['bytes_done'] == sum(path.stat().st_size for path in source.iterdir()), receipt
+            assert receipt['stage_removed']
+            if restore_parent:
+                assert receipt['state'] == 'completed' and parent.stat().st_ino == original_inode
+                assert receipt['mutations'][-1]['source'] == str(Path(receipt['stage'])/'payload')
+                assert set(parent.iterdir()) == {destination}
+                assert {p.name: p.read_bytes() for p in destination.iterdir()} == {
+                    p.name: p.read_bytes() for p in source.iterdir()}
+                assert undo(receipt)['state'] == 'undone' and not list(parent.iterdir())
+            else:
+                assert receipt['state'] == 'failed' and 'destination folder changed' in receipt['message']
+                assert not receipt['mutations'] and not parent.exists()
+                assert moved.stat().st_ino == original_inode and not list(moved.iterdir())
+            assert (source/'one').read_bytes() == b'first file' and (source/'two').read_bytes() == b'second file'
+
         def linked_tree(folder):
             (folder/'nested').mkdir(parents=True)
             (folder/'original').write_text('shared bytes')
@@ -334,7 +382,7 @@ def hold():
     os.kill(os.getpid(),signal.SIGSTOP)
 def copy(self,source,target,*args):
     real_copy(self,source,target,*args)
-    if Path(target)==self.stage/'payload':hold()
+    if Path(target)==self.stage_location(self.stage)/'payload':hold()
 def update(self,state=None,**values):
     real_update(self,state,**values)
     if values.get('published'):hold()
@@ -361,6 +409,10 @@ raise SystemExit(w.main())
             events=finish(job)
             return [event['task'] for event in events if event.get('event')=='task'][-1]
         try:
+            relocate_copy_stage(True)
+            check('Copy stages in the opened folder and completes when the original path returns')
+            relocate_copy_stage(False)
+            check('Copy cleans up its relocated stage when the original destination stays moved')
             for operation in ('move', 'copy'):
                 replace_destination_folder(operation)
                 check(f'{operation} rejects a replaced destination folder after recording intent')

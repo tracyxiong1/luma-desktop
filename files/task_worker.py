@@ -830,16 +830,19 @@ class Task:
         opened = self.open_destination_parent(parent, parent_identity, DESTINATION_FOLDER_CHANGED)
         same_device=os.lstat(source).st_dev==opened.st_dev
         copy_snapshot=None
-        if operation=='copy'or not same_device:
+        staged = operation == 'copy' or not same_device
+        if staged:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
             copy_snapshot=copy_inventory(source,self.channel)
             self.value['bytes_total']=copy_snapshot[0]
-            stage=self.make_stage(parent)
+            stage = self.make_stage(parent)
+            location = self.stage_location(stage)
             # The destination's default ACL can remove owner permissions or
             # silently grant entries to payload children. Start with a private stage.
-            for name in file_attributes(stage):
-                os.removexattr(stage,name,follow_symlinks=False)
-            payload=stage/'payload';self.copy(source,payload,{})
+            for name in file_attributes(location):
+                os.removexattr(location, name, follow_symlinks=False)
+            payload = location/'payload'
+            self.copy(source, payload, {})
             fingerprints=self.fingerprints(payload,self.channel)
             check_copy_inventory(source,copy_snapshot,'The source changed during the copy; no destination was published',self.channel)
         else:fingerprints=self.fingerprints(source,self.channel)
@@ -861,8 +864,7 @@ class Task:
             backup = self.trash(destination, 'replaced', expected_source=replacement)
             self.update(replaced=backup)
         try:
-            staged = operation == 'copy' or not same_device
-            output = self.mutate(payload if staged else source, destination,
+            output = self.mutate(stage/'payload' if staged else source, destination,
                                  expected_source=None if staged else expected, expected_contents=fingerprints,
                                  publish_to_destination=True)
             self.update(published=True, output_identity=output, **fingerprints)

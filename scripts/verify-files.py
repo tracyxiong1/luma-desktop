@@ -351,7 +351,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         if mode=='xb' and (_task_gate/'arm-copy').exists():
             path=Path(file)
             if path.name=='payload' and path.parent.name.startswith('.luma-task-'):
-                _hold(stage=str(path.parent))
+                _hold(stage=str(path.parent.resolve()))
         return _open(file,mode,*args,**kwargs)
     builtins.open=_open_payload
 """.replace('TASK_GATE',repr(str(task_gate))))
@@ -1836,46 +1836,57 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if args.target_parent_race:
-                directory = fixture/'Target folder'
-                directory.mkdir()
-                retained = fixture/'Original target folder'
-                source, target = fixture/'a.txt', directory/'dispatched.txt'
-                original_inode = source.stat().st_ino
-                (task_gate/'held.json').unlink(missing_ok=True)
-                (task_gate/'arm-parent').write_text(str(target))
-                choose(source.name, False)
-                click('moveTask')
-                wait(lambda: files()['ui']['operationVisible'], 'actual Move confirmation opens')
-                click('destination')
-                ev('key', 'ctrl+a')
-                ev('type', '--clearmodifiers', str(target))
-                ev('key', 'Return')
-                held = wait(lambda: read('task-gate-control/held.json'), 'Move journals the final publication intent')
-                assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
-                pidfd = os.pidfd_open(held['pid'])
-                try:
-                    directory.rename(retained)
+                for operation, arm_name in (('move', 'arm-parent'), ('copy', 'arm-copy')):
+                    directory = fixture/'Target folder'
                     directory.mkdir()
-                    (directory/'other.txt').write_text('unchanged')
-                finally:
+                    retained = fixture/'Original target folder'
+                    source, target = fixture/'a.txt', directory/f'dispatched-{operation}.txt'
+                    original_inode = source.stat().st_ino
+                    (task_gate/'held.json').unlink(missing_ok=True)
+                    arm = task_gate/arm_name
+                    arm.write_text(str(target))
+                    choose(source.name, False)
+                    click(operation+'Task')
+                    wait(lambda: files()['ui']['operationVisible'], f'actual {operation} confirmation opens')
+                    click('destination')
+                    ev('key', 'ctrl+a')
+                    ev('type', '--clearmodifiers', str(target))
+                    ev('key', 'Return')
+                    held = wait(lambda: read('task-gate-control/held.json'),
+                                f'the real {operation} worker reaches its directory-change test point')
+                    assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                    pidfd = os.pidfd_open(held['pid'])
                     try:
-                        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                        if operation == 'copy':
+                            stage = Path(held['stage'])
+                            assert stage.parent == directory and stage.is_dir()
+                            arm.unlink()
+                        directory.rename(retained)
+                        directory.mkdir()
+                        (directory/'other.txt').write_text('unchanged')
                     finally:
-                        os.close(pidfd)
-                task = wait(lambda: value['task'] if not (value := files())['task_busy']
-                            and value['task'].get('destination') == str(target) else None,
-                            'the real Move publishes its terminal receipt')
-                assert task['state'] == 'failed' and 'destination folder changed' in task['message'], task
-                assert not task['mutations'] and not task['undo_available']
-                assert source.stat().st_ino == original_inode and source.read_text() == 'abc'
-                assert not list(retained.iterdir()) and list(directory.iterdir()) == [directory/'other.txt']
-                assert (directory/'other.txt').read_text() == 'unchanged'
-                record('a real queued Move rejects a same-name replacement folder after journaling its intent')
-                (directory/'other.txt').unlink()
-                directory.rmdir()
-                retained.rmdir()
-                wait(lambda: all(row['name'] not in (directory.name, retained.name) for row in files()['rows']),
-                     'Files refreshes after removing the disposable directory fixture')
+                        try:
+                            signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                        finally:
+                            os.close(pidfd)
+                    task = wait(lambda: value['task'] if not (value := files())['task_busy']
+                                and value['task'].get('destination') == str(target) else None,
+                                f'the real {operation} publishes its terminal receipt')
+                    assert task['state'] == 'failed' and 'destination folder changed' in task['message'], task
+                    assert not task['mutations'] and not task['undo_available']
+                    assert source.stat().st_ino == original_inode and source.read_text() == 'abc'
+                    assert not list(retained.iterdir()) and list(directory.iterdir()) == [directory/'other.txt']
+                    assert (directory/'other.txt').read_text() == 'unchanged'
+                    if operation == 'copy':
+                        assert task['bytes_done'] == source.stat().st_size and task['stage_removed']
+                        record('a real Copy rejects the replacement folder and removes its stage from the original folder')
+                    else:
+                        record('a real queued Move rejects a same-name replacement folder after journaling its intent')
+                    (directory/'other.txt').unlink()
+                    directory.rmdir()
+                    retained.rmdir()
+                    wait(lambda: all(row['name'] not in (directory.name, retained.name) for row in files()['rows']),
+                         'Files refreshes after removing the disposable directory fixture')
             if args.relocated_publication_recovery:
                 directory, retained = fixture/'Selected folder', fixture/'Relocated folder'
                 directory.mkdir()
