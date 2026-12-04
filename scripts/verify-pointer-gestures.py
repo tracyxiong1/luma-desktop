@@ -1295,7 +1295,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     print(run, flush=True)
     probe = build_probe(run)
     fixtures = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c']
-    if args.workspace_swipe_overlays:
+    if args.workspace_swipe_overlays or args.scroll_work_rail:
         fixtures.append(ROOT/'scripts/validation_dock.py')
     if args.browser_pinch:
         fixtures.append(BROWSER_PINCH_PAGE)
@@ -2197,12 +2197,18 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 stop(preview_probe)
 
             if args.scroll_work_rail:
+                # Notes can cover every probe after the preceding preview tests
+                # restore its stacking position. Exercise the normal minimize path.
+                activate_window_menu(guest_control, session_path, note['id'], native_keyboard, operation='minimize')
+                wait(lambda: not visible_notes(), 'the probes have an unobstructed test area')
                 probe_env = dict(session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
                                  XDG_RUNTIME_DIR=model['runtime'])
                 probes = {}
+                rail_clients = []
                 for index in range(12):
                     log = run/f'work-rail-probe-{index}.log'
                     child = launch(stack, log, [probe, '--scroll'], probe_env)
+                    rail_clients.append(child)
                     window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
                                                 if w['pid'] == child.pid and w['visible'] and w['buffer']), None),
                                   'each Wayland probe maps before enabling grouped work')
@@ -2271,6 +2277,11 @@ def verify(args, product, launcher, build_profile, bundle=None):
                         record('a rail scroll ends at the original boundary '
                                f'(pointer returns to rail: {return_to_rail})')
                 native_keyboard('key', 'Super_L+F12')
+                wait(lambda: not guest_control.state()['state'].get('grouped_work'),
+                     'grouped work closes before restoring the original app')
+                for client in rail_clients:
+                    stop(client)
+                activate_window_menu(guest_control, session_path, note['id'], native_keyboard)
 
             if args.browser_pinch:
                 def leave_host_surface(*, reenter=None):
