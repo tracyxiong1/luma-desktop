@@ -13,6 +13,7 @@ from qt_runtime import preload_python_gui
 preload_python_gui()
 
 from appearance import Appearance
+from control_frames import ControlFrames
 from default_applications import DefaultApplications
 from output_observer import show_window_with_work_area
 from session_recovery import SessionRecovery
@@ -73,11 +74,12 @@ class Displays(QObject):
         self.socket.readyRead.connect(self.receive)
         self.socket.disconnected.connect(self.disconnected)
         self.socket.errorOccurred.connect(lambda _: self.disconnected())
-        self.buffer = bytearray()
+        self.frames = ControlFrames()
         self.sequence = 0
         self.requests = {}
         self.epoch = None
         self.ready = False
+        self.snapshot_received = False
         self.remote = None
         self.output = {}
         self.outputs = []
@@ -124,11 +126,11 @@ class Displays(QObject):
         return self.sequence
 
     def hello(self):
-        self.buffer.clear()
+        self.frames.clear()
         self.requests.clear()
         try:
             token = (Path(os.environ['XDG_RUNTIME_DIR']) / 'control.token').read_text()
-            self.send('hello', version=1, token=token)
+            self.send('hello', version=1, snapshot_streams=True, token=token)
         except OSError:
             self.socket.abort()
 
@@ -136,9 +138,11 @@ class Displays(QObject):
         if self.pending is not None or self.confirmation is not None:
             self.fail_change('Connection was lost during the change. Check the current display before applying again.')
         self.ready = False
+        self.snapshot_received = False
         self.remote = None
         self.scroll_request = None
         self.display_preview = self.confirmation = self.display_decision = None
+        self.frames.clear()
         self.requests.clear()
         self.keyboard.disconnected()
         self.shortcuts.disconnected()
@@ -155,17 +159,13 @@ class Displays(QObject):
             self.publish()
 
     def receive(self):
-        self.buffer.extend(bytes(self.socket.readAll()))
-        if len(self.buffer) > 131072:
-            self.socket.abort()
-            return
-        while b'\n' in self.buffer:
-            line, _, rest = self.buffer.partition(b'\n')
-            self.buffer = bytearray(rest)
+        while True:
             try:
-                value = json.loads(line)
+                value = self.frames.read(self.socket.read)
+                if value is None:
+                    return
                 self.process(value)
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
                 self.socket.abort()
                 return
 
@@ -182,6 +182,8 @@ class Displays(QObject):
             self.display_profile = state.get('display_profile', {})
             self.display_preview = state.get('display_preview')
             self.output = self.outputs[0] if self.outputs else {}
+            self.snapshot_received = True
+            self.ready = self.remote is not None and bool(self.output)
             previous_scale_target = self.virtual_scale_output.get('name')
             self.virtual_scale_output = next((o for o in self.outputs if o.get('virtual_scale_editable')), {})
             if previous_scale_target != self.virtual_scale_output.get('name'):
@@ -207,10 +209,12 @@ class Displays(QObject):
             self.epoch = value['epoch']
             self.send('subscribe')
             self.send('metrics')
+        elif command == 'subscribe' and value.get('status') != 'accepted':
+            self.socket.abort()
         elif command == 'metrics':
             if value.get('status') == 'accepted':
                 self.remote = bool(value['remote_input']['enabled'])
-                self.ready = bool(self.output)
+                self.ready = self.snapshot_received and bool(self.output)
                 self.error = bool(self.change_error)
                 self.message = self.change_error or (
                     'Use the display options in your browser to resize this remote desktop.' if self.remote else '')

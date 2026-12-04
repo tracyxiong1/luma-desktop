@@ -8,14 +8,18 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
+from control_frames import FRAME_BYTES
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
+from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
 from qt_runtime import prepare
 
@@ -29,6 +33,8 @@ def main():
     parser.add_argument('--default-output-limit', action='store_true')
     parser.add_argument('--background-updates', action='store_true')
     parser.add_argument('--preview-recovery', action='store_true')
+    parser.add_argument('--large-snapshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.remote_input and args.default_output_limit:
         parser.error('remote sessions reserve their own output size')
@@ -37,26 +43,38 @@ def main():
     if args.preview_recovery and args.remote_input:
         parser.error('output preview recovery uses the native input path')
     run = ROOT/'.local/verification'/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
+    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py',
+        ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
+        ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml', ROOT/'shell/TopPanel.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
         *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','output_observer.py',
-        'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
+        'application_model.py','desktop_catalog.py','control_client.py','control_frames.py','validation.py','validation_dock.py','validation_launch.py',
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='actual native display settings and remote read-only behavior', gpu_validation=False,
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
-    process = session = remote = app_pid = noise = None
+    process = session = remote = app_pid = noise = fleet = None
+    product = ROOT
     temporary = tempfile.TemporaryDirectory(prefix='luma-display-preview.') if args.preview_recovery else None
     try:
         flags = ['--with-remote'] if args.remote_input else ([] if args.default_output_limit else ['--max-output-size','3200x2400'])
         if temporary:
             profile = Path(temporary.name)/'profile'
             flags += ['--session-profile',str(profile)]
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(bundle_name)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['settings_sha256'] = digest(product/'settings/main.py')
+            launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store',
+                      str(releases.store), 'launch', '--bundle', bundle_name, '--']
+        process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
+            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()
@@ -66,6 +84,9 @@ def main():
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
         assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        if args.installed_bundle:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == (
+                product/'target'/bundle['profile']/'luma-compositor')
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=values))+'\n')
             if remote:remote.input(*values)
@@ -88,6 +109,27 @@ def main():
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             def state():return control.state()['state']
             wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
+            if args.large_snapshot:
+                count = 28
+                fleet = launch_fifo_fixture(control, session, run, ev,
+                    desktop_id='org.luma.SwitcherBudget.desktop', name='Long Title Probe',
+                    argv=[product/'.local/venv/bin/python', product/'tests/clients/switcher_budget.py'],
+                    app_ids=['org.luma.SwitcherBudget'], environment={
+                        'LUMA_SWITCHER_BUDGET_LOG': run/'long-title-windows.json',
+                        'LUMA_SWITCHER_BUDGET_WINDOWS': count,
+                    })
+                def long_title_windows(snapshot):
+                    return {window['id']: window['title'] for window in snapshot['state']['windows']
+                            if window['pid'] == fleet.pid and window['role'] == 'application'
+                            and window['mapped'] and window['buffer']}
+
+                before = wait(lambda: snapshot if len(long_title_windows(snapshot := control.state())) == count else None,
+                              'all long-title windows map with buffers')
+                long_titles = long_title_windows(before)
+                assert len(long_titles) == count and set(long_titles.values()) == {'😀' * 512}
+                size = len(json.dumps(before, ensure_ascii=False, separators=(',', ':')).encode()) + 1
+                assert size > FRAME_BYTES, size
+                record('the real desktop model exceeds one control frame before Settings opens', windows=count, bytes=size)
             root=wait(lambda:next((w for w in state()['windows'] if w.get('shell_panel')=='dock'
                                     and w['mapped'] and w['visible'] and w['buffer']), None),
                       'actual Launcher Dock buffer')
@@ -100,6 +142,10 @@ def main():
             def app():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
             original=wait(app,'real settings window')
             app_pid=original['pid'];result['original_window']=original
+            if args.installed_bundle:
+                command = Path('/proc', str(app_pid), 'cmdline').read_bytes().split(b'\0')
+                assert os.fsencode(product/'settings/main.py') in command, command
+                result['running_settings'] = str(product/'settings/main.py')
             def claimed():
                 current=state();window=next(w for w in current['windows']if w['id']==original['id'])
                 return next((a for a in current['applications']if a['id']==window['application']and a['desktop_id']=='org.luma.Settings.desktop'and a['identity_source']=='session_launch'),None)
@@ -210,6 +256,13 @@ def main():
                 assert len([e for e in events if e['event']=='queued'])==4
                 assert len([e for e in events if e['event']=='reply'and e['reply']['status']=='accepted'])==4
                 record('each real Apply presents a single output request and Keep confirms it')
+            if args.large_snapshot:
+                latest = control.state()
+                assert long_title_windows(latest) == long_titles
+                wait(lambda: settings()['model']['output']['configuration_id'] == latest['state']['outputs'][0]['configuration_id'],
+                     'settings reflects the latest real output configuration')
+                assert app()['id'] == original['id'] and app()['pid'] == app_pid
+                record('large live snapshots retain every original long-title window and update the same Settings process')
             if temporary:
                 saved=profile/'config/display-single.json'
                 wait(lambda:saved.exists() and json.loads(saved.read_bytes())['mode']['width']==1280
@@ -290,6 +343,9 @@ def main():
                 wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
                 wait(lambda:any(item['desktop_id']=='org.luma.Settings.desktop'and item.get('pid')==app_pid and item.get('exit_code')==0 for item in json.loads((run/'application-service-state.json').read_text())['launches']),'worker observes original settings exit0')
                 record('standard settings Close exits its original worker-owned process normally')
+            if fleet:
+                fleet.terminate()
+                fleet.wait()
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
             activate_window_menu(control,run,note['id'],ev)
             scale=state()['outputs'][0]['scale']
@@ -299,9 +355,15 @@ def main():
                  'original Notes still accepts input')
             record('original editor still accepts real input after display changes and settings exit')
             if remote:result['remote_terminal']=remote.close(control)
+            if args.installed_bundle:
+                assert releases.validate(bundle_name)[1] == bundle
+                result['installed_bundle']['sealed_after_run'] = True
             result['passed']=True
     except BaseException as error:
         result.update(passed=False,error=str(error),traceback=traceback.format_exc())
+        if app_pid:
+            try:result['failure_model'] = settings().get('model', {})
+            except (OSError, ValueError) as observation_error:result['failure_model_error']=repr(observation_error)
         if session:
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as observation_error:result['observation_error']=repr(observation_error)
@@ -310,11 +372,13 @@ def main():
             noise.terminate();noise.wait(timeout=5)
         if remote and remote.socket:
             with ControlClient(session['runtime'])as control:result['remote_terminal']=remote.close(control)
+        if fleet:
+            fleet.close()
         if process:
             if process.poll()is None:os.kill(session['session_pid']if session else process.pid,signal.SIGTERM)
             stdout,stderr=process.communicate(timeout=20);run.mkdir(parents=True,exist_ok=True);(run/'launcher.log').write_bytes(stdout+stderr);result['supervisor_exit']=process.returncode
         if session:
-            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])+([noise.pid]if noise else[])
+            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])+([noise.pid]if noise else[])+([fleet.pid]if fleet else[])
             port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
