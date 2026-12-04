@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Run repeatable mixed desktop input while sampling the owned session's resources."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import runpy
 import select
 import signal
 import statistics
+import subprocess
 import tempfile
 import time
 import traceback
@@ -36,6 +38,9 @@ TRANSFERS = [f'{source} clipboard to {target}'
 REFERENCE = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
 REPLACEMENT_TIMEOUT = 15
 ENDURANCE_SECONDS = 72 * 3600
+NATIVE_INPUT_TIMEOUT = 5
+NATIVE_TOKEN = re.compile(r'[a-zA-Z0-9_+.-]+')
+NATIVE_RECEIPT = re.compile(rb'x:-?\d+ y:-?\d+ screen:\d+ window:\d+\n')
 
 
 def log_sample(path, value):
@@ -62,8 +67,63 @@ def trace_time():
     return dict(monotonic_ns=time.monotonic_ns(), wall_ns=time.time_ns())
 
 
+@contextmanager
+def native_input(session, log, *, timeout=NATIVE_INPUT_TIMEOUT):
+    env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+    with log.open('wb') as stderr:
+        worker = subprocess.Popen(['xdotool', '-'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=stderr, bufsize=0)
+
+    def send(*args):
+        tokens = list(map(str, args))
+        if not all(NATIVE_TOKEN.fullmatch(token) for token in tokens):
+            raise ValueError('Invalid token for the native endurance workload')
+        if tokens and tokens[0] == 'type':
+            if tokens[1:3] != ['--clearmodifiers', '--'] or len(tokens) != 4:
+                raise ValueError('Native endurance expects a single text argument')
+            tokens[1:1] = ['--args', '1']
+        # Keep the X11 query on the same line. The xdotool script interpreter
+        # skips the remaining commands on that line when an action fails.
+        request = (' '.join([*tokens, 'getmouselocation']) + '\n').encode('ascii')
+        if len(request) >= 4096:
+            raise ValueError('Native endurance input exceeds the xdotool script line limit')
+        try:
+            if worker.stdin.write(request) != len(request):
+                raise RuntimeError('Incomplete write to the native input driver')
+            deadline = time.monotonic() + timeout
+            receipt = bytearray()
+            while b'\n' not in receipt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([worker.stdout], [], [], remaining)[0]:
+                    raise TimeoutError(f'Native input acknowledgement timed out: {args!r}')
+                chunk = os.read(worker.stdout.fileno(), 128)
+                if not chunk:
+                    raise RuntimeError(f'Native input driver exited before acknowledging {args!r}')
+                receipt.extend(chunk)
+                if len(receipt) > 128:
+                    break
+            if not NATIVE_RECEIPT.fullmatch(receipt):
+                raise RuntimeError(f'Invalid native input acknowledgement: {receipt!r}')
+        except Exception:
+            worker.kill()
+            raise
+
+    try:
+        send()
+        yield worker.pid, send
+        worker.stdin.close()
+        if worker.wait(timeout=timeout) != 0:
+            raise RuntimeError('Native input driver did not exit cleanly')
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+        worker.wait(timeout=timeout)
+        worker.stdin.close()
+        worker.stdout.close()
+
+
 def scheduler_targets(roots):
-    targets = [(name, roots[name]) for name in ('compositor', 'xvfb', 'exporter', 'gateway', 'chromium')
+    targets = [(name, roots[name]) for name in ('compositor', 'xvfb', 'exporter', 'gateway', 'chromium', 'native_input')
                if name in roots]
     for pid in RESOURCE['measure_tree'](roots['chromium'], set()):
         try:
@@ -431,12 +491,18 @@ def exercise(args, run, home, result, product, launch_options):
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             desk = SESSION['Desktop'](run, session, control)
             workload = Workload(desk)
+            monitored = roots.copy()
+            native_send = None
+            if not rfb:
+                native_pid, native_send = stack.enter_context(native_input(session, run/'native-input.log'))
+                monitored['native_input'] = native_pid
+                result['native_input_pid'] = native_pid
             if args.chromium_trace:
-                workload.trace_targets = scheduler_targets(roots)
+                workload.trace_targets = scheduler_targets(monitored)
             result['original_windows'] = workload.originals
             poll = select.poll()
             pidfds = {}
-            for role, pid in roots.items():
+            for role, pid in monitored.items():
                 initial = RESOURCE['process_stat'](pid)
                 fd = os.pidfd_open(pid)
                 stack.callback(os.close, fd)
@@ -464,7 +530,7 @@ def exercise(args, run, home, result, product, launch_options):
                 alive()
                 result['last_attempt'] = dict(cycle=cycle, phase=phase, input=args.input)
                 with ExitStack() as inputs:
-                    send = desk.send
+                    send = native_send
                     if rfb:
                         remote = RemoteInput(session, run, control)
 
