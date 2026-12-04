@@ -217,10 +217,17 @@ def watch(path):
 
 
 def checked_scan(request, folder):
+    path = request['path']
+    if not stat.S_ISDIR(folder.st_mode):
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+    if not access(path, os.R_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
     entries = scan(request)
-    if not os.path.samestat(folder, os.stat(request['path'])):
+    if not os.path.samestat(folder, os.stat(path)):
         raise OSError(errno.ESTALE, 'The folder changed while it was being read.')
-    return entries, not access(request['path'], os.W_OK)
+    if not access(path, os.R_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    return entries, not access(path, os.W_OK)
 
 
 def main():
@@ -339,12 +346,12 @@ def main():
                 time.sleep(.1)
     except OSError as error:
         keep_locations = (not request.get('drop_probe') and not request.get('favorite_drop_probe')
-                          and error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ESTALE))
+                          and error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ESTALE, errno.EACCES, errno.EPERM))
         emit(dict(event='error', message=error.strerror or str(error), errno=error.errno,
                   keep_locations=keep_locations))
         if keep_locations:
-            # Keep watching for the same path to become usable again, whether
-            # a volume is remounted or another process recreates the folder.
+            # A remount, a recreated path, or a permission change can make the
+            # same directory browsable again without an explicit refresh.
             if watched is not None:
                 os.close(watched)
                 watched = None
@@ -356,7 +363,7 @@ def main():
                 while True:
                     if notifications.poll(round(POLL_INTERVAL * 1000)) and table is not None:
                         refresh_mounts()
-                    if os.path.isdir(path):
+                    if os.path.isdir(path) and access(path, os.R_OK | os.X_OK):
                         emit(dict(event='changed'))
                         break
             except OSError:

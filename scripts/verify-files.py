@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--path-replacement', action='store_true', help='verify a watched folder path can change target and recover')
+    parser.add_argument('--permission-recovery', action='store_true', help='verify an open or initially blocked path recovers when access returns')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--list-navigation', action='store_true', help='verify keyboard paging and file selection')
     parser.add_argument('--parent-selection', action='store_true', help='verify Up reveals the folder just visited')
@@ -2606,6 +2607,67 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('a missing directory link recovers its listing when recreated without refreshing manually',
                        generation=reappeared['generation'])
                 ev('key', 'alt+Left')
+                loaded(origin)
+            if args.permission_recovery:
+                origin = files()['path']
+                parent = fixture/'Permission parent'
+                folder = parent/'Permission folder'
+                folder.mkdir(parents=True)
+                (folder/'accessible.txt').touch()
+
+                def visit(path):
+                    ev('key', 'ctrl+l')
+                    ev('type', '--clearmodifiers', str(path))
+                    ev('key', 'Return')
+
+                def view(*, denied=False):
+                    value = files()
+                    if value['path'] != str(folder) or value['busy']:
+                        return None
+                    if denied:
+                        return value if value['error'] and not value['rows'] else None
+                    if not value['error'] and value['watching'] and [row['name'] for row in value['rows']] == ['accessible.txt']:
+                        return value
+
+                try:
+                    visit(folder)
+                    opened = wait(view, 'the window lists the real nested folder')
+                    choose('accessible.txt', False)
+                    parent.chmod(0o600)
+                    blocked = wait(lambda: view(denied=True), 'revoking search on an ancestor clears the current listing')
+                    assert blocked['places'] and not blocked['selected_rows']
+                    # Leave the permission error in place across a recovery poll.
+                    time.sleep(2.2)
+                    still_blocked = view(denied=True)
+                    assert still_blocked and still_blocked['generation'] == blocked['generation']
+                    parent.chmod(0o700)
+                    recovered = wait(view, 'returning ancestor search permission restores the original tab automatically')
+                    assert recovered['generation'] > blocked['generation'] >= opened['generation']
+                    assert blocked['worker_pid'] and recovered['worker_pid'] != blocked['worker_pid']
+                    assert window()['id'] == original['id'] and recovered['active'] == opened['active']
+                    assert not recovered['selected_rows']
+                    choose('accessible.txt', False)
+                    record('restoring real ancestor permissions recovers the same open tab without Refresh',
+                           denied_generation=blocked['generation'], recovered_generation=recovered['generation'],
+                           denied_reader=blocked['worker_pid'])
+
+                    visit(origin)
+                    loaded(origin)
+                    folder.chmod(0o600)
+                    visit(folder)
+                    cold_error = wait(lambda: view(denied=True), 'a readable directory without search permission shows an access error')
+                    assert cold_error['places'] and not cold_error['selected_rows']
+                    folder.chmod(0o500)
+                    readable = wait(view, 'granting read and search recovers the initially inaccessible directory')
+                    assert readable['generation'] > cold_error['generation'] and readable['read_only']
+                    assert window()['id'] == original['id'] and readable['active'] == opened['active']
+                    choose('accessible.txt', False)
+                    record('an initially inaccessible directory becomes a usable read-only listing without Refresh',
+                           denied_generation=cold_error['generation'], recovered_generation=readable['generation'])
+                finally:
+                    parent.chmod(0o700)
+                    folder.chmod(0o700)
+                visit(origin)
                 loaded(origin)
             if args.scan_stability:
                 scan = fixture/'Scan'
