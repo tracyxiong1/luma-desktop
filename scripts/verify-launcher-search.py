@@ -157,7 +157,7 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         narrow = (1280, 480) if desk.remote and not right_dock else (640, 320)
     else:
         narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
-    query = 'Compact' if short_output or right_dock else 'Luma Compact Fixture'
+    query = 'Compact' if short_output else 'Luma Compact Fixture'
     entries = [f'org.luma.CompactFixture{index:02}.desktop' for index in range(12)]
     for index, identity in enumerate(entries):
         cmd = ([ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', 'compact-last']
@@ -400,12 +400,17 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'],
                                        viewport=view.get('result_viewport'), focused=view.get('result_focused'))
         box = view['result_popup_geometry']
-        lines = view['result_title']['lines']
+        title = view['result_title']
+        lines = title['lines']
         title_fits = 1 <= lines <= 2 if right_dock else lines == (1 if desk.remote else 2)
+        action, heading = title['action'], title['geometry']
+        action_fits = (not right_dock or (action['visible'] and action['y'] >= heading['y'] + heading['height']
+                       and row['x'] <= action['x'] and action['x'] + action['width'] <= row['x'] + row['width']
+                       and action['y'] + action['height'] <= row['y'] + row['height']))
         if (box and 0 <= box['x'] < box['x'] + box['width'] <= compact['width']
                 and 0 <= box['y'] < box['y'] + box['height'] <= compact['height']
-                and view['result_in_view'] and title_fits
-                and not view['result_title']['truncated'] and view.get('result_focused', True)):
+                and view['result_in_view'] and title_fits and action_fits
+                and not title['truncated'] and view.get('result_focused', True)):
             return box
 
     row = wait(last_result, 'the last result is fully visible with an untruncated title')
@@ -458,7 +463,19 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
     record('the queued keypad release cannot confirm a launch and the resumed Shell keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
-        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        if right_dock:
+            colors = helpers.read(ROOT/'ui/tokens.json')['colors']['light']
+            selection = tuple(bytes.fromhex(colors['selection'].removeprefix('#')))
+            point = (round(compact['x'] + row['x'] + 4), round(compact['y'] + row['y'] + row['height']/2))
+
+            def selected_frame():
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                return frame if frame.getpixel(point)[:3] == selection else None
+
+            wait(selected_frame, 'the final selected row is painted before capturing the result').save(shot)
+            evidence['painted_selection'] = dict(point=point, rgb=selection)
+        else:
+            capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
         evidence['screenshot'] = str(shot.relative_to(ROOT))
     if desk.remote:
         desk.send('key', 'Return')

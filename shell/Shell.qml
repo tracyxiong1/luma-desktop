@@ -1480,6 +1480,8 @@ ApplicationWindow {
                                 readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction ? "" : catalogInfo.comment || catalogInfo.desktop_id)
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
+                                readonly property bool actionOnDetailLine: applicationDirectory.width < 240
+                                    && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
                                 height: applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
@@ -1605,48 +1607,61 @@ ApplicationWindow {
                                         : applicationResult.hovered ? theme.tokens.colors.panel : theme.tokens.colors.surface
                                     border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
-                                contentItem: RowLayout {
+                                contentItem: GridLayout {
+                                    columns: 3
+                                    columnSpacing: theme.tokens.space.sm
+                                    rowSpacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
                                     Luma.PlatformIcon {
                                         visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         source: visible ? catalogInfo.icon_url : ""
-                                        Layout.preferredWidth: applicationDirectory.denseSearchResults ? 24 : 36
+                                        Layout.row: 0
+                                        Layout.column: 0
+                                        Layout.rowSpan: 2
+                                        Layout.preferredWidth: applicationDirectory.denseSearchResults
+                                            || applicationResult.actionOnDetailLine ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
                                     }
-                                    ColumnLayout {
+                                    Label {
+                                        id: resultTitle
+                                        text: catalogInfo.name
+                                        textFormat: Text.PlainText
+                                        Layout.row: 0
+                                        Layout.column: 1
+                                        Layout.columnSpan: applicationResult.actionOnDetailLine ? 2 : 1
                                         Layout.fillWidth: true
-                                        spacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
-                                        Label {
-                                            id: resultTitle
-                                            text: catalogInfo.name
-                                            textFormat: Text.PlainText
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
-                                            maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
-                                            color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                                            font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body : theme.tokens.font.subtitle
-                                            Accessible.ignored: true
-                                            onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
-                                                Qt.callLater(shellWindow.recordSwitcherUi)
-                                        }
-                                        Label {
-                                            id: resultDetail
-                                            text: applicationResult.detailText
-                                            visible: (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
-                                                && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
-                                            textFormat: Text.PlainText
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            color: !applicationResult.enabled ? theme.tokens.colors.disabled
-                                                : catalogInfo.state === "failed" || applicationResult.launchError.length
-                                                  ? theme.tokens.colors.error : theme.tokens.colors.muted
-                                            font.pixelSize: theme.tokens.font.small
-                                            Accessible.ignored: true
-                                        }
+                                        elide: Text.ElideRight
+                                        wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                                        maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
+                                        color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                                        font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body : theme.tokens.font.subtitle
+                                        Accessible.ignored: true
+                                        onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                        onTruncatedChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                    }
+                                    Label {
+                                        id: resultDetail
+                                        text: applicationResult.detailText
+                                        visible: (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
+                                            && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
+                                        textFormat: Text.PlainText
+                                        Layout.row: 1
+                                        Layout.column: 1
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        color: !applicationResult.enabled ? theme.tokens.colors.disabled
+                                            : catalogInfo.state === "failed" || applicationResult.launchError.length
+                                              ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                        font.pixelSize: theme.tokens.font.small
+                                        Accessible.ignored: true
                                     }
                                     Label {
                                         id: resultAction
                                         text: applicationResult.actionText
+                                        Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
+                                        Layout.column: 2
+                                        Layout.rowSpan: applicationResult.actionOnDetailLine ? 1 : 2
                                         color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         font.pixelSize: theme.tokens.font.body
                                         Accessible.ignored: true
