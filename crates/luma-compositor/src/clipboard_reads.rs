@@ -42,6 +42,7 @@ const ALTERNATE_START_WAIT: Duration = Duration::from_secs(1);
 const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
 const SHARED_READER_STALL: Duration = Duration::from_secs(1);
 const MENU_REPLAY_WAIT: Duration = Duration::from_secs(1);
+const MENU_RETRY_WAIT: Duration = Duration::from_millis(250);
 // Streaming starts at the small-paste limit. Keep a separate, bounded replay
 // window for later receives of the same gesture, without delaying the stream.
 const STREAM_REPLAY_LIMIT: usize = 4 * 1024 * 1024;
@@ -130,7 +131,7 @@ impl ReadTransfer {
             Self::Direct { destination, .. } => !receiver_closed(destination),
             Self::Menu { stream, .. } => {
                 stream.drop_closed_receivers();
-                !stream.destinations.is_empty() || (stream.wrote_data && stream.retains_prefix)
+                !stream.destinations.is_empty()
             }
         }
     }
@@ -172,19 +173,33 @@ impl ReadTransfer {
             } => {
                 let keep_replay = current && replay_until.is_none_or(|until| now < until);
                 if !stream.advance(now, keep_replay, true) {
-                    ReadProgress::Finished
+                    return ReadProgress::Finished;
+                }
+                // Keep the same sender briefly when the app replaces its pipe
+                // mid-paste, even if no bytes have arrived yet.
+                let detached = stream.destinations.is_empty();
+                if stream.retains_prefix
+                    && replay_until.is_none()
+                    && (detached || stream.eof && !stream.chunk.is_empty())
+                {
+                    let wait = if stream.eof {
+                        MENU_REPLAY_WAIT
+                    } else {
+                        MENU_RETRY_WAIT
+                    };
+                    let deadline = now + wait;
+                    *replay_until = Some(deadline);
+                    let _ = handle.insert_source(Timer::from_deadline(deadline), |_, _, _| {
+                        TimeoutAction::Drop
+                    });
+                }
+                if detached {
+                    ReadProgress::Active
                 } else if stream.eof && stream.chunk.is_empty() {
                     ReadProgress::Empty
                 } else if stream.chunk.is_empty() {
                     ReadProgress::Pending
                 } else {
-                    if stream.eof && stream.retains_prefix && replay_until.is_none() {
-                        let deadline = now + MENU_REPLAY_WAIT;
-                        *replay_until = Some(deadline);
-                        let _ = handle.insert_source(Timer::from_deadline(deadline), |_, _, _| {
-                            TimeoutAction::Drop
-                        });
-                    }
                     ReadProgress::Active
                 }
             }
@@ -497,13 +512,18 @@ impl Luma {
                         && requested == mime
                         && replay_until.is_none_or(|until| now < until) =>
                     {
-                        Some(stream)
+                        Some((stream, replay_until))
                     }
                     _ => None,
                 }
             });
-            if let Some(stream) = matching_stream {
-                return stream.add_recipient(&self.loop_handle, destination);
+            if let Some((stream, replay_until)) = matching_stream {
+                let resuming = stream.destinations.is_empty() && !stream.eof;
+                let destination = stream.add_recipient(&self.loop_handle, destination);
+                if resuming && destination.is_none() {
+                    *replay_until = None;
+                }
+                return destination;
             }
         }
         let Ok((pipe, writer)) = relay_pipe(share) else {
@@ -600,7 +620,10 @@ impl Luma {
                     .advance(now, Rc::strong_count(&entry.identity) > 1, false)
         });
         reads.active.retain_mut(|read| {
-            if !read.transfer.drop_closed_receivers()
+            let has_receiver = read.transfer.drop_closed_receivers();
+            let can_retry = matches!(&read.transfer, ReadTransfer::Menu { stream, .. }
+                if stream.retains_prefix && matches!(read.phase, ReadPhase::Copying { .. }));
+            if (!has_receiver && !can_retry)
                 || handle.get_client_data(read.recipient.clone()).is_err()
             {
                 return false;

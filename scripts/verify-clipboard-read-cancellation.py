@@ -37,7 +37,7 @@ def pipe_ids(pid):
     return pipes
 
 
-def exercise(desk, source, receiver, result, *, protected_retry, protected_shared, alternate_lifetime,
+def exercise(desk, source, receiver, result, *, menu_retry, protected_retry, protected_shared, alternate_lifetime,
              shared_pressure):
     def activate(client):
         window = wait(lambda: next((item for item in desk.state()['windows']
@@ -71,7 +71,7 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
     previous = generation()
     source.command('hold-send', MIME)
     source.command('offer', MIME, payload, 'application/x-luma-sensitive', payload)
-    if protected:
+    if protected or menu_retry:
         source.command('send-once')
     selected = wait(lambda: current if (current := generation()) > previous else None,
                     'the sensitive offer becomes current')
@@ -79,6 +79,10 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
     receiver.wait(lambda state: MIME in state['mimes'], 'the Chromium clipboard offer reaches the receiver')
     source.command('sync')
 
+    if menu_retry:
+        exercise_menu_retry(desk, source, receiver, text, result)
+        assert generation() == selected
+        return
     if protected_retry:
         exercise_protected_retry(desk, source, receiver, text, result)
         assert generation() == selected
@@ -136,6 +140,37 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
     assert generation() == selected
     result['delivered_bytes'] = len(text)
     print(f'{CANCELLED_READS} cancelled reads closed; the next paste delivered {len(text)} bytes', flush=True)
+
+
+def exercise_menu_retry(desk, source, receiver, text, result):
+    core_pid = desk.session['compositor_pid']
+    source_pid, receiver_pid = source.process.pid, receiver.process.pid
+    source_before, receiver_before = pipe_ids(source_pid), pipe_ids(receiver_pid)
+    receiver.command('receive', MIME, desk.run / 'cancelled.txt', '1')
+    first = source.wait(lambda state: next((row for row in state['send']['transfers'] if row['active']), None),
+                        'the one-shot source is waiting to write to the original receiver')
+    assert first['bytes'] == 0
+    (upstream,) = pipe_ids(source_pid) - source_before
+    (downstream,) = pipe_ids(receiver_pid) - receiver_before
+    assert {upstream, downstream} <= pipe_ids(core_pid)
+
+    receiver.command('cancel')
+    wait(lambda: downstream not in pipe_ids(core_pid), 'cancelling closes the recipient pipe', 0.5)
+    result['upstream_retained_after_cancel'] = upstream in pipe_ids(core_pid)
+    destination = desk.run / 'received.txt'
+    receiver.command('receive', MIME, destination, '0')
+    source.command('resume-send')
+    receiver.wait(lambda state: state['receive']['eof'], 'the retried menu receive reaches EOF')
+    transfers = source.wait(lambda state: not state['send']['active'] and state['send']['transfers'],
+                            'the one-shot producer finishes its sends')
+    received = destination.read_bytes()
+    result.update(expected_bytes=len(text), expected_sha256=hashlib.sha256(text).hexdigest(),
+                  delivered_bytes=len(received), delivered_sha256=hashlib.sha256(received).hexdigest(),
+                  sends=transfers)
+    assert received == text, result
+    assert result['upstream_retained_after_cancel']
+    assert len(transfers) == 1 and transfers[0]['id'] == first['id'] and transfers[0]['done']
+    print(f'One source send delivered all {len(received)} bytes after a pre-write menu retry', flush=True)
 
 
 def begin_protected_capture(desk, source, receiver):
@@ -338,6 +373,7 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
     scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument('--menu-retry', action='store_true')
     scenarios.add_argument('--protected-retry', action='store_true')
     scenarios.add_argument('--protected-shared', action='store_true')
     scenarios.add_argument('--alternate-lifetime', action='store_true')
@@ -348,7 +384,8 @@ def main():
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
-    result = {'passed': False, 'remote_input': args.remote_input, 'protected_retry': args.protected_retry,
+    result = {'passed': False, 'remote_input': args.remote_input, 'menu_retry': args.menu_retry,
+              'protected_retry': args.protected_retry,
               'protected_shared': args.protected_shared, 'shared_pressure': args.shared_pressure, 'cancellations': []}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
@@ -363,7 +400,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result,
-                             protected_retry=args.protected_retry, protected_shared=args.protected_shared,
+                             menu_retry=args.menu_retry, protected_retry=args.protected_retry,
+                             protected_shared=args.protected_shared,
                              alternate_lifetime=args.alternate_lifetime, shared_pressure=args.shared_pressure)
                 finally:
                     if remote:
