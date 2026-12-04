@@ -2575,8 +2575,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 generation = updated['generation']
                 replacement.write_text('temporarily a file')
                 replacement.replace(alias)
+                # Polling can report the error from the original reader.
                 missing = wait(lambda: value if (value := files())['path'] == str(alias)
-                               and value['generation'] > generation and value['error'] and not value['rows'] else None,
+                               and not value['busy'] and value['generation'] >= generation
+                               and value['error'] and not value['rows'] else None,
                                'the original open tab reports when the directory path becomes a file')
                 generation = missing['generation']
                 replacement.symlink_to(former)
@@ -2634,6 +2636,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                 def link_row(view):
                     return next(row for row in view['rows'] if row['name'] == link.name)
+
+                result['link_target_refresh'] = dict(initial=link_row(start), scan=next(
+                    event for event in reversed(start['events'])
+                    if event['event'] == 'loaded' and event['generation'] == start['generation']))
 
                 def expect_link(kind, **attributes):
                     nonlocal generation
