@@ -363,7 +363,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     before, right = initial['output_canvas'], initial['outputs'][1]
     original = desk.window(dual.APP)
 
-    def fullscreen(stage, output):
+    def fullscreen(stage, output, *, cycle=None):
         expected = dual.rect(output)
         latest = None
 
@@ -372,15 +372,19 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             state = desk.state()
             window = next((w for w in state['windows'] if w['id'] == original['id']), None)
             latest = dict(canvas=state['output_canvas'], outputs=state['outputs'], window=window)
+            probe = helpers.read(report)
             if (window and window['mapped'] and window['visible'] and window['buffer']
                     and window['fullscreen'] and not window['layout_pending']
-                    and dual.rect(window) == expected):
-                return window
+                    and dual.rect(window) == expected and probe.get('fullscreen')
+                    and probe.get('surface_size') == expected[2:]
+                    and probe.get('dpr') == output['scale']
+                    and probe.get('window', {}).get('name') == output['name']):
+                return window, probe
 
         try:
             return wait(committed, f'original probe commits fullscreen geometry {expected} {stage}')
         except AssertionError:
-            result['fullscreen_failure'] = dict(stage=stage, expected=expected, compositor=latest,
+            result['fullscreen_failure'] = dict(stage=stage, cycle=cycle, expected=expected, compositor=latest,
                                                 client=helpers.read(report))
             raise
 
@@ -455,91 +459,114 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     click_probe(only, 120, 138)
     page.keyboard.press('F11')
     fullscreen('while the secondary is detached', only)
-    process = os.pidfd_open(original['pid'])
-    try:
-        signal.pidfd_send_signal(process, signal.SIGSTOP)
-        try:
-            count = len(requests)
-            desk.browser_click(toggle)
-            pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
-                           'real replug applies while the fullscreen client is paused')
-            assert pending['output_canvas']['presented_configuration_id'] < pending['output_canvas']['configuration_id']
-            assert pending['outputs'][1]['scale'] == (secondary_scale or 1.25)
-            viewport(1480, 900, 1.5)
-            page.wait_for_timeout(300)  # Allow the viewer's resize debounce to expire while replug is pending.
-            assert [path for path, _ in requests[count:]] == ['/output/secondary']
-        finally:
-            signal.pidfd_send_signal(process, signal.SIGCONT)
-    finally:
-        os.close(process)
-    # The attached rotation control takes space in the toolbar. Measure the
-    # reconnected viewer, after the queued viewport request finishes.
-    def attached_viewport():
-        canvas = desk.state()['output_canvas']
-        return (canvas['presented_configuration_id'] > pending['output_canvas']['configuration_id']
-                and page.locator('body').get_attribute('data-state') == 'connected')
 
-    wait(attached_viewport, 'the queued viewport finishes after replug')
-    box = page.locator('#desktop').bounding_box()
-    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
-    final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
-    fullscreen('after replug and queued resize', left)
-    assert final['configuration_id'] > pending['output_canvas']['configuration_id']
-    assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
-    assert {key: requests[count + 1][1][key] for key in ('width', 'height', 'scale')} == {
-        'width': width, 'height': height, 'scale': 1.5,
-    }
-    assert toggle.inner_text() == '断开副屏'
-    assert toggle.evaluate('(element) => document.activeElement === element')
-    assert preview.input_value() == 'secondary'
-    assert page.locator('.preview-frame').get_attribute('data-cropped') is not None
-    preview.select_option('all')
-    replugged_screens = qt_output_geometry(report, left, right)['screens']
-    colors = [list(dual.COLOR), list(mixed.RIGHT)]
-    wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
-         'decoded canvas shows the original fullscreen and restored right wallpaper')
-    position = click_probe(left, 101, 122)
-    record('browser reconnects the output before a queued viewport change, preserving layout and input',
-           canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors,
-           qt_screens=replugged_screens)
-
-    former = leases[-1]
-    disconnect = page.locator('#disconnect')
-    process = os.pidfd_open(original['pid'])
-    try:
-        signal.pidfd_send_signal(process, signal.SIGSTOP)
+    def replug_and_reconnect(cycle):
+        process = os.pidfd_open(original['pid'])
         try:
-            desk.browser_click(toggle)
-            pending = wait(lambda: state if not (state := desk.state())['virtual_secondary_connected'] else None,
-                           'the actual hot-unplug applies before the paused client presents')
-            serial = pending['output_canvas']['configuration_id']
-            assert pending['output_canvas']['presented_configuration_id'] < serial
-            assert desk.window(dual.APP)['layout_pending']
-            assert page.evaluate('document.querySelector("#desktop").inert')
-            assert disconnect.is_enabled(), 'Disconnect is unavailable during a pending hot-unplug'
-            disconnect.focus()
-            page.keyboard.press('Enter')
-            page.wait_for_selector('body[data-state=disconnected]', state='attached')
-            wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
-                 'toolbar Disconnect fences the browser while the application is paused')
-            assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+            signal.pidfd_send_signal(process, signal.SIGSTOP)
+            try:
+                count = len(requests)
+                desk.browser_click(toggle)
+                pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
+                               'real replug applies while the fullscreen client is paused')
+                assert pending['output_canvas']['presented_configuration_id'] < pending['output_canvas']['configuration_id']
+                assert pending['outputs'][1]['scale'] == (secondary_scale or 1.25)
+                viewport(1480, 900, 1.5)
+                page.wait_for_timeout(300)  # Allow the viewer's resize debounce to expire while replug is pending.
+                assert [path for path, _ in requests[count:]] == ['/output/secondary']
+            finally:
+                signal.pidfd_send_signal(process, signal.SIGCONT)
         finally:
-            signal.pidfd_send_signal(process, signal.SIGCONT)
-    finally:
-        os.close(process)
-    wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == serial,
-         'the accepted layout can present after the original browser disconnects')
-    assert page.locator('body').get_attribute('data-state') == 'disconnected'
-    assert desk.canvas.count() == 0
-    page.keyboard.press('Enter')
-    detached, only = wait_single((width, height, 1.5))
-    active = fullscreen('after reconnect with the secondary detached', only)
-    assert (active['id'], active['pid']) == (original['id'], original['pid'])
-    assert leases[-1] != former and detached['configuration_id'] >= serial
-    assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
-    position = click_probe(only, 135, 143)
-    record('keyboard Disconnect retires a pending hot-unplug and reconnect keeps the accepted layout',
-           interrupted_configuration=serial, configuration=detached['configuration_id'], click=position)
+            os.close(process)
+        # The attached rotation control takes space in the toolbar. Measure the
+        # reconnected viewer, after the queued viewport request finishes.
+        def attached_viewport():
+            canvas = desk.state()['output_canvas']
+            return (canvas['presented_configuration_id'] > pending['output_canvas']['configuration_id']
+                    and page.locator('body').get_attribute('data-state') == 'connected')
+
+        wait(attached_viewport, 'the queued viewport finishes after replug')
+        box = page.locator('#desktop').bounding_box()
+        width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+        final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
+        attached, qt_attached = fullscreen('after replug and queued resize', left, cycle=cycle)
+        pending_replug = pending['output_canvas']['configuration_id']
+        assert final['configuration_id'] > pending_replug
+        assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
+        assert {key: requests[count + 1][1][key] for key in ('width', 'height', 'scale')} == {
+            'width': width, 'height': height, 'scale': 1.5,
+        }
+        assert toggle.inner_text() == '断开副屏'
+        assert toggle.evaluate('(element) => document.activeElement === element')
+        assert preview.input_value() == 'secondary'
+        assert page.locator('.preview-frame').get_attribute('data-cropped') is not None
+        preview.select_option('all')
+        replugged_screens = qt_output_geometry(report, left, right)['screens']
+        colors = [list(dual.COLOR), list(mixed.RIGHT)]
+        wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
+             'decoded canvas shows the original fullscreen and restored right wallpaper')
+        position = click_probe(left, 101, 122)
+        record('browser reconnects the output before a queued viewport change, preserving layout and input',
+               cycle=cycle, canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors,
+               qt_screens=replugged_screens)
+
+        if cycle < result['requested_hotplug_cycles']:
+            preview.select_option('secondary')
+
+        former = leases[-1]
+        disconnect = page.locator('#disconnect')
+        process = os.pidfd_open(original['pid'])
+        try:
+            signal.pidfd_send_signal(process, signal.SIGSTOP)
+            try:
+                desk.browser_click(toggle)
+                pending = wait(lambda: state if not (state := desk.state())['virtual_secondary_connected'] else None,
+                               'the actual hot-unplug applies before the paused client presents')
+                serial = pending['output_canvas']['configuration_id']
+                assert pending['output_canvas']['presented_configuration_id'] < serial
+                assert desk.window(dual.APP)['layout_pending']
+                assert page.evaluate('document.querySelector("#desktop").inert')
+                assert disconnect.is_enabled(), 'Disconnect is unavailable during a pending hot-unplug'
+                disconnect.focus()
+                page.keyboard.press('Enter')
+                page.wait_for_selector('body[data-state=disconnected]', state='attached')
+                wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+                     'toolbar Disconnect fences the browser while the application is paused')
+                assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+            finally:
+                signal.pidfd_send_signal(process, signal.SIGCONT)
+        finally:
+            os.close(process)
+        wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == serial,
+             'the accepted layout can present after the original browser disconnects')
+        assert page.locator('body').get_attribute('data-state') == 'disconnected'
+        assert desk.canvas.count() == 0
+        page.keyboard.press('Enter')
+        detached, only = wait_single((width, height, 1.5))
+        active, qt_detached = fullscreen('after reconnect with the secondary detached', only, cycle=cycle)
+        assert (active['id'], active['pid']) == (original['id'], original['pid'])
+        assert leases[-1] != former and detached['configuration_id'] >= serial
+        assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
+        position = click_probe(only, 135, 143)
+        record('keyboard Disconnect retires a pending hot-unplug and reconnect keeps the accepted layout',
+               cycle=cycle, interrupted_configuration=serial, configuration=detached['configuration_id'],
+               click=position)
+        return dict(cycle=cycle, original_id=original['id'],
+                    replug_configuration=pending_replug, resize_configuration=final['configuration_id'],
+                    detach_configuration=serial, reconnect_configuration=detached['configuration_id'],
+                    new_lease=leases[-1] != former, attached_rect=dual.rect(attached),
+                    detached_rect=dual.rect(active), qt_attached_size=qt_attached['surface_size'],
+                    qt_detached_size=qt_detached['surface_size'])
+
+    cycles = result['hotplug_cycles'] = []
+    for cycle in range(1, result['requested_hotplug_cycles'] + 1):
+        result['last_hotplug_attempt'] = cycle
+        if cycle > 1:
+            viewport(1356, 900, 1.25)
+            _, only = wait_single((detached['width'], detached['height'], 1.25))
+            fullscreen('before the next replug', only, cycle=cycle)
+            click_probe(only, 120, 138)
+        cycles.append(replug_and_reconnect(cycle))
 
 
 def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None):
@@ -598,9 +625,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
 
     def click_probe(output, x, y, *, at=None, tolerance=2):
         point = at or desk.window_point(desk.window(dual.APP), output, x, y)
+        before = helpers.read(report).get('click_count', 0)
         desk.mouse_click(*point)
-        return wait(lambda: pos if (pos := helpers.read(report).get('click')) and abs(pos[0] - x) <= tolerance
-                    and abs(pos[1] - y) <= tolerance else None, 'browser click reaches the intended Qt logical coordinate')
+        def received():
+            client = helpers.read(report)
+            if ((pos := client.get('click')) and client['click_count'] > before
+                    and abs(pos[0] - x) <= tolerance and abs(pos[1] - y) <= tolerance):
+                return pos
+
+        return wait(received, 'fresh browser click reaches the intended Qt logical coordinate')
 
     position = click_probe(right, 75, 115)
     record('browser pointer hits the correct right logical coordinate', click=position)
@@ -921,6 +954,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    parser.add_argument('--hotplug-cycles', type=int, default=1,
+                        help='repeat the queued fullscreen resize and reconnect under --hotplug')
     parser.add_argument('--churn-cycles', type=int, default=0,
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -929,6 +964,8 @@ def main():
     browsers.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
     browsers.add_argument('--chromium-executable', type=Path, help='use the selected Chromium for the CDP viewer')
     args = parser.parse_args()
+    if args.hotplug_cycles < 1 or (args.hotplug_cycles > 1 and not args.hotplug):
+        parser.error('--hotplug-cycles requires a positive count and --hotplug to repeat')
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -950,6 +987,7 @@ def main():
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
                   requested_churn_cycles=args.churn_cycles,
+                  requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
 
     def record(name, **evidence):

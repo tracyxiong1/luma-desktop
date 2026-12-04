@@ -27,7 +27,7 @@ COLOR = (204, 40, 64)
 def install_probe(base, profile, run, *, paint_switch=False, close_marker=None, session_root=ROOT):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
-    script.write_text('''import json, sys
+    script.write_text('''import json, sys, time
 from pathlib import Path
 sys.path.insert(0, SCRIPTS)
 from qt_runtime import preload_python_gui
@@ -38,12 +38,14 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 class Probe(QWidget):
     last_click = None
+    click_count = 0
 
     def mousePressEvent(self, event):
         if event.position().y() < 30:
             self.windowHandle().startSystemMove()
         else:
             self.last_click = [event.position().x(), event.position().y()]
+            self.click_count += 1
 
 app = QApplication(sys.argv)
 app.setDesktopFileName(APP_ID)
@@ -66,7 +68,9 @@ def report():
         return dict(name=screen.name(), rect=screen.geometry().getRect(), scale=screen.devicePixelRatio())
     temporary = Path(REPORT).with_suffix('.tmp')
     temporary.write_text(json.dumps(dict(screens=[describe(s) for s in app.screens()],
-        window=describe(window.screen()), dpr=window.devicePixelRatioF(), click=window.last_click)))
+        window=describe(window.screen()), dpr=window.devicePixelRatioF(), click=window.last_click,
+        click_count=window.click_count, sampled_ns=time.monotonic_ns(),
+        surface_size=[window.width(), window.height()], fullscreen=window.isFullScreen())))
     temporary.replace(REPORT)
 timer.timeout.connect(report)
 timer.start()
