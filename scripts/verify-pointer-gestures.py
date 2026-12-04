@@ -1342,6 +1342,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
     scroll_host_focus_checks = result['scroll_host_focus_boundary'] = []
     scroll_overview_checks = result['scroll_overview_boundary'] = []
+    scroll_switcher_checks = result['scroll_switcher_boundary'] = []
     scroll_work_rail_checks = result['scroll_work_rail_boundary'] = []
 
     def record(name):
@@ -2144,56 +2145,76 @@ def verify(args, product, launcher, build_profile, bundle=None):
                         record(description)
                 if args.scroll:
                     compositor_log = session_path/'compositor.log'
-                    for start_covered, stop_covered in ((False, False), (True, False), (True, True)):
-                        start = preview_log.stat().st_size
-
-                        def observed():
-                            return re.findall(r'^axis (?:value|stop|ticks) .+$',
-                                              preview_log.read_text()[start:], re.MULTILINE)
-
-                        if start_covered:
-                            native_keyboard('key', 'Super_L+F9')
-                            wait(overview_active, 'overview opens before the scroll starts')
+                    def scroll_frame_seen(value):
                         wire_start = compositor_log.stat().st_size
-                        send('scroll', source='finger', horizontal=dict(value=4), vertical=dict(value=-12))
-                        wait(lambda: re.search(r'wl_pointer[#@]\d+\.axis\(\d+, 0, -12\.0+\)',
+                        send('scroll', source='finger', horizontal=dict(value=4), vertical=dict(value=value))
+                        wait(lambda: re.search(rf'wl_pointer[#@]\d+\.axis\(\d+, 0, {value}\.0+\)',
                                                compositor_log.read_text()[wire_start:]),
                              'the guest reads the host scroll frame')
-                        if not start_covered:
-                            wait(lambda: 'axis value 0 -12.000' in observed(), 'app receives scroll before overview')
-                            native_keyboard('key', 'Super_L+F9')
-                            wait(overview_active, 'overview opens during the app scroll')
-                        if stop_covered:
-                            wire_start = compositor_log.stat().st_size
-                            send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
-                            wait(lambda: compositor_log.read_text()[wire_start:].count('.axis_stop(') >= 2,
-                                 'both axes stop while overview is open')
 
-                        native_keyboard('key', 'Escape')
-                        wait(lambda: not overview_active(), 'overview closes over the original app')
-                        destination(window)
-                        if not stop_covered:
-                            send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
-                            send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
-                            send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
-                        send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
-                        if not stop_covered:
-                            send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
-                        send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-14))
-                        send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
-                        initial = [] if start_covered else [
-                            'axis value 1 4.000', 'axis value 0 -12.000', 'axis stop 1', 'axis stop 0',
-                        ]
-                        fresh = ['axis value 1 5.000', 'axis value 0 -14.000', 'axis stop 1', 'axis stop 0']
-                        wait(lambda: observed()[-len(fresh):] == fresh, 'the first new scroll after overview completes')
-                        expected = [*initial, 'axis ticks 1 120', 'axis value 1 15.000', *fresh]
-                        actual = observed()
-                        passed = actual == expected
-                        scroll_overview_checks.append(dict(start_covered=start_covered, stop_covered=stop_covered,
-                                                           expected=expected, observed=actual, passed=passed))
-                        if passed:
-                            record('overview fences the old scroll until both axes stop '
-                                   f'(starts inside: {start_covered}, stops inside: {stop_covered})')
+                    for name, shortcut, dismiss, is_active in previews:
+                        switcher = is_active is switcher_active
+                        checks = scroll_switcher_checks if switcher else scroll_overview_checks
+                        for start_covered, stop_covered in ((False, False), (True, False), (True, True)):
+                            start = preview_log.stat().st_size
+
+                            def observed():
+                                return re.findall(r'^axis (?:value|stop|ticks) .+$',
+                                                  preview_log.read_text()[start:], re.MULTILINE)
+
+                            if not start_covered:
+                                scroll_frame_seen(-12)
+                                wait(lambda: 'axis value 0 -12.000' in observed(), 'app receives the initial scroll')
+                            native_keyboard(*shortcut)
+                            wait(is_active, f'the {name} opens before the next scroll frame')
+                            previous_switcher = guest_control.state()['state']['switcher'] if switcher else None
+                            scroll_frame_seen(-16)
+                            if stop_covered:
+                                wire_start = compositor_log.stat().st_size
+                                send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                                wait(lambda: compositor_log.read_text()[wire_start:].count('.axis_stop(') >= 2,
+                                     'the guest reads both axis stops')
+                            preview_held = is_active()
+                            if switcher:
+                                current = guest_control.state()['state']['switcher']
+                                selection_preserved = all(current[key] == previous_switcher[key]
+                                                          for key in ('generation', 'selection_revision', 'selected'))
+                            else:
+                                selection_preserved = True
+
+                            wheel_closes = switcher and stop_covered
+                            if wheel_closes:
+                                send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                                wait(lambda: not is_active(), 'an independent wheel still dismisses the switcher')
+                                native_keyboard('keyup', 'Super_L')
+                            else:
+                                native_keyboard(*dismiss)
+                                wait(lambda: not is_active(), f'the {name} closes over the original app')
+                            destination(window)
+                            if not stop_covered:
+                                send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                                send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                                send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                            if not wheel_closes:
+                                send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                            if not stop_covered:
+                                send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                            send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-14))
+                            send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                            initial = [] if start_covered else [
+                                'axis value 1 4.000', 'axis value 0 -12.000', 'axis stop 1', 'axis stop 0',
+                            ]
+                            fresh = ['axis value 1 5.000', 'axis value 0 -14.000', 'axis stop 1', 'axis stop 0']
+                            wait(lambda: observed()[-len(fresh):] == fresh, 'the first new scroll after the preview completes')
+                            expected = [*initial, 'axis ticks 1 120', 'axis value 1 15.000', *fresh]
+                            actual = observed()
+                            passed = preview_held and selection_preserved and actual == expected
+                            checks.append(dict(start_covered=start_covered, stop_covered=stop_covered,
+                                               preview_held=preview_held, selection_preserved=selection_preserved,
+                                               expected=expected, observed=actual, passed=passed))
+                            if passed:
+                                record(f'the {name} keeps its preview and fences the old scroll '
+                                       f'(starts inside: {start_covered}, stops inside: {stop_covered})')
                 stop(preview_probe)
 
             if args.scroll_work_rail:
@@ -2564,6 +2585,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         assert all(row['passed'] for row in scroll_host_focus_checks), scroll_host_focus_checks
         assert all(row['passed'] for row in scroll_overview_checks), scroll_overview_checks
+        assert all(row['passed'] for row in scroll_switcher_checks), scroll_switcher_checks
         assert all(row['passed'] for row in scroll_work_rail_checks), scroll_work_rail_checks
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']

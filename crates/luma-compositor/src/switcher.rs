@@ -237,6 +237,7 @@ impl Luma {
             return false;
         }
         self.cancel_host_pointer_gesture();
+        self.interrupt_finger_scroll();
         self.layout_shell();
         self.needs_redraw = true;
         true

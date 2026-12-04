@@ -214,10 +214,10 @@ impl Luma {
                 {
                     return;
                 }
-                if self.overview.scene.is_some() {
+                if self.overview.scene.is_some() || (finger && self.switcher.active) {
                     if finger {
-                        // A scroll started in the overview stays there until
-                        // all of its physical axes stop, even if it closes first.
+                        // Drain gestures that start under a preview through
+                        // their physical axis stops, even after it closes.
                         self.interrupt_finger_scroll();
                     }
                     return;
