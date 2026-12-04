@@ -14,8 +14,8 @@ import time
 import unicodedata
 
 POLL_INTERVAL = 2.0
-LINKS_PER_POLL = 128
-LINK_POLL_BUDGET = 0.025
+LINKED_ENTRIES_PER_POLL = 128
+LINKED_ENTRY_POLL_BUDGET = 0.025
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
 
@@ -155,18 +155,25 @@ def inspect_link(path):
     return target, entry_access(path, stat.S_ISDIR(target.st_mode))
 
 
-def link_signature(target, attributes):
-    # Reading the target can update atime without changing anything in the list.
-    return (stat_identity(target) if target is not None else None, attributes)
+def linked_entry_signature(status, attributes):
+    # A read can update atime without changing any listed metadata.
+    return (stat_identity(status) if status is not None else None, attributes)
 
 
-def poll_link_targets(links, cursor):
-    deadline = time.monotonic() + LINK_POLL_BUDGET
-    for _ in range(min(len(links), LINKS_PER_POLL)):
-        path, previous = links[cursor]
-        if link_signature(*inspect_link(path)) != previous:
+def poll_linked_entries(entries, cursor):
+    deadline = time.monotonic() + LINKED_ENTRY_POLL_BUDGET
+    for _ in range(min(len(entries), LINKED_ENTRIES_PER_POLL)):
+        path, symlink, previous = entries[cursor]
+        try:
+            if symlink:
+                status, attributes = inspect_link(path)
+            else:
+                status, attributes = os.lstat(path), entry_access(path, False)
+        except OSError:
             return True, cursor
-        cursor = (cursor + 1) % len(links)
+        if linked_entry_signature(status, attributes) != previous:
+            return True, cursor
+        cursor = (cursor + 1) % len(entries)
         if time.monotonic() >= deadline:
             break
     return False, cursor
@@ -175,7 +182,7 @@ def poll_link_targets(links, cursor):
 def scan(request):
     path = request['path']
     entries = []
-    links = []
+    linked_entries = []
     rules=request.get('filter',[])
     if rules:
         import fnmatch
@@ -197,15 +204,19 @@ def scan(request):
                 if row['link']:
                     target, attributes = inspect_link(entry.path)
                     # A filtered-out link can become eligible after its target changes.
-                    snapshot = link_signature(target, attributes)
-                    links.append((entry.path, snapshot))
+                    snapshot = linked_entry_signature(target, attributes)
+                    linked_entries.append((entry.path, True, snapshot))
                     row.update(attributes)
                     if target is None:
                         target = own
                     else:
                         row['_target_identity'] = snapshot[0]
                 else:
-                    row.update(entry_access(entry.path, stat.S_ISDIR(target.st_mode)))
+                    attributes = entry_access(entry.path, stat.S_ISDIR(target.st_mode))
+                    row.update(attributes)
+                    # A directory watch can miss changes made through another name.
+                    if stat.S_ISREG(own.st_mode) and own.st_nlink > 1:
+                        linked_entries.append((entry.path, False, linked_entry_signature(own, attributes)))
                 row.update(directory=stat.S_ISDIR(target.st_mode), size=target.st_size,
                            modified=target.st_mtime_ns)
                 if row['directory'] and row['link']:
@@ -231,7 +242,7 @@ def scan(request):
     # Keep folders first for both ascending and descending order.
     entries = sorted([r for r in entries if r['directory']], key=order, reverse=request['descending']) + sorted(
         [r for r in entries if not r['directory']], key=order, reverse=request['descending'])
-    return entries, links
+    return entries, linked_entries
 
 
 def emit(message):
@@ -320,7 +331,7 @@ def main():
             # Keep the process default when the requested locale is unavailable.
             pass
         watched, watch_error = watch(path)
-        entries, read_only, links = checked_scan(request, folder)
+        entries, read_only, linked_entries = checked_scan(request, folder)
         breadcrumbs, entry_identity = [], None
         if entry is not None:
             current = Path(path)
@@ -349,7 +360,7 @@ def main():
             current = os.stat(path)
             current_entry = os.lstat(path) if entry is not None else None
             watched, _ = watch(path)
-            updated, updated_read_only, links = checked_scan(request, current)
+            updated, updated_read_only, linked_entries = checked_scan(request, current)
             if (not os.path.samestat(folder, current) or updated != entries
                     or (entry is not None and not os.path.samestat(entry, current_entry))
                     or updated_read_only != read_only):
@@ -365,7 +376,7 @@ def main():
         if table is not None:
             notifications.register(table, select.POLLPRI)
         check_at = time.monotonic() + POLL_INTERVAL
-        link_cursor = 0
+        linked_entry_cursor = 0
         while True:
             delay = max(1, int((check_at - time.monotonic()) * 1000))
             ready = {fd for fd, _ in notifications.poll(delay)}
@@ -378,8 +389,8 @@ def main():
                         or (entry is not None and not os.path.samestat(entry, os.lstat(path)))):
                     emit(dict(event='changed'))
                     break
-                if links and watched not in ready:
-                    changed, link_cursor = poll_link_targets(links, link_cursor)
+                if linked_entries and watched not in ready:
+                    changed, linked_entry_cursor = poll_linked_entries(linked_entries, linked_entry_cursor)
                     if changed:
                         emit(dict(event='changed'))
                         break

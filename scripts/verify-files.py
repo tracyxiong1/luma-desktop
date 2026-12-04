@@ -42,6 +42,8 @@ def main():
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--path-replacement', action='store_true', help='verify a watched folder path can change target and recover')
     parser.add_argument('--link-target-refresh', action='store_true', help='verify a listed symlink follows external target changes')
+    parser.add_argument('--hardlink-refresh', action='store_true',
+                        help='verify changes through another name update the listed hard link')
     parser.add_argument('--permission-recovery', action='store_true', help='verify an open or initially blocked path recovers when access returns')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--list-navigation', action='store_true', help='verify keyboard paging and file selection')
@@ -2744,6 +2746,56 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert reappeared['path'] == str(alias) and not reappeared['selected_rows']
                 record('a missing directory link recovers its listing when recreated without refreshing manually',
                        generation=reappeared['generation'])
+                ev('key', 'alt+Left')
+                loaded(origin)
+            if args.hardlink_refresh:
+                origin = files()['path']
+                directory, outside = fixture/'Hard link listing', fixture/'External hard link'
+                directory.mkdir()
+                outside.mkdir()
+                alias = outside/'alias.txt'
+                alias.write_bytes(b'original')
+                listed = directory/'listed.txt'
+                os.link(alias, listed)
+                parent = directory.stat()
+                inode = listed.stat().st_ino
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(directory))
+                ev('key', 'Return')
+                view = loaded(directory)
+                assert any(event.get('watch_mode') == 'inotify' and event.get('generation') == view['generation']
+                           for event in view['events'])
+                choose(listed.name, False)
+
+                def wait_for_update(previous, size, read_only):
+                    def updated():
+                        current = files()
+                        if (current['busy'] or current['generation'] <= previous or
+                                len(current['rows']) != 1 or not current['watching']):
+                            return None
+                        row = current['rows'][0]
+                        return current if (row['name'], row['size'], row['read_only']) == (
+                            listed.name, size, read_only) else None
+                    current = wait(updated, 'a write through an external hard link updates the actual listing', 8)
+                    assert current['selected_rows'] == [0] and window()['id'] == original['id']
+                    assert (directory.stat().st_mtime_ns, directory.stat().st_ctime_ns) == (
+                        parent.st_mtime_ns, parent.st_ctime_ns)
+                    return current
+
+                alias.write_bytes(b'a larger file from the other name')
+                view = wait_for_update(view['generation'], alias.stat().st_size, False)
+                assert listed.stat().st_ino == alias.stat().st_ino == inode
+                record('writing through an external hard link updates the same selected row',
+                       bytes=view['rows'][0]['size'])
+                alias.chmod(0o444)
+                view = wait_for_update(view['generation'], alias.stat().st_size, True)
+                alias.chmod(0o600)
+                view = wait_for_update(view['generation'], alias.stat().st_size, False)
+                record('permission changes through the other hard link update the same row in both directions')
+                alias.unlink()
+                wait_for_update(view['generation'], listed.stat().st_size, False)
+                assert listed.stat().st_nlink == 1
+                record('removing the external name refreshes metadata without deselecting the surviving file')
                 ev('key', 'alt+Left')
                 loaded(origin)
             if args.link_target_refresh:
