@@ -48,6 +48,23 @@ def browser_lane(chromium, firefox, gesture_host):
     ]
 
 
+def interaction_regressions(firefox):
+    return (
+        [
+            ('native-dock-scroll', 'verify-dock-scroll.py', ('--profile', 'release')),
+            ('native-files-breadcrumb-drop', 'verify-file-drag.py', ('--breadcrumb-drop',)),
+        ],
+        [
+            ('rfb-dock-scroll', 'verify-dock-scroll.py', ('--profile', 'release', '--remote-input')),
+            ('rfb-files-folder-drop', 'verify-file-drag.py', ('--folder-row', '--remote-input', '--xwayland-source')),
+        ],
+        [
+            ('browser-touch', 'verify-remote-touch.py', ()),
+            ('firefox-input', 'verify-remote-firefox.py', ('--profile', 'release', '--firefox-executable', str(firefox))),
+        ],
+    )
+
+
 def run_lane(report, bundle, cases):
     results = []
     for key, verifier, options in cases:
@@ -68,6 +85,8 @@ def main():
     parser.add_argument('--electron-executable', type=Path, required=True)
     parser.add_argument('--firefox-executable', type=Path, required=True)
     parser.add_argument('--gesture-host', type=Path, required=True)
+    parser.add_argument('--interaction-regressions', action='store_true',
+                        help='also verify Dock overflow, browser pointer and keyboard input, and Files drops')
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
     args = parser.parse_args()
     electron = args.electron_executable.resolve(strict=True)
@@ -95,11 +114,15 @@ def main():
         bundle = ('--installed-bundle', str(releases.store), name)
         lanes = (input_lane('native', electron), input_lane('rfb', electron),
                  browser_lane(chromium, firefox, gesture_host))
+        if args.interaction_regressions:
+            for lane, cases in zip(lanes, interaction_regressions(firefox), strict=True):
+                lane.extend(cases)
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
             jobs = [pool.submit(run_lane, report, bundle, lane) for lane in lanes]
             cases = [result for job in jobs for result in job.result()]
     passed = all(case['exit_code'] == 0 for case in cases)
-    result = dict(passed=passed, scope='M1 software matrix', bundle=manifest, inputs=inputs, cases=cases)
+    result = dict(passed=passed, scope='M1 software matrix', bundle=manifest, inputs=inputs, cases=cases,
+                  interaction_regressions=args.interaction_regressions)
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if passed else 1
 
