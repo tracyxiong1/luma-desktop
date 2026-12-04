@@ -55,11 +55,16 @@ def exercise_pinches(page, touch, metrics, packets, record):
     def control_events(frames):
         return [frame['pressed'] for frame in frames if frame.get('key') in (0xffe3, 0xffe4)]
 
-    for control in ('Control', 'ControlRight', None):
+    def key_packet(start, symbol, pressed):
+        page.evaluate('document.visibilityState')
+        return {'key': symbol, 'pressed': pressed} in packets[start:]
+
+    for control, symbol in (('Control', 0xffe3), ('ControlRight', 0xffe4), (None, None)):
         if control:
+            press = len(packets)
             page.keyboard.down(control)
+            wait(lambda: key_packet(press, symbol, True), 'the browser forwards the physical Control press')
             wait(lambda: metrics()['keyboard_pressed_count'] == 1, 'the remote seat holds the physical Control')
-            page.evaluate('document.visibilityState')
         start = len(packets)
         touch.send('touchStart', *contacts(32))
         try:
@@ -81,7 +86,9 @@ def exercise_pinches(page, touch, metrics, packets, record):
         finally:
             touch.send('touchEnd')
             if control:
+                release = len(packets)
                 page.keyboard.up(control)
+                wait(lambda: key_packet(release, symbol, False), 'the browser forwards the physical Control release')
         wait(lambda: metrics()['keyboard_pressed_count'] == 0, 'the pinch leaves no held Control')
         record('a two-finger pinch preserves keyboard Control and brackets only its own zoom steps',
                held_control=control, zoom_frames=frames, smaller_move=small_move)
