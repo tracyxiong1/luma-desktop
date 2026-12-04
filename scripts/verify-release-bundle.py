@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 from control_client import ControlClient
-from releasectl import STAGE_LEASE, STAGE_PREFIX, stage_identity
+from releasectl import PYTHON_EXCLUSIONS, STAGE_LEASE, STAGE_PREFIX, stage_identity
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 
@@ -110,6 +110,28 @@ def verify_qt(pid, root, command):
                for row in maps.splitlines())
 
 
+def verify_python_runtime(root):
+    venv = root/'.local/venv'
+    exclusions = ('playwright', 'pyee', 'greenlet')
+    probe = '''
+from importlib.metadata import distributions
+from importlib.util import find_spec
+import json
+
+names = ('PySide6', 'shiboken6', 'PIL', 'pypinyin', 'playwright', 'pyee', 'greenlet')
+modules = {name: spec.origin if (spec := find_spec(name)) is not None else None for name in names}
+print(json.dumps(dict(modules=modules, distributions=sorted(d.metadata['Name'].lower() for d in distributions()))))
+'''
+    result = json.loads(subprocess.check_output([str(venv/'bin/python'), '-IB', '-c', probe], timeout=10))
+    for name, origin in result['modules'].items():
+        if name in exclusions:
+            assert origin is None and name not in result['distributions'], (name, origin)
+        else:
+            assert origin and Path(origin).is_relative_to(venv), (name, origin)
+    assert not os.path.lexists(venv/'bin/playwright')
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', required=True, type=Path)
@@ -126,6 +148,8 @@ def main():
              'scripts/verify-registrar-application-menu.py', 'tests/clients/registrar_menu_probe.py',
              'tests/clients/x11_startup_probe.py', 'scripts/validation.py', 'scripts/validation_dock.py',
              'scripts/sessionctl.py']
+    if (ROOT/PYTHON_EXCLUSIONS).is_file():
+        files.append(PYTHON_EXCLUSIONS)
     base = Path(tempfile.mkdtemp(prefix='release-bundle-', dir=ROOT/'.local/verification'))
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700)
@@ -147,6 +171,11 @@ def main():
         return window
 
     try:
+        for name, directory in roots.items():
+            if (directory/PYTHON_EXCLUSIONS).is_file():
+                record('the staged interpreter has its app modules and excludes browser verification dependencies',
+                       name_of_bundle=name, **verify_python_runtime(directory))
+
         first = cli(store, 'activate', args.before)
         assert first['active'] == args.before and first['previous'] is None
         cli(store, 'stage', 'invalid-revision', '--revision', 'no-such-luma-release',

@@ -1,0 +1,4 @@
+# Packages used by the browser verification drivers in the producer environment.
+playwright
+pyee
+greenlet

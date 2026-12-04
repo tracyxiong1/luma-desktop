@@ -31,6 +31,7 @@ OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'termi
                     'document-ocr', 'document-ocr-runtimes')
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
+PYTHON_EXCLUSIONS = 'dependencies/desktop-python-exclusions.txt'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
@@ -358,6 +359,34 @@ def prepare_gtk3(candidate, work):
     return dict(build=directory.name, libraries=checked['libraries'])
 
 
+def python_runtime_ignore(source, exclusions, python_cache):
+    packages = set()
+    if exclusions.is_file():
+        for line in exclusions.read_text().splitlines():
+            package = line.partition('#')[0].strip()
+            if package:
+                if not re.fullmatch(r'[a-z0-9]+(?:[-_][a-z0-9]+)*', package):
+                    raise ValueError(f'Invalid desktop Python exclusion: {package}')
+                packages.add(package)
+    modules = {package.replace('-', '_') for package in packages}
+    package_files = shutil.ignore_patterns(*(
+        pattern for module in modules for pattern in (
+            module, f'{module}.py', f'{module}.libs', f'{module}-*.dist-info', f'{module}-*.egg-info',
+        )
+    ))
+
+    def ignore(directory, names):
+        ignored = python_cache(directory, names)
+        path = Path(directory).relative_to(source)
+        if path.parts == ('bin',):
+            ignored.update(packages.intersection(names))
+        elif len(path.parts) == 3 and path.match('lib*/python*/site-packages'):
+            ignored.update(package_files(directory, names))
+        return ignored
+
+    return ignore
+
+
 def prepare_runtime(candidate, work):
     local = candidate/'.local'
     local.mkdir()
@@ -367,7 +396,9 @@ def prepare_runtime(candidate, work):
     for name in REQUIRED_RUNTIME + OPTIONAL_RUNTIME:
         directory = Path(qt_override).expanduser() if name == 'qt-wayland' and qt_override else runtime/name
         if name in REQUIRED_RUNTIME or directory.is_dir():
-            shutil.copytree(directory.resolve(strict=True), local/name, symlinks=True, ignore=python_cache)
+            source = directory.resolve(strict=True)
+            ignore = python_runtime_ignore(source, candidate/PYTHON_EXCLUSIONS, python_cache) if name == 'venv' else python_cache
+            shutil.copytree(source, local/name, symlinks=True, ignore=ignore)
     if (local/'terminal-ime').is_dir():
         try:
             work.run([str(local/'terminal-ime/bin/foot'), '--version'], cwd=candidate,
