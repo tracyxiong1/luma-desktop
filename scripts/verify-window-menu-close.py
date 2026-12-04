@@ -652,6 +652,44 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                    target_workspace=find_window(first['id'])['workspace'], other_window=second['id'],
                    was_minimized=minimize_first)
 
+        choose_workspace = runpy.run_path(str(ROOT/'scripts/verify-workspace-profile.py'))['choose']
+        assert desk.state()['workspaces']['last_window'] == str(first['id'])
+        desk.send('key', 'Super_L+Right')
+        wait(lambda: desk.state()['workspaces']['active'] == '2' and find_window(second['id'])['active'],
+             'the second editor is active before its desktop closes')
+        choose_workspace(desk, 'Close current Desktop')
+        wait(lambda: desk.state()['workspaces']['active'] == '1' and find_window(second['id'])['workspace'] == '1',
+             'closing Desktop 2 moves its original editor to Desktop 1')
+        active = next((w['id'] for w in desk.state()['windows'] if w['active']), None)
+        assert active == second['id'], dict(expected=second['id'], active=active, previous_neighbor=first['id'])
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', '!')
+        NOTES.note_state(desk.run, second, 'Second unsaved note!', dirty=True, slot=2)
+        NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+        desk.send('key', 'BackSpace')
+        NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+        record('closing the active desktop keeps typing in the same migrated editor',
+               focused_window=active, neighbor_window=first['id'])
+
+        choose_workspace(desk, 'New Desktop')
+        desk.send('key', 'Super_L+Left')
+        wait(lambda: desk.state()['workspaces']['active'] == '1' and find_window(second['id'])['active'],
+             'the previous active editor returns after switching back')
+        desk.send('key', 'Super_L+Shift_L+Right')
+        wait(lambda: find_window(second['id'])['workspace'] == '3', 'the second editor moves to the new desktop')
+        FOCUS_NOTES(desk, first, 1)
+        desk.send('key', 'Super_L+Right')
+        wait(lambda: desk.state()['workspaces']['active'] == '3' and find_window(second['id'])['active'],
+             'the second editor owns focus on the third desktop')
+        desk.send('key', 'Super_L+d')
+        wait(lambda: desk.state()['workspaces']['desktop_shown'] and not find_window(second['id'])['visible'],
+             'Show Desktop hides the second editor before another closure')
+        choose_workspace(desk, 'Close current Desktop')
+        wait(lambda: desk.state()['workspaces']['active'] == '1' and find_window(first['id'])['active'],
+             'closing a desktop with its windows hidden restores neighbor focus')
+        assert find_window(second['id'])['workspace'] == '1'
+        record('closing from Show Desktop restores the neighboring desktop editor',
+               focused_window=first['id'], migrated_window=second['id'])
+
     FOCUS_NOTES(desk, first, 1)
     reply = close_from_top(first['id'])
     wait(discard_visible, 'the Window menu also reaches the original application prompt')

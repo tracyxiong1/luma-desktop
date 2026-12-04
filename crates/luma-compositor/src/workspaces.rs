@@ -512,18 +512,20 @@ impl Luma {
         self.needs_redraw = true;
     }
     pub(crate) fn restore_workspace_focus(&mut self) {
-        let saved = self
+        self.restore_workspace_focus_preferring(None);
+    }
+    fn restore_workspace_focus_preferring(&mut self, preferred: Option<u64>) {
+        let remembered = self
             .workspaces
             .focused
             .get(&self.workspaces.active)
-            .copied()
-            .and_then(|id| {
-                self.window_ids
-                    .iter()
-                    .find(|(_, n)| **n == id)
-                    .map(|(w, _)| w.clone())
-            })
-            .filter(|w| self.popup_return_target_valid(w));
+            .copied();
+        let saved = preferred.into_iter().chain(remembered).find_map(|id| {
+            self.window_ids
+                .iter()
+                .find(|(window, n)| **n == id && self.popup_return_target_valid(window))
+                .map(|(w, _)| w.clone())
+        });
         self.focus_next_window(saved);
         self.refresh_modal_pointer();
         self.layout_shell();
@@ -583,6 +585,13 @@ impl Luma {
         true
     }
     pub(crate) fn close_workspace(&mut self, id: u64) -> bool {
+        // The menu borrows keyboard focus. Keep the active desktop's last
+        // focused window when that desktop is merged into its neighbor.
+        let focused = if self.workspaces.active == id && !self.workspaces.desktop_shown {
+            self.workspaces.focused.get(&id).copied()
+        } else {
+            None
+        };
         let Some(successor) = self.workspaces.close(id) else {
             return false;
         };
@@ -590,7 +599,7 @@ impl Luma {
             .migrate_workspace(id, successor, self.workspaces.layout_barrier());
         self.retarget_launch_workspace(id, successor);
         self.workspace_scene_boundary();
-        self.restore_workspace_focus();
+        self.restore_workspace_focus_preferring(focused);
         true
     }
 }
