@@ -477,7 +477,13 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         left = [area['x'], area['y'], split, area['height']]
                         right = [area['x'] + split, area['y'], area['width'] - split, area['height']]
                         menu, opening = open_tile_menu('bar')
+                        ev('key', 'End')
+                        wait(lambda: menu() and menu()['focused_action'] == 'Close Window',
+                             'keyboard reaches the last row and reveals the disabled restore control')
                         disabled = disabled_tile(menu, opening, 'Restore from Tile', 'The window is floating.')
+                        ev('key', 'Home')
+                        wait(lambda: menu() and menu()['focused_action'] == 'Activate Window',
+                             'keyboard reveals the original tiling actions again')
                         placed = press_tile(menu, opening, 'Tile Left', 'tile_left', 'left', left)
                         close_tile_menu('bar')
                         record('Native AT reads why floating restore is disabled and tiles the original Notes from the Window menu',
@@ -773,19 +779,26 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 activate_window_menu(control,run,nid,ev)
                 if args.bar_atspi:
                     observations = []
+                    refusals = window(nid)['tile_refusals']
                     for root in ('bar', 'dock'):
                         tile_menu, opening = open_tile_menu(root)
-                        observations.append(disabled_tile(tile_menu, opening, 'Tile Left',
-                                                          'Window is too large for this tile'))
-                        observations.append(disabled_tile(tile_menu, opening, 'Tile Top Left',
-                                                          'Window is too large for this tile'))
+                        for tile in ('left', 'top_left'):
+                            label = TILE_LABELS[tile]
+                            if refusals[tile] is None:
+                                node = actor.node(label, 'push button')
+                                assert 'enabled' in node['states'], node
+                                observations.append(dict(node=node, opening=opening))
+                            else:
+                                assert refusals[tile] == 'minimum_size', refusals
+                                observations.append(disabled_tile(tile_menu, opening, label,
+                                                                  'Window is too large for this tile'))
                         if root == 'dock':
                             ev('key', 'Escape')
                             wait(lambda: tile_menu() is None, 'disabled Dock tile menu closes on Escape')
                         close_tile_menu(root)
                     assert window(nid)['tile'] is None
-                    record('both AT-SPI menus explain the genuine minimum-size conflict at 640 wide and 1.5 scale',
-                           menus=observations)
+                    record('both AT-SPI menus reflect the original window minimum at 640 wide and 1.5 scale',
+                           menus=observations, tile_refusals=refusals)
                 if args.bar_pointer:
                     for label,expected in [('Fill',True),('Restore from Fill',False)]:
                         pointer_header('window','down')
