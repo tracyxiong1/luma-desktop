@@ -15,7 +15,8 @@ import unicodedata
 
 POLL_INTERVAL = 2.0
 LINKED_ENTRIES_PER_POLL = 128
-LINKED_ENTRY_POLL_BUDGET = 0.025
+BREADCRUMB_TARGETS_PER_POLL = 32
+METADATA_POLL_BUDGET = 0.025
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
 
@@ -161,7 +162,7 @@ def linked_entry_signature(status, attributes):
 
 
 def poll_linked_entries(entries, cursor):
-    deadline = time.monotonic() + LINKED_ENTRY_POLL_BUDGET
+    deadline = time.monotonic() + METADATA_POLL_BUDGET
     for _ in range(min(len(entries), LINKED_ENTRIES_PER_POLL)):
         path, symlink, previous = entries[cursor]
         try:
@@ -290,6 +291,9 @@ def main():
     watched = table = None
     mounted = {}
     paths = set()
+    breadcrumb_paths = ()
+    breadcrumbs = []
+    breadcrumb_cursor = 0
 
     def refresh_mounts(*, publish=False):
         nonlocal mounted
@@ -299,6 +303,22 @@ def main():
             if mount_change_affects_folder(mounted, current, paths):
                 emit(dict(event='changed'))
             mounted = current
+
+    def refresh_breadcrumbs():
+        nonlocal breadcrumb_cursor
+        updates = []
+        deadline = time.monotonic() + METADATA_POLL_BUDGET
+        for _ in range(min(len(breadcrumb_paths), BREADCRUMB_TARGETS_PER_POLL)):
+            depth = breadcrumb_cursor
+            target = directory_target(breadcrumb_paths[depth])
+            if target != breadcrumbs[depth]:
+                breadcrumbs[depth] = target
+                updates.append((depth, target))
+            breadcrumb_cursor = (depth + 1) % len(breadcrumb_paths)
+            if time.monotonic() >= deadline:
+                break
+        if updates:
+            emit(dict(event='breadcrumb_targets', updates=updates))
 
     try:
         path = request['path']
@@ -332,11 +352,11 @@ def main():
             pass
         watched, watch_error = watch(path)
         entries, read_only, linked_entries = checked_scan(request, folder)
-        breadcrumbs, entry_identity = [], None
+        entry_identity = None
         if entry is not None:
             current = Path(path)
-            breadcrumbs = [directory_target(parent) for parent in reversed(current.parents)]
-            breadcrumbs.append(directory_target(current))
+            breadcrumb_paths = (*reversed(current.parents), current)
+            breadcrumbs = [directory_target(component) for component in breadcrumb_paths]
             if not (os.path.samestat(entry, os.lstat(path)) and os.path.samestat(folder, os.stat(path))):
                 raise OSError(errno.ESTALE, 'The folder changed while its path was being read.')
             entry_identity = dict(dev=entry.st_dev, ino=entry.st_ino)
@@ -365,6 +385,8 @@ def main():
                     or (entry is not None and not os.path.samestat(entry, current_entry))
                     or updated_read_only != read_only):
                 emit(dict(event='changed'))
+            else:
+                refresh_breadcrumbs()
             folder, entry = current, current_entry
             entries, read_only = updated, updated_read_only
             del updated
@@ -394,6 +416,8 @@ def main():
                     if changed:
                         emit(dict(event='changed'))
                         break
+                if breadcrumb_paths and watched not in ready:
+                    refresh_breadcrumbs()
             if table is not None and table.fileno() in ready:
                 refresh_mounts()
             if watched in ready:

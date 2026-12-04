@@ -178,11 +178,28 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         record('a GTK drag copies both pathname byte sequences onto the grandparent breadcrumb')
 
         activate(files_id)
-        physical.chmod(0o555)
+        wait(settled, 'the original child folder is ready')
         generation = files()['generation']
-        desk.send('key', 'ctrl+r')
-        wait(lambda: settled(generation), 'the read-only ancestor is rescanned')
+        worker = files()['worker_pid']
         batches = {batch['id'] for batch in files()['batches']}
+        finished = gtk_state()['file_drags_finished']
+        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        try:
+            physical.chmod(0o555)
+            try:
+                wait(lambda: not crumb(parent).get('mode'), 'the read-only ancestor loses its held drop highlight', 6)
+            except AssertionError as error:
+                raise AssertionError(dict(crumb=crumb(parent), generation=files()['generation'],
+                                          worker=files()['worker_pid'])) from error
+            assert control.request('metrics')['pointer_grabbed']
+        finally:
+            finish()
+        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the revoked drop')
+        assert {batch['id'] for batch in files()['batches']} == batches
+        assert not any((physical/path.name).exists() for path in external.iterdir())
+        assert (files()['generation'], files()['worker_pid']) == (generation, worker)
+        record('an ancestor that becomes read-only withdraws its held drop without rescanning the child folder')
+
         finished = gtk_state()['file_drags_finished']
         incoming(parent)
         assert not crumb(parent).get('mode')
@@ -194,9 +211,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         record('a read-only breadcrumb refuses the drop without creating a task')
 
         activate(files_id)
-        generation = files()['generation']
-        desk.send('key', 'ctrl+r')
-        wait(lambda: settled(generation), 'the restored ancestor is writable')
+        depth = len(parent.parts) - 1
+        wait(lambda: sum(event.get('event') == 'breadcrumb_targets_changed'
+                         and event['generation'] == generation and depth in event['depths']
+                         for event in files()['events']) >= 2,
+             'the original reader observes the restored writable ancestor')
+        assert (files()['generation'], files()['worker_pid']) == (generation, worker)
         start_local(second, 'move')
         if desk.remote:
             desk.remote.close(control)

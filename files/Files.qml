@@ -392,6 +392,9 @@ ApplicationWindow {
             function onFavoritesChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
             }
+            function onBreadcrumbTargetsChanged(depths) {
+                if (area.destinationKind === "breadcrumb" && depths.includes(area.destinationIndex)) area.resetDrag()
+            }
         }
         onEntered: drag => updateTarget(drag, true)
         onPositionChanged: drag => updateTarget(drag, false)

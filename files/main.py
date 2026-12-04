@@ -221,6 +221,7 @@ class Browser(QAbstractListModel):
     tabsChanged = Signal()
     placesChanged = Signal()
     favoritesChanged = Signal()
+    breadcrumbTargetsChanged = Signal('QVariantList')
     tabDropProbeFinished = Signal(int)
     favoriteDropProbeFinished = Signal(QObject, int)
     closeReady = Signal()
@@ -961,6 +962,18 @@ class Browser(QAbstractListModel):
                     elif message['event'] == 'places':
                         self.update_places(message['places'])
                         self.record()
+                    elif message['event'] == 'breadcrumb_targets' and tab.breadcrumb_targets is not None:
+                        _, targets = tab.breadcrumb_targets
+                        depths = []
+                        for depth, target in message['updates']:
+                            if not 0 <= depth < len(targets):
+                                raise ValueError('Invalid breadcrumb depth')
+                            targets[depth] = target
+                            depths.append(depth)
+                        self.events.append(dict(event='breadcrumb_targets_changed', generation=generation,
+                                                depths=depths))
+                        self.breadcrumbTargetsChanged.emit(depths)
+                        self.publish()
                     elif message['event'] == 'watch_restored':
                         self.events.append(dict(event='watch_restored', generation=generation))
                         self.record()
