@@ -231,6 +231,15 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 显示号通过同用户共享的独占锁预留；XWayland 使用 200–299，浏览器验证使用 300–399。
 并发启动与清理证据见 [显示号预留](docs/verification/2026-11-06-m0-display-leases.md)。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
+
+带补丁的 Chromium 也可以直接从 Launcher 打开。启动时传入已编译的浏览器可执行文件，进入会话后搜索 **Luma Chromium**。
+
+```bash
+scripts/run-session.sh --profile release --with-portal \
+  --chromium-executable /绝对路径/到/chromium/out/luma-paste/chrome
+```
+
+Chromium 使用当前 Luma 配置目录下的 `luma-chromium` 浏览器配置。通过 `--session-profile` 选定的桌面配置会保留这份浏览器数据。启用门户后，可在 System Settings 的默认应用中选择 Luma Chromium 接收 Web 链接。[Chromium 补丁与验证](docs/verification/2026-12-04-m1-chromium-empty-plain-paste.md)
 当前启动方式用于隔离功能验证，浏览器入口可按下文单独启用。
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)

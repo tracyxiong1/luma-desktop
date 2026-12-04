@@ -322,6 +322,8 @@ def session_options():
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
     gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
     parser.add_argument("--with-chromium", action="store_true")
+    parser.add_argument("--chromium-executable", type=Path, metavar="PATH",
+                        help="add this Chromium executable to Launcher with a private browser profile")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
@@ -402,6 +404,14 @@ def check_profile_location(parser, args, run):
 
 def main():
     parser, args = session_options()
+    if args.chromium_executable is not None:
+        try:
+            browser = args.chromium_executable.expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            parser.error("--chromium-executable requires an executable file")
+        if not browser.is_file() or not os.access(browser, os.X_OK):
+            parser.error("--chromium-executable requires an executable file")
+        args.chromium_executable = browser
     if args.keyboard_variant is not None and args.keyboard_layout is None:
         parser.error('--keyboard-variant requires --keyboard-layout')
     for option, value in (('--keyboard-layout', args.keyboard_layout), ('--keyboard-variant', args.keyboard_variant)):
@@ -810,6 +820,24 @@ def launch_generation(parser, args, core_recovery=None):
                 if core_recovery:
                     core_recovery.profile = session_profile
             env.update(session_profile.environment())
+        if args.chromium_executable is not None:
+            # Keep the optional entry for this run, including when XDG_DATA_HOME is persistent.
+            browser_catalog = runtime / "browser-catalog"
+            browser_profile = Path(env["XDG_CONFIG_HOME"]) / "luma-chromium"
+            browser_command = [args.chromium_executable, "--ozone-platform=wayland",
+                               "--no-first-run", "--no-default-browser-check",
+                               f"--user-data-dir={browser_profile}"]
+            if args.with_ime:
+                browser_command.extend(("--enable-wayland-ime", "--wayland-text-input-version=3"))
+            install_fixture_entry(browser_catalog, "org.luma.Chromium.desktop", "Luma Chromium",
+                                  browser_command, visible=True, icon="chromium",
+                                  app_ids=("chromium", "chromium-browser", "org.chromium.Chromium"),
+                                  keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
+                                  uri_argument=True, mime_types=("text/html", "x-scheme-handler/http",
+                                                                 "x-scheme-handler/https"))
+            data_dirs = env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
+            env["XDG_DATA_DIRS"] = os.pathsep.join((data_dirs, str(browser_catalog)))
+
         keyboard_path = (Path(env['XDG_CONFIG_HOME']) / keyboard_profile.NAME
                          if session_profile else None)
         keyboard_invalid = False
