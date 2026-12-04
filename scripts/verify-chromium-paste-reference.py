@@ -32,6 +32,7 @@ def main():
     parser.add_argument('runtime', type=Path, help='extracted Debian compositor and library packages')
     parser.add_argument('--compositor', choices=('weston', 'sway'), default='sway')
     parser.add_argument('--menu-trigger', choices=('keyboard', 'pointer'), default='pointer')
+    parser.add_argument('--editor', choices=('input', 'rich'), default='input')
     parser.add_argument('browser', type=Path)
     parser.add_argument('output', type=Path, help='new directory for the result and private traces')
     args = parser.parse_args()
@@ -44,7 +45,8 @@ def main():
     trace = base/'chromium.log'
     copied = base/'copy.txt'
     copied.write_text(COPIED)
-    proof = {'compositor': args.compositor, 'menu_trigger': args.menu_trigger, 'passed': False}
+    proof = {'compositor': args.compositor, 'menu_trigger': args.menu_trigger,
+             'editor': args.editor, 'passed': False}
     try:
         proof['browser'] = subprocess.check_output([browser, '--version'], text=True, timeout=10).strip()
         with browser.open('rb') as binary:
@@ -129,7 +131,7 @@ def main():
                 '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                 '--disable-component-update', '--password-store=basic',
                 f'--user-data-dir={runtime}/profile',
-                '--app=' + (ROOT/'tests/clients/chromium.html').as_uri() + '?luma-input-trace=1',
+                '--app=' + (ROOT/'tests/clients/chromium.html').as_uri() + f'?luma-input-trace=1&editor={args.editor}',
             ], browser_env)
 
             def text_since(offset=0):
