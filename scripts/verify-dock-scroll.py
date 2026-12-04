@@ -162,32 +162,43 @@ def exercise(desk, record, result):
         'the same window is activated from the revealed keyboard button')
     record('Escape restores the original visible button and Space activates its window', window=last_window['id'])
 
-    desk.send('key', 'Super_L+F6')
-    wait(lambda: view().get('dock_focus') == 'launcher', 'a fresh keyboard entry focuses Launcher')
-    desk.send('key', 'End')
-    wait(lambda: (item := control(view())).get('focused') and item['in_view'], 'the original last app is visibly focused again')
-    scrolled = wheel_position(0, 4)
-    assert control(scrolled)['focused'] and not control(scrolled)['in_view']
-    generation = desk.state()['dock_keyboard']['generation']
-    sample = result['keyboard_space_after_wheel'] = dict(hidden=control(scrolled), window=last_window['id'])
-    desk.send('keydown', 'space')
-    try:
+    samples = result['keyboard_activation_after_wheel'] = {}
+    for label, modifier in (('Space', None), ('Shift+Space', 'Shift_L')):
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: view().get('dock_focus') == 'launcher', 'a fresh keyboard entry focuses Launcher')
+        desk.send('key', 'End')
+        wait(lambda: (item := control(view())).get('focused') and item['in_view'],
+             'the original last app is visibly focused again')
+        scrolled = wheel_position(0, 4)
+        assert control(scrolled)['focused'] and not control(scrolled)['in_view']
+        generation = desk.state()['dock_keyboard']['generation']
+        sample = samples[label] = dict(hidden=control(scrolled), window=last_window['id'])
+
         def shown_before_release():
-            current = view()
+            shell = SESSION['read'](desk.run / 'shell-state.json')
+            current = shell['switcher_ui']
             keyboard = desk.state()['dock_keyboard']
-            sample['while_held'] = dict(control=control(current), scroll=current['dock_scroll'], keyboard=keyboard)
-            return (sample['while_held']['control'].get('focused') and sample['while_held']['control']['in_view']
+            focused = control(current)
+            pending = shell['dock_actions']['pending']
+            sample['while_held'] = dict(control=focused, scroll=current['dock_scroll'], keyboard=keyboard,
+                                        pending=pending)
+            return (focused.get('focused') and focused['in_view'] and pending == 1
                     and keyboard['active'] and keyboard['generation'] == generation)
 
-        wait(shown_before_release, 'the scrolled-out application button is shown before releasing Space', 4)
-        assert desk.control.request('metrics')['keyboard_pressed_count'] == 1
-    finally:
-        desk.send('keyup', 'space')
-    wait(lambda: not desk.state()['dock_keyboard']['active'] and any(
-        w['id'] == last_window['id'] and w['active'] for w in desk.state()['windows']),
-        'releasing Space activates the newly shown application button')
-    record('Space shows the focused offscreen application before release and activates the same window on release',
-           window=last_window['id'])
+        if modifier:
+            desk.send('keydown', modifier)
+        desk.send('keydown', 'space')
+        try:
+            wait(shown_before_release, f'{label} shows the scrolled-out application button before release', 4)
+        finally:
+            desk.send('keyup', 'space')
+            if modifier:
+                desk.send('keyup', modifier)
+        wait(lambda: not desk.state()['dock_keyboard']['active'] and any(
+            w['id'] == last_window['id'] and w['active'] for w in desk.state()['windows']),
+            f'releasing {label} activates the newly shown application button')
+        record(f'{label} shows the focused offscreen application before release and activates the same window on release',
+               window=last_window['id'])
 
 
 def exercise_keyboard_resize(desk, record, result):

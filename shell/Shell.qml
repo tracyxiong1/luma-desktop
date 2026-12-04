@@ -344,7 +344,7 @@ ApplicationWindow {
         const key = event.key
         const shifted = event.modifiers & Qt.ShiftModifier
         const wasPressed = control.pressed
-        if (!shifted && key === Qt.Key_Space && desktop.rootFocused)
+        if (key === Qt.Key_Space && desktop.rootFocused)
             revealDockEntry(control)
         if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
             // With no current row, the direction selects the first or last row.
