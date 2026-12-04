@@ -50,7 +50,8 @@ async def open_link(portal, session, url):
         handle, = await caller.call(
             portal['FRONTEND'], portal['OBJECT'], 'org.freedesktop.portal.OpenURI', 'OpenURI',
             'ssa{sv}', ['', url, options])
-        assert await caller.response(handle) == [0, {}]
+        reply = await caller.response(handle)
+        assert reply == [0, {}], reply
     finally:
         bus.disconnect()
 
@@ -81,19 +82,17 @@ def exercise(portal, desk, profile, binary, url, record):
     record('OpenURI sends the exact web link to the original Chromium process')
 
 
-def check_explicit_default(portal, desk, profile, url, record):
+def install_explicit_default(profile, browser):
     alternative = 'org.luma.OtherBrowser.desktop'
-    marker = profile/'opened-web-link'
+    data = profile/'config/chosen-browser'
     install_fixture_entry(profile/'data', alternative, 'Test Web Handler',
-                          ['/usr/bin/python3', '-c',
-                           'from pathlib import Path; import sys; Path(sys.argv[1]).write_text(sys.argv[2])',
-                           str(marker)], uri_argument=True, mime_types=WEB_TYPES)
-    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+
-                                              ''.join(f'{mime}={alternative};\n' for mime in WEB_TYPES))
-    asyncio.run(open_link(portal, desk.session, url))
-    wait(lambda: marker.is_file() and marker.read_text() == url,
-         'an explicit default still receives the link instead of bundled Chromium')
-    record('a saved default application takes precedence over bundled Chromium')
+                          [browser, '--ozone-platform=wayland', '--no-first-run',
+                           '--no-default-browser-check', f'--user-data-dir={data}'],
+                          visible=True, uri_argument=True, mime_types=WEB_TYPES)
+    association = ''.join(f'{mime}={alternative};\n' for mime in WEB_TYPES)
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+association+
+                                              '[Added Associations]\n'+association)
+    return data/'SingletonLock'
 
 
 def main():
@@ -154,23 +153,39 @@ def main():
                         try:
                             desktop = helpers['Desktop'](run, session, control, remote)
                             exercise(portal, desktop, profile, binary, url, record)
-                            if args.bundled_browser:
-                                check_explicit_default(portal, desktop, profile, url, record)
                         finally:
                             if remote:
                                 remote.close(control)
+
+                reopened = base/'reopened'
+                reopen_flags = ('--profile', 'release')
+                chosen_lock = None
+                if args.bundled_browser:
+                    chosen_lock = install_explicit_default(profile, binary)
+                    reopen_flags += ('--with-portal',)
+                with launch(reopened, home, profile, demo=False, remote=args.remote_input,
+                            extra_args=reopen_flags) as (_, session):
+                    wait(lambda: any(entry['desktop_id'] == 'org.luma.Notes.desktop' for entry in catalog(reopened)),
+                         'the reopened directory has populated')
+                    assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == args.bundled_browser
+                    assert (profile/'config/luma-chromium/Default/Preferences').is_file()
+                    record('reopening the same bundle keeps its browser entry and data' if args.bundled_browser else
+                           'reopening without the option retains browser data and removes the session entry')
+                    if chosen_lock is not None:
+                        asyncio.run(open_link(portal, session, url))
+                        with ControlClient(session['runtime']) as control:
+                            def chosen_window():
+                                if not chosen_lock.is_symlink():
+                                    return None
+                                pid = int(chosen_lock.readlink().name.rsplit('-', 1)[-1])
+                                return next((w for w in control.state()['state']['windows']
+                                             if w['pid'] == pid and TITLE in w['title'] and w['visible']), None)
+
+                            wait(chosen_window, 'the saved default receives the link in its own profile')
+                        record('a saved default application takes precedence over bundled Chromium')
             finally:
                 server.shutdown()
                 worker.join()
-
-            reopened = base/'reopened'
-            with launch(reopened, home, profile, demo=False, extra_args=('--profile', 'release')):
-                wait(lambda: any(entry['desktop_id'] == 'org.luma.Notes.desktop' for entry in catalog(reopened)),
-                     'the reopened directory has populated')
-                assert any(entry['desktop_id'] == DESKTOP_ID for entry in catalog(reopened)) == args.bundled_browser
-                assert (profile/'config/luma-chromium/Default/Preferences').is_file()
-                record('reopening the same bundle keeps its browser entry and data' if args.bundled_browser else
-                       'reopening without the option retains browser data and removes the session entry')
         assert prior == tuple(map(path_identity, reference))
         result['passed'] = True
     finally:
