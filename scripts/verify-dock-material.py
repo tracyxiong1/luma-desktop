@@ -9,6 +9,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -22,7 +23,13 @@ SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, launch = ROOT, helpers.launch
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle, launch = helpers.installed_launch(store, name)
     directory = ROOT/'.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='dock-material-', dir=directory))
@@ -39,14 +46,17 @@ def main():
               'scripts/appearance.py', 'scripts/appearance_preferences.py',
               'shell/main.py', 'shell/TopPanel.qml', 'shell/Shell.qml', 'settings/Displays.qml',
               'ui/tokens.json', 'scripts/verify-dock-material.py', 'scripts/verify-menu-bar-material.py']
-    tokens = helpers.read(ROOT/'ui/tokens.json')
+    tokens = helpers.read(product/'ui/tokens.json')
     normal = {name: tuple(bytes.fromhex(tokens['colors']['light'][name][1:])) for name in ('dock', 'header')}
     contrast = {name: tuple(bytes.fromhex(tokens['highContrastColors']['light'][name][1:]))
                 for name in ('dock', 'header')}
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in reference]
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
-                  source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
+                  source_sha256={path: hashlib.sha256(((ROOT if path.startswith('scripts/verify-') else product)/
+                                                       path).read_bytes()).hexdigest() for path in inputs})
+    if args.installed_bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -210,7 +220,7 @@ def main():
             assert rendered == decoded, (rendered, decoded)
             record('authenticated RFB at 1.5× decodes the same rounded Dock pixels', pixels=decoded)
         else:
-            restarted = helpers.command(run, 'restart-shell')
+            restarted = helpers.command(run, 'restart-shell', session_root=product)
             assert restarted.returncode == 0, restarted.stderr
             wait(lambda: (live := helpers.read(run/'session.json')).get('shell_status') == 'running'
                  and live['shell_pid'] != session['shell_pid'], 'fresh Shell renders the Dock')
@@ -226,8 +236,10 @@ def main():
         record('disabling Dock material clears its effect and preserves the menu bar material')
 
     try:
-        with helpers.launch(run, home, profile, remote=args.remote_input) as (_, live):
+        with launch(run, home, profile, remote=args.remote_input) as (process, live):
             result['core_sha256'] = live['compositor_build']['sha256']
+            if args.installed_bundle:
+                runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor'](live, product, bundle)
             with ControlClient(live['runtime']) as control:
                 remote = RemoteInput(live, run, control) if args.remote_input else None
                 try:
@@ -235,6 +247,10 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
+        assert process.returncode == 0
+        if args.installed_bundle:
+            assert releases.validate(name)[1] == bundle
+            result['sealed_after_run'] = True
         assert [path_identity(path) for path in reference] == identities
         result['passed'] = True
     finally:
