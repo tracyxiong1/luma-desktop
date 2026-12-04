@@ -1496,8 +1496,9 @@ document.addEventListener('visibilitychange', () => {
   else focusReconnectOnReturn();
 }, true);
 // A browser can miss focus loss or the hardware release while another window
-// owns focus. Reconcile at the next trusted event, before noVNC handles it.
-for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup']) {
+// owns focus. Reconcile before noVNC handles the next trusted input. A wheel
+// carries modifier state without changing the held pointer buttons.
+for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup', 'wheel']) {
   window.addEventListener(type, event => { if (connected) rfb?.reconcileInput(event); }, true);
 }
 window.addEventListener('pagehide', () => {
