@@ -293,6 +293,32 @@ def exercise(desk, browser, uri, args, result, record):
                      'the other GTK backend accepts the live offer')
                 assert metrics()['pointer_buttons_pressed'] == 1
 
+            def mouse_during_touch(source, target):
+                page.evaluate('''() => {
+                    window.mouseDuringTouch = [];
+                    for (const type of ['mousedown', 'mouseup', 'wheel']) {
+                        window.addEventListener(type, event => {
+                            if (event.isTrusted) window.mouseDuringTouch.push(type);
+                        }, {capture: true, once: true});
+                    }
+                }''')
+                page.evaluate('document.visibilityState')
+                offset = len(packets)
+                # The mouse points back into the source window while the finger
+                # remains in the accepted drop target on the opposite side.
+                page.mouse.move(*point(source, 'file_drag_source'))
+                page.mouse.wheel(0, 120)
+                page.wait_for_function("window.mouseDuringTouch.includes('wheel')")
+                page.mouse.down()
+                page.mouse.up()
+                page.wait_for_function('window.mouseDuringTouch.length === 3')
+                events = page.evaluate('window.mouseDuringTouch')
+                assert events == ['wheel', 'mousedown', 'mouseup'], events
+                sent = [packet for packet in packets[offset:] if 'pointer' in packet]
+                assert not sent, sent
+                assert gtk(target)['file_drop_active'] and metrics()['pointer_buttons_pressed'] == 1
+                record(f'mouse input leaves the accepted {source} touch drag in its original drop target', events=events)
+
             for source, target in ((WAYLAND, X11), (X11, WAYLAND)):
                 initial = gtk(source)
                 drops = gtk(target)['file_drops']
@@ -329,11 +355,19 @@ def exercise(desk, browser, uri, args, result, record):
                     assert not any(p.get('key') == 0xffd3 for p in recovered)
                     assert gtk(target)['file_drop_active'] and metrics()['pointer_buttons_pressed'] == 1
                     record('repairing a missing Control release keeps the accepted touch drag active')
+                mouse_during_touch(source, target)
                 touch.send('touchEnd')
                 wait(lambda: gtk(target)['file_drops'] == drops+1 and metrics()['pointer_buttons_pressed'] == 0,
                      'fresh completed touch drag really drops the file')
                 assert gtk(target)['file_drop_data'].strip() == uri
                 record(f'{source} can complete a fresh touch drag to the other backend')
+
+            desk.focus_window(WAYLAND)
+            page.mouse.click(*point(WAYLAND, 'dialog_button'))
+            wait(lambda: gtk(WAYLAND)['dialog_open'], 'a fresh mouse click works after the last touch lifts')
+            page.keyboard.press('Escape')
+            wait(lambda: not gtk(WAYLAND)['dialog_open'], 'the same dialog closes after mouse recovery')
+            record('mouse interaction resumes on the original canvas after the last touch lifts')
 
         assert desk.owner()['browser_lease'] == lease and desk.owner()['phase'] == 'active'
         assert {title: desk.window(title)['id'] for title in identities} == identities

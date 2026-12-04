@@ -1,7 +1,7 @@
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
-import { releaseCapture } from '/novnc/core/util/events.js';
+import { releaseCapture, stopEvent } from '/novnc/core/util/events.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
@@ -321,6 +321,14 @@ class ClearRFB extends RFB {
       this.sendKey(0xffe3, 'ControlLeft', false);
     }
   }
+  _handleMouse(event) {
+    if (this.touchInputInProgress) return stopEvent(event);
+    super._handleMouse(event);
+  }
+  _handleWheel(event) {
+    if (this.touchInputInProgress) return stopEvent(event);
+    super._handleWheel(event);
+  }
   _sendMouse(x, y, mask) {
     const region = this.previewRegions[this.previewView];
     if (region) {
@@ -359,9 +367,12 @@ class ClearRFB extends RFB {
     super._handleKeyEvent(keysym, code, down);
     if (!down) this.resumeViewportResize();
   }
+  get touchInputInProgress() {
+    return this._gestures.contactsRemain && !this._gestures.discarding;
+  }
   get inputInProgress() {
-    return Object.keys(this._keyboard._keyDownList).length > 0 || Boolean(this._mouseButtonMask & 7) ||
-      (this._gestures.contactsRemain && !this._gestures.discarding);
+    return this.touchInputInProgress || Object.keys(this._keyboard._keyDownList).length > 0 ||
+      Boolean(this._mouseButtonMask & 7);
   }
   resumeViewportResize() {
     if (this.resizeAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
