@@ -127,6 +127,22 @@ def main():
         value = cli(store, 'list')
         return {row['name']: row for row in value['versions']}
 
+    def check_validation_lease():
+        class ObservedReleases(Releases):
+            def validate_directory(self, directory, name=None, *, seal=False):
+                with (self.store/'.lock').open('rb') as selection_lock:
+                    fcntl.flock(selection_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    with bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                        raise AssertionError('validation must hold the shared bundle lease')
+                except BlockingIOError:
+                    pass
+                return super().validate_directory(directory, name, seal=seal)
+
+        with ObservedReleases(store).use_bundle('unused') as (name, directory, manifest, _):
+            assert name == manifest['name'] == 'unused' and directory == versions/name
+        record('bundle validation holds the shared version lease while the store lock stays available')
+
     def run_export_check():
         output = base/'busy-export.tar.gz'
         with subprocess.Popen(['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'),
@@ -137,10 +153,15 @@ def main():
                     if process.poll() is not None:
                         raise AssertionError(process.communicate())
                     try:
-                        with bundle_lock(versions/'unused', fcntl.LOCK_EX | fcntl.LOCK_NB):
-                            return False
+                        with (store/'.lock').open('rb') as selection_lock:
+                            fcntl.flock(selection_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            try:
+                                with bundle_lock(versions/'unused', fcntl.LOCK_EX | fcntl.LOCK_NB):
+                                    return False
+                            except BlockingIOError:
+                                return True
                     except BlockingIOError:
-                        return True
+                        return False
 
                 wait(leased, 'the real exporter acquires a shared version lock', 25)
                 process.send_signal(signal.SIGSTOP)
@@ -175,6 +196,7 @@ def main():
 
         cli(store, 'activate', 'previous')
         selection = cli(store, 'activate', 'current')
+        check_validation_lease()
         initial = inventory()
         assert initial['current']['protection'] == ['active'] and not initial['current']['removable']
         assert initial['previous']['protection'] == ['previous'] and not initial['previous']['removable']

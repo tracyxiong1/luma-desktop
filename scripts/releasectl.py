@@ -767,29 +767,35 @@ class Releases:
                 raise ValueError(f'Invalid bundled Chromium runtime: {name}')
         return manifest
 
-    def validate(self, name):
+    def bundle_directory(self, name):
         release_reference(name)
         if name.startswith('system:'):
-            slot = name.removeprefix('system:')
-            directory = self.system_versions/slot
+            return self.system_versions/name.removeprefix('system:')
+        return self.versions/name
+
+    def validate(self, name):
+        directory = self.bundle_directory(name)
+        if name.startswith('system:'):
             manifest = self.validate_directory(directory)
-            if system_slot(manifest) != slot:
+            if system_slot(manifest) != directory.name:
                 raise ValueError(f'System bundle identity changed: {name}')
             return directory, manifest
-        directory = self.versions/name
         return directory, self.validate_directory(directory, name)
 
     @contextmanager
     def use_bundle(self, selected):
-        # Acquire the bundle lock before releasing the store lock, so removal
-        # cannot race activation of a reader or a new session.
+        # Pin the selected bundle before releasing the store lock. Its read
+        # lease protects it from removal while we fingerprint the payload.
         with ExitStack() as reader:
             with self.locked():
                 name = selected or self.state()['active']
                 if name is None:
                     raise ValueError('Activate a desktop bundle or select one with --bundle')
-                directory, manifest = self.validate(name)
+                directory = self.bundle_directory(name)
+                if directory.is_symlink() or not directory.is_dir():
+                    raise ValueError(f'Bundle directory is missing or invalid: {name}')
                 lease = reader.enter_context(bundle_lock(directory, fcntl.LOCK_SH))
+            _, manifest = self.validate(name)
             yield name, directory, manifest, lease
 
     def inventory(self):
