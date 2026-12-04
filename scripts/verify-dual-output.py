@@ -211,10 +211,13 @@ def main():
                 record('edge drag targets the right output preview and final tile', rect=rect(tiled))
 
                 desk.open_app('System Settings', 'org.luma.Settings')
-                settings = wait(lambda: value if (value := helpers.read(run/'display-settings.json'))
-                                .get('ui', {}).get('display_output_lines') else None, 'both actual Settings output labels')
+                settings = wait(lambda: value if len((value := helpers.read(run/'display-settings.json'))
+                                .get('ui', {}).get('display_output_lines', [])) == 2 else None,
+                                'both actual Settings output labels')
                 assert settings['ui']['display_output_lines'] == [
-                    'Primary display   800 × 720 · 100%', 'Secondary display   800 × 720 · 100%']
+                    'Primary display   800 × 720 · 100% · SDR sRGB · 60 Hz virtual mode',
+                    'Secondary display   800 × 720 · 100% · SDR sRGB · 60 Hz virtual mode',
+                ]
                 assert not settings['model']['can_edit'] and not settings['ui']['apply']['enabled']
                 record('actual Displays shows both outputs and directs live sizing to the host window',
                        labels=settings['ui']['display_output_lines'])
