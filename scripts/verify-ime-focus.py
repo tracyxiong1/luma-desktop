@@ -43,8 +43,10 @@ def main():
     command = [str(ROOT / 'scripts/run-session.sh'), '--profile', args.profile]
     result = {'scope': 'immediate Ctrl+Space from remote toolbar after native focus/DPR change',
               'wayland_debug': args.wayland_debug, 'cycles': [], 'gpu_validation': False,
+              'text_input': 'paired XTest key events on the private browser display',
               'reconnect_preedit': args.reconnect_preedit,
-              'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+              'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+              'browser_fixture_sha256': hashlib.sha256((ROOT / 'scripts/browser_fixture.py').read_bytes()).hexdigest()}
     if args.installed_bundle:
         from releasectl import Releases
 
@@ -145,7 +147,7 @@ def main():
                 stale = active_lease()
                 assert stale and original['active']
                 page.locator('#ime').click()
-                page.keyboard.type('ceshi', delay=40)
+                browser.tap_x11_keys('ceshi', interval=0.04)
                 expect_editor(lambda: state()['preedit'].replace(' ', '') == 'ceshi' and app()['input_popups'],
                               'the original editor displays the uncommitted Fcitx candidate', expected_text=expected)
                 assert state()['text'] == expected
@@ -172,21 +174,21 @@ def main():
                               'the new lease restores the same editor with clean input state', expected_text=expected)
                 assert (app()['id'], app()['pid'], state()['text']) == (original['id'], original['pid'], expected)
                 page.locator('canvas').focus()
-                page.keyboard.press('Space')
+                browser.tap_x11_keys(('space',))
                 expect_editor(lambda: state()['text'] == expected + ' ' and not state()['preedit'],
                               'the first Space inserts one space and never confirms the old candidate',
                               expected_text=expected + ' ')
-                page.keyboard.press('x')
+                browser.tap_x11_keys('x')
                 entered = expect_editor(lambda: client if (client := state())['preedit'] or client['text'] != expected + ' '
                                         else None, 'new input reaches the original editor')
                 if entered['preedit']:
                     assert entered['preedit'] == 'x' and entered['text'] == expected + ' '
-                    page.keyboard.press('Escape')
+                    browser.tap_x11_keys(('Escape',))
                     expect_editor(lambda: (client := state())['text'] == expected + ' ' and not client['preedit'],
                                   'Escape cancels fresh composition without committing it',
                                   expected_text=expected + ' ')
                     page.locator('#ime').click()
-                    page.keyboard.press('x')
+                    browser.tap_x11_keys('x')
                 expect_editor(lambda: state()['text'] == expected + ' x' and not state()['preedit'],
                               'fresh English input reaches the same editor', expected_text=expected + ' x')
                 result.pop('reconnect_attempt')
@@ -206,15 +208,15 @@ def main():
                 click(window['x'] + 100, window['y'] + 180)
                 page.keyboard.press('Control+End')
                 page.locator('#ime').click()
-                page.keyboard.type('nihao', delay=40)
+                browser.tap_x11_keys('nihao', interval=0.04)
                 expect_editor(lambda: state()['preedit'].replace(' ', '') == 'nihao',
                               'Pinyin after refocus', 3, expected_text=expected)
-                page.keyboard.press('Space')
+                browser.tap_x11_keys(('space',))
                 expected += '你好'
                 expect_editor(lambda: not state()['preedit'] and state()['text'] == expected,
                               'exact Chinese commit', expected_text=expected)
                 page.locator('#ime').click()
-                page.keyboard.type('x', delay=30)
+                browser.tap_x11_keys('x')
                 expected += 'x'
                 expect_editor(lambda: state()['text'] == expected, 'exact English text restored', expected_text=expected)
                 sample = {'cycle': cycle, 'dpr': dpr, 'passed': True, 'text_length': len(expected)}

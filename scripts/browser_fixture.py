@@ -1,9 +1,11 @@
 """Owned browsers on a separate authenticated Xvfb for measurements."""
+import ctypes
 import os
 from pathlib import Path
 import secrets
 import signal
 import subprocess
+import time
 
 from playwright.sync_api import expect
 
@@ -303,6 +305,48 @@ class BrowserFixture:
         wait(lambda: subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^' + title,
                                      'windowfocus', '--sync'], env=self.env, capture_output=True).returncode == 0,
              'measurement browser focus')
+
+    def tap_x11_keys(self, keys, interval=0):
+        """Send each press and release together on the fixture's private display."""
+        x11 = ctypes.CDLL('libX11.so.6')
+        xtst = ctypes.CDLL('libXtst.so.6')
+        pointer = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = pointer
+        x11.XCloseDisplay.argtypes = [pointer]
+        x11.XFlush.argtypes = [pointer]
+        x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+        x11.XStringToKeysym.restype = ctypes.c_ulong
+        x11.XKeysymToKeycode.argtypes = [pointer, ctypes.c_ulong]
+        x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+        xtst.XTestFakeKeyEvent.argtypes = [pointer, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+
+        if not self.display_lease or self.env['DISPLAY'] != f':{self.display_lease.number}':
+            raise RuntimeError('Browser fixture does not own the input display')
+        previous = os.environ.get('XAUTHORITY')
+        os.environ['XAUTHORITY'] = self.env['XAUTHORITY']
+        try:
+            display = x11.XOpenDisplay(self.env['DISPLAY'].encode())
+        finally:
+            if previous is None:
+                os.environ.pop('XAUTHORITY', None)
+            else:
+                os.environ['XAUTHORITY'] = previous
+        if not display:
+            raise RuntimeError('Cannot open the browser fixture display')
+        try:
+            for index, key in enumerate(keys):
+                code = x11.XKeysymToKeycode(display, x11.XStringToKeysym(key.encode('ascii')))
+                if not code:
+                    raise ValueError(f'No X11 keycode for {key!r}')
+                if index and interval:
+                    time.sleep(interval)
+                for pressed in (1, 0):
+                    if not xtst.XTestFakeKeyEvent(display, code, pressed, 0):
+                        raise RuntimeError(f'XTest rejected {key!r}')
+                x11.XFlush(display)
+        finally:
+            x11.XCloseDisplay(display)
 
     def close(self):
         if self.browser:
