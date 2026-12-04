@@ -256,6 +256,8 @@ class Browser(QAbstractListModel):
                                      path.with_stem(f'{path.stem}-{window_slot}'))
         self.current.loading = True
         self._next_id, self._generation = len(self._tabs) + 1, 0
+        self._selection_revision = 0
+        self._renamed_entry = None
         self._process = None
         self._tab_probe = None
         self._favorite_probe = self._favorite_reader = None
@@ -506,6 +508,7 @@ class Browser(QAbstractListModel):
     def publish(self, path=False, tabs=False):
         self.events = self.events[-32:]
         if path:
+            self._selection_revision += 1
             self.cancel_favorite_probe()
             self.save_tab_state()
             self.pathChanged.emit()
@@ -577,6 +580,25 @@ class Browser(QAbstractListModel):
         tab.selected = name if matched else next(iter(by_name), None)
         tab.anchor = tab.selected
         self.checkpoint_selection(tab)
+
+    def rename_selection_context(self):
+        return self._selection_revision, self.current.directory_identity
+
+    def follow_renamed_entry(self, context, name, identity):
+        self._renamed_entry = context, name, identity
+
+    def select_renamed_entry(self, tab, by_name):
+        pending, self._renamed_entry = self._renamed_entry, None
+        if pending is None:
+            return False
+        context, name, identity = pending
+        if context != self.rename_selection_context() or by_name.get(name, {}).get('_identity') != identity:
+            return False
+        tab.selected = tab.anchor = name
+        tab.selection = {name}
+        tab.selection_pending = False
+        self.checkpoint_selection(tab)
+        return True
 
     def reconcile_scan_selection(self, tab, by_name, same_directory):
         initial = (tab.selected is None and tab.saved_selection is None
@@ -870,6 +892,7 @@ class Browser(QAbstractListModel):
             nonlocal complete
             if not live(): return
             complete = True
+            self._renamed_entry = None
             self.capture_selection(tab)
             had_rows = bool(tab.rows)
             if had_rows:
@@ -916,10 +939,11 @@ class Browser(QAbstractListModel):
                         by_name = {row['_name']: row for row in pending}
                         if tab.parent_reveal is not None:
                             self.reveal_parent_child(tab, by_name)
-                        elif tab.selection_pending:
-                            self.restore_selection(tab, by_name)
-                        else:
-                            self.reconcile_scan_selection(tab, by_name, same_directory)
+                        elif not self.select_renamed_entry(tab, by_name):
+                            if tab.selection_pending:
+                                self.restore_selection(tab, by_name)
+                            else:
+                                self.reconcile_scan_selection(tab, by_name, same_directory)
                         tab.selection = self.filter_selection(pending, tab.selection, tab.selected)
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         self.apply_scan_rows(tab, pending, previous_selection, same_directory)
@@ -1075,6 +1099,7 @@ class Browser(QAbstractListModel):
 
     def set_selection(self, selection):
         tab = self.current
+        self._selection_revision += 1
         tab.selection_pending = False
         selection = self.filter_selection(tab.rows, selection, tab.selected)
         changed = tab.selection ^ selection
@@ -1185,6 +1210,7 @@ class Browser(QAbstractListModel):
         if not self.current.rows:return
         index=max(0,min(len(self.current.rows)-1,self.selectedRow+distance))
         if modifiers & Qt.ControlModifier.value and not modifiers & Qt.ShiftModifier.value:
+            self._selection_revision += 1
             self.current.selected_row=index;self.current.selected=self.current.rows[index]['_name']
             self.checkpoint_selection(self.current)
             self.publish()

@@ -266,7 +266,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir = _scan
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
-        task_gate_needed = args.task_recovery or args.batch_tasks or args.retry_destination_race
+        task_gate_needed = args.task_recovery or args.batch_tasks or args.retry_destination_race or args.rename_draft
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -1600,7 +1600,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: renamed.exists() and not files()['task_busy']
                          and not files()['ui']['operationVisible'], 'the queued Rename completes')
                     assert not original.exists() and renamed.stat().st_ino == identity and renamed.read_bytes() == b'original bytes'
-                    loaded(rename_folder)
+                    view = loaded(rename_folder)
+                    selection = [view['rows'][i]['name'] for i in view['selected_rows']]
+                    focused = view['rows'][view['selected']]['name'] if view['selected'] >= 0 else ''
+                    assert (selection, focused) == ([renamed.name], renamed.name), (selection, focused)
                     click('undoTask')
                     wait(lambda: original.exists() and not files()['task_busy'], 'Undo restores the original entry')
                     assert not renamed.exists() and original.stat().st_ino == identity
@@ -1619,7 +1622,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: files()['ui']['operationVisible'] and not files()['ui']['operationAccept']['enabled'],
                      'an unchanged name leaves the Rename editor open')
                 rename_and_undo(ordinary, 'updated', rename_folder/'updated.gz')
-                record('F2 selects the Unicode stem, preserves the final suffix and keeps Rename and Undo on the original inode')
+                record('F2 preserves the suffix and keeps the renamed inode selected and focused before Undo')
 
                 for path in (directory, hidden_name):
                     assert open_rename(path.name) == dict(text=path.name, selection=path.name, accepts=False)
@@ -1635,6 +1638,49 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert path.exists() and files()['task_history'] == previous
                     rename_and_undo(path, 'safe.txt', rename_folder/'safe.txt')
                 record('lossy display names open a blank field and only an explicit new name starts a reversible task')
+
+                def rename_during_navigation(source, target, steer):
+                    source.write_text('original while the worker is held')
+                    wait(lambda: not files()['busy'] and any(row['name'] == source.name for row in files()['rows']),
+                         'the original folder lists the new rename fixture')
+                    open_rename(source.name)
+                    ev('type', '--clearmodifiers', target.stem)
+                    wait(lambda: files()['ui']['destinationText'] == target.name, 'the actual Rename draft has the target name')
+                    arm, notice = (task_gate/name for name in ('arm', 'held.json'))
+                    notice.unlink(missing_ok=True)
+                    arm.touch()
+                    ev('key', 'Return')
+                    holder = wait(lambda: read('task-gate-control/held.json'), 'the worker pauses after renaming the real file')
+                    held = _transport.identity(holder['pid'])
+                    assert held['start_ticks'] == holder['start_ticks'] and holder['parent'] == app_pid
+                    with os.fdopen(os.pidfd_open(holder['pid']), 'rb') as pidfd:
+                        try:
+                            assert not source.exists() and target.is_file()
+                            wait(lambda: not files()['ui']['operationVisible'], 'the rename modal has closed')
+                            steer()
+                        finally:
+                            arm.unlink()
+                            signal.pidfd_send_signal(pidfd.fileno(), signal.SIGCONT)
+                    wait(lambda: not files()['task_busy'] and files()['task']['state'] == 'completed',
+                         'the original held rename finishes')
+
+                def selected_in(path):
+                    view = loaded(path)
+                    return [view['rows'][index]['name'] for index in view['selected_rows']]
+
+                rename_during_navigation(rename_folder/'hold-selection.txt', rename_folder/'finished-selection.txt',
+                                         lambda: choose(ordinary.name, False))
+                assert selected_in(rename_folder) == [ordinary.name]
+                record('a late rename completion preserves a newer selection in the same folder')
+
+                def switch_directory():
+                    show_path(fixture/'Alpha')
+                    choose('note.txt', False)
+
+                rename_during_navigation(rename_folder/'hold-navigation.txt', rename_folder/'finished-navigation.txt',
+                                         switch_directory)
+                assert selected_in(fixture/'Alpha') == ['note.txt']
+                record('a late rename completion preserves the newly opened folder and selection')
                 show_path(fixture)
             if args.preview_neighbors:
                 neighbors = fixture/'Preview neighbors'
