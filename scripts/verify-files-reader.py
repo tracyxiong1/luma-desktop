@@ -61,6 +61,8 @@ def check_fallback(run, processes, result):
             workspace = Path(temporary)
             path = workspace/'folder'
             path.mkdir()
+            home, documents = workspace/'home', workspace/'home'/'Documents'
+            documents.mkdir(parents=True)
             (path/'original.txt').write_text('original')
             replacement = workspace/'replacement'
             if error == 'ENOSPC':
@@ -70,7 +72,8 @@ def check_fallback(run, processes, result):
             command = ['strace', '-D', '-o', str(trace), '-e', 'trace=inotify_init1,inotify_add_watch,close',
                        '-e', f'inject={syscall}:error={error}:when={attempts}',
                        sys.executable, str(ROOT/'files/scan.py')]
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       env=dict(os.environ, HOME=str(home)))
             processes.append(process)
             request = dict(path=str(path), initial=str(path), sort='name', hidden=False,
                            descending=False, parent_pid=os.getpid(), breadcrumb_targets=error == 'ENOSPC')
@@ -84,6 +87,25 @@ def check_fallback(run, processes, result):
             assert original and original['parent'] == os.getpid()
 
             if error == 'ENOSPC':
+                def documents_location(event):
+                    return next(item for item in event['places'] if item['path'] == str(documents))
+
+                original_location = documents_location(initial)
+                assert original_location['available'] and not original_location['read_only']
+                try:
+                    documents.chmod(0o555)
+                    place_revoked = message()
+                    assert place_revoked['event'] == 'places', place_revoked
+                    assert documents_location(place_revoked)['read_only'], place_revoked
+                finally:
+                    documents.chmod(0o755)
+                place_restored = message()
+                assert place_restored['event'] == 'places', place_restored
+                assert documents_location(place_restored) == original_location
+                assert identity(process.pid)['start_ticks'] == original['start_ticks']
+                result['checks'].append(dict(name='the same polling reader updates Locations outside its listed directory',
+                                             passed=True, revoked=place_revoked, restored=place_restored))
+
                 depth = len(workspace.parts) - 1
                 writable = initial['breadcrumb_targets'][depth]
                 assert writable['available'] and not writable['read_only']
@@ -113,6 +135,10 @@ def check_fallback(run, processes, result):
                 assert message()['event'] == 'changed'
                 path.rename(workspace/'retired')
                 replacement.rename(path)
+                relocated = message()
+                assert relocated['event'] == 'places', relocated
+                location = next(item for item in relocated['places'] if item['path'] == str(path))
+                assert location['_directory_identity'] == dict(dev=path.stat().st_dev, ino=path.stat().st_ino)
                 assert message()['event'] == 'changed'
                 assert not any(os.readlink(fd) == 'anon_inode:inotify'
                                for fd in Path('/proc', str(process.pid), 'fd').iterdir())

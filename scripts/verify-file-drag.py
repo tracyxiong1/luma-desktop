@@ -419,8 +419,74 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
                  lambda: gtk_state()['file_drags_started'] > started)
 
         if location_drop:
+            def location_access(path):
+                return next((row for row in files()['places'] if row['path'] == str(path)), None)
+
+            def expect_same_reader(before):
+                after = files()
+                assert not after['busy'] and after['generation'] == before['generation']
+                assert after['worker_pid'] == before['worker_pid'] and after['path'] == before['path']
+
+            batches = {batch['id'] for batch in files()['batches']}
+            finished = gtk_state()['file_drags_finished']
+            incoming(documents, lambda: location(documents).get('mode') == 'copy')
+            original_point = location_point(documents)
+            before = files()
+            linked.chmod(0o555)
+            wait(lambda: (item := location_access(documents)) and item['read_only']
+                 and not location(documents).get('mode'), 'Locations withdraws the held target after a permission change', 7)
+            expect_same_reader(before)
+            desk.send('mousemove', original_point[0]+4, original_point[1])
+            release()
+            wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK completes the refused drop')
+            assert not list(linked.iterdir()) and {batch['id'] for batch in files()['batches']} == batches
+            linked.chmod(0o755)
+            wait(lambda: not location_access(documents)['read_only'], 'Locations sees that the directory is writable again', 7)
+            expect_same_reader(before)
+            record('Locations tracks write permission and withdraws a held drop without refreshing the listing')
+
             next_target = source.parent/'Retargeted documents'
             next_target.mkdir()
+            finished = gtk_state()['file_drags_finished']
+            incoming(documents, lambda: location(documents).get('mode') == 'copy')
+            original_point = location_point(documents)
+            before = files()
+            new_link = documents.with_name('.replacement-documents')
+            new_link.symlink_to(next_target)
+            new_link.replace(documents)
+            wait(lambda: (item := location(documents)) and not item.get('mode'),
+                 'Locations notices a retargeted link without removing its row', 7)
+            expect_same_reader(before)
+            assert location_point(documents) == original_point
+            desk.send('mousemove', original_point[0]+4, original_point[1])
+            release()
+            wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the retargeted drag')
+            assert not list(linked.iterdir()) and not list(next_target.iterdir())
+            assert {batch['id'] for batch in files()['batches']} == batches
+            record('a Location link changing identity withdraws the held drop without a rescan')
+
+            finished = gtk_state()['file_drags_finished']
+            incoming(documents, lambda: location(documents).get('mode') == 'copy')
+            original_point = location_point(documents)
+            before = files()
+            documents.unlink()
+            wait(lambda: location_access(documents) is None and location(documents) is None,
+                 'Locations removes the vanished directory during the held drag', 7)
+            expect_same_reader(before)
+            desk.send('mousemove', original_point[0]+4, original_point[1])
+            assert not location(downloads).get('mode')
+            documents.symlink_to(linked)
+            wait(lambda: location_access(documents) and location(documents),
+                 'Locations notices when the directory returns', 7)
+            expect_same_reader(before)
+            desk.send('mousemove', original_point[0]+8, original_point[1])
+            release()
+            wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK finishes the drag after Locations changes')
+            assert not any((folder/item.name).exists() for folder in (downloads, linked, next_target)
+                           for item in external.iterdir())
+            assert {batch['id'] for batch in files()['batches']} == batches
+            record('a disappearing and returning Location never rearms the original drag')
+
             marker = source/'Refresh sidebar fixture.txt'
 
             def redirect_location(target):
@@ -566,8 +632,11 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         downloads.rename(displaced)
         downloads.mkdir()
         release(moving=True)
-        wait(lambda: settled() and 'drop destination folder changed' in files()['task_message'].lower(),
-             'the replaced Downloads directory is refused')
+        if favorite_drop:
+            wait(lambda: settled() and 'drop destination folder changed' in files()['task_message'].lower(),
+                 'the replaced favorite is refused by the worker')
+        else:
+            wait(settled, 'the replaced Location is refused before or during admission')
         assert second.exists() and not list(downloads.iterdir()) and not (displaced/second.name).exists()
         record(f'a replaced {section} pathname cannot receive or remove the original source')
         if favorite_drop:

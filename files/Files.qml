@@ -420,7 +420,7 @@ ApplicationWindow {
             function onBreadcrumbTargetsChanged(depths) {
                 if (area.destinationKind === "breadcrumb" && depths.includes(area.destinationIndex)) area.clearTarget()
             }
-            function onPlacesChanged() {
+            function onPlaceTargetsChanged() {
                 if (area.destinationKind === "place" && area.boundRow
                         && !fileTasks.fileDropTargetCurrent(area, "place", area.boundRow.index))
                     area.clearTarget()

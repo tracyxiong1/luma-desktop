@@ -220,6 +220,7 @@ class Browser(QAbstractListModel):
     pathChanged = Signal()
     tabsChanged = Signal()
     placesChanged = Signal()
+    placeTargetsChanged = Signal()
     favoritesChanged = Signal()
     breadcrumbTargetsChanged = Signal('QVariantList')
     tabDropProbeFinished = Signal(int)
@@ -408,8 +409,11 @@ class Browser(QAbstractListModel):
 
     def update_places(self, places):
         if self._places != places:
+            visible = self.places
             self._places = places
-            self.placesChanged.emit()
+            self.placeTargetsChanged.emit()
+            if self.places != visible:
+                self.placesChanged.emit()
 
     def place_by_index(self, index):
         return self._places[index] if 0 <= index < len(self._places) else None
