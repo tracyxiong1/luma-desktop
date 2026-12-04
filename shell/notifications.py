@@ -5,7 +5,7 @@ import os
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalSocket
 
-from notification_service import MAX_SNAPSHOT
+MAX_SNAPSHOT = 4 * 1024 * 1024
 
 
 class Notifications(QObject):

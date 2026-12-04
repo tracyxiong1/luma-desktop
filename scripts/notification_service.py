@@ -27,7 +27,6 @@ XML = f'''<node><interface name="{INTERFACE}">
 MAX_QUEUE = 32
 MAX_PER_SENDER = 8
 MAX_HISTORY = 64
-MAX_SNAPSHOT = 4 * 1024 * 1024
 
 
 def read_quiet(path):
