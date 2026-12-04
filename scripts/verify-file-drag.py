@@ -243,6 +243,40 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert (physical/source.name/second.name).stat().st_ino == original_inode
         assert not (physical/second.name).exists() and list(replacement.iterdir()) == [replacement/source.name]
         record('retargeting the parent link while dragging preserves the original source and both targets')
+
+        activate(files_id)
+        wait(settled, 'the path bar is ready for a new drag on the replacement directory')
+        next_target = parent.with_name('Next target')
+        (next_target/source.name).mkdir(parents=True)
+        (next_target/source.name/'arrival.txt').write_text('new directory')
+        next_link = parent.with_name('Next link')
+        next_link.symlink_to(next_target)
+        batches = {batch['id'] for batch in files()['batches']}
+        finished = gtk_state()['file_drags_finished']
+        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        generation = files()['generation']
+        next_link.replace(parent)
+        wait(lambda: files()['generation'] > generation and not files()['busy']
+             and any(row['name'] == 'arrival.txt' for row in files()['rows']),
+             'the replacement child directory is visible while the drag remains held')
+        x, y = target(parent)
+        desk.send('mousemove', x+4, y, 'sleep', .08, 'mousemove', x+6, y)
+        highlight = crumb(parent).get('mode')
+        finish()
+        wait(lambda: gtk_state()['file_drags_finished'] > finished, 'GTK receives the original drag completion')
+        if highlight:
+            wait(lambda: all((next_target/item.name).exists() for item in external.iterdir()),
+                 'the unexpectedly rearmed breadcrumb writes to the replacement')
+        assert not highlight and {batch['id'] for batch in files()['batches']} == batches, highlight
+        assert not any((folder/item.name).exists() for item in external.iterdir() for folder in (replacement, next_target))
+        record('movement inside a retargeted breadcrumb cannot rebind the held external drag')
+
+        incoming(parent, lambda: crumb(parent).get('mode') == 'copy')
+        finish()
+        wait(lambda: settled() and all((next_target/item.name).exists() for item in external.iterdir()),
+             'a new drag reaches the explicitly targeted replacement')
+        assert all((next_target/item.name).read_bytes() == item.read_bytes() for item in external.iterdir())
+        record('a new external drag can copy into the newly targeted breadcrumb')
         return
 
     if location_drop or favorite_drop:

@@ -312,6 +312,7 @@ ApplicationWindow {
         property int row: -1
         property int generation: -1
         property string mode: ""
+        property bool breadcrumbBound: false
         property bool probeAttempted: false
         property bool checkingTarget: false
         property var probeSource: null
@@ -338,16 +339,24 @@ ApplicationWindow {
             checkingTarget = false
             probeAttempted = false
             probeSource = null
+            breadcrumbBound = false
             clearTarget()
         }
         function showTarget(index, action) {
             row = index
             generation = browser.generation
             mode = action
+            if (destinationKind === "breadcrumb") breadcrumbBound = true
         }
         function updateTarget(drag, entering) {
             const index = indexAt(drag)
             const supported = offersCopy(drag)
+            if (breadcrumbBound) {
+                // A fixed path button keeps its first target until the pointer leaves.
+                if (!supported) clearTarget()
+                drag.accept(mode.length ? Qt.CopyAction : Qt.IgnoreAction)
+                return
+            }
             const action = supported ? fileTasks.hoverFileDrop(area, destinationKind, index, drag.source || null) : ""
             if (action.length) {
                 showTarget(index, action)
@@ -387,13 +396,14 @@ ApplicationWindow {
                 if (targetArea === area) area.finishProbe("favorite", index)
             }
             function onPathChanged() {
-                if (area.destinationKind === "favorite" || area.destinationKind === "breadcrumb") area.resetDrag()
+                if (area.destinationKind === "favorite") area.resetDrag()
+                if (area.destinationKind === "breadcrumb") area.clearTarget()
             }
             function onFavoritesChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
             }
             function onBreadcrumbTargetsChanged(depths) {
-                if (area.destinationKind === "breadcrumb" && depths.includes(area.destinationIndex)) area.resetDrag()
+                if (area.destinationKind === "breadcrumb" && depths.includes(area.destinationIndex)) area.clearTarget()
             }
         }
         onEntered: drag => updateTarget(drag, true)

@@ -485,6 +485,21 @@ class Browser(QAbstractListModel):
             return dict(targets[depth], path=str(Path(*Path(path).parts[:depth+1])))
         return None
 
+    def notify_breadcrumb_changes(self, depths):
+        if depths:
+            self.events.append(dict(event='breadcrumb_targets_changed', generation=self._generation,
+                                    depths=depths))
+            self.breadcrumbTargetsChanged.emit(depths)
+
+    def replace_breadcrumb_targets(self, tab, snapshot):
+        previous = tab.breadcrumb_targets
+        tab.breadcrumb_targets = snapshot
+        if previous is not None and previous != snapshot:
+            previous_path, previous_targets = previous
+            new_targets = snapshot[1] if snapshot is not None and snapshot[0] == previous_path else ()
+            self.notify_breadcrumb_changes([depth for depth, target in enumerate(previous_targets)
+                                            if depth >= len(new_targets) or target != new_targets[depth]])
+
     @Property(int, notify=changed)
     def selectedRow(self):
         return self.current.selected_row
@@ -902,9 +917,9 @@ class Browser(QAbstractListModel):
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
             tab.directory_entry_identity = tab.parent_reveal = None
-            tab.breadcrumb_targets = None
             if had_rows:
                 self.endResetModel()
+            self.replace_breadcrumb_targets(tab, None)
             if stop_reader:
                 process.kill()
             self.publish()
@@ -936,7 +951,7 @@ class Browser(QAbstractListModel):
                         tab.directory_identity = message['directory_identity']
                         tab.directory_entry_identity = message.get('directory_entry_identity')
                         tab.name_max = message.get('name_max', 255)
-                        tab.breadcrumb_targets = (request['path'], message.get('breadcrumb_targets', []))
+                        self.replace_breadcrumb_targets(tab, (request['path'], message.get('breadcrumb_targets', [])))
                         by_name = {row['_name']: row for row in pending}
                         if tab.parent_reveal is not None:
                             self.reveal_parent_child(tab, by_name)
@@ -970,9 +985,7 @@ class Browser(QAbstractListModel):
                                 raise ValueError('Invalid breadcrumb depth')
                             targets[depth] = target
                             depths.append(depth)
-                        self.events.append(dict(event='breadcrumb_targets_changed', generation=generation,
-                                                depths=depths))
-                        self.breadcrumbTargetsChanged.emit(depths)
+                        self.notify_breadcrumb_changes(depths)
                         self.publish()
                     elif message['event'] == 'watch_restored':
                         self.events.append(dict(event='watch_restored', generation=generation))
