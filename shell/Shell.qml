@@ -2416,13 +2416,16 @@ ApplicationWindow {
                                                 : 1 + applicationButton.iconHeadroom / height, availableWidth / width)
                                             : 1
                                         transformOrigin: Item.Bottom
-                                        scale: dockIconHover.hovered && !applicationButton.down
-                                            && applicationButton.showPointerFeedback ? maximumScale : 1
+                                        scale: dockIconMotion.value
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
-                                        Behavior on scale {
-                                            enabled: theme.dockMagnification && !theme.reduceMotion
-                                            NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+                                        Luma.MotionValue {
+                                            id: dockIconMotion
+                                            value: 1
+                                            duration: theme.tokens.motion.control
+                                            animated: theme.dockMagnification && !theme.reduceMotion
+                                            targetValue: dockIconHover.hovered && !applicationButton.down
+                                                && applicationButton.showPointerFeedback ? dockIcon.maximumScale : 1
                                         }
                                         source: applicationInfo.icon_url
                                     }

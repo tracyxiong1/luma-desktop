@@ -16,6 +16,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_motion import first_frame
 from validation_remote import RemoteInput
 
 
@@ -26,7 +27,8 @@ SETTINGS = 'org.luma.Settings'
 COLOR = (226, 39, 161)
 
 
-def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color):
+def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
+             live_reduced_motion):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -167,6 +169,31 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     record('the rendered icon grows above its caption with stable hit target and work area',
            normal=normal, magnified=large, dock_button=box)
 
+    if live_reduced_motion:
+        saved = SESSION['read'](preference)
+        write_private_json(preference, dict(saved, reduce_motion=False))
+        wait(lambda: ui().get('motion', {}).get('reduced') is False, 'the original Shell allows animation')
+        incoming = preference.with_name('.reduce-motion-next.json')
+        write_private_json(incoming, dict(saved, reduce_motion=True))
+        previous = entry()['icon_scale']
+        move(*outside)
+        intermediate = first_frame(entry, lambda row: 1 < row['icon_scale'] < previous,
+                                   'the original icon is shrinking')
+        incoming.replace(preference)
+        reduced = first_frame(ui, lambda view: view.get('motion', {}).get('reduced') is True,
+                              'the first Dock frame with reduced motion')
+        stopped = entry(reduced)['icon_scale']
+        assert stopped == 1, (intermediate['icon_scale'], stopped)
+        wait(lambda: color_pixels(capture_crop(), COLOR) == normal, 'reduced motion presents the original icon size')
+        move(*hover)
+        magnified_pixels(normal)
+        assert entry()['geometry'] == box and desk.state()['outputs'][0]['work_area'] == work_area
+        record('turning on reduced motion settles the ongoing Dock animation in its first frame',
+               intermediate=intermediate['icon_scale'], first_reduced=stopped)
+        write_private_json(preference, saved)
+        wait(lambda: ui().get('motion', {}).get('reduced') is bool(saved.get('reduce_motion')),
+             'the original appearance preference is restored')
+
     desk.send('click', 3)
     menu_id = int(entry()['key'].split(':')[1])
     def active_menu():
@@ -232,6 +259,8 @@ def main():
     scenario.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
     scenario.add_argument('--empty-desktop', action='store_true', help='start with no open application window')
     parser.add_argument('--reduced-motion', action='store_true')
+    parser.add_argument('--live-reduced-motion', action='store_true',
+                        help='change the motion preference during the icon animation')
     parser.add_argument('--compact', action='store_true', help='exercise a large side Dock on a 320×240 output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -287,7 +316,7 @@ def main():
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                              record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
-                             compact=args.compact, focus_color=focus_color)
+                             compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion)
                 finally:
                     if remote:
                         remote.close(control)
