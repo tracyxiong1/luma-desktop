@@ -129,19 +129,21 @@ def reversed_pinch(lines):
     return False
 
 
-def complete_host_swipe(events):
-    active = False
-    updated = False
-    for phase, fields in events:
-        if phase == 'begin':
-            active = fields.rstrip(')').endswith(', 3')
-            updated = False
-        elif active and phase == 'update':
-            updated = True
-        elif active and phase == 'end':
-            if updated and fields.rstrip(')').endswith(', 0'):
-                return True
-            active = False
+def host_swipe_events(trace):
+    events = []
+    for phase, fields in HOST_SWIPE.findall(trace):
+        values = fields.split(', ')
+        payload = values[-2:] if phase == 'update' else values[-1:]
+        events.append(' '.join(('swipe', phase, *payload)))
+    return events
+
+
+def horizontal_swipe(lines, direction=None):
+    for updates in gestures(lines, 'swipe', 3, False):
+        dx, dy = map(sum, zip(*updates))
+        distance = abs(dx) if direction is None else direction * dx
+        if distance > abs(dy):
+            return True
     return False
 
 
@@ -195,9 +197,11 @@ def observe(control, window, app_log, host_log, checks, timeout):
               lambda lines: any(gestures(lines, 'pinch', 2, True)))
     starting_workspace = workspaces()
     app_phase('app_swipe', '在探针窗口内三指横滑，再抬手。',
-              lambda lines: any(gestures(lines, 'swipe', 3, False)) and workspaces() == starting_workspace)
+              lambda lines: horizontal_swipe(lines) and workspaces() == starting_workspace,
+              host_events=('host_swipe', host_swipe_events))
 
-    for name, before, after, direction in (('desktop_next', '1', '2', '向左'), ('desktop_previous', '2', '1', '向右')):
+    for name, before, after, direction, hint in (('desktop_next', '1', '2', -1, '向左'),
+                                                 ('desktop_previous', '2', '1', 1, '向右')):
         result = dict(name=name, passed=False, before=workspaces())
         checks.append(result)
         print('把光标放到 Luma 内的空白桌面。', flush=True)
@@ -205,14 +209,14 @@ def observe(control, window, app_log, host_log, checks, timeout):
             wait(lambda: target() is None and workspaces()[0] == before, f'空白桌面和工作区 {before}', timeout)
             _, revision = workspaces()
             offset = host_log.stat().st_size
-            print(f'[{name}] 在空白桌面三指{direction}横滑，抬手后观察工作区。', flush=True)
+            print(f'[{name}] 在空白桌面三指{hint}横滑，抬手后观察工作区。', flush=True)
 
             def host_events():
-                return HOST_SWIPE.findall(read_since(host_log, offset))
+                return host_swipe_events(read_since(host_log, offset))
 
             try:
                 wait(lambda: workspaces() == (after, revision+1) and probe_visible() == (after == '1')
-                     and complete_host_swipe(host_events()), name, timeout)
+                     and horizontal_swipe(host_events(), direction), name, timeout)
                 result['passed'] = True
             finally:
                 result['host_swipe'] = host_events()
