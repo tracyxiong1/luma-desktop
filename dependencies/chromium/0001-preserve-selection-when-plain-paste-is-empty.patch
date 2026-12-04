@@ -13,7 +13,7 @@ index bb195df..1703b87 100644
    if (frame.GetSystemClipboard()->SequenceNumber() != paste_sequence_number) {
      return;
 diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands_test.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands_test.cc
-index 3fce2b9..4bc15c7 100644
+index 3fce2b9..f719233 100644
 --- a/third_party/blink/renderer/core/editing/commands/clipboard_commands_test.cc
 +++ b/third_party/blink/renderer/core/editing/commands/clipboard_commands_test.cc
 @@ -19,6 +19,7 @@
@@ -24,7 +24,7 @@ index 3fce2b9..4bc15c7 100644
  #include "third_party/blink/renderer/core/html/html_element.h"
  #include "third_party/blink/renderer/core/html_names.h"
  #include "third_party/blink/renderer/core/keywords.h"
-@@ -100,6 +101,52 @@ void ExpectDefaultPasteResult(const AtomicString* clipboard_change_event_type,
+@@ -100,6 +101,53 @@ void ExpectDefaultPasteResult(const AtomicString* clipboard_change_event_type,
    EXPECT_EQ(body->GetInnerHTMLString(), expected_html);
  }
 
@@ -37,8 +37,9 @@ index 3fce2b9..4bc15c7 100644
 +  PageTestBase::MockClipboardHostProvider clipboard_provider(
 +      frame.GetBrowserInterfaceBroker());
 +  if (clipboard_text) {
-+    clipboard_provider.clipboard_host()->WriteText(clipboard_text);
-+    clipboard_provider.clipboard_host()->CommitWrite();
++    mojom::blink::ClipboardHost* host = clipboard_provider.clipboard_host();
++    host->WriteText(clipboard_text);
++    host->CommitWrite();
 +    test::RunPendingTasks();
 +  }
 +
@@ -77,7 +78,7 @@ index 3fce2b9..4bc15c7 100644
  }  // namespace
 
  // Paste in kSelection mode (the state ExecutePasteGlobalSelection sets on
-@@ -158,6 +205,16 @@ TEST(ClipboardCommandsPasteTest,
+@@ -158,6 +206,16 @@ TEST(ClipboardCommandsPasteTest,
    ExpectDefaultPasteResult(&event_type_names::kBeforeinput, "");
  }
 
