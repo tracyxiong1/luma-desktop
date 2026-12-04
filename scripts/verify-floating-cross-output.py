@@ -29,7 +29,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
              hotplug_during_move=False, hotplug_during_resize=False, move_across_hotplug_seam=None,
              resize_across_hotplug_seam=None, canvas_during_resize=None,
              cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None,
-             resize_preview_hotplug=None, switcher_window_gesture=False):
+             resize_preview_hotplug=None, switcher_window_gesture=False, cancel_floating_move=False):
     def output(height, width=1920, *, dual=True):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -81,6 +81,13 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
         gtk = wait(lambda: window('Gtk_probe.py'), 'the real GTK XWayland window')
         exercise_switcher_window_gesture(desk, result, primary, (notes, gtk), state_of)
+        return
+
+    if cancel_floating_move:
+        left, right = output(800)
+        notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
+        gtk = wait(lambda: window('Gtk_probe.py'), 'the real GTK XWayland window')
+        exercise_cancel_floating_move(desk, result, left, right, (notes, gtk), state_of)
         return
 
     def capture(label, original, target, size):
@@ -424,6 +431,80 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
                     and menu()['state_controls'], 'single-display Dock actions')
     assert all(c['operation'] != 'move_to_other_display' or not c['visible'] for c in controls)
     result['checks'].append('the_single_display_menu_offers_no_transfer')
+
+
+def exercise_cancel_floating_move(desk, result, left, right, windows, state_of):
+    def geometry(window):
+        return [window[key] for key in RECT]
+
+    def on_output(window, output):
+        return output['x'] <= window['x'] < output['x'] + output['width']
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    def move(original, source, target, cancel):
+        window = state_of(original)
+        initial = geometry(window)
+        start_x = source['x'] + round((window['x'] - source['x'] + 146) * source['scale'])
+        start_y = round((window['y'] + (24 if window['backend'] == 'x11' else 15)) * source['scale'])
+        target_x = target['x'] + round(305 * target['scale'])
+        target_y = round(185 * target['scale'])
+        sample = dict(initial=initial, start_output=source['name'], target_output=target['name'])
+        result['last_free_move'] = sample
+        desk.send('mousemove', start_x - 12, start_y, 'mousemove', start_x, start_y, 'mousedown', 1)
+        try:
+            for offset in (18, 32, 48):
+                desk.send('sleep', .08, 'mousemove', start_x + offset, start_y)
+            desk.send('mousemove', target_x, target_y)
+
+            def crossed():
+                current = state_of(original)
+                pointer = metrics()
+                return current if (current and on_output(current, target) and not current['tile']
+                                   and pointer['pointer_move_window'] == current['id']
+                                   and pointer['pointer_buttons_pressed'] == 1
+                                   and desk.state()['tile_preview'] is None) else None
+
+            sample['held'] = geometry(wait(crossed, 'the floating title drag reaches the other output'))
+            if cancel:
+                desk.send('key', 'Escape')
+
+                def cancelled():
+                    current = state_of(original)
+                    pointer = metrics()
+                    sample['escape'] = dict(rect=geometry(current), move=pointer['pointer_move_window'],
+                                            buttons=pointer['pointer_buttons_pressed'])
+                    return (geometry(current) == initial and pointer['pointer_move_window'] is None
+                            and pointer['pointer_buttons_pressed'] == 1)
+
+                wait(cancelled, 'Escape restores the original rectangle while the physical button is still held')
+                desk.send('mousemove', target_x + 34, target_y + 24)
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not (m := metrics())['pointer_grabbed'] and not m['pointer_buttons_pressed'],
+             'the physical mouse release drains the old grab')
+        target = source if cancel else target
+        settled = wait(lambda: current if (current := state_of(original)) and current['active']
+                       and on_output(current, target) and not current['layout_pending'] else None,
+                       'the original window is still active on the expected output')
+        assert (settled['id'], settled['pid'], settled['x11_id'], settled['tile']) == (
+            original['id'], original['pid'], original['x11_id'], original['tile'])
+        sample['released'] = geometry(settled)
+        if cancel:
+            assert sample['released'] == initial, sample
+        return sample
+
+    for original in windows:
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        window = state_of(original)
+        source, target = (left, right) if on_output(window, left) else (right, left)
+        cancelled = move(original, source, target, True)
+        desk.send('sleep', .45)  # Keep a new title press out of the double-click interval.
+        confirmed = move(original, source, target, False)
+        reverse = move(original, target, source, True)
+        result['checks'].append(dict(backend=window['backend'], initial_cancel=cancelled,
+                                     fresh_drop=confirmed, reverse_cancel=reverse))
 
 
 def exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug):
@@ -1692,6 +1773,8 @@ def main():
                        help='roll back a held primary resize when connector changes revert a display trial')
     modes.add_argument('--switcher-window-gesture', action='store_true',
                        help='combine the application switcher with real title drags and edge resizes')
+    modes.add_argument('--cancel-floating-move', action='store_true',
+                       help='cancel a real floating title drag across the output seam with Escape')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.resize_preview_hotplug and args.remote_input:
@@ -1724,6 +1807,7 @@ def main():
                   resize_mode_change=args.resize_mode_change,
                   resize_preview_hotplug=args.resize_preview_hotplug,
                   switcher_window_gesture=args.switcher_window_gesture,
+                  cancel_floating_move=args.cancel_floating_move,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11')
@@ -1736,7 +1820,7 @@ def main():
             or args.hotplug_during_move or args.hotplug_during_resize or args.move_across_hotplug_seam
             or args.resize_across_hotplug_seam or args.canvas_during_resize
             or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change
-            or args.resize_preview_hotplug or args.switcher_window_gesture):
+            or args.resize_preview_hotplug or args.switcher_window_gesture or args.cancel_floating_move):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -1769,7 +1853,8 @@ def main():
                                  cancel_canvas_resize=args.cancel_canvas_resize,
                                  resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change,
                                  resize_preview_hotplug=args.resize_preview_hotplug,
-                                 switcher_window_gesture=args.switcher_window_gesture)
+                                 switcher_window_gesture=args.switcher_window_gesture,
+                                 cancel_floating_move=args.cancel_floating_move)
                     finally:
                         if remote:
                             remote.close(control)

@@ -42,7 +42,7 @@ impl Luma {
         self.interrupt_finger_scroll();
         self.cancel_touch_sequence();
         self.cancel_interactive_resize();
-        self.cancel_remote_window_move();
+        self.cancel_interactive_move();
         self.clear_clipboard_history();
         self.revoke_remote_clipboard();
         self.remote_text_input.retire_source();

@@ -274,7 +274,7 @@ impl Luma {
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
                         self.cancel_interactive_resize();
-                        self.cancel_remote_window_move();
+                        self.cancel_interactive_move();
                         self.clear_dock_folder_release();
                     }
                 } else {
@@ -341,7 +341,7 @@ impl Luma {
         }
         if pressed
             && event.code.raw() == 9
-            && (self.cancel_interactive_resize() || self.cancel_tile_drag())
+            && (self.cancel_interactive_resize() || self.cancel_interactive_move())
         {
             self.system_keys.consumed.insert(event.code);
             return true;
