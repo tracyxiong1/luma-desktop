@@ -32,6 +32,7 @@ class SourceChanged(ValueError):
 
 FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
+DESTINATION_FOLDER_CHANGED = 'The destination folder changed; no file was published.'
 SOURCE_CHANGED = 'The verified item changed before it could be moved. It has been kept.'
 TRASH_ITEM_CHANGED = 'The item in Trash changed; it has been kept'
 TRASH_ENTRY_CHANGED = 'A required item in Trash changed or is missing; nothing was overwritten'
@@ -128,11 +129,12 @@ def resolve_drop_tab(tab, expected_directory=None):
 def exists(path): return os.path.lexists(path)
 
 
-def rename_new(source, target, *, directory_fd=-100):
+def rename_new(source, target, *, directory_fd=-100, target_directory_fd=None):
     libc=ctypes.CDLL(None,use_errno=True)
     libc.renameat2.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
     libc.renameat2.restype=ctypes.c_int
-    if libc.renameat2(directory_fd,os.fsencode(source),directory_fd,os.fsencode(target),1):
+    target_fd = directory_fd if target_directory_fd is None else target_directory_fd
+    if libc.renameat2(directory_fd,os.fsencode(source),target_fd,os.fsencode(target),1):
         error=ctypes.get_errno()
         raise OSError(error,os.strerror(error),str(target))
 
@@ -477,6 +479,7 @@ class Task:
         self.path=directory/(self.value['id']+'.json')
         if self.path.exists():raise ValueError('This task ID already exists; it will not be executed twice')
         self.stage=None;self.stage_identity=None;self.last_progress=0
+        self.destination_parent_fd = None
         self.update('preparing')
     def update(self, state=None, **values):
         if state:self.value['state']=state
@@ -505,25 +508,42 @@ class Task:
         except BaseException as error:
             state = 'needs_attention'
             final.update(message='Staging cleanup: '+task_error_message(error), undo_available=False)
+        finally:
+            if self.destination_parent_fd is not None:
+                os.close(self.destination_parent_fd)
+                self.destination_parent_fd = None
         if state is not None or final:
             self.update(state, **final)
 
     def fingerprints(self, path, channel=None):
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
 
+    def destination_parent_matches(self, parent):
+        try:
+            named = os.lstat(parent)
+        except OSError:
+            return False
+        opened = os.fstat(self.destination_parent_fd)
+        return (named.st_dev, named.st_ino) == (opened.st_dev, opened.st_ino)
+
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
-               folder_creation=None, expected_source=None, expected_contents=None, published_copy=None):
+               folder_creation=None, expected_source=None, expected_contents=None, published_copy=None,
+               publish_to_destination=False):
+        staged_publication = publish_to_destination and self.stage is not None
+        source_path = Path(source)
+        if staged_publication:
+            source_path = self.stage_location(self.stage) / source_path.name
         # Persist intent before the syscall, including both recoverable locations.
-        original = identity(source)
+        original = identity(source_path)
         if expected_source is not None and original != expected_source:
             raise SourceChanged(SOURCE_CHANGED)
         step=dict(source=str(source),destination=str(target),identity=original,
-                  state='prepared',**self.fingerprints(source))
+                  state='prepared',**self.fingerprints(source_path))
         if expected_contents is not None and not same_tree(step, expected_contents):
             raise SourceChanged(SOURCE_CHANGED)
         if copy_snapshot is not None:
             check_copy_inventory(source, copy_snapshot, 'The copy finished, but the original changed and was kept')
-        if identity(source)!=step['identity']:
+        if identity(source_path)!=step['identity']:
             raise SourceChanged(SOURCE_CHANGED)
         if trash_info:step['trash_info']=trash_info
         if getattr(self,'recovery_action',None):
@@ -533,6 +553,10 @@ class Task:
             steps = self.value['mutations']
         steps.append(step)
         self.update()
+        target = Path(target)
+        if publish_to_destination and not self.destination_parent_matches(target.parent):
+            steps.pop()
+            raise ValueError(DESTINATION_FOLDER_CHANGED)
         if published_copy is not None:
             destination, expected = published_copy
             try:
@@ -543,7 +567,7 @@ class Task:
                 steps.pop()
                 raise ValueError(PUBLISHED_COPY_CHANGED)
         try:
-            current = identity(source)
+            current = identity(source_path)
         except OSError:
             current = None
         if current != original:
@@ -551,9 +575,17 @@ class Task:
             raise SourceChanged(SOURCE_CHANGED)
         if folder_creation is None:
             try:
-                rename_new(source, target)
+                if publish_to_destination:
+                    # A rename of the parent after the check must not redirect publication.
+                    if staged_publication:
+                        rename_new(Path(source).relative_to(target.parent), target.name,
+                                   directory_fd=self.destination_parent_fd)
+                    else:
+                        rename_new(source, target.name, target_directory_fd=self.destination_parent_fd)
+                else:
+                    rename_new(source, target)
             except FileExistsError as error:
-                if identity(source) != step['identity']:
+                if identity(source_path) != step['identity']:
                     raise
                 steps.pop()
                 raise DestinationOccupied('The destination became occupied; nothing was overwritten') from error
@@ -568,9 +600,15 @@ class Task:
                 raise
             if folder_creation_destination(folder_creation) != Path(target):
                 raise ValueError(FOLDER_CHANGED)
-        sync_directory(Path(source).parent)
-        sync_directory(Path(target).parent)
-        result = identity(target)
+        sync_directory(source_path.parent)
+        if publish_to_destination:
+            os.fsync(self.destination_parent_fd)
+            if not self.destination_parent_matches(target.parent):
+                raise ValueError('The destination folder moved during publication. Review the recorded locations.')
+            result = stat_identity(os.stat(target.name, dir_fd=self.destination_parent_fd, follow_symlinks=False))
+        else:
+            sync_directory(target.parent)
+            result = identity(target)
         if any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
             raise ValueError(FOLDER_CHANGED if folder_creation is not None else MOVED_ITEM_CHANGED)
         step.update(state='applied',result_identity=result)
@@ -700,14 +738,21 @@ class Task:
 
     def make_stage(self, parent):
         stage = parent/('.luma-task-'+self.value['id'])
-        stage.mkdir(mode=0o700)
+        location = self.stage_location(stage)
+        location.mkdir(mode=0o700)
         self.stage = stage
-        self.stage_identity = identity(stage)
+        self.stage_identity = identity(location)
         self.update('running', stage=str(stage), stage_identity=self.stage_identity)
         mode = stat.S_IMODE(self.stage_identity['mode'])
         if mode & 0o700 != 0o700:
-            stage.chmod(mode | 0o700)
+            location.chmod(mode | 0o700)
         return stage
+
+    def stage_location(self, stage):
+        # The receipt keeps the original path, but cleanup follows the opened parent.
+        if self.destination_parent_fd is None:
+            return stage
+        return Path(f'/proc/self/fd/{self.destination_parent_fd}') / stage.name
 
     def publish_folder(self, source, target, request):
         if folder_creation_destination(request) != target:
@@ -782,7 +827,11 @@ class Task:
         if expected_parent and any(parent_identity[k]!=expected_parent[k] for k in ('dev','ino')):
             raise ValueError('The queued destination folder changed; no file was published')
         self.channel.poll()
-        same_device=os.lstat(source).st_dev==os.stat(parent).st_dev
+        self.destination_parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        opened = os.fstat(self.destination_parent_fd)
+        if (opened.st_dev, opened.st_ino) != (parent_identity['dev'], parent_identity['ino']):
+            raise ValueError(DESTINATION_FOLDER_CHANGED)
+        same_device=os.lstat(source).st_dev==opened.st_dev
         copy_snapshot=None
         if operation=='copy'or not same_device:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
@@ -798,14 +847,16 @@ class Task:
             check_copy_inventory(source,copy_snapshot,'The source changed during the copy; no destination was published',self.channel)
         else:fingerprints=self.fingerprints(source,self.channel)
         self.channel.poll()
-        if (identity(parent)['dev'],identity(parent)['ino'])!=(parent_identity['dev'],parent_identity['ino']):
-            raise ValueError('The destination folder changed')
+        if not self.destination_parent_matches(parent):
+            raise ValueError(DESTINATION_FOLDER_CHANGED)
         if drop_link is not None:
             resolve_drop_link(drop_link, parent)
         if drop_tab is not None:
             resolve_drop_tab(drop_tab, parent)
         if expected is not None and identity(source)!=expected:raise ValueError('The selected item changed before completion')
         self.update('committing')
+        if not self.destination_parent_matches(parent):
+            raise ValueError(DESTINATION_FOLDER_CHANGED)
         if replacement:
             if identity(destination)!=replacement:raise ValueError('The destination changed while you were choosing')
             if replace_error := self.replacement_error(source, destination, replacement):
@@ -815,7 +866,8 @@ class Task:
         try:
             staged = operation == 'copy' or not same_device
             output = self.mutate(payload if staged else source, destination,
-                                 expected_source=None if staged else expected, expected_contents=fingerprints)
+                                 expected_source=None if staged else expected, expected_contents=fingerprints,
+                                 publish_to_destination=True)
             self.update(published=True, output_identity=output, **fingerprints)
             if operation=='move'and not same_device:
                 check_copy_inventory(source,copy_snapshot,'The copy finished, but the original changed and was kept')
@@ -826,8 +878,9 @@ class Task:
             raise
         self.update('completed',undo_available=True)
     def remove_stage(self):
-        if self.stage and exists(self.stage):
-            current=identity(self.stage)
+        stage = self.stage_location(self.stage) if self.stage else None
+        if stage and exists(stage):
+            current=identity(stage)
             if (current['dev'],current['ino'])!=(self.stage_identity['dev'],self.stage_identity['ino']):
                 raise ValueError('The staging folder changed; it has been kept')
             def writable(function,path,error):
@@ -835,9 +888,9 @@ class Task:
                     os.chmod(path,0o700);function(path)
                 else:raise error[1]
             # Only private, unpublished staging data is removed.
-            for root,dirs,_ in os.walk(self.stage,followlinks=False):
+            for root,dirs,_ in os.walk(stage,followlinks=False):
                 os.chmod(root,0o700)
-            shutil.rmtree(self.stage,onerror=writable)
+            shutil.rmtree(stage,onerror=writable)
             return True
         return False
 

@@ -84,17 +84,20 @@ def main():
         def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
         def undo(task):return operate('undo',target_id=task['id'])[0]
         def occupy_before_rename(request, destination, choice=None, *, any_child=False):
-            code = f'''import sys
+            code = f'''import os, sys
 from pathlib import Path
 sys.path.insert(0, {str(WORKER.parent)!r})
 import task_worker as w
 original = w.rename_new
 def rename(source, target, **options):
     path = Path(target)
+    if not path.is_absolute():
+        fd = options.get('target_directory_fd', options.get('directory_fd', -100))
+        path = Path(os.readlink('/proc/self/fd/' + str(fd))) / path
     expected = Path({str(destination)!r})
     competing = path.parent == expected if {any_child!r} else path == expected
     if competing:
-        with open(target, 'xb') as intruder:
+        with path.open('xb') as intruder:
             intruder.write(b'other writer')
     return original(source, target, **options)
 w.rename_new = rename
@@ -117,7 +120,11 @@ def replace_target():
 real_rename, real_mutate, real_update = w.rename_new, w.Task.mutate, w.Task.update
 def rename(source, target, **options):
     result = real_rename(source, target, **options)
-    if Path(target) == expected:
+    path = Path(target)
+    if not path.is_absolute():
+        fd = options.get('target_directory_fd', options.get('directory_fd', -100))
+        path = Path(os.readlink('/proc/self/fd/' + str(fd))) / path
+    if path == expected:
         replace_target()
     return result
 def mutate(self, source, target, *args, **kwargs):
@@ -174,6 +181,51 @@ w.Task.update = update
 raise SystemExit(w.main())
 '''
             return finish(start(dict(operation='undo', target_id=task['id']), code))
+
+        def replace_destination_folder(operation, after_check=False):
+            case = base / f'parent-change-{operation}-{after_check}'
+            case.mkdir()
+            parent, retained, source = (case/name for name in ('target', 'retained', 'source.txt'))
+            parent.mkdir()
+            source.write_text('original')
+            target = parent/'result.txt'
+            code = f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+parent, retained = Path({str(parent)!r}), Path({str(retained)!r})
+def replace_parent():
+    parent.rename(retained)
+    parent.mkdir()
+    (parent/'other.txt').write_text('unchanged')
+real_update, real_rename = w.Task.update, w.rename_new
+def update(self, state=None, **values):
+    real_update(self, state, **values)
+    steps = self.value['mutations']
+    if self.value['state'] == 'committing' and steps and not retained.exists():
+        assert steps[-1]['state'] == 'prepared'
+        replace_parent()
+def rename(source, target, **options):
+    replace_parent()
+    real_rename(source, target, **options)
+if {after_check!r}:
+    w.rename_new = rename
+else:
+    w.Task.update = update
+raise SystemExit(w.main())
+'''
+            events = finish(start(dict(operation=operation, source=str(source), destination=str(target)), code))
+            receipt = [event['task'] for event in events if event.get('event') == 'task'][-1]
+            assert list(parent.iterdir()) == [parent/'other.txt'] and (parent/'other.txt').read_text() == 'unchanged'
+            assert not receipt['undo_available'] and not list(retained.glob('.luma-task-*'))
+            if after_check:
+                assert receipt['state'] == 'needs_attention' and receipt['mutations'][-1]['state'] == 'prepared'
+                assert (retained/target.name).read_text() == 'original' and not source.exists()
+            else:
+                assert receipt['state'] == 'failed' and not receipt['mutations'] and not list(retained.iterdir())
+                assert source.read_text() == 'original' and 'destination folder changed' in receipt['message']
+                if operation == 'copy':
+                    assert receipt['stage_removed']
 
         def linked_tree(folder):
             (folder/'nested').mkdir(parents=True)
@@ -252,6 +304,11 @@ raise SystemExit(w.main())
             events=finish(job)
             return [event['task'] for event in events if event.get('event')=='task'][-1]
         try:
+            for operation in ('move', 'copy'):
+                replace_destination_folder(operation)
+                check(f'{operation} rejects a replaced destination folder after recording intent')
+            replace_destination_folder('move', after_check=True)
+            check('a Move already at rename stays in the opened folder and reports the displaced destination')
             for after_intent in (False, True):
                 label = 'intent' if after_intent else 'review'
                 original, output, displaced = (base/f'undo-{label}-{suffix}' for suffix in ('source', 'output', 'displaced'))
@@ -636,8 +693,8 @@ raise SystemExit(w.main())
 sys.path.insert(0,{str(WORKER.parent)!r})
 import task_worker as w
 original=w.rename_new
-def pause(source,target):
-    original(source,target)
+def pause(source,target,**options):
+    original(source,target,**options)
     open({str(ready)!r},'w').write('renamed')
     signal.pause()
 w.rename_new=pause
@@ -786,9 +843,9 @@ sys.path.insert(0,{str(WORKER.parent)!r})
 import task_worker as w
 original=w.rename_new
 count=0
-def rename(source,target):
+def rename(source,target,**options):
     global count
-    original(source,target);count+=1
+    original(source,target,**options);count+=1
     if count=={after}:
         open({str(ready)!r},'w').write('after actual rename')
         os.kill(os.getpid(),signal.SIGSTOP)

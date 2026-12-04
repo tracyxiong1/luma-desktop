@@ -86,6 +86,8 @@ def main():
     retries.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     retries.add_argument('--retry-destination-race', action='store_true',
                          help='retry a Copy rejected when the destination appeared just before publication')
+    parser.add_argument('--target-parent-race', action='store_true',
+                        help='keep the original file when a queued Move finds its destination folder replaced')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--compact-queue', action='store_true', help='exercise Queue on a 320-pixel primary output')
     parser.add_argument('--preview', action='store_true')
@@ -272,7 +274,8 @@ if sys.argv[0].endswith('/files/scan.py'):
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
         task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
-                            or args.rename_draft or args.publication_replacement or args.undo_source_race)
+                            or args.rename_draft or args.publication_replacement or args.undo_source_race
+                            or args.target_parent_race)
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -297,6 +300,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         native=library.renameat2
         def _rename(*values):
             destination = Path(os.fsdecode(values[3]))
+            if not destination.is_absolute():
+                destination = Path(os.readlink('/proc/self/fd/' + str(values[2]))) / destination
             race = _task_gate/'occupy-destination'
             if race.is_file() and destination == Path(race.read_text()):
                 race.unlink()
@@ -304,7 +309,10 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                     occupant.write(b'other writer')
             result=native(*values)
             if result==0 and (_task_gate/'arm').exists():
-                _hold(source=os.fsdecode(values[1]),destination=os.fsdecode(values[3]))
+                source = Path(os.fsdecode(values[1]))
+                if not source.is_absolute():
+                    source = Path(os.readlink('/proc/self/fd/' + str(values[0]))) / source
+                _hold(source=str(source),destination=str(destination))
             return result
         library.renameat2=_rename
         return library
@@ -314,12 +322,17 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         result=_replace(source,target,*args,**kwargs)
         path=Path(os.fsdecode(target))
         arm=_task_gate/'arm-undo'
-        if arm.is_file() and path.parent.name=='file-tasks' and path.suffix=='.json':
+        parent=_task_gate/'arm-parent'
+        if (arm.is_file() or parent.is_file()) and path.parent.name=='file-tasks' and path.suffix=='.json':
             receipt=json.loads(path.read_text())
             steps=receipt.get('mutations',[])
-            if (receipt.get('state')=='undoing' and len(steps)>receipt['undo_start']
+            if (arm.is_file() and receipt.get('state')=='undoing' and len(steps)>receipt['undo_start']
                     and steps[-1]['state']=='prepared'):
                 arm.unlink()
+                _hold(source=steps[-1]['source'],destination=steps[-1]['destination'])
+            if (parent.is_file() and receipt.get('state')=='committing' and steps
+                    and steps[-1]['state']=='prepared' and steps[-1]['destination']==parent.read_text()):
+                parent.unlink()
                 _hold(source=steps[-1]['source'],destination=steps[-1]['destination'])
         return result
     os.replace=_replace_receipt
@@ -1812,6 +1825,47 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('the original Undo becomes usable again after the verified inode returns')
                 ev('key', 'alt+Left')
                 loaded(fixture)
+            if args.target_parent_race:
+                directory = fixture/'Target folder'
+                directory.mkdir()
+                retained = fixture/'Original target folder'
+                source, target = fixture/'a.txt', directory/'dispatched.txt'
+                original_inode = source.stat().st_ino
+                (task_gate/'held.json').unlink(missing_ok=True)
+                (task_gate/'arm-parent').write_text(str(target))
+                choose(source.name, False)
+                click('moveTask')
+                wait(lambda: files()['ui']['operationVisible'], 'actual Move confirmation opens')
+                click('destination')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(target))
+                ev('key', 'Return')
+                held = wait(lambda: read('task-gate-control/held.json'), 'Move journals the final publication intent')
+                assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                pidfd = os.pidfd_open(held['pid'])
+                try:
+                    directory.rename(retained)
+                    directory.mkdir()
+                    (directory/'other.txt').write_text('unchanged')
+                finally:
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                    finally:
+                        os.close(pidfd)
+                task = wait(lambda: value['task'] if not (value := files())['task_busy']
+                            and value['task'].get('destination') == str(target) else None,
+                            'the real Move publishes its terminal receipt')
+                assert task['state'] == 'failed' and 'destination folder changed' in task['message'], task
+                assert not task['mutations'] and not task['undo_available']
+                assert source.stat().st_ino == original_inode and source.read_text() == 'abc'
+                assert not list(retained.iterdir()) and list(directory.iterdir()) == [directory/'other.txt']
+                assert (directory/'other.txt').read_text() == 'unchanged'
+                record('a real queued Move rejects a same-name replacement folder after journaling its intent')
+                (directory/'other.txt').unlink()
+                directory.rmdir()
+                retained.rmdir()
+                wait(lambda: all(row['name'] not in (directory.name, retained.name) for row in files()['rows']),
+                     'Files refreshes after removing the disposable directory fixture')
             if args.preview_neighbors:
                 neighbors = fixture/'Preview neighbors'
                 neighbors.mkdir()

@@ -164,9 +164,14 @@ def main():
 sys.path.insert(0,{str(WORKER.parent)!r})
 import task_worker as w
 real_rename=w.rename_new
-def rename(source,target):
-    real_rename(source,target)
-    if os.fspath(target)=={str(target)!r}:
+def rename(source,target,**options):
+    real_rename(source,target,**options)
+    from pathlib import Path
+    path = Path(target)
+    if not path.is_absolute():
+        fd = options.get('target_directory_fd', options.get('directory_fd', -100))
+        path = Path(os.readlink('/proc/self/fd/' + str(fd))) / path
+    if path == Path({str(target)!r}):
         with open({str(ballast)!r},'xb') as output:
             free=os.fstatvfs(output.fileno())
             os.posix_fallocate(output.fileno(),0,free.f_bavail*free.f_frsize)
