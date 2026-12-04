@@ -335,6 +335,7 @@ def main():
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   directory_entry_identity=entry_identity,
+                  name_max=os.pathconf(path, 'PC_NAME_MAX'),
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
                   watch_errno=watch_error, places=places(request['initial'], request.get('desktop'), mounted),
                   breadcrumb_targets=breadcrumbs))

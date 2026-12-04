@@ -317,6 +317,48 @@ def exercise(base, home, desk, fixture, record):
          'file shortcut rejects a plain text clipboard')
     record('address field keeps its text shortcuts and a text offer does not paste files')
 
+    long_folder = home/'long-copy'
+    long_folder.mkdir()
+    limit = os.pathconf(long_folder, 'PC_NAME_MAX')
+    stem_bytes = limit - len(' copy.txt')
+    stem = '界' * (stem_bytes // 3) + 'a' * (stem_bytes % 3)
+    original = long_folder/(stem+' copy.txt')
+    original.write_bytes(b'long source')
+    navigate(long_folder, 2)
+    wait(lambda: state(2)['selected_rows'] == [0] and state(2)['ui']['listingFocused'],
+         'the long source name is selected in the file list')
+    copy_selected(2)
+    paste_result(2, {'completed': 1})
+    copies = [item for item in long_folder.iterdir() if item != original]
+    assert len(copies) == 1
+    copy = copies[0]
+    assert copy.name.endswith(' copy (2).txt') and len(os.fsencode(copy.name)) <= limit
+    assert copy.read_bytes() == original.read_bytes()
+    click_action('undoTask')
+    wait(lambda: not copy.exists() and not state(2)['task_busy'], 'Undo removes the bounded copy')
+    assert original.read_bytes() == b'long source'
+    record('same-folder paste fits multibyte names and gives a new name to an original already ending in copy')
+
+    raw_folder = home/'raw-copy'
+    raw_folder.mkdir()
+    limit = os.pathconf(raw_folder, 'PC_NAME_MAX')
+    raw_prefix = b'raw-\xff' + b'x' * (limit - len(b'raw-\xff.txt'))
+    original = raw_folder/os.fsdecode(raw_prefix+b'.txt')
+    original.write_bytes(b'raw filename source')
+    navigate(raw_folder, 2)
+    wait(lambda: state(2)['selected_rows'] == [0] and state(2)['ui']['listingFocused'],
+         'the source with raw filename bytes is selected in the file list')
+    click_action('copyTask')
+    proposal = raw_folder/os.fsdecode(raw_prefix[:-len(b' copy')]+b' copy.txt')
+    wait(lambda: state(2)['ui']['operationVisible'], 'the actual Copy dialog presents a suggested path')
+    click_action('operationAccept')
+    wait(lambda: proposal.exists() and not state(2)['task_busy'], 'accepting the suggested path commits the copy')
+    assert proposal.read_bytes() == original.read_bytes()
+    click_action('undoTask')
+    wait(lambda: not proposal.exists() and not state(2)['task_busy'], 'Undo removes only the dialog copy')
+    assert original.read_bytes() == b'raw filename source'
+    record('accepting the Copy dialog suggestion preserves raw filename bytes within the directory limit')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -339,14 +381,14 @@ def main():
     for name in ('source', 'target', 'stale', 'external'):
         (home/name).mkdir()
     binary = build_client(base/'build')
-    files_used = ('files/file_clipboard.py', 'files/file_queue.py', 'files/tasks.py',
+    files_used = ('files/file_clipboard.py', 'files/file_names.py', 'files/file_queue.py', 'files/tasks.py',
                   'scripts/desktop_catalog.py', 'scripts/selection_fixture.py', 'scripts/validation_dock.py',
                   'tests/clients/selection_protocol.c', str(Path(__file__).relative_to(ROOT)))
     sources = files.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in files_used}
     result = dict(passed=False, checks=[], source_sha256=sources,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     result['product_sha256'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest()
-                                for path in ('files/Files.qml', 'files/tasks.py')}
+                                for path in ('files/Files.qml', 'files/file_names.py', 'files/tasks.py')}
     if bundle:
         result['bundle'] = bundle
 

@@ -6,6 +6,8 @@ created after the response; the portal cannot grant exclusive future paths.
 import os
 import stat
 
+from file_names import fit_name_suffix
+
 
 def identity(info):
     return dict(dev=info.st_dev,ino=info.st_ino,mode=info.st_mode,size=info.st_size,
@@ -25,11 +27,7 @@ def names(values):
 def unique_name(original,number,limit):
     if not number:return original
     stem,extension=os.path.splitext(original);suffix=f' ({number})'
-    if len(os.fsencode(suffix+extension))>=limit:stem=original;extension=''
-    available=limit-len(os.fsencode(suffix+extension))
-    # Keep complete Unicode characters and original non-UTF-8 Linux bytes.
-    while len(os.fsencode(stem))>available:stem=stem[:-1]
-    return stem+suffix+extension
+    return fit_name_suffix(stem,extension,suffix,limit)
 
 
 def propose(item,requested):
@@ -46,7 +44,8 @@ def propose(item,requested):
     directory=os.open(canonical,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC|os.O_NOFOLLOW)
     try:
         if identity(os.fstat(directory))!=target:raise ValueError('The selected folder changed. Choose it again.')
-        limit=min(255,os.fpathconf(directory,'PC_NAME_MAX'))
+        name_max=os.fpathconf(directory,'PC_NAME_MAX')
+        limit=255 if name_max<0 else min(255,name_max)
         selected=[];used=set()
         for original in requested:
             for number in range(4096):

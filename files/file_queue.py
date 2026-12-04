@@ -11,6 +11,7 @@ import time
 import uuid
 
 import task_worker as w
+from file_names import copy_path
 
 RECENT_SETTLED_LIMIT = 100
 DETAILS_PAGE_SIZE = 64
@@ -284,6 +285,7 @@ def enqueue(request,channel,directory):
             if (folder_row and not clipboard.get('paste')) or drop_tab is not None:
                 raise ValueError('The drop destination folder changed; try dragging again')
             raise ValueError('The paste destination folder changed; reopen it and try again')
+    name_max = os.pathconf(folder, 'PC_NAME_MAX') if clipboard is not None and operation == 'copy' else None
     rows=[];seen=set();already_there=0
     for index,item in enumerate(items):
         channel.poll()
@@ -316,11 +318,11 @@ def enqueue(request,channel,directory):
                 child['source_identity'] = expected or w.identity(canonical_source)
                 if canonical_source == str(target):
                     if operation == 'copy':
-                        child['destination'] = str(target.with_name(f'{target.stem} copy{target.suffix}'))
+                        child['destination'] = str(copy_path(target, name_max))
                     else:
                         child['preflight_error'] = 'The cut item is already in this folder'
                         already_there += 1
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 child['preflight_error'] = str(error)
         elif operation!='trash':
             try:

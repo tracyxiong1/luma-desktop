@@ -10,6 +10,7 @@ from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Sign
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from file_clipboard_formats import bind_desktop_item
+from file_names import copy_path
 from scan import display
 from task_worker import latest_undo, valid_entry_name
 
@@ -205,7 +206,7 @@ class FileTasks(QObject):
             # The visible label can contain escape sequences or replacement characters.
             # Start with an empty editor when it cannot represent the original name.
             return path.name if display(path.name) == path.name else ''
-        return display(str(path.with_name(path.stem+' copy'+path.suffix))) if source else ''
+        return display(self._draft.get('suggested_destination', ''))
 
     @Property(int, notify=changed)
     def renameSelectionEnd(self):
@@ -227,6 +228,13 @@ class FileTasks(QObject):
             items=self.selected_items(operation)
             if not items:return False
             self._draft=dict(operation=operation,source=items[0]['source'],items=items,folder=tab.path)
+            if operation in ('copy', 'move') and len(items) == 1:
+                try:
+                    path = copy_path(Path(items[0]['source']), tab.name_max)
+                except ValueError:
+                    pass  # Leave the destination editable for an unusually short limit.
+                else:
+                    self._draft['suggested_destination'] = str(path)
         self._message='';self.changed.emit();return True
 
     @Slot(str, result=bool)
@@ -486,6 +494,9 @@ class FileTasks(QObject):
                 return
             items[0]['destination'] = str(source.with_name(destination))
         elif operation!='trash':
+            suggested = self._draft.get('suggested_destination')
+            if suggested is not None and destination == display(suggested):
+                destination = suggested
             if not os.path.isabs(destination)or '\x00' in destination:
                 self._message='Enter an absolute destination '+('folder.'if len(items)>1 else 'path including the file name.');self.changed.emit();return
             for item in items:

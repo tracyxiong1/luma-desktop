@@ -179,6 +179,23 @@ raise SystemExit(w.main())
             task,_,_=operate('copy',source,target,choice='keep_both')
             assert Path(task['destination']).name=='copy (2).txt' and target.read_text()=='old destination'
             check('keep both publishes a distinct name without overwriting conflict')
+            limit = os.pathconf(base, 'PC_NAME_MAX')
+            prefix = '界' * ((limit - len('.txt')) // 3)
+            name = prefix + 'a' * ((limit - len('.txt')) % 3) + '.txt'
+            long_target = base/name
+            long_target.write_text('original long-name destination')
+            alternate_prefix = '界' * ((limit - len(' (2).txt')) // 3)
+            occupied = base/f'{alternate_prefix} (2).txt'
+            occupied.write_text('reserved alternate')
+            alternate = base/f'{alternate_prefix} (3).txt'
+            task,_,_=operate('copy',source,long_target,choice='keep_both')
+            assert task['state'] == 'completed', task.get('message')
+            assert Path(task['destination']) == alternate
+            assert alternate.read_bytes() == source.read_bytes()
+            assert undo(task)['state'] == 'undone' and not alternate.exists()
+            assert long_target.read_text() == 'original long-name destination'
+            assert occupied.read_text() == 'reserved alternate'
+            check('Keep both fits a numbered UTF-8 name in the destination limit and skips an occupied alternate')
             task,_,_=operate('copy',source,target,choice='skip')
             assert task['state']=='skipped' and target.read_text()=='old destination'
             check('skip leaves both conflict items unchanged')

@@ -16,6 +16,8 @@ import time
 import urllib.parse
 import uuid
 
+from file_names import with_name_suffix
+
 
 class Cancelled(Exception): pass
 
@@ -604,10 +606,16 @@ class Task:
                 self.conflict_rules[types] = choice
         if choice=='cancel':raise Cancelled()
         if choice=='skip':return None,None
-        if choice=='keep_both':
-            path=Path(target);index=2
-            while exists(path.with_name(f'{path.stem} ({index}){path.suffix}')):self.channel.poll();index+=1
-            return str(path.with_name(f'{path.stem} ({index}){path.suffix}')),None
+        if choice == 'keep_both':
+            path = Path(target)
+            limit = os.pathconf(path.parent, 'PC_NAME_MAX')
+            index = 2
+            while True:
+                candidate = with_name_suffix(path, f' ({index})', limit)
+                if not exists(candidate):
+                    return str(candidate), None
+                self.channel.poll()
+                index += 1
         if choice=='replace':return target,expected
         raise ValueError('Unknown conflict choice')
 

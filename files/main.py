@@ -71,6 +71,7 @@ class Tab:
     read_only: bool = False
     directory_identity: dict | None = None
     directory_entry_identity: dict | None = None
+    name_max: int = 255
     parent_reveal: tuple[str, dict, dict] | None = None
     breadcrumb_targets: tuple | None = None
     watching: bool = False
@@ -910,6 +911,7 @@ class Browser(QAbstractListModel):
                         tab.read_only, tab.loading = message['read_only'], False
                         tab.directory_identity = message['directory_identity']
                         tab.directory_entry_identity = message.get('directory_entry_identity')
+                        tab.name_max = message.get('name_max', 255)
                         tab.breadcrumb_targets = (request['path'], message.get('breadcrumb_targets', []))
                         by_name = {row['_name']: row for row in pending}
                         if tab.parent_reveal is not None:
