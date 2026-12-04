@@ -39,10 +39,17 @@ def prepare_private(prepared):
         self._fault_timer.setInterval(20)
         self._fault_timer.timeout.connect(self._observe_fault)
         self._fault_timer.start()
+        self._held_decision_reply = None
         self.connect()
 
     def _observe_fault(self):
         directory = Path(os.environ['LUMA_SETTINGS_FAULT_DIR'])
+        release = directory/'release-decision'
+        if self._held_decision_reply is not None and release.exists():
+            release.unlink()
+            reply, self._held_decision_reply = self._held_decision_reply, None
+            self.process(reply)
+            (directory/'decision-released.json').write_text(json.dumps(dict(id=reply['id'])))
         arm = directory/'disconnect-arm.json'
         if not arm.exists():return
         intent = json.loads(arm.read_text())
@@ -60,6 +67,18 @@ def prepare_private(prepared):
         (directory/'disconnected.json').write_text(json.dumps(observed)+'\\n')
 
     def connect(self):''')
+    needle = "    def process(self, value):\n"
+    assert source.count(needle) == 1
+    source = source.replace(needle, needle + '''        directory = Path(os.environ['LUMA_SETTINGS_FAULT_DIR'])
+        arm = directory/'decision-arm.json'
+        if value.get('event') == 'reply' and arm.exists():
+            command = self.requests.get(value.get('id'))
+            if command == json.loads(arm.read_text())['command']:
+                arm.unlink()
+                self._held_decision_reply = value
+                (directory/'decision-held.json').write_text(json.dumps(value))
+                return
+''')
     path.write_text(source)
     return private, gate
 
@@ -257,6 +276,49 @@ def main():
             assert queued()==4 and state()['outputs'][0]['configuration_id']>fourth and not note_window()['layout_pending']
             snapshot('fresh-success')
             record('reconnected original settings only changes display after a new explicit Apply')
+
+            diagnostic = gate/'decision-held.json'
+            released = gate/'decision-released.json'
+            for keep, width, height in ((True, 1120, 720), (False, 1200, 760)):
+                actual = state()['outputs'][0]
+                expected = (width, height) if keep else (actual['width'], actual['height'])
+                command = 'confirm_output_preview' if keep else 'revert_output_preview'
+                number('width',width);number('height',height);click('apply')
+                wait(lambda:settings()['ui']['confirmation_visible'] and settings()['model']['can_decide'],
+                     'the original preview is available for a real decision')
+                (gate/'decision-arm.json').write_text(json.dumps(dict(command=command)))
+                if keep:
+                    click('keep_display')
+                else:
+                    ev('key', 'Escape')
+                wait(diagnostic.is_file, 'the actual Core decision reply is withheld before dispatch')
+                acknowledgment = json.loads(diagnostic.read_text())
+                assert acknowledgment['status'] == 'accepted', acknowledgment
+                def actual_decision():
+                    snapshot = state()
+                    output = snapshot['outputs'][0]
+                    return (snapshot['display_preview'] is None and (output['width'], output['height']) == expected
+                            and output['configuration_id'] == output['presented_configuration_id'])
+                wait(actual_decision, 'the Core really finishes the selected decision while the reply is withheld')
+                observed = snapshot(command+'-reply-held')
+                assert observed['settings']['model']['ready'] and not observed['settings']['model']['can_decide']
+                wait(lambda:not settings()['ui']['confirmation_visible'] and settings()['model']['error'],
+                     'the confirmation dialog times out without inventing a success', 13)
+                outcome = settings()['model']
+                assert (outcome['output']['width'], outcome['output']['height']) == expected
+                assert outcome['ready'] and not outcome['busy'] and actual_decision()
+                (gate/'release-decision').touch()
+                wait(released.exists, 'the real late decision reply is dispatched')
+                assert json.loads(released.read_text())['id'] == acknowledgment['id']
+                assert settings()['model']['message'] == outcome['message'] and settings()['model']['error']
+                diagnostic.unlink()
+                released.unlink()
+                click('reset')
+                wait(lambda:not settings()['model']['error'] and not settings()['model']['dirty'],
+                     'the original Settings process reviews the displayed state')
+                record('a delayed display decision cannot strand the dialog or change its timed-out UI result',
+                       command=command, dimensions=expected, reply=acknowledgment)
+
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()
             # Standard client close, then actual application worker observes exit.

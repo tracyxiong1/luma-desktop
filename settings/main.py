@@ -40,6 +40,7 @@ DISPLAY_PREVIEWS = ('preview_output', 'preview_virtual_output')
 DISPLAY_CHANGES = (*DISPLAY_PREVIEWS, 'configure_output', 'configure_virtual_output_scale', 'configure_virtual_output',
                    'set_virtual_secondary_connected')
 DISPLAY_DECISIONS = ('confirm_output_preview', 'revert_output_preview')
+DISPLAY_CHANGE_TIMEOUT = 10
 AUDIO_INPUT_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.KeyPress, QEvent.KeyRelease)
 
 
@@ -154,8 +155,15 @@ class Displays(QObject):
     def tick(self):
         self.connect()
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            self.requests.pop(self.pending['request'], None)
-            self.fail_change('The display did not finish updating. Check its current size before applying again.')
+            if self.display_decision is not None:
+                self.requests.pop(self.display_decision, None)
+                self.display_decision = None
+                if self.confirmation != (self.display_preview or {}).get('configuration_id'):
+                    self.confirmation = None
+                self.fail_change('The display did not acknowledge your choice. Check its current settings.')
+            else:
+                self.requests.pop(self.pending['request'], None)
+                self.fail_change('The display did not finish updating. Check its current size before applying again.')
             self.publish()
 
     def receive(self):
@@ -196,7 +204,7 @@ class Displays(QObject):
             if (self.confirmation is not None and self.display_decision is None
                     and self.confirmation != (self.display_preview or {}).get('configuration_id')):
                 self.confirmation = None
-                self.message = 'Display preview ended. The current size is shown above.'
+                self.message = self.change_error or 'Display preview ended. The current size is shown above.'
             self.publish()
             return
         if value.get('event') != 'reply':
@@ -229,7 +237,7 @@ class Displays(QObject):
                 self.scroll_error = '' if value.get('status') == 'accepted' else 'Could not apply scrolling preference.'
                 self.publish()
         elif command in DISPLAY_DECISIONS and value.get('id') == self.display_decision:
-            self.display_decision = None
+            self.display_decision = self.deadline = None
             if (command == 'confirm_output_preview' and value.get('reason') == 'output_preview_not_presented'
                     and self.confirmation is not None
                     and self.confirmation == (self.display_preview or {}).get('configuration_id')):
@@ -243,7 +251,7 @@ class Displays(QObject):
                 self.message = 'Display settings applied.'
             else:
                 self.pending = dict(rollback=True, request=value['id'], configuration_id=value['configuration_id'])
-                self.deadline = time.monotonic() + 10
+                self.deadline = time.monotonic() + DISPLAY_CHANGE_TIMEOUT
                 self.message = 'Restoring the previous display…'
                 self.settle()
             self.publish()
@@ -463,7 +471,7 @@ class Displays(QObject):
         self.pending = dict(values, request=self.sequence + 1)
         if command in DISPLAY_PREVIEWS:
             self.pending['preview'] = True
-        self.deadline = time.monotonic() + 10
+        self.deadline = time.monotonic() + DISPLAY_CHANGE_TIMEOUT
         self.message = 'Requesting display change…'
         self.error = False
         self.change_error = ''
@@ -477,6 +485,9 @@ class Displays(QObject):
         if not self.model['can_keep' if keep else 'can_decide']:
             return
         self.display_decision = self.sequence + 1
+        self.deadline = time.monotonic() + DISPLAY_CHANGE_TIMEOUT
+        self.error = False
+        self.change_error = ''
         self.send('confirm_output_preview' if keep else 'revert_output_preview',
                   configuration_id=self.confirmation)
         self.publish()
