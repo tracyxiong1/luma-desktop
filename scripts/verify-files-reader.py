@@ -73,7 +73,7 @@ def check_fallback(run, processes, result):
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             processes.append(process)
             request = dict(path=str(path), initial=str(path), sort='name', hidden=False,
-                           descending=False, parent_pid=os.getpid())
+                           descending=False, parent_pid=os.getpid(), breadcrumb_targets=error == 'ENOSPC')
             process.stdin.write(json.dumps(request).encode()+b'\n')
             process.stdin.close()
             message = event_reader(process)
@@ -82,6 +82,22 @@ def check_fallback(run, processes, result):
             assert initial['watch_errno'] == getattr(errno, error)
             original = identity(process.pid)
             assert original and original['parent'] == os.getpid()
+
+            if error == 'ENOSPC':
+                depth = len(workspace.parts) - 1
+                writable = initial['breadcrumb_targets'][depth]
+                assert writable['available'] and not writable['read_only']
+                try:
+                    workspace.chmod(0o555)
+                    revoked = message()
+                    assert revoked == dict(event='breadcrumb_targets',
+                                           updates=[[depth, dict(available=True, read_only=True)]]), revoked
+                finally:
+                    workspace.chmod(0o700)
+                restored = message()
+                assert restored == dict(event='breadcrumb_targets', updates=[[depth, writable]]), restored
+                result['checks'].append(dict(name='the polling reader updates only the changed breadcrumb under ENOSPC',
+                                             passed=True, revoked=revoked, restored=restored))
 
             (path/'created.txt').write_text('created')
             if error == 'ENOSPC':
