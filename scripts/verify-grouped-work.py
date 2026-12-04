@@ -440,6 +440,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--overflow', action='store_true', help='exercise a rail with more groups than fit on screen')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='grouped-work-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -463,7 +464,16 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     result['reference_before'] = [path_identity(path) for path in reference]
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input) as (process, session):
+        product, bundle, launch = ROOT, None, helpers.launch
+        flags = []
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            flags += ['--profile', bundle['profile']]
+        with launch(run, home, base/'profile', remote=args.remote_input, extra_args=flags) as (process, session):
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             result['running_core_sha256'] = digest(Path(f"/proc/{session['compositor_pid']}/exe"))
             assert result['running_core_sha256'] == session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
