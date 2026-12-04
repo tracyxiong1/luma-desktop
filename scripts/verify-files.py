@@ -66,6 +66,8 @@ def main():
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
+    parser.add_argument('--task-review-reader', action='store_true',
+                        help='verify read-only task dialogs preserve the current directory scan')
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken Files tabs, PDF search or file task feedback')
     parser.add_argument('--standard-task-announcements', action='store_true',
                         help='require the reader to consume the standard AT-SPI Announcement signal')
@@ -524,6 +526,34 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         wait(lambda: files()['selected'] == step, 'the previous row selection reached Files')
                 wait(lambda:0<=files()['selected']<len(files()['rows']) and files()['rows'][files()['selected']]['name']==name,'actual row selection '+name)
                 if open_folder:ev('key','Return')
+            def reader_view(value):
+                return dict(reader=value['worker_pid'], generation=value['generation'],
+                            selection=[value['rows'][i]['name'] for i in value['selected_rows']])
+
+            if args.task_review_reader:
+                wait(lambda: not files()['task_busy'], 'original task history settles after launch')
+                choose('a.txt', False)
+                before = reader_view(loaded(fixture))
+                click('taskHistory')
+                wait(lambda: files()['ui']['historyVisible'] and not files()['task_busy'],
+                     'the History dialog loads its task receipts')
+                after = reader_view(loaded(fixture))
+                assert after == before and after['reader'] and files()['watching'], (before, after)
+                record('reading task History preserves the active reader, generation and selection', **after)
+                added = fixture/'while-history-is-open.txt'
+                added.touch()
+                wait(lambda: any(row['name'] == added.name for row in files()['rows']),
+                     'the original watcher observes a real insertion while History is open')
+                changed = reader_view(loaded(fixture))
+                assert (files()['ui']['historyVisible'] and changed['generation'] > before['generation']
+                        and changed['selection'] == ['a.txt'])
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['historyVisible'], 'the original History dialog closes')
+                added.unlink()
+                wait(lambda: not any(row['name'] == added.name for row in files()['rows']),
+                     'the directory watches the fixture removal as well')
+                loaded(fixture)
+                record('the watcher still updates an open listing while the task History dialog is shown')
             choose('<b>literal.txt',False)
             wait(lambda:any(r['name']=='<b>literal.txt'and r['textFormat']==0 for r in files()['ui']['visibleRows']),'actual file label uses literal plain text')
             time.sleep(.12)
@@ -3537,9 +3567,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert window()['pid']==app_pid and (fixture/'interrupted-ui.txt').read_text()=='later edit' and not (fixture/'a.txt').exists()
                     click('taskHistory')
                     review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'real interrupted task review button')
+                    if args.task_review_reader:
+                        wait(lambda: not files()['task_busy'], 'History finishes before the first recovery inspection')
+                        inspection_reader = reader_view(loaded(fixture))
                     box=review['geometry'];w=window();scale=state()['outputs'][0]['scale']
                     ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
                     wait(lambda:files()['ui'].get('recoveryVisible') and files()['ui'].get('recoveryPlan',{}).get('can_apply'),'actual read-only recovery review')
+                    if args.task_review_reader:
+                        actual_reader = reader_view(loaded(fixture))
+                        assert actual_reader == inspection_reader and actual_reader['reader'], (inspection_reader, actual_reader)
+                        record('inspecting an actual interrupted rename keeps the active directory reader', **actual_reader)
                     result['task_interruption']=dict(original_worker=held,review=files())
                     capture(session['display'],session['xauthority'],run/'task-recovery-review.png',session['host_window'])
                     assert (fixture/'interrupted-ui.txt').exists() and not (fixture/'a.txt').exists()

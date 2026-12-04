@@ -762,7 +762,8 @@ class FileTasks(QObject):
                 self._journal_ns = history['journal_ns']
                 self.handle_event(history)
             self.flush_journal()
-            if not self.closing:self.browser.refresh()
+            if not self.closing and request['operation'] not in READ_ONLY_TASK_REQUESTS:
+                self.browser.refresh()
             self.changed.emit();self.settled.emit()
             if not self.closing:
                 if code and request['operation']!='history':self.launch(dict(operation='history'))
