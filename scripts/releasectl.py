@@ -38,6 +38,7 @@ VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
 CHROMIUM_LOCK = 'dependencies/chromium/runtime-lock.json'
 CHROMIUM_RUNTIME = '.local/chromium'
 CHROMIUM_PATCH = 'dependencies/chromium/0001-preserve-selection-when-plain-paste-is-empty.patch'
+CHROMIUM_STRIP = 'third_party/llvm-build/Release+Asserts/bin/llvm-strip'
 STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
 INSTALL_PREFIX = '.install-'
@@ -591,6 +592,22 @@ def fingerprint(directory, *, seal=False):
     return dict(entries=count, sha256=digest.hexdigest())
 
 
+def strip_chromium_runtime(runtime, strip, work):
+    binaries = []
+    for path in sorted(runtime.rglob('*')):
+        if not path.is_file():
+            continue
+        with path.open('rb') as stream:
+            header = stream.read(18)
+        if header.startswith(b'\x7fELF') and len(header) == 18:
+            byte_order = {1: 'little', 2: 'big'}.get(header[5])
+            # ET_EXEC and ET_DYN are loaded at runtime. Keep relocatable
+            # objects and every non-ELF resource exactly as built.
+            if byte_order and int.from_bytes(header[16:18], byte_order) in (2, 3):
+                binaries.append(str(path.relative_to(runtime)))
+    work.run([str(strip), '--strip-unneeded', '--', *binaries], cwd=runtime, check=True)
+
+
 def prepare_chromium(candidate, build, work):
     lock = json.loads((candidate/CHROMIUM_LOCK).read_text())
     patch = candidate/CHROMIUM_PATCH
@@ -621,6 +638,15 @@ def prepare_chromium(candidate, build, work):
         directory.chmod(0o755)
     shutil.copyfile(source/'LICENSE', runtime/'LICENSE')
     (runtime/'LICENSE').chmod(0o644)
+    if 'elf_strip' in lock:
+        strip_lock = lock['elf_strip']
+        strip = source/CHROMIUM_STRIP
+        with strip.open('rb') as tool:
+            if hashlib.file_digest(tool, 'sha256').hexdigest() != strip_lock['tool_sha256']:
+                raise ValueError('Chromium strip tool differs from the selected revision lock')
+        if fingerprint(runtime) != strip_lock['input_payload']:
+            raise ValueError('Unstripped Chromium contents differ from the selected revision lock')
+        strip_chromium_runtime(runtime, strip, work)
     if fingerprint(runtime, seal=True) != lock['payload']:
         raise ValueError('Chromium runtime contents differ from the selected revision lock')
     return lock

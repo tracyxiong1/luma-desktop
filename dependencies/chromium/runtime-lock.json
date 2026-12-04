@@ -4,6 +4,13 @@
   "patch_sha256": "5004378ff5f09073a24c4c19eaa6456b77f97c4682cd6fd5b3dc9a91de5970d5",
   "payload": {
     "entries": 5701,
-    "sha256": "1b1a5270f7ec862bf0302af995be89a956dad3fc67d9c83e69195f341788ec28"
+    "sha256": "eab2a84bf266e3207bea4e6e74b92b05de61023a6739cb6e65ce7f3e36e84373"
+  },
+  "elf_strip": {
+    "tool_sha256": "035c77278382661ced6500acf62264d2ff005a67174d3c574bdd66b6909906a9",
+    "input_payload": {
+      "entries": 5701,
+      "sha256": "5cb905b92a0c56bdf0710452a471401faa0e98ae30ee7907cd7cda59d95b1c76"
+    }
   }
 }
