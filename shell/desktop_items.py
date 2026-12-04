@@ -53,6 +53,10 @@ class DesktopItems(QObject):
     def message(self):
         return self.error
 
+    @Property(bool, notify=changed)
+    def hasContent(self):
+        return bool(self.items or self.error)
+
     @Property(str, notify=changed)
     def revision(self):
         return str(self.generation)

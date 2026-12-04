@@ -65,10 +65,10 @@ def presented_chooser(desk):
                  and w['visible'] and w['buffer']), None)
 
 
-def directory_watcher(session):
+def directory_watcher(session, product=ROOT):
     shell = session['shell_pid']
     children = Path(f'/proc/{shell}/task/{shell}/children').read_text().split()
-    scanner = os.fsencode(ROOT/'scripts/desktop_items_scan.py')
+    scanner = os.fsencode(product/'scripts/desktop_items_scan.py')
     for child in children:
         proc = Path('/proc')/child
         try:
@@ -100,6 +100,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'desktop-items-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -127,6 +128,10 @@ def main():
     paths += [ROOT/'files/scan.py', ROOT/'files/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/main.py']
     sources.update({str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
     result = dict(passed=False, remote=args.remote_input, checks=[], core_builds=[], source_sha256=sources)
+    product, launch = ROOT, helpers.launch
+    if args.installed_bundle:
+        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -134,14 +139,17 @@ def main():
 
     try:
         run = base/'primary'
-        with helpers.launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
+        with launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
-            documents.install_reader(base, profile, 'wayland')
+            documents.install_reader(base, profile, 'wayland', product=product)
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, client)
                     assert panel(desk, 'desktop_items') is None
+                    initial_panels = set(wait(lambda: shell(desk).get('panel_entries'),
+                                              'the native menu-bar observer is registered'))
+                    assert len(initial_panels) == 1, initial_panels
                     toggled(desk, True)
                     wallpaper.key(desk, 'd')
                     wait(lambda: workspace.model(desk)['desktop_shown'], 'Show Desktop from keyboard')
@@ -149,18 +157,20 @@ def main():
                     rows = wait(lambda: shell(desk).get('desktop_items_ui', {}).get('rows') if row(desk, document.name)
                                 and row(desk, folder.name) else None, 'both real desktop entries')
                     assert {item['name'] for item in rows} == {folder.name, document.name}
+                    panels_with_items = set(shell(desk)['panel_entries'])
+                    assert len(panels_with_items) == 2 and initial_panels < panels_with_items
                     assert pref.read_text() == '1\n'
                     capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
 
-                    watcher = wait(lambda: directory_watcher(session), 'Shell child with a live inotify descriptor')
+                    watcher = wait(lambda: directory_watcher(session, product), 'Shell child with a live inotify descriptor')
                     # Cross the old 2.5-second retry interval with an unchanged directory.
                     time.sleep(3.1)
-                    assert directory_watcher(session) == watcher, 'idle desktop reader was restarted'
+                    assert directory_watcher(session, product) == watcher, 'idle desktop reader was restarted'
                     trigger = directory/'Watcher event.txt'
                     trigger.write_text('directory event', encoding='utf-8')
                     wait(lambda: row(desk, trigger.name), 'new file appears in the live desktop grid')
-                    next_watcher = wait(lambda: current if (current := directory_watcher(session))
+                    next_watcher = wait(lambda: current if (current := directory_watcher(session, product))
                                         and current != watcher else None, 'file event replaces the idle reader')
                     trigger.unlink()
                     wait(lambda: not row(desk, trigger.name), 'deleted file leaves the live desktop grid')
@@ -170,17 +180,19 @@ def main():
                     displaced_directory = home/'Displaced desktop'
                     directory.rename(displaced_directory)
                     wait(lambda: not panel(desk, 'desktop_items'), 'missing desktop withdraws the surface')
-                    parent_watcher = wait(lambda: directory_watcher(session), 'watcher for the missing desktop folder')
+                    parent_watcher = wait(lambda: directory_watcher(session, product), 'watcher for the missing desktop folder')
                     displaced_directory.rename(directory)
                     wait(lambda: row(desk, document.name) and row(desk, folder.name), 'recreated desktop restores items')
+                    assert set(shell(desk)['panel_entries']) == panels_with_items
+                    record('the first listing creates one native panel and the next listing reuses it')
                     record('moving the Desktop folder away and back refreshes through the parent watcher',
                            missing_reader=parent_watcher)
 
                     external = home/'External target.txt'
                     link = directory/'External link.txt'
-                    watcher = wait(lambda: directory_watcher(session), 'watcher on the restored directory')
+                    watcher = wait(lambda: directory_watcher(session, product), 'watcher on the restored directory')
                     link.symlink_to(external)
-                    wait(lambda: (current := directory_watcher(session)) and current != watcher,
+                    wait(lambda: (current := directory_watcher(session, product)) and current != watcher,
                          'watcher observes the dangling symlink')
                     assert not row(desk, link.name)
                     external.write_text('first external target', encoding='utf-8')
@@ -271,18 +283,18 @@ def main():
                         client.close(control)
 
         second = base/'reopened'
-        with helpers.launch(second, home, profile, remote=not args.remote_input, demo=False,
-                            extra_args=('--profile', args.profile)) as (_, session):
+        with launch(second, home, profile, remote=not args.remote_input, demo=False,
+                    extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, second, control) if not args.remote_input else None
                 try:
                     desk = helpers.Desktop(second, session, control, client)
                     wait(lambda: row(desk, renamed.name), 'saved enable shows actual items after restart')
-                    wait(lambda: directory_watcher(session), 'reopened desktop starts a watcher')
+                    wait(lambda: directory_watcher(session, product), 'reopened desktop starts a watcher')
                     toggled(desk, False)
                     wait(lambda: not panel(desk, 'desktop_items'), 'real checkbox withdraws desktop item surface')
-                    wait(lambda: not directory_watcher(session), 'disabling desktop items closes the watcher')
+                    wait(lambda: not directory_watcher(session, product), 'disabling desktop items closes the watcher')
                     assert (folder/'Inside.txt').is_file() and renamed.is_file() and pref.read_text() == '0\n'
                     record('saved visibility survives session reopen and disabling withdraws items and closes the watcher')
                 finally:

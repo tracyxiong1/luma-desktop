@@ -16,7 +16,10 @@ ApplicationWindow {
             background: wallpapers.get(modelData.name)
         }
     }
-    DesktopItemsWindow { bridge: desktop }
+    DeferredWindow {
+        requested: desktop.ready && desktopItems.hasContent
+        sourceComponent: DesktopItemsWindow { bridge: desktop }
+    }
     TopPanel { id: topPanel; bridge: desktop }
     DeferredWindow {
         requested: desktop.screenSharingGeneration.length > 0
