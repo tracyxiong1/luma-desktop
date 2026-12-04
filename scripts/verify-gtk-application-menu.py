@@ -115,9 +115,12 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         desk.send('key', 'End')
         actor.node('Application Menu', 'push button', focused=True)
         assert desk.state()['dock_keyboard']['generation'] == entry['generation']
-        desk.send('key', 'KP_Enter')
+        assert panel()['application_menu']['instantiated'] is False
+        actor.press('Application Menu', 'push button')
+        wait(lambda: panel()['application_menu']['opened'], 'AT-SPI opens the first application popup')
+        assert panel()['application_menu']['instantiated'] is True
         confirm_popup('application_menu', 'opened', 'focused')
-    record('Home and End reach the first and last real headers as the app menu is withdrawn and restored')
+    record('Home and End still work after header withdrawal and an AT-SPI press creates the first popup')
 
     menus = ('desktops', 'window', 'controls', 'notifications', 'application')
     for index, name in enumerate(menus):
@@ -188,6 +191,8 @@ def exercise(desk, session, record, xwayland, compact_result=None):
         'kind': 'action', 'label': 'Finish Sample', 'enabled': False, 'action': 1,
     }
     assert menu()['window'] == str(window['id'])
+    assert menu()['visible'] and menu()['instantiated'] is False and not menu()['opened']
+    record('the exported menu header is visible before its popup is created')
     record('the actual GTK window supplies the original hierarchy and the real disabled action state')
     endpoint = dict(window['gtk_menu'], pid=os.getpid())
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
@@ -268,6 +273,8 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         level(2, 'Advanced')
 
     open_menu()
+    assert menu()['instantiated'] is True and menu()['opening'] and menu()['window'] == str(window['id'])
+    record('the first keyboard open creates a native popup for the original GTK window')
     advanced()
     desk.send('key', 'Return')
     level(2, 'Advanced')

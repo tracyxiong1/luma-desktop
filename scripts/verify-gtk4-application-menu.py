@@ -151,6 +151,7 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             return node
 
     def open_root(*, keyboard=False):
+        previous = menu()
         if keyboard:
             if panel().get('native_focused'):
                 desk.send('key', 'Escape')
@@ -170,6 +171,11 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             desk.click(bar, menu()['button'])
         wait(lambda: menu().get('opened') and menu().get('focused'), 'the application menu receives native focus')
+        if previous['instantiated'] is False:
+            view = menu()
+            assert view['instantiated'] is True and view['opening'] and view['window'] == previous['window']
+            record('the first header action creates a native popup for the original GTK 4 window',
+                   input='keyboard' if keyboard else 'pointer', opening=view['opening'], window=view['window'])
 
     def turn_page(key, depth, title):
         desk.send('key', key)
@@ -215,6 +221,8 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
     endpoint = wait(lambda: gtk_window().get('gtk_menu'), 'the original window provides menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
+    assert menu()['instantiated'] is False and not menu()['opened']
+    record('the exported GTK 4 menu header is visible before its popup is created')
     if typeahead:
         open_root(keyboard=True)
         desk.send('key', 'Down')

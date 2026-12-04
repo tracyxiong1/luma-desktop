@@ -28,6 +28,7 @@ Window {
     readonly property var notificationCenter: notificationLoader.item
     readonly property bool notificationCenterOpen: notificationCenter?.visible ?? false
     readonly property var controlCenter: controlLoader.item
+    readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
@@ -105,11 +106,12 @@ Window {
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
             selected_menu: ["desktops", "window", "controls", "notifications", "application"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
-            application_menu: {visible: appMenuButton.visible, opened: appMenu.visible,
-                focused: bridge.windowMenuFocused(appMenu), opening: bridge.windowMenuOpening(appMenu), window: bridge.gtkMenu.window,
-                entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title, preparing: appMenu.preparing,
-                loading: appMenu.showLoading,
-                selection: appMenu.selection,
+            application_menu: {visible: appMenuButton.visible, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
+                focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
+                opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
+                entries: bridge.gtkMenu.entries, depth: appMenu?.depth ?? 0, title: appMenu?.page.title ?? "",
+                preparing: appMenu?.preparing ?? false, loading: appMenu?.showLoading ?? false,
+                selection: appMenu?.selection ?? -1,
                 label_fits: appMenuButton.availableWidth >= appMenuButton.contentItem.implicitWidth,
                 button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
@@ -523,12 +525,30 @@ Window {
         MenuHeader {
             id: appMenuButton
             visible: panel.bridge.gtkMenu.entries.length > 0
-            onVisibleChanged: if (!visible) Qt.callLater(panel.restoreAvailableHeader)
+            onVisibleChanged: {
+                if (!visible) {
+                    appMenuPress.cancel()
+                    Qt.callLater(panel.restoreAvailableHeader)
+                }
+            }
             text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Accessible.name: qsTr("Application Menu")
             PopupTrigger { id: appMenuPress; bridge: panel.bridge }
+            function ensurePopup() {
+                appMenuLoader.active = true
+                return appMenuLoader.item
+            }
             onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
-            onClicked: appMenu.openPair(appMenuPress.take(), panel.bridge.capturePopupInput())
+            onClicked: {
+                const press = appMenuPress.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
             onCanceled: appMenuPress.cancel()
             onActiveFocusChanged: {
                 if (!activeFocus) appMenuPress.cancel()
@@ -538,21 +558,27 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: appMenu.openKey()
-            Accessible.onPressAction: appMenu.openAccessible()
-            GtkApplicationMenu {
-                id: appMenu
-                parent: appMenuButton
-                bridge: panel.bridge
-                bottomLimit: panel.popupBottom(parentPosition.x, width)
-                parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
-                    + appMenuButton.width - width), panel.height)
-                onOpened: Qt.callLater(panel.record)
-                onClosed: Qt.callLater(panel.record)
-                onDepthChanged: Qt.callLater(panel.record)
-                onPreparingChanged: Qt.callLater(panel.record)
-                onShowLoadingChanged: Qt.callLater(panel.record)
-                onSelectionChanged: Qt.callLater(panel.record)
+            onOpenFromKeyboard: ensurePopup()?.openKey()
+            Accessible.onPressAction: { appMenuPress.cancel(); ensurePopup()?.openAccessible() }
+            Loader {
+                id: appMenuLoader
+                active: false
+                onLoaded: Qt.callLater(panel.record)
+                sourceComponent: Component {
+                    GtkApplicationMenu {
+                        parent: appMenuButton
+                        bridge: panel.bridge
+                        bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
+                            + appMenuButton.width - width), panel.height)
+                        onOpened: Qt.callLater(panel.record)
+                        onClosed: Qt.callLater(panel.record)
+                        onDepthChanged: Qt.callLater(panel.record)
+                        onPreparingChanged: Qt.callLater(panel.record)
+                        onShowLoadingChanged: Qt.callLater(panel.record)
+                        onSelectionChanged: Qt.callLater(panel.record)
+                    }
+                }
             }
         }
     }

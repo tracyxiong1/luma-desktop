@@ -70,6 +70,8 @@ def main():
                         help='open the right-click menu from a desktop without a focused window')
     parser.add_argument('--expect-deferred-workspace-menus', action='store_true',
                         help='check that all three workspace popups are still lazy after Shell startup')
+    parser.add_argument('--expect-deferred-application-menu', action='store_true',
+                        help='check that the application popup is absent after Shell startup')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -182,6 +184,15 @@ def main():
             if args.expect_deferred_workspace_menus:
                 result['initial_workspace_menus'] = workspace_menu_instances(initial[2])
                 record('the original Shell presents both panels before creating the workspace menus')
+
+            def application_menu_instance(diagnostic):
+                menu = diagnostic['top_panel']['application_menu']
+                assert menu['instantiated'] is False and not menu['opened'], menu
+                return menu['instantiated']
+
+            if args.expect_deferred_application_menu:
+                result['initial_application_menu_instantiated'] = application_menu_instance(initial[2])
+                record('the original Shell presents both panels before creating the application menu popup')
 
             def long_windows(snapshot):
                 return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
@@ -369,6 +380,8 @@ def main():
                         run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns'])
                 if args.expect_deferred_workspace_menus:
                     result['cycles'][-1]['workspace_menus'] = workspace_menu_instances(ui)
+                if args.expect_deferred_application_menu:
+                    result['cycles'][-1]['application_menu_instantiated'] = application_menu_instance(ui)
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
                     image.save(run/'over-budget.png')
