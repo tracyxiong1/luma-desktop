@@ -981,7 +981,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const change = secondaryChange ?? { width, height, scale };
     // A superseded size may have reached the compositor but not this canvas.
     // The latest size can match the old canvas even when it differs from target.
-    const refreshNeeded = secondaryChange || supersedesResize || (samePhysicalSize && logicalChange);
+    // A reconnect can also decode the old scene at the right pixel size before
+    // the previous lease's output change has been presented.
+    const pendingPresentation = target.presented_configuration_id !== target.configuration_id ||
+        capabilities.output.pending_configuration_id !== null;
+    const refreshNeeded = secondaryChange || supersedesResize || pendingPresentation ||
+        (samePhysicalSize && logicalChange);
     const applied = await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
@@ -999,7 +1004,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           client._fbWidth === output.physical_width && client._fbHeight === output.physical_height;
       const secondaryReady = !secondaryChange ||
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
-      const hasPresentation = !refreshNeeded || output.presented_configuration_id === applied.configuration_id;
+      const hasPresentation = output.presented_configuration_id === applied.configuration_id;
       const now = performance.now();
       if (hasExpectedGeometry && secondaryReady && hasPresentation) {
         frameDeadline ??= now + frameBudget;

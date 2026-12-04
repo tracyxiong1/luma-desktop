@@ -572,42 +572,80 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         return
 
     viewport(1356, 900, 1.25)
-    _, only = wait_single((detached['width'], detached['height'], 1.25))
+    single, only = wait_single((detached['width'], detached['height'], 1.25))
     fullscreen('before disconnecting during replug', only)
+    early_reconnect = result['reconnect_before_replug_presents']
+    if early_reconnect:
+        desk.browser_click(page.locator('#fixed-size-open'))
+        panel = page.locator('#fixed-size-panel')
+        desk.browser_click(panel.get_by_role('button', name='使用当前尺寸'))
+        desk.browser_click(panel.get_by_role('button', name='应用'))
+        page.wait_for_timeout(350)  # Let the fixed-size form's debounced output request finish.
+        wait_single((single['width'], single['height'], 1.25))
+        assert not page.locator('#resize').is_checked()
     former = leases[-1]
     first_request = len(requests)
     process = os.pidfd_open(original['pid'])
     try:
         signal.pidfd_send_signal(process, signal.SIGSTOP)
         try:
-            desk.browser_click(toggle)
+            with page.expect_response(lambda reply: urlsplit(reply.url).path == '/output/secondary'
+                                      and reply.request.method == 'POST') as response:
+                desk.browser_click(toggle)
+            reply = response.value
+            assert reply.status == 202
+            replug_id = reply.json()['configuration_id']
             pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
                            'the reattached secondary is accepted while the fullscreen client is paused')
             canvas = pending['output_canvas']
-            replug_id = canvas['configuration_id']
+            assert canvas['configuration_id'] == replug_id
             assert canvas['presented_configuration_id'] < replug_id
             assert desk.window(dual.APP)['layout_pending']
-            viewport(1480, 900, 1.5)
-            wait(lambda: page.evaluate('devicePixelRatio') == 1.5, 'the interrupted viewer acquires its new DPR')
-            page.wait_for_timeout(300)
-            assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
+            if not early_reconnect:
+                viewport(1480, 900, 1.5)
+                wait(lambda: page.evaluate('devicePixelRatio') == 1.5, 'the interrupted viewer acquires its new DPR')
+                page.wait_for_timeout(300)
+            paths = [path for path, _ in requests[first_request:]]
+            assert paths == ['/output/secondary'], paths
             page.locator('#disconnect').focus()
             page.keyboard.press('Enter')
             page.wait_for_selector('body[data-state=disconnected]', state='attached')
             wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
                  'the interrupted replug loses its original browser lease')
             assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
-            viewport(1440, 920, 1.5)
+            assert desk.canvas.count() == 0
+            viewport(1440, 920, 1.25 if early_reconnect else 1.5)
+            if early_reconnect:
+                with page.expect_response(lambda reply: urlsplit(reply.url).path == '/output'
+                                          and reply.request.method == 'POST') as response:
+                    page.keyboard.press('Enter')
+                reply = response.value
+                assert reply.status == 202 and leases[-1] != former
+                new_configuration = reply.json()['configuration_id']
+                page.wait_for_timeout(500)
+                current = desk.state()['output_canvas']
+                inert = page.evaluate('document.querySelector("#desktop").inert')
+                frame_count = len(input_frames)
+                desk.mouse_click(*desk.point(110, 160))
+                page.keyboard.type('unpresented layout')
+                result['reconnect_before_presentation'] = dict(
+                    accepted_configuration=new_configuration, canvas=current,
+                    viewer_state=page.locator('body').get_attribute('data-state'),
+                    inert=inert, input_frames_sent=len(input_frames) - frame_count,
+                    client=helpers.read(report))
+                assert current['presented_configuration_id'] < new_configuration
+                assert inert and len(input_frames) == frame_count, result['reconnect_before_presentation']
         finally:
             signal.pidfd_send_signal(process, signal.SIGCONT)
     finally:
         os.close(process)
 
-    wait(lambda: (canvas := desk.state()['output_canvas'])['presented_configuration_id'] == replug_id,
-         'the accepted replug presents while its originating browser remains disconnected')
-    assert page.locator('body').get_attribute('data-state') == 'disconnected'
-    assert desk.canvas.count() == 0
-    assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
+    if not early_reconnect:
+        wait(lambda: (canvas := desk.state()['output_canvas'])['presented_configuration_id'] == replug_id,
+             'the accepted replug presents while its originating browser remains disconnected')
+        assert page.locator('body').get_attribute('data-state') == 'disconnected'
+        assert desk.canvas.count() == 0
+        assert [path for path, _ in requests[first_request:]] == ['/output/secondary']
 
     if result['delay_replug_encodings']:
         page.evaluate('''() => {
@@ -640,7 +678,8 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
                 },
             };
         }''')
-    page.keyboard.press('Enter')
+    if not early_reconnect:
+        page.keyboard.press('Enter')
     handshake = result['replug_handshake'] = {'configuration_before_reconnect': replug_id}
     if result['delay_replug_encodings']:
         page.wait_for_function('() => window.replugProbe.pending() > 0')
@@ -660,17 +699,23 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
                      compositor=desk.state()['output_canvas'], client=helpers.read(report))
     assert state == 'connected', handshake
     assert not handshake.get('submitted_while_encodings_held'), handshake
-    box = page.locator('#desktop').bounding_box()
-    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
-    final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
+    if early_reconnect:
+        width, height, scale = single['width'], single['height'], 1.25
+    else:
+        box = page.locator('#desktop').bounding_box()
+        width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
+        scale = 1.5
+    final, left, right = wait_mode(desk, width, height, scale, secondary_scale or scale)
     active, client = fullscreen('after a fresh lease reconnects the interrupted replug', left)
     assert (active['id'], active['pid']) == (original['id'], original['pid'])
-    assert final['configuration_id'] > replug_id and leases[-1] != former
+    assert final['configuration_id'] >= replug_id and leases[-1] != former
+    if not early_reconnect:
+        assert final['configuration_id'] > replug_id
     assert desk.state()['output_canvas']['presented_configuration_id'] == final['configuration_id']
     new_requests = requests[first_request + 1:]
     assert new_requests and all(path == '/output' and body['lease'] == leases[-1] for path, body in new_requests)
     assert {key: new_requests[-1][1][key] for key in ('width', 'height', 'scale')} == {
-        'width': width, 'height': height, 'scale': 1.5,
+        'width': width, 'height': height, 'scale': scale,
     }
     assert post('/output/secondary', dict(lease=former, sequence=10000, connected=False)) == 409
     assert toggle.inner_text() == '断开副屏'
@@ -1171,6 +1216,8 @@ def main():
                         help='disconnect with a secondary replug and a viewport resize still pending')
     parser.add_argument('--delay-replug-encodings', action='store_true',
                         help='hold the fresh RFB SetEncodings briefly before releasing it in order')
+    parser.add_argument('--reconnect-before-replug-presents', action='store_true',
+                        help='reconnect at the same framebuffer size while the accepted replug is still pending')
     parser.add_argument('--churn-cycles', type=int, default=0,
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -1185,6 +1232,8 @@ def main():
         parser.error('--interrupt-replug requires --hotplug')
     if args.delay_replug_encodings and not args.interrupt_replug:
         parser.error('--delay-replug-encodings requires --interrupt-replug')
+    if args.reconnect_before_replug_presents and (not args.interrupt_replug or args.delay_replug_encodings):
+        parser.error('--reconnect-before-replug-presents requires --interrupt-replug without --delay-replug-encodings')
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -1208,6 +1257,7 @@ def main():
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
                   interrupt_replug=args.interrupt_replug,
                   delay_replug_encodings=args.delay_replug_encodings,
+                  reconnect_before_replug_presents=args.reconnect_before_replug_presents,
                   requested_churn_cycles=args.churn_cycles,
                   requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
