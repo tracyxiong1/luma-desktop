@@ -64,6 +64,56 @@ def exercise_candidate_prune(base, home, source, manifest, record):
     manifest_for(active, manifest)
     record('pruning requires a valid default selection before retiring a candidate')
 
+    checked = base/'prune-checking'
+    resume = base/'prune-resume'
+    runner = base/'prune-gate.py'
+    runner.write_text(f"""
+from pathlib import Path
+import runpy
+import sys
+import time
+
+script = {str(ROOT/'scripts/releasectl.py')!r}
+sys.path.insert(0, str(Path(script).parent))
+main = runpy.run_path(script)['main']
+releases = main.__globals__['Releases']
+validate = releases.validate_directory
+checked, resume = Path({str(checked)!r}), Path({str(resume)!r})
+def delayed(self, directory, name=None, *, seal=False):
+    if directory.name == {stale!r} and not checked.exists():
+        checked.touch()
+        while not resume.exists():
+            time.sleep(0.05)
+    return validate(self, directory, name, seal=seal)
+releases.validate_directory = delayed
+main()
+""")
+    command = ['/usr/bin/python3', '-B', str(runner), '--store', str(store), 'prune-candidates', '--apply']
+    for name in (rollback, held, legacy, pinned):
+        command += ['--keep', name]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            wait(lambda: checked.exists() and process.poll() is None, 'prune validates the old candidate', 20)
+            with (store/'.lock').open('rb') as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with BUNDLE['launch'](store, base/'prune-concurrent', home, base/'prune-concurrent-profile') as session:
+                BUNDLE['verify_compositor'](session, versions/active, manifest)
+                changed = cli(store, 'activate', stale)
+                resume.touch()
+                output, error = process.communicate(timeout=30)
+                assert process.returncode == 0, error
+                reapplied = json.loads(output)
+                assert reapplied['selection'] == changed and reapplied['kept'][stale] == 'active'
+                assert not reapplied['removed'] and (versions/stale).is_dir()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=10)
+    cli(store, 'activate', rollback)
+    assert cli(store, 'activate', active) == selected
+    record('a default desktop starts during pruning and a newly selected candidate survives the resumed apply',
+           applied=reapplied)
+
     with BUNDLE['launch'](store, base/'prune-session', home, base/'prune-profile', bundle=held) as session:
         BUNDLE['verify_compositor'](session, versions/held, manifest)
         with subprocess.Popen(['/usr/bin/sleep', 'infinity'], cwd=versions/legacy) as old_client:
@@ -278,6 +328,12 @@ main()
             retired = wait(retired_path, 'the actual remove command renames the unused version', 25)
             assert retired.parent == versions and retired.is_dir() and not (versions/'unused').exists()
             assert retired.with_suffix('.lease').is_file()
+            with (store/'.lock').open('rb') as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with BUNDLE['launch'](store, base/'delete-concurrent', home, base/'delete-concurrent-profile') as session:
+                BUNDLE['verify_compositor'](session, versions/'current', manifest)
+                assert process.poll() is None and retired.is_dir()
+            record('the default desktop starts while a detached version is still being deleted')
         finally:
             if process.poll() is None:
                 process.kill()

@@ -213,6 +213,10 @@ def bundle_lock(directory, mode):
         os.close(fd)
 
 
+def same_bundle(identity, current):
+    return os.path.samestat(identity, current) and identity.st_ctime_ns == current.st_ctime_ns
+
+
 def running_bundles(versions):
     """Recognize already running sessions from launchers predating bundle locks."""
     active = set()
@@ -798,6 +802,17 @@ class Releases:
             _, manifest = self.validate(name)
             yield name, directory, manifest, lease
 
+    @contextmanager
+    def _inspect_bundle(self, name, *, wait=False):
+        directory = self.bundle_directory(name)
+        mode = fcntl.LOCK_SH if wait else fcntl.LOCK_SH | fcntl.LOCK_NB
+        with bundle_lock(directory, mode) as lease:
+            identity = os.fstat(lease)
+            if not same_bundle(identity, directory.lstat()):
+                raise ValueError(f'Bundle directory changed: {name}')
+            _, manifest = self.validate(name)
+            yield directory, identity, manifest
+
     def inventory(self):
         validated = {}
         for directory in sorted(self.versions.iterdir()):
@@ -808,11 +823,7 @@ class Releases:
             try:
                 # Hash only the pinned directory. Other versions and the
                 # default selection can be opened while this read is in progress.
-                with bundle_lock(directory, fcntl.LOCK_SH) as lease:
-                    identity = os.fstat(lease)
-                    if not os.path.samestat(identity, directory.lstat()):
-                        raise ValueError(f'Bundle directory changed: {name}')
-                    manifest = self.validate_directory(directory, name)
+                with self._inspect_bundle(name, wait=True) as (_, identity, manifest):
                     validated[name] = (identity, manifest)
             except (OSError, ValueError):
                 validated[name] = (None, None)
@@ -830,8 +841,7 @@ class Releases:
                     labels.append('previous')
                 try:
                     current = directory.lstat()
-                    if (identity is None or not os.path.samestat(identity, current)
-                            or identity.st_ctime_ns != current.st_ctime_ns):
+                    if identity is None or not same_bundle(identity, current):
                         raise ValueError(f'Bundle directory changed during inventory: {name}')
                     # A shared lock holder may still be starting and have
                     # no child process referring to the bundle yet.
@@ -851,9 +861,10 @@ class Releases:
                     versions.append(dict(name=name, protection=labels+['invalid'], removable=False))
             return dict(selection=state, versions=versions)
 
-    def _retire(self, directory):
+    def _detach_bundle(self, directory):
         # Record the original inode before moving it out of the selectable
-        # namespace. A later removal can finish cleanup after interruption.
+        # namespace. Stage and install locks stay held through deletion, and
+        # a later removal can finish cleanup after interruption.
         with tempfile.NamedTemporaryFile(prefix=REMOVE_PREFIX, suffix='.lease', dir=self.versions,
                                          delete=False) as lease:
             fcntl.flock(lease, fcntl.LOCK_EX)
@@ -865,29 +876,77 @@ class Releases:
             sync_directory(self.versions)
             directory.rename(retired)
             sync_directory(self.versions)
+            return retired, marker
+
+    def _cleanup_detached(self, detached):
+        for retired, marker in detached:
             remove_worktree(retired)
             marker.unlink()
+        if detached:
             sync_directory(self.versions)
+
+    def _check_unselected(self, name):
+        selection = self.state()
+        if name in (selection['active'], selection['previous']):
+            raise ValueError(f'Bundle is selected or retained for rollback: {name}')
 
     def remove(self, name):
         version_name(name)
-        with self.locked('.stage.lock'), self.locked('.install.lock'), self.locked():
+        with self.locked('.stage.lock'), self.locked('.install.lock'):
             BundleWork().recover(self.versions, REMOVE_PREFIX, REMOVE_LEASE)
-            state = self.state()
-            if name in (state['active'], state['previous']):
-                raise ValueError(f'Bundle is selected or retained for rollback: {name}')
+            self._check_unselected(name)
             if not os.path.lexists(self.versions/name):
                 return dict(name=name, removed=False)
-            directory, manifest = self.validate(name)
-            with ExitStack() as guard:
-                try:
-                    guard.enter_context(bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB))
-                except BlockingIOError:
-                    raise ValueError(f'Bundle is in use: {name}') from None
-                if name in running_bundles(self.versions):
-                    raise ValueError(f'Bundle is in use: {name}')
-                self._retire(directory)
+            try:
+                with self._inspect_bundle(name) as (directory, identity, manifest):
+                    pass
+                with self.locked(), bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB) as lease:
+                    self._check_unselected(name)
+                    if not same_bundle(identity, os.fstat(lease)):
+                        raise ValueError(f'Bundle directory changed: {name}')
+                    if name in running_bundles(self.versions):
+                        raise ValueError(f'Bundle is in use: {name}')
+                    detached = self._detach_bundle(directory)
+            except BlockingIOError:
+                raise ValueError(f'Bundle is in use: {name}') from None
+            self._cleanup_detached([detached])
             return dict(name=name, commit=manifest['commit'], removed=True)
+
+    def _prune_plan(self, selection, cutoff, keep):
+        eligible, kept = {}, {}
+        running = running_bundles(self.versions)
+        for directory in sorted(self.versions.iterdir()):
+            name = directory.name
+            if name.startswith('.'):
+                continue
+            candidate = CANDIDATE_NAME.fullmatch(name)
+            if name == selection['active']:
+                kept[name] = 'active'
+            elif name == selection['previous']:
+                kept[name] = 'previous'
+            elif name in keep:
+                kept[name] = 'explicit'
+            elif not candidate:
+                kept[name] = 'named'
+            elif selection['active'] is None:
+                kept[name] = 'no_active'
+            else:
+                try:
+                    if directory.lstat().st_mtime_ns >= cutoff:
+                        kept[name] = 'recent'
+                    elif name in running:
+                        kept[name] = 'in_use'
+                    else:
+                        with self._inspect_bundle(name) as (_, identity, manifest):
+                            if not manifest['commit'].startswith(candidate[1]):
+                                kept[name] = 'invalid'
+                            else:
+                                eligible[name] = identity
+                except BlockingIOError:
+                    kept[name] = 'in_use'
+                except (OSError, ValueError):
+                    kept[name] = 'invalid'
+        return eligible, kept
 
     def prune_candidates(self, older_than_hours, keep, *, apply=False):
         if older_than_hours < 1:
@@ -897,65 +956,62 @@ class Releases:
             if apply:
                 locks.enter_context(self.locked('.stage.lock'))
                 locks.enter_context(self.locked('.install.lock'))
-            locks.enter_context(self.locked())
             if apply:
                 BundleWork().recover(self.versions, REMOVE_PREFIX, REMOVE_LEASE)
-            selection = self.state()
             cutoff = time.time_ns() - older_than_hours * 3_600_000_000_000
-            result = dict(mode='apply' if apply else 'preview', selection=selection,
-                          older_than_hours=older_than_hours, candidates=[], removed=[], kept={})
-            active_valid = None
-            for directory in sorted(self.versions.iterdir()):
-                name = directory.name
-                if name.startswith('.'):
-                    continue
-                reason = None
-                if name == selection['active']:
-                    reason = 'active'
-                elif name == selection['previous']:
-                    reason = 'previous'
-                elif name in keep:
-                    reason = 'explicit'
-                elif not (candidate := CANDIDATE_NAME.fullmatch(name)):
-                    reason = 'named'
-                elif selection['active'] is None:
-                    reason = 'no_active'
-                elif directory.lstat().st_mtime_ns >= cutoff:
-                    reason = 'recent'
-                if reason:
-                    result['kept'][name] = reason
-                    continue
-                with ExitStack() as lease:
-                    try:
-                        lease.enter_context(bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB))
-                        _, manifest = self.validate(name)
-                    except BlockingIOError:
-                        result['kept'][name] = 'in_use'
-                        continue
-                    except (OSError, ValueError):
-                        result['kept'][name] = 'invalid'
-                        continue
-                    if not manifest['commit'].startswith(candidate[1]):
-                        result['kept'][name] = 'invalid'
-                        continue
-                    if name in running_bundles(self.versions):
-                        result['kept'][name] = 'in_use'
-                        continue
-                    if active_valid is None:
+            while True:
+                selection = self.state()
+                eligible, kept = self._prune_plan(selection, cutoff, keep)
+                detached = []
+                candidates = []
+                # Pin the checked default until the selection is rechecked and
+                # any available candidates have left the selectable namespace.
+                with ExitStack() as active:
+                    active_identity = None
+                    if eligible:
                         try:
-                            self.validate(selection['active'])
+                            active_dir, active_identity, _ = active.enter_context(
+                                self._inspect_bundle(selection['active']))
                         except (OSError, ValueError):
-                            active_valid = False
-                        else:
-                            active_valid = True
-                    if not active_valid:
-                        result['kept'][name] = 'invalid_active'
-                        continue
-                    if apply:
-                        self._retire(directory)
-                        result['removed'].append(name)
-                    result['candidates'].append(name)
-            return result
+                            pass
+                    with self.locked():
+                        if self.state() != selection:
+                            continue
+                        if active_identity is not None:
+                            try:
+                                if not same_bundle(active_identity, active_dir.lstat()):
+                                    active_identity = None
+                            except OSError:
+                                active_identity = None
+                        running = running_bundles(self.versions) if eligible else set()
+                        for name, identity in eligible.items():
+                            directory = self.versions/name
+                            with ExitStack() as guard:
+                                try:
+                                    lease = guard.enter_context(bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB))
+                                    current = os.fstat(lease)
+                                except BlockingIOError:
+                                    kept[name] = 'in_use'
+                                    continue
+                                except OSError:
+                                    kept[name] = 'invalid'
+                                    continue
+                                if not same_bundle(identity, current):
+                                    kept[name] = 'invalid'
+                                elif current.st_mtime_ns >= cutoff:
+                                    kept[name] = 'recent'
+                                elif name in running:
+                                    kept[name] = 'in_use'
+                                elif active_identity is None:
+                                    kept[name] = 'invalid_active'
+                                else:
+                                    if apply:
+                                        detached.append(self._detach_bundle(directory))
+                                    candidates.append(name)
+                self._cleanup_detached(detached)
+                return dict(mode='apply' if apply else 'preview', selection=selection,
+                            older_than_hours=older_than_hours, candidates=candidates,
+                            removed=candidates if apply else [], kept=kept)
 
     def export(self, name, output, *, work=None):
         work = work if work is not None else BundleWork()
