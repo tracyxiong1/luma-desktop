@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# Qt's library probe also imports from the selected bundle in the test namespace.
+export PYTHONDONTWRITEBYTECODE=1
 export LUMA_ORIGIN_NETNS="$(readlink /proc/self/ns/net)"
 export LUMA_WEBRTC_TEST_RATE_KBIT="${LUMA_WEBRTC_TEST_RATE_KBIT:-}"
 if [[ -n "$LUMA_WEBRTC_TEST_RATE_KBIT" && ! "$LUMA_WEBRTC_TEST_RATE_KBIT" =~ ^[1-9][0-9]*$ ]]; then
