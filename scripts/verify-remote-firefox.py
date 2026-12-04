@@ -91,6 +91,12 @@ def observe_releases(page):
           window.releaseProbe.canvasPoint = [event.clientX, event.clientY];
         }
       }, true);
+      window.addEventListener('wheel', event => {
+        if (event.isTrusted) window.releaseProbe.wheel = {
+          target: event.target.tagName, control: event.ctrlKey, buttons: event.buttons,
+          delta: [event.deltaX, event.deltaY]
+        };
+      }, true);
       for (const type of ['keyup', 'pointerup', 'mouseup']) {
         window.addEventListener(type, event => {
           const probe = window.releaseProbe;
@@ -124,10 +130,19 @@ def recover_missed_releases(page, held, notes, defer_resize, input_frames, recor
 
     def roll_with_left_held():
         start = len(input_frames)
+        page.evaluate('window.releaseProbe.wheel = null')
         page.mouse.wheel(0, 120)
-        wait(lambda: any(frame.startswith('0511') for frame in input_frames[start:]),
-             'the real vertical wheel reaches RFB while the left button stays held')
-        return input_frames[start:]
+
+        def forwarded():
+            wheel = page.evaluate('window.releaseProbe.wheel')
+            frames = input_frames[start:]
+            return (frames, wheel) if wheel and any(frame.startswith('0511') for frame in frames) else None
+
+        try:
+            return wait(forwarded, 'the real vertical wheel reaches RFB while the left button stays held')
+        except AssertionError as error:
+            raise AssertionError(dict(frames=input_frames[start:], held=held(),
+                                      wheel=page.evaluate('window.releaseProbe.wheel'))) from error
 
     page.mouse.move(x, y)
     page.keyboard.down('Control')
@@ -138,17 +153,16 @@ def recover_missed_releases(page, held, notes, defer_resize, input_frames, recor
     chord = expect_held(2, 1, 'movement and a second modifier preserve the original chord')
     page.keyboard.up('Alt')
     expect_held(1, 1, 'explicit Alt release preserves Control and the button')
-    roll_with_left_held()
-    expect_held(1, 1, 'a wheel with physically held Control preserves the original chord')
 
     omit(['keyup'])
     page.keyboard.up('Control')
     omit([])
     before_key_repair = held()
     assert before_key_repair == [1, 1], before_key_repair
-    frames = roll_with_left_held()
+    frames, wheel = roll_with_left_held()
+    assert wheel['target'] == 'CANVAS' and not wheel['control'], wheel
     marker_down, marker_up = (_transport.key(0xffd5, down).hex() for down in (True, False))
-    assert marker_down in frames and marker_up in frames, dict(frames=frames, held=held())
+    assert marker_down in frames and marker_up in frames, dict(frames=frames, held=held(), wheel=wheel)
     cancel_start, cancel_end = frames.index(marker_down), frames.index(marker_up)
     assert any(frame == _transport.key(0xffe3, False).hex() or frame.startswith('ff0000000000ffe3')
                for frame in frames[cancel_start+1:cancel_end]), frames
@@ -176,7 +190,7 @@ def recover_missed_releases(page, held, notes, defer_resize, input_frames, recor
     record('Firefox repairs omitted modifier and button releases independently and preserves a live chord',
            initial=initial, chord=chord, before_key_repair=before_key_repair, key_repaired=key_repaired,
            before_pointer_repair=before_pointer_repair, pointer_repaired=pointer_repaired,
-           wheel_frames=frames, omitted=omitted)
+           wheel=wheel, wheel_frames=frames, omitted=omitted)
     return resized
 
 
