@@ -589,21 +589,39 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
          'the original Chromium window moves to the saved desktop with a long label')
     activate_window(desk.control, desk.run, origin, desk.send, overflow='keyboard')
     wait(lambda: active_application_window() == origin, 'Notes is active on the original desktop')
-    dock = resize(320, 240 if sidebar else 360)
+    if sidebar:
+        dock = resize(320, 240)
+    else:
+        dock = resize(450, 600)
     preview = choose_window(start(), chromium['id'])
-    current = wait(lambda: ui if (ui := view()).get('generation') == preview['generation']
-                   and ui.get('selected') == preview['selected'] and ui.get('workspaceLabel') == destination else None,
-                   'the compact switcher presents the original Chromium destination')
-    expected = f"{current['position']}/{len(preview['entries'])}"
-    result['workspace_ordinal_layout'] = {key: current.get(key) for key in
-        ('scopeText', 'scopeTruncated', 'workspaceLabel', 'scopePosition', 'scopePositionFits', 'scopePositionGeometry')}
-    capture(desk.session['display'], desk.session['xauthority'], desk.run/'workspace-ordinal.png', desk.session['host_window'])
-    assert current['scopeTruncated'] and current.get('scopePosition') == expected, result['workspace_ordinal_layout']
-    assert current['scopePositionFits'] is True
-    marker, track = current['scopePositionGeometry'], current['motion']['track']
-    assert marker['visible'] and 0 < marker['width'] and track['x'] <= marker['x']
-    assert marker['x'] + marker['width'] <= track['x'] + track['width'] <= dock['width']
-    assert 0 <= marker['y'] < marker['y'] + marker['height'] <= track['y']
+
+    def check_ordinal(key, screenshot, *, expect_compact):
+        def presented():
+            ui = view()
+            track = ui.get('motion', {}).get('track', {})
+            if (ui.get('generation') == preview['generation'] and ui.get('selected') == preview['selected']
+                    and ui.get('workspaceLabel') == destination and track
+                    and all(ui['buttons'][name]['y'] >= track['y']+track['height'] for name in names) == expect_compact):
+                return ui
+
+        current = wait(presented, 'the switcher presents the original Chromium destination in the requested layout')
+        expected = f"{current['position']}/{len(preview['entries'])}"
+        layout = result[key] = {field: current.get(field) for field in
+            ('scopeText', 'scopeTruncated', 'workspaceLabel', 'scopePosition', 'scopePositionFits', 'scopePositionGeometry')}
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/screenshot, desk.session['host_window'])
+        assert current['scopeTruncated'] and current.get('scopePosition') == expected, layout
+        assert current['scopePositionFits'] is True
+        marker, track = current['scopePositionGeometry'], current['motion']['track']
+        assert marker['visible'] and 0 < marker['width'] and track['x'] <= marker['x']
+        assert marker['x'] + marker['width'] <= track['x'] + track['width'] <= dock['width']
+        assert 0 <= marker['y'] < marker['y'] + marker['height'] <= track['y']
+
+    if not sidebar:
+        check_ordinal('normal_workspace_ordinal_layout', 'workspace-ordinal-normal.png', expect_compact=False)
+        record('the normal bottom switcher keeps the position beside the long desktop label',
+               **result['normal_workspace_ordinal_layout'])
+        dock = resize(320, 360)
+    check_ordinal('workspace_ordinal_layout', 'workspace-ordinal.png', expect_compact=True)
     click('confirm')
     wait(lambda: not switcher()['active'] and active_application_window() == chromium['id']
          and desk.state()['workspaces']['active'] == str(LONG_WORKSPACE_ID),

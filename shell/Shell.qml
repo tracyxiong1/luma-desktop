@@ -3866,16 +3866,13 @@ ApplicationWindow {
                                 ? theme.tokens.font.micro : theme.tokens.font.caption)
                             color: theme.tokens.colors.muted
                             text: shellWindow.verticalDock ? switcherScope.sidebarHeading
-                                : shellWindow.compactSwitcher
-                                    ? (switcherScope.workspaceName.length ? switcherScope.workspaceName + " · " : "")
-                                        + switcherScope.modeLabel + switcherScope.hints
-                                    : switcherScope.destinationDetail
+                                : (switcherScope.workspaceName.length ? switcherScope.workspaceName + " · " : "")
+                                    + switcherScope.modeLabel + switcherScope.hints
                             textFormat: Text.PlainText
                             Accessible.name: switcherScope.destinationDetail
                         }
                         Label {
                             id: switcherPosition
-                            visible: shellWindow.compactSwitcher
                             Layout.minimumWidth: implicitWidth
                             text: switcherScope.positionText
                             font: switcherScopeHeading.font
