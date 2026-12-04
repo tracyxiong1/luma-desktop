@@ -103,6 +103,44 @@ raise SystemExit(w.main())
             events = finish(start(request, code), choice)
             return [event['task'] for event in events if event.get('event') == 'task'][-1], events
 
+        def replace_after_rename(operation, source, target, displaced, boundary):
+            code = f'''import os, shutil, sys
+from pathlib import Path
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+expected, displaced = Path({str(target)!r}), Path({str(displaced)!r})
+def replace_target():
+    duplicate = expected.with_name(expected.name+'.replacement')
+    shutil.copy2(expected, duplicate)
+    os.rename(expected, displaced)
+    os.rename(duplicate, expected)
+real_rename, real_mutate, real_update = w.rename_new, w.Task.mutate, w.Task.update
+def rename(source, target, **options):
+    result = real_rename(source, target, **options)
+    if Path(target) == expected:
+        replace_target()
+    return result
+def mutate(self, source, target, *args, **kwargs):
+    result = real_mutate(self, source, target, *args, **kwargs)
+    if Path(target) == expected:
+        replace_target()
+    return result
+def update(self, state=None, **values):
+    result = real_update(self, state, **values)
+    if values.get('published') and Path(self.value['destination']) == expected:
+        replace_target()
+    return result
+if {boundary!r} == 'syscall':
+    w.rename_new = rename
+elif {boundary!r} == 'mutation':
+    w.Task.mutate = mutate
+else:
+    w.Task.update = update
+raise SystemExit(w.main())
+'''
+            events = finish(start(dict(operation=operation, source=str(source), destination=str(target)), code))
+            return [event['task'] for event in events if event.get('event') == 'task'][-1]
+
         def linked_tree(folder):
             (folder/'nested').mkdir(parents=True)
             (folder/'original').write_text('shared bytes')
@@ -180,6 +218,27 @@ raise SystemExit(w.main())
             events=finish(job)
             return [event['task'] for event in events if event.get('event')=='task'][-1]
         try:
+            for operation, boundary in (('rename', 'syscall'), ('copy', 'mutation')):
+                original = base/f'original-{operation}'
+                original.write_bytes(b'a different inode can have identical contents')
+                target, displaced = (base/f'{operation}-{name}' for name in ('target', 'displaced'))
+                task = replace_after_rename(operation, original, target, displaced, boundary)
+                target_inode, original_inode = target.stat().st_ino, displaced.stat().st_ino
+                _, _, events = operate('undo', target_id=task['id'])
+                observation = dict(state=task['state'], recorded=task.get('output_identity'),
+                                   published_inode=original_inode, replacement_inode=target_inode,
+                                   target_remains=target.exists(), undo_accepted=not any(e['event'] == 'error' for e in events))
+                result[f'replacement_after_{boundary}'] = observation
+                assert not observation['undo_accepted'] and target.stat().st_ino == target_inode, observation
+                assert displaced.stat().st_ino == original_inode and original_inode != target_inode
+                if boundary == 'syscall':
+                    assert task['state'] == 'needs_attention' and not task['undo_available'], task
+                    assert task['mutations'][-1]['state'] == 'prepared' and not original.exists()
+                    check('a replaced rename result cannot become the task output or be moved by Undo')
+                else:
+                    assert task['state'] == 'completed' and task['output_identity']['ino'] == original_inode, task
+                    assert original.exists()
+                    check('a Copy receipt keeps the verified publication identity even after the name is reused')
             source=base/'源 file.txt';source.write_text('original\n')
             target=base/'copy.txt'
             task,req,_=operate('copy',source,target)
@@ -537,7 +596,18 @@ raise SystemExit(w.main())
             check('SIGKILL after actual rename retains durable intent and history never replays it')
             if os.stat('/dev/shm').st_dev!=os.stat(base).st_dev:
                 with tempfile.TemporaryDirectory(dir='/dev/shm',prefix='luma-file-task-')as other:
-                    other=Path(other);cross=other/'cross.txt';origin=base/'cross-original.txt';origin.write_text('cross filesystem')
+                    other=Path(other)
+                    origin=base/'cross-raced.txt';origin.write_text('preserve this source')
+                    cross, displaced = other/'cross-replaced.txt', other/'cross-displaced.txt'
+                    original_inode = origin.stat().st_ino
+                    task = replace_after_rename('move', origin, cross, displaced, 'before_trash')
+                    assert task['state'] == 'needs_attention' and not task['undo_available'], task
+                    assert origin.stat().st_ino == original_inode and origin.read_text() == 'preserve this source'
+                    assert task['output_identity']['ino'] == displaced.stat().st_ino != cross.stat().st_ino
+                    assert not task.get('source_trash') or not Path(task['source_trash']['path']).exists()
+                    assert len(task['mutations']) == 1 and task['mutations'][0]['state'] == 'applied'
+                    check('a replaced cross-filesystem publication leaves the source in its original location')
+                    cross=other/'cross.txt';origin=base/'cross-original.txt';origin.write_text('cross filesystem')
                     task,_,_=operate('move',origin,cross)
                     assert task['state']=='completed' and not origin.exists() and cross.read_text()=='cross filesystem'
                     original_data=env['XDG_DATA_HOME'];env['XDG_DATA_HOME']=str(other/'private-data')

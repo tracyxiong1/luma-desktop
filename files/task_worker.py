@@ -30,6 +30,8 @@ FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
 FOLDER_EXISTS = 'A file or folder with that name already exists.'
 TRASH_ITEM_CHANGED = 'The item in Trash changed; it has been kept'
 TRASH_ENTRY_CHANGED = 'A required item in Trash changed or is missing; nothing was overwritten'
+MOVED_ITEM_CHANGED = 'The destination changed during the move. Review the recorded locations.'
+PUBLISHED_COPY_CHANGED = 'The published copy changed before the source was moved. The source has been kept.'
 CONTENT_FINGERPRINT = 'sha256-file-blocks-v1'
 FINGERPRINT_BLOCK_SIZE = 1024 * 1024
 
@@ -239,7 +241,7 @@ def to_trash(source, mutate=rename_new, prepared=None):
         item=dict(path=str(target),info=str(info),original=original,info_text=text)
         sync_directory(infos)
         if prepared:prepared(item)
-        mutate(source,target)
+        moved = mutate(source,target)
     except DestinationOccupied:
         if trash_info_matches(item):
             info.unlink(missing_ok=True)
@@ -248,7 +250,7 @@ def to_trash(source, mutate=rename_new, prepared=None):
     except BaseException:
         if not exists(target):info.unlink(missing_ok=True)
         raise
-    item['identity']=identity(target)
+    item['identity'] = moved if moved is not None else identity(target)
     return item
 
 
@@ -505,7 +507,7 @@ class Task:
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
 
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
-               folder_creation=None, expected_contents=None):
+               folder_creation=None, expected_contents=None, published_copy=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
                   state='prepared',**self.fingerprints(source))
@@ -523,6 +525,15 @@ class Task:
             steps = self.value['mutations']
         steps.append(step)
         self.update()
+        if published_copy is not None:
+            destination, expected = published_copy
+            try:
+                current = identity(destination)
+            except OSError:
+                current = None
+            if current != expected:
+                steps.pop()
+                raise ValueError(PUBLISHED_COPY_CHANGED)
         if folder_creation is None:
             try:
                 rename_new(source, target)
@@ -545,14 +556,18 @@ class Task:
         sync_directory(Path(source).parent)
         sync_directory(Path(target).parent)
         result = identity(target)
-        if folder_creation is not None and any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
-            raise ValueError(FOLDER_CHANGED)
+        if any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
+            raise ValueError(FOLDER_CHANGED if folder_creation is not None else MOVED_ITEM_CHANGED)
         step.update(state='applied',result_identity=result)
         self.update()
+        return result
 
-    def trash(self, source, field, copy_snapshot=None):
-        return to_trash(source,lambda src,dst:self.mutate(src,dst,dict(action='trash',item=self.value[field]),copy_snapshot),
-                        lambda item:self.update(**{field:item}))
+    def trash(self, source, field, copy_snapshot=None, *, published_copy=None):
+        def commit(src, dst):
+            return self.mutate(src, dst, dict(action='trash', item=self.value[field]), copy_snapshot,
+                               published_copy=published_copy)
+
+        return to_trash(source, commit, lambda item: self.update(**{field: item}))
 
     def restore(self, item, destination, *, expected_contents=None, allow_missing_info=False):
         def commit(source, target):
@@ -707,8 +722,7 @@ class Task:
         fingerprints = self.fingerprints(payload, self.channel)
         self.channel.poll()
         self.update('committing')
-        self.mutate(payload, destination, folder_creation=request)
-        output = self.value['mutations'][-1]['result_identity']
+        output = self.mutate(payload, destination, folder_creation=request)
         self.update('completed', published=True, output_identity=output,
                     undo_available=True, message='Folder created.', **fingerprints)
 
@@ -724,8 +738,9 @@ class Task:
         if operation=='trash':
             self.channel.poll();self.update('committing')
             item=self.trash(source,'trash');self.update(trash=item,destination=item['path'])
-            fingerprints=self.fingerprints(item['path'])
-            self.update('completed',output_identity=identity(item['path']),undo_available=True,**fingerprints)
+            step = self.value['mutations'][-1]
+            fingerprints = {key: step[key] for key in ('fingerprint', 'hardlink_fingerprint', 'metadata_fingerprint')}
+            self.update('completed', output_identity=item['identity'], undo_available=True, **fingerprints)
             return
         destination=absolute_item(request['destination'])
         if request.get('target_parent_exact') and destination != request['destination']:
@@ -778,12 +793,12 @@ class Task:
                 raise ValueError(replace_error)
             backup=self.trash(destination,'replaced');self.update(replaced=backup)
         try:
-            if operation=='copy'or not same_device:self.mutate(payload,destination)
-            else:self.mutate(source,destination)
-            self.update(published=True,output_identity=identity(destination),**fingerprints)
+            output = self.mutate(payload if operation == 'copy' or not same_device else source, destination)
+            self.update(published=True, output_identity=output, **fingerprints)
             if operation=='move'and not same_device:
                 check_copy_inventory(source,copy_snapshot,'The copy finished, but the original changed and was kept')
-                self.update(source_trash=self.trash(source,'source_trash',copy_snapshot))
+                self.update(source_trash=self.trash(source, 'source_trash', copy_snapshot,
+                                                    published_copy=(destination, output)))
         except BaseException:
             # Keep both locations and the journal for explicit recovery after partial commit.
             raise

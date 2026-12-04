@@ -50,6 +50,8 @@ def main():
     parser.add_argument('--parent-selection', action='store_true', help='verify Up reveals the folder just visited')
     parser.add_argument('--address-path', action='store_true', help='verify address drafts and literal paths')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
+    parser.add_argument('--publication-replacement', action='store_true',
+                        help='verify recovery when another inode takes the name immediately after Rename')
     parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
     parser.add_argument('--preview-link-target', action='store_true', help='verify live text and invalidated image previews for external symlink targets')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
@@ -266,7 +268,8 @@ if sys.argv[0].endswith('/files/scan.py'):
     os.scandir = _scan
 '''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
-        task_gate_needed = args.task_recovery or args.batch_tasks or args.retry_destination_race or args.rename_draft
+        task_gate_needed = (args.task_recovery or args.batch_tasks or args.retry_destination_race
+                            or args.rename_draft or args.publication_replacement)
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery and --batch-tasks require --tasks'
         if task_gate_needed:
@@ -1682,6 +1685,62 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert selected_in(fixture/'Alpha') == ['note.txt']
                 record('a late rename completion preserves the newly opened folder and selection')
                 show_path(fixture)
+            if args.publication_replacement:
+                folder = fixture/'Publication'
+                folder.mkdir()
+                source, target = folder/'before.txt', folder/'after.txt'
+                source.write_bytes(b'identical bytes in two inodes')
+                original_inode = source.stat().st_ino
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(folder))
+                ev('key', 'Return')
+                loaded(folder)
+                choose(source.name, False)
+                ev('key', 'F2')
+                wait(lambda: files()['ui']['destination']['focused'], 'the actual Rename editor is focused')
+                ev('type', '--clearmodifiers', target.stem)
+                wait(lambda: files()['ui']['destinationText'] == target.name, 'the Rename editor holds the requested name')
+                arm = task_gate/'arm'
+                arm.touch()
+                ev('key', 'Return')
+                held = wait(lambda: read('task-gate-control/held.json'), 'the real worker pauses after publishing the rename')
+                assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                pidfd = os.pidfd_open(held['pid'])
+                displaced = fixture/'retained-original.txt'
+                try:
+                    assert not source.exists() and target.stat().st_ino == original_inode
+                    target.rename(displaced)
+                    shutil.copy2(displaced, target)
+                    replacement_inode = target.stat().st_ino
+                    assert replacement_inode != original_inode and target.read_bytes() == displaced.read_bytes()
+                finally:
+                    arm.unlink()
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                    finally:
+                        os.close(pidfd)
+                task = wait(lambda: value['task'] if not (value := files())['task_busy']
+                            and value['task'].get('state') == 'needs_attention' else None,
+                            'the replaced publication is available for review')
+                view = loaded(folder)
+                assert not view['selected_rows'] and not task.get('undo_available')
+                assert task['mutations'][-1]['state'] == 'prepared'
+                click('taskHistory')
+                review = wait(lambda: next((item for item in files()['ui']['recoveryButtons']
+                                            if item['id'] == task['id'] and item['geometry']['enabled']), None),
+                              'the interrupted rename can be reviewed in History')
+                click_box(review['geometry'])
+                wait(lambda: files()['ui']['recoveryVisible'], 'the real recovery dialog opens')
+                assert not files()['ui']['recoveryPlan']['can_apply']
+                assert not source.exists() and displaced.stat().st_ino == original_inode
+                assert target.stat().st_ino == replacement_inode
+                record('Rename records the occupied publication for review without selecting or moving the replacement')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['recoveryVisible'], 'the recovery dialog closes')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['historyVisible'], 'History closes')
+                ev('key', 'alt+Left')
+                loaded(fixture)
             if args.preview_neighbors:
                 neighbors = fixture/'Preview neighbors'
                 neighbors.mkdir()
