@@ -907,7 +907,9 @@ def main():
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
+    browsers = parser.add_mutually_exclusive_group()
+    browsers.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
+    browsers.add_argument('--chromium-executable', type=Path, help='use the selected Chromium for the CDP viewer')
     args = parser.parse_args()
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
@@ -961,13 +963,20 @@ def main():
                 browser = BrowserFixture(run, playwright, (1520, 1020), firefox=firefox,
                                          firefox_executable=args.firefox_executable,
                                          firefox_prefs=FirefoxViewport.preferences if firefox else None,
-                                         firefox_native_viewport=firefox)
+                                         firefox_native_viewport=firefox,
+                                         chromium_executable=args.chromium_executable)
                 try:
                     result['browser'] = 'firefox' if firefox else 'chromium'
                     result['browser_version'] = browser.browser.version
                     if firefox:
                         result['browser_executable_sha256'] = hashlib.sha256(
                             args.firefox_executable.read_bytes()).hexdigest()
+                    else:
+                        running = Path('/proc', str(browser.children[-1].pid), 'exe').resolve(strict=True)
+                        if args.chromium_executable is not None:
+                            assert running == args.chromium_executable.resolve(strict=True)
+                        with running.open('rb') as executable:
+                            result['browser_executable_sha256'] = hashlib.file_digest(executable, 'sha256').hexdigest()
                     desk = Viewer(run, session, control, browser.page, native_browser_zoom=firefox)
                     exercise(desk, report, args.secondary_scale, record,
                              hotplug=args.hotplug, result=result,

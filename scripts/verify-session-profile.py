@@ -162,8 +162,8 @@ class Desktop:
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher focus')
         self.send('key', 'ctrl+a')
         self.send('type', '--clearmodifiers', '--', desktop_id)
-        wait(lambda: len(shell().get('filtered_catalog', [])) == 1
-             and shell()['filtered_catalog'][0]['desktop_id'] == desktop_id, 'actual catalog entry')
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_actions', {}).get('result_desktop_id') == desktop_id,
+             'the Launcher selects the requested catalog entry')
         self.send('key', 'Return')
 
     def control_click(self, path, app_id, name):

@@ -251,7 +251,7 @@ def scroll_toolbar_with_wheel(page):
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
                  firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1,
-                 firefox_native_viewport=False):
+                 firefox_native_viewport=False, chromium_executable=None):
         self.children = []
         self.browser = None
         self.display_lease = None
@@ -283,7 +283,7 @@ class BrowserFixture:
             profile = run / 'browser-profile'
             with (run / 'browser.log').open('wb') as log:
                 self.children.append(subprocess.Popen([
-                    '/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
+                    str(chromium_executable or '/usr/bin/chromium'), '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
                     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update',
                     '--password-store=basic', '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                     f'--window-size={size[0]},{size[1]}', 'about:blank'], env=self.env,
