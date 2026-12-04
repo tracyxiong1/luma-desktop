@@ -248,7 +248,8 @@ def scroll_toolbar_with_wheel(page):
 
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
-                 firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1):
+                 firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1,
+                 firefox_native_viewport=False):
         self.children = []
         self.browser = None
         self.display_lease = None
@@ -269,9 +270,12 @@ class BrowserFixture:
                 self.env.update(MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11')
                 self.browser = playwright.firefox.launch(headless=False, env=self.env,
                     executable_path=firefox_executable, firefox_user_prefs=firefox_prefs)
-                context = self.browser.new_context(
-                    viewport={'width':size[0], 'height':size[1]},
-                    device_scale_factor=device_scale_factor, accept_downloads=True)
+                if firefox_native_viewport:
+                    context = self.browser.new_context(no_viewport=True, accept_downloads=True)
+                else:
+                    context = self.browser.new_context(
+                        viewport={'width':size[0], 'height':size[1]},
+                        device_scale_factor=device_scale_factor, accept_downloads=True)
                 self.page = context.new_page()
                 return
             profile = run / 'browser-profile'

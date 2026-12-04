@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise virtual dual output through the real authenticated Chromium viewer."""
+"""Exercise virtual dual output through an authenticated Chromium or Firefox viewer."""
 import argparse
 import hashlib
 import importlib.util
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import subprocess
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -28,11 +29,93 @@ spec.loader.exec_module(mixed)
 dual, helpers = mixed.dual, mixed.helpers
 
 
+class FirefoxViewport:
+    scales = (1, 1.25, 1.5, 2)
+    preferences = {
+        'toolkit.zoomManager.zoomValues': ','.join(map(str, scales)),
+        'browser.zoom.siteSpecific': False,
+    }
+
+    def __init__(self, browser):
+        self.browser = browser
+        self.page = browser.page
+        self.page.set_content('<title>Luma Firefox Viewport Probe</title>')
+        self.browser.focus('Luma Firefox Viewport Probe')
+        self.window = self.xdotool('getwindowfocus')
+
+    def xdotool(self, *args):
+        return subprocess.check_output(['xdotool', *map(str, args)], env=self.browser.env,
+                                       text=True, timeout=6).strip()
+
+    def __call__(self, width, height, scale):
+        steps = self.scales.index(scale) - self.scales.index(self.page.evaluate('devicePixelRatio'))
+        if steps:
+            key = 'ctrl+equal' if steps > 0 else 'ctrl+minus'
+            canvas = self.page.evaluate_handle('document.activeElement.closest("canvas")')
+            has_canvas_focus = canvas.as_element() is not None
+            try:
+                # noVNC forwards shortcuts from its canvas to the guest. Give
+                # the browser its zoom shortcut from the local toolbar instead.
+                if has_canvas_focus:
+                    self.page.locator('#fit').focus()
+                self.xdotool('key', '--clearmodifiers', *([key] * abs(steps)))
+                wait(lambda: self.page.evaluate('devicePixelRatio') == scale, 'Firefox applies real browser zoom')
+            finally:
+                if has_canvas_focus:
+                    canvas.evaluate('(canvas) => canvas.focus({preventScroll: true})')
+                canvas.dispose()
+        requested = [width, height]
+        actual = self.page.evaluate('[innerWidth, innerHeight]')
+        for _ in range(3):
+            if actual == requested:
+                return
+            geometry = dict(line.split('=', 1) for line in self.xdotool(
+                'getwindowgeometry', '--shell', self.window).splitlines())
+            # Round corrections toward zero so a one-CSS-pixel mismatch can
+            # settle on the intervening device pixel at fractional zoom.
+            outer_width = int(geometry['WIDTH']) + int((width - actual[0]) * scale)
+            outer_height = int(geometry['HEIGHT']) + int((height - actual[1]) * scale)
+            self.xdotool('windowsize', '--sync', self.window, outer_width, outer_height)
+            actual = self.page.evaluate('''() => new Promise(resolve => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve([innerWidth, innerHeight])));
+            })''')
+        assert actual == requested, f'Firefox viewport {actual} differs from {requested} at {scale}×'
+
+
 class Viewer(helpers.Desktop):
-    def __init__(self, run, session, control, page):
+    def __init__(self, run, session, control, page, *, native_browser_zoom=False):
         super().__init__(run, session, control, remote=True)
         self.page = page
         self.canvas = page.locator('canvas')
+        self.native_browser_zoom = native_browser_zoom
+
+    def mouse_position(self, x, y):
+        # Firefox's Playwright mouse uses coordinates before native browser zoom.
+        scale = self.page.evaluate('devicePixelRatio') if self.native_browser_zoom else 1
+        return x * scale, y * scale
+
+    def mouse_click(self, x, y):
+        self.page.mouse.click(*self.mouse_position(x, y))
+
+    def mouse_move(self, x, y, *, steps=1):
+        self.page.mouse.move(*self.mouse_position(x, y), steps=steps)
+
+    def browser_click(self, locator):
+        if self.native_browser_zoom:
+            locator.scroll_into_view_if_needed()
+            box = locator.bounding_box()
+            assert box, 'browser control has no viewport rectangle'
+            self.mouse_click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        else:
+            locator.click()
+
+    def browser_checked(self, locator, checked):
+        if self.native_browser_zoom:
+            if locator.is_checked() != checked:
+                self.browser_click(locator)
+            assert locator.is_checked() == checked
+        else:
+            locator.set_checked(checked)
 
     def point(self, x, y):
         box = self.canvas.bounding_box()
@@ -63,8 +146,8 @@ class Viewer(helpers.Desktop):
 
     def click(self, window, box):
         primary = self.state()['outputs'][0]
-        self.page.mouse.click(*self.window_point(window, primary, box['x'] + box['width'] / 2,
-                                                box['y'] + box['height'] / 2))
+        self.mouse_click(*self.window_point(window, primary, box['x'] + box['width'] / 2,
+                                            box['y'] + box['height'] / 2))
 
     def send(self, command, *args):
         if command == 'key':
@@ -118,7 +201,7 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0, *
         assert not any(output['virtual_scale_editable'] for output in (left, right))
         return canvas, left, right
 
-    return wait(matched, 'Chromium, framebuffer and actual Wayland output modes settle', 18)
+    return wait(matched, 'browser, framebuffer and actual Wayland output modes settle', 18)
 
 
 def qt_output_geometry(report, *outputs, window_dpr=None):
@@ -221,7 +304,7 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
 
         check['step'] = 'input'
         check['right_click'] = click_probe(right, 95 + (index % 7) * 6, 130)
-        page.mouse.click(*desk.window_point(note, left, 100, 180))
+        desk.mouse_click(*desk.window_point(note, left, 100, 180))
         notes_report = desk.run/'qt-ime.json'
         wait(lambda: helpers.read(notes_report).get('focused'), 'browser click focuses Notes on the primary output')
         page.keyboard.press('Control+a')
@@ -296,7 +379,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         signal.pidfd_send_signal(process, signal.SIGSTOP)
         try:
             with page.expect_response(lambda res: res.url.endswith('/output/secondary') and res.request.method == 'POST') as response:
-                toggle.click()
+                desk.browser_click(toggle)
             assert response.value.status == 202
             serial = response.value.json()['configuration_id']
             pending = wait(lambda: state if (state := desk.state())['output_canvas']['configuration_id'] == serial
@@ -306,7 +389,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             assert desk.window(dual.APP)['layout_pending']
             assert toggle.is_disabled() and page.evaluate('document.querySelector("#desktop").inert')
             at_pause = len(input_frames)
-            page.mouse.click(*desk.point(110, 160))
+            desk.mouse_click(*desk.point(110, 160))
             page.keyboard.type('old geometry')
             assert len(input_frames) == at_pause
         finally:
@@ -339,11 +422,11 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
     detached, only = wait_single((width, height, 1.25))
     former = leases[-1]
-    page.locator('#disconnect').click()
+    desk.browser_click(page.locator('#disconnect'))
     page.wait_for_selector('body[data-state=disconnected]', state='attached')
     wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
          'old browser lease is fenced while the secondary is detached')
-    page.locator('#reconnect').click()
+    desk.browser_click(page.locator('#reconnect'))
     wait_single((width, height, 1.25))
     assert leases[-1] != former and toggle.inner_text() == '连接副屏'
     assert post('/output/secondary', dict(lease=former, sequence=999, connected=True)) == 409
@@ -359,7 +442,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         signal.pidfd_send_signal(process, signal.SIGSTOP)
         try:
             count = len(requests)
-            toggle.click()
+            desk.browser_click(toggle)
             pending = wait(lambda: state if (state := desk.state())['virtual_secondary_connected'] else None,
                            'real replug applies while the fullscreen client is paused')
             assert pending['output_canvas']['presented_configuration_id'] < pending['output_canvas']['configuration_id']
@@ -408,7 +491,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     try:
         signal.pidfd_send_signal(process, signal.SIGSTOP)
         try:
-            toggle.click()
+            desk.browser_click(toggle)
             pending = wait(lambda: state if not (state := desk.state())['virtual_secondary_connected'] else None,
                            'the actual hot-unplug applies before the paused client presents')
             serial = pending['output_canvas']['configuration_id']
@@ -441,9 +524,8 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
            interrupted_configuration=serial, configuration=detached['configuration_id'], click=position)
 
 
-def exercise(desk, report, secondary_scale, record, *, hotplug, result):
+def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None):
     page = desk.page
-    metrics = page.context.new_cdp_session(page)
     leases = []
     sockets = []
     errors = []
@@ -458,9 +540,12 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
                 socket.on('framesent', lambda frame: input_frames.append(frame[0])
                           if isinstance(frame, bytes) and frame and frame[0] in (4, 5, 255) else None)
 
-    def viewport(width, height, scale):
-        metrics.send('Emulation.setDeviceMetricsOverride', dict(width=width, height=height,
-                     deviceScaleFactor=scale, mobile=False))
+    if viewport is None:
+        metrics = page.context.new_cdp_session(page)
+
+        def viewport(width, height, scale):
+            metrics.send('Emulation.setDeviceMetricsOverride', dict(width=width, height=height,
+                         deviceScaleFactor=scale, mobile=False))
 
     page.on('websocket', socket_opened)
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -476,15 +561,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
            canvas=canvas, outputs=[dual.rect(left), dual.rect(right)])
 
     colors = [list(mixed.LEFT), list(mixed.RIGHT)]
-    wait(lambda: desk.pixels((60, 60), (1520, 60)) == colors, 'both wallpaper colors appear in decoded Chromium pixels')
-    record('decoded Chromium framebuffer shows both wallpapers', pixels=colors)
+    wait(lambda: desk.pixels((60, 60), (1520, 60)) == colors, 'both wallpaper colors appear in decoded browser pixels')
+    record('decoded browser framebuffer shows both wallpapers', pixels=colors)
 
     original = desk.open_app('Output Probe', dual.APP)
     initial_qt = qt_output_geometry(report, left, right, window_dpr=1.25)
     assert initial_qt['window']['name'] == left['name']
-    page.mouse.move(*desk.window_point(original, left, 30, 15))
+    desk.mouse_move(*desk.window_point(original, left, 30, 15))
     page.mouse.down()
-    page.mouse.move(*desk.point(1080, 290), steps=12)
+    desk.mouse_move(*desk.point(1080, 290), steps=12)
     page.mouse.up()
     wait(lambda: (value := helpers.read(report)).get('window', {}).get('name') == right['name']
          and value.get('dpr') == right['scale'], 'browser drag crosses the physical seam and updates Qt DPR')
@@ -495,7 +580,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
 
     def click_probe(output, x, y, *, at=None, tolerance=2):
         point = at or desk.window_point(desk.window(dual.APP), output, x, y)
-        page.mouse.click(*point)
+        desk.mouse_click(*point)
         return wait(lambda: pos if (pos := helpers.read(report).get('click')) and abs(pos[0] - x) <= tolerance
                     and abs(pos[1] - y) <= tolerance else None, 'browser click reaches the intended Qt logical coordinate')
 
@@ -505,8 +590,8 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     page.keyboard.press('F11')
     wait(lambda: (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
          and dual.rect(w) == dual.rect(right), 'original probe is fullscreen on the right only')
-    page.locator('#fit').check()
-    page.locator('#resize').check()
+    desk.browser_checked(page.locator('#fit'), True)
+    desk.browser_checked(page.locator('#resize'), True)
     viewport(1532, 940, 1.25)
     measure = page.locator('#desktop').bounding_box()
     assert measure
@@ -542,7 +627,9 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
            canvas=after_canvas, outputs=[dual.rect(after_left), dual.rect(after_right)], pixels=samples,
            qt_screens=resized_qt['screens'])
 
-    viewport(320, 240, 1.5)
+    # Firefox's native X11 window has a 500-device-pixel minimum width.
+    compact_width = 333 if desk.native_browser_zoom else 320
+    viewport(compact_width, 240, 1.5)
     compact, compact_left, compact_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5)
     compact_frame = desk.canvas.bounding_box()
     compact_area = page.locator('#desktop').bounding_box()
@@ -581,7 +668,10 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     wait(lambda: (w := desk.window(dual.APP)) and w['id'] == original['id'] and w['fullscreen']
          and not w['layout_pending'] and dual.rect(w) == dual.rect(rotated_right),
          'right fullscreen survives rotation in the compact viewer')
-    click = click_probe(rotated_right, 96, 128)
+    # At this compact fit, whole CSS-pixel pointer coordinates can span
+    # several guest logical pixels. Bound Firefox by one displayed pixel.
+    compact_tolerance = math.ceil(1 / (factor * rotated_right['scale'])) if desk.native_browser_zoom else 2
+    click = click_probe(rotated_right, 96, 128, tolerance=compact_tolerance)
     preview = page.locator('#preview-output')
     assert preview.is_enabled() and preview.input_value() == 'all'
     local_requests = []
@@ -620,10 +710,10 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
             pixels_per_unit = factor * output['scale']
             x = visible['x'] + logical_x * pixels_per_unit
             y = visible['y'] + logical_y * pixels_per_unit
-            # Chromium reports whole CSS pixels for its actual browser events.
+            # A browser pointer event may be rounded to a whole CSS pixel.
             tolerance = math.ceil(1 / pixels_per_unit)
             views['click'] = click_probe(rotated_right, logical_x, logical_y, at=(x, y), tolerance=tolerance)
-            page.mouse.move(x, y)
+            desk.mouse_move(x, y)
             with sockets[-1].expect_event('framesent', lambda frame: isinstance(frame, bytes)
                     and len(frame) == 6 and frame[:2] == b'\x05\x10', timeout=3000) as wheel:
                 page.mouse.wheel(0, 120)
@@ -639,12 +729,12 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
                 with sockets[-1].expect_event('framesent', lambda frame:
                         isinstance(frame, bytes) and len(frame) == 6 and frame[:2] == b'\x05\x01'
                         and int.from_bytes(frame[2:4], 'big') == seam, timeout=3000):
-                    page.mouse.move(x, visible['y'] + visible['height'] + 10)
+                    desk.mouse_move(x, visible['y'] + visible['height'] + 10)
             finally:
                 page.mouse.up()
             views['drag_min_x'] = seam
         else:
-            page.mouse.click(*desk.window_point(desk.window('org.luma.Probe'), rotated_left, 100, 180))
+            desk.mouse_click(*desk.window_point(desk.window('org.luma.Probe'), rotated_left, 100, 180))
             page.keyboard.type('primary preview')
             wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'primary preview',
                  'the primary preview sends keyboard input to the original Notes')
@@ -653,7 +743,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
             wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == '',
                  'clear primary preview fixture input')
     fit = page.locator('#fit')
-    fit.uncheck()
+    desk.browser_checked(fit, False)
     scroll = page.locator('.preview-scroll')
     scroll_positions = {'primary': [16, 24], 'secondary': [28, 36], 'all': [40, 48]}
     for view_name, pan in scroll_positions.items():
@@ -668,14 +758,14 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
         preview.select_option(view_name)
         assert scroll.evaluate('view => [view.scrollLeft, view.scrollTop]') == pan, (view_name, pan)
     views['native_scroll'] = scroll_positions
-    fit.check()
+    desk.browser_checked(fit, True)
     preview.select_option('all')
     assert desk.canvas.bounding_box() == compact_frame
     assert desk.state()['output_canvas']['configuration_id'] == rotated['configuration_id']
     assert len(leases) == 1 and not local_requests, local_requests
     page.remove_listener('request', local_request)
     record('viewing either monitor enlarges and clips the local picture with rotated input and the same remote layout',
-           viewport=[320, 240], all_displays=compact_frame, views=views, configuration=rotated['configuration_id'])
+           viewport=[compact_width, 240], all_displays=compact_frame, views=views, configuration=rotated['configuration_id'])
 
     focus_rotation()
     page.keyboard.press('Home')
@@ -683,9 +773,10 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     assert compact['configuration_id'] > rotated['configuration_id']
     assert rotation.evaluate('control => document.activeElement === control')
     record('compact dual preview keeps both outputs, keyboard rotation and original fullscreen pointer input',
-           viewport=[320, 240], frame=compact_frame, canvas=compact, rotated_canvas=rotated,
+           viewport=[compact_width, 240], frame=compact_frame, canvas=compact, rotated_canvas=rotated,
            outputs=[dual.rect(compact_left), dual.rect(compact_right)], pixels=pixels,
-           rotated_outputs=[dual.rect(rotated_left), dual.rect(rotated_right)], click=click)
+           rotated_outputs=[dual.rect(rotated_left), dual.rect(rotated_right)], click=click,
+           click_target=[96, 128], click_tolerance=compact_tolerance)
 
     viewport(1132, 825, 1.5)
     after_canvas, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
@@ -693,7 +784,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
 
     note = desk.window('org.luma.Probe')
     assert note and note['x'] < after_right['x']
-    page.mouse.click(*desk.window_point(note, after_left, 100, 180))
+    desk.mouse_click(*desk.window_point(note, after_left, 100, 180))
     page.keyboard.type('left after right fullscreen', delay=20)
     wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'left after right fullscreen',
          'left Notes accepts actual browser typing while right remains fullscreen')
@@ -702,10 +793,10 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
 
     note = desk.window('org.luma.Probe')
     px, py = desk.window_point(note, after_left, 150, 15)
-    page.mouse.move(px, py)
+    desk.mouse_move(px, py)
     page.mouse.down()
     try:
-        page.mouse.move(px + 22, py + 18, steps=8)
+        desk.mouse_move(px + 22, py + 18, steps=8)
 
         def held_window():
             pointer = desk.control.request('metrics')
@@ -730,7 +821,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
         change_while_held(905)
         held = change_while_held(950)
         px, py = desk.window_point(held, after_left, 150, 15)
-        page.mouse.move(px, py + 16)
+        desk.mouse_move(px, py + 16)
         continued = wait(lambda: w if (w := held_window()) and w['y'] > held['y'] else None,
                          'the same browser drag continues on the old logical output')
     finally:
@@ -762,11 +853,11 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     record('the high-DPR canvas uses the full width and preserves secondary scale and pointer mapping',
            canvas=wide, outputs=[dual.rect(wide_left), dual.rect(wide_right)], click=position)
 
-    page.locator('#fixed-size-open').click()
+    desk.browser_click(page.locator('#fixed-size-open'))
     panel = page.locator('#fixed-size-panel')
-    panel.get_by_role('button', name='使用当前尺寸').click()
+    desk.browser_click(panel.get_by_role('button', name='使用当前尺寸'))
     assert [int(panel.get_by_label(label).input_value()) for label in ('宽度', '高度')] == [1920, wide_height]
-    panel.get_by_role('button', name='应用').click()
+    desk.browser_click(panel.get_by_role('button', name='应用'))
     assert not page.locator('#resize').is_checked()
     viewport(1532, 940, 2)
     page.wait_for_timeout(450)
@@ -775,7 +866,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     assert desk.window(dual.APP)['id'] == original['id']
     record('using the current size fixes the whole dual canvas and preserves both outputs', canvas=fixed)
     viewport(1920, 1060, 2)
-    page.locator('#resize').check()
+    desk.browser_checked(page.locator('#resize'), True)
 
     if result['requested_churn_cycles']:
         exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result)
@@ -784,11 +875,11 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     viewport(1132, 825, 1.5)
     _, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
 
-    page.locator('#disconnect').click()
+    desk.browser_click(page.locator('#disconnect'))
     page.wait_for_selector('body[data-state=disconnected]', state='attached')
     wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
          'old authenticated browser input lease is fenced')
-    page.locator('#reconnect').click()
+    desk.browser_click(page.locator('#reconnect'))
     wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
     assert len(leases) == 2 and leases[0] != leases[1]
     stale = page.evaluate('async lease => (await fetch("/output?lease=" + lease)).status', leases[0])
@@ -816,6 +907,7 @@ def main():
                         help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--firefox-executable', type=Path, help='use the selected Firefox with native X11 resize and zoom')
     args = parser.parse_args()
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
@@ -865,10 +957,21 @@ def main():
             if bundle:
                 result['installed_bundle']['runtime'] = checks['check_release'](session, product, bundle)
             with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
-                browser = BrowserFixture(run, playwright, (1520, 1020))
+                firefox = args.firefox_executable is not None
+                browser = BrowserFixture(run, playwright, (1520, 1020), firefox=firefox,
+                                         firefox_executable=args.firefox_executable,
+                                         firefox_prefs=FirefoxViewport.preferences if firefox else None,
+                                         firefox_native_viewport=firefox)
                 try:
-                    exercise(Viewer(run, session, control, browser.page), report, args.secondary_scale, record,
-                             hotplug=args.hotplug, result=result)
+                    result['browser'] = 'firefox' if firefox else 'chromium'
+                    result['browser_version'] = browser.browser.version
+                    if firefox:
+                        result['browser_executable_sha256'] = hashlib.sha256(
+                            args.firefox_executable.read_bytes()).hexdigest()
+                    desk = Viewer(run, session, control, browser.page, native_browser_zoom=firefox)
+                    exercise(desk, report, args.secondary_scale, record,
+                             hotplug=args.hotplug, result=result,
+                             viewport=FirefoxViewport(browser) if firefox else None)
                 finally:
                     browser.close()
         if bundle:
