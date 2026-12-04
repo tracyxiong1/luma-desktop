@@ -64,14 +64,15 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
     focus(first)
     focus(notes)
     desk.send('key', 'q')
-    if short_sidebar:
-        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+    if short_sidebar or saved_workspace:
+        width, height = (320, 240) if short_sidebar else (450, 600)
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
-        wait(lambda: (out := desk.state()['outputs'][0])['width'] == 320 and out['height'] == 240,
-             'isolated output has the short sidebar viewport')
-        wait(lambda: any(w.get('shell_panel') == 'dock' and w['width'] == 104
-                         and w['x'] == 200 and w['height'] == 180 for w in desk.state()['windows']),
-             'the large right Dock has the expected short geometry')
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
+             'isolated output has the requested switcher viewport')
+        geometry = (200, 104, 180) if short_sidebar else (16, 418, 88)
+        wait(lambda: any(w.get('shell_panel') == 'dock' and (w['x'], w['width'], w['height']) == geometry
+                         for w in desk.state()['windows']), 'the Dock has the expected geometry')
 
     def note_text():
         return SESSION['read'](desk.run/'qt-ime.json').get('text')
@@ -128,8 +129,10 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
                 assert view['scopeText'].startswith(destination+' · '), view['scopeText']
                 if short_sidebar:
                     assert view['scopeTruncated'] == (saved_workspace is not None and destination == second_label)
-                    if saved_workspace:
-                        assert view['scopePositionFits'] and view['scopePosition'] == f"{position}/{len(preview['entries'])}"
+                if saved_workspace:
+                    assert view['scopePositionFits'] and view['scopePosition'] == f"{position}/{len(preview['entries'])}"
+                    if destination == second_label:
+                        assert view['scopeTruncated']
                 title = accessibility.node(entry['name'], 'label')
                 assert destination in title['description'], title
                 if mode == 'windows' and target == second['id'] and 'cross_workspace_image' not in result:
@@ -226,13 +229,13 @@ def main():
     parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--short-sidebar', action='store_true')
     parser.add_argument('--long-workspace-label', action='store_true',
-                        help='restore a desktop whose full label needs more space than the sidebar')
+                        help='restore a desktop whose full label needs more space than the switcher status row')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.short_sidebar and not args.cross_workspace:
         parser.error('--short-sidebar requires --cross-workspace')
-    if args.long_workspace_label and not args.short_sidebar:
-        parser.error('--long-workspace-label requires --short-sidebar')
+    if args.long_workspace_label and not args.cross_workspace:
+        parser.error('--long-workspace-label requires --cross-workspace')
     saved_workspace = 900000000000001 if args.long_workspace_label else None
     product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='switcher-accessibility-', dir=ROOT/'.local/verification'))
@@ -248,8 +251,9 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     try:
-        if args.short_sidebar:
+        if args.short_sidebar or saved_workspace:
             SessionProfile(profile).close()
+        if args.short_sidebar:
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
             write_private_json(config/'appearance.json',
