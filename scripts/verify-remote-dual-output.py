@@ -569,6 +569,92 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         cycles.append(replug_and_reconnect(cycle))
 
 
+def exercise_fullscreen_desktop_close(desk, report, click_probe, record):
+    page = desk.page
+    start = desk.state()
+    left, right = start['outputs']
+    original = desk.window(dual.APP)
+    note = desk.window('org.luma.Probe')
+    note_report = desk.run/'qt-ime.json'
+    original_text = helpers.read(note_report)['text']
+
+    def snapshot():
+        return helpers.read(desk.run/'shell-state.json')['top_panel']
+
+    def workspace_menu():
+        bar = next(window for window in desk.state()['windows'] if window['shell_panel'] == 'menu_bar')
+        desk.click(bar, wait(lambda: snapshot().get('desktop_button'), 'actual Desktops button on the primary'))
+        wait(lambda: (menu := snapshot()['menu'])['visible'] and menu['native_focused'],
+             'the original native Desktops popup is focused')
+        return bar
+
+    def window(identity):
+        return next(row for row in desk.state()['windows'] if row['id'] == identity)
+
+    def wait_fullscreen(desktop):
+        def settled():
+            probe = window(original['id'])
+            client = helpers.read(report)
+            return probe if (probe['workspace'] == desktop and probe['active'] and probe['visible']
+                             and probe['fullscreen'] and not probe['layout_pending']
+                             and dual.rect(probe) == dual.rect(right) and client.get('fullscreen')
+                             and client.get('surface_size') == dual.rect(right)[2:]
+                             and client.get('dpr') == right['scale']) else None
+
+        return wait(settled, f'the original window is active and fullscreen on the secondary in Desktop {desktop}')
+
+    bar = workspace_menu()
+    new = wait(lambda: next((row for row in snapshot()['menu']['actions']
+                            if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None),
+               'the real New Desktop action is available')
+    desk.click(bar, new['geometry'])
+    wait(lambda: desk.state()['workspaces']['active'] == '2' and not snapshot()['menu']['visible'],
+         'the original native menu creates and enters Desktop 2')
+    page.keyboard.press('Meta+ArrowLeft')
+    wait(lambda: desk.state()['workspaces']['active'] == '1', 'the real shortcut returns to Desktop 1')
+    click_probe(right, 133, 160)
+    page.keyboard.press('F11')
+    wait_fullscreen('1')
+    page.keyboard.press('Meta+Shift+ArrowRight')
+    wait(lambda: (probe := window(original['id']))['workspace'] == '2'
+         and probe['fullscreen'] and not probe['visible'] and window(note['id'])['active'],
+         'moving the right fullscreen window leaves the original primary Notes usable')
+    page.keyboard.press('Meta+ArrowRight')
+    wait(lambda: desk.state()['workspaces']['active'] == '2', 'the real shortcut enters Desktop 2')
+    moved = wait_fullscreen('2')
+    assert moved['pid'] == original['pid']
+    assert not window(note['id'])['visible']
+    record('a real workspace move preserves the fullscreen window on the mixed-scale secondary',
+           window=moved['id'], geometry=dual.rect(moved), primary_scale=left['scale'], secondary_scale=right['scale'])
+
+    workspace_menu()
+    page.keyboard.press('End')
+    wait(lambda: (menu := snapshot()['menu'])['focused_action'] == 'Close current Desktop'
+         and any(row['name'] == 'Close current Desktop' and row['visible'] and row['enabled']
+                 for row in menu['actions']), 'the native menu scrolls the close action into view')
+    page.keyboard.press('Enter')
+    wait(lambda: (model := desk.state()['workspaces'])['active'] == '1' and len(model['entries']) == 1
+         and not snapshot()['menu']['visible'], 'close the current desktop by real keyboard input')
+    migrated = wait_fullscreen('1')
+    assert migrated['pid'] == original['pid'] and window(note['id'])['visible']
+    assert helpers.read(note_report)['text'] == original_text
+    page.keyboard.press('F11')
+    restored = wait(lambda: w if (w := window(original['id']))['active'] and not w['fullscreen']
+                    and not w['layout_pending'] else None, 'the migrated window receives F11 without a preceding click')
+    assert restored['x'] >= right['x'], restored
+    page.keyboard.press('F11')
+    wait_fullscreen('1')
+    position = click_probe(right, 101, 129)
+    desk.mouse_click(*desk.window_point(window(note['id']), left, 100, 180))
+    wait(lambda: helpers.read(note_report).get('focused'), 'the same Notes is focusable on the primary')
+    page.keyboard.press('Control+a')
+    page.keyboard.type('after closing the other desktop')
+    wait(lambda: helpers.read(note_report)['text'] == 'after closing the other desktop',
+         'the original primary Notes still accepts real browser input')
+    record('closing the desktop keeps the original right fullscreen focus and leaves the primary usable',
+           window=migrated['id'], geometry=dual.rect(migrated), click=position, note=note['id'])
+
+
 def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None):
     page = desk.page
     leases = []
@@ -942,18 +1028,26 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     restored = wait(lambda: w if (w := desk.window(dual.APP)) and not w['fullscreen']
                     and not w['layout_pending'] else None, 'same window restores after reconnect')
     assert restored['id'] == original['id'] and restored['x'] >= after_right['x']
-    assert not errors, errors
     record('a fresh authenticated lease preserves both outputs and the original window',
            click=position, rect=dual.rect(restored))
+    if result['fullscreen_desktop_close']:
+        exercise_fullscreen_desktop_close(desk, report, click_probe, record)
+        if hotplug:
+            click_probe(after_right, 154, 168)
+            page.keyboard.press('F11')
+            wait(lambda: (w := desk.window(dual.APP)) and not w['fullscreen'] and not w['layout_pending'],
+                 'restore the original window before the hotplug checks')
     if hotplug:
         exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record, result)
-        assert not errors, errors
+    assert not errors, errors
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    parser.add_argument('--fullscreen-desktop-close', action='store_true',
+                        help='close a workspace with the original fullscreen client on the secondary')
     parser.add_argument('--hotplug-cycles', type=int, default=1,
                         help='repeat the queued fullscreen resize and reconnect under --hotplug')
     parser.add_argument('--churn-cycles', type=int, default=0,
@@ -986,6 +1080,7 @@ def main():
              'dependencies/smithay/source.json')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
+                  fullscreen_desktop_close=args.fullscreen_desktop_close,
                   requested_churn_cycles=args.churn_cycles,
                   requested_hotplug_cycles=args.hotplug_cycles if args.hotplug else 0,
                   profile=args.profile)
