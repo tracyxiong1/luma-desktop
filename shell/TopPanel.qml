@@ -408,11 +408,12 @@ Window {
                     ControlCenter {
                         parent: controlButton
                         bridge: panel.bridge
-                        audio: audioOutput
-                        bluetooth: bluetoothStatus
-                        network: networkStatus
-                        power: powerStatus
-                        profiles: powerProfiles
+                        readonly property var services: bridge.controlServices
+                        audio: services.audio
+                        bluetooth: services.bluetooth
+                        network: services.network
+                        power: services.power
+                        profiles: services.profiles
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
                         parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
                             + controlButton.width - width), panel.height)

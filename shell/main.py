@@ -607,6 +607,7 @@ class Desktop(QObject):
         self._dock_layout = None
         self._popup_material = None
         self._application_blur = None
+        self._control_services = None
         appearance.changed.connect(self.sync_preferences)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
@@ -783,6 +784,23 @@ class Desktop(QObject):
     @Slot(QObject, result=bool)
     def panelRootFocused(self, window):
         return self.is_panel_root(window) and QGuiApplication.focusWindow() == window
+
+    @Property('QVariantMap', constant=True)
+    def controlServices(self):
+        if self._control_services is None:
+            from audio_output import AudioOutput
+            from bluetooth_status import BluetoothStatus
+            from network_status import NetworkStatus
+            from power_profiles import PowerProfiles
+            from power_status import PowerStatus
+
+            self._control_services = dict(
+                audio=AudioOutput(self, AudioDeviceModel(self)),
+                bluetooth=BluetoothStatus(self, BluetoothAdapterModel(self), BluetoothDeviceModel(self),
+                                          BluetoothDeviceModel(self)),
+                network=NetworkStatus(self), power=PowerStatus(self), profiles=PowerProfiles(self),
+            )
+        return self._control_services
 
     @Property('QVariantMap', notify=changed)
     def dockGeometry(self):
@@ -1311,6 +1329,7 @@ class Desktop(QObject):
                 window_actions=self._window_actions.snapshot(),
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
+                control_services_initialized=self._control_services is not None,
                 content_open=self._content_open.snapshot(), desktop_items_ui=self._desktop_items_ui,
                 desktop_calendar_ui=self._desktop_calendar_ui)
             temporary.write_text(json.dumps(diagnostic))
@@ -2668,11 +2687,6 @@ def main():
     if desktop:
         trace_startup('desktop')
         engine.addImageProvider(PROVIDER, ApplicationIcons())
-        from audio_output import AudioOutput
-        from bluetooth_status import BluetoothStatus
-        from network_status import NetworkStatus
-        from power_profiles import PowerProfiles
-        from power_status import PowerStatus
         from wallpaper import Wallpapers
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
@@ -2689,13 +2703,6 @@ def main():
             os.environ.get('LUMA_WIDGET_SNAPSHOT'), desktop))
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
-        engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))
-        engine.rootContext().setContextProperty(
-            "bluetoothStatus", BluetoothStatus(
-                desktop, BluetoothAdapterModel(desktop), BluetoothDeviceModel(desktop), BluetoothDeviceModel(desktop)))
-        engine.rootContext().setContextProperty("networkStatus", NetworkStatus(desktop))
-        engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
-        engine.rootContext().setContextProperty("powerProfiles", PowerProfiles(desktop))
         engine.rootContext().setContextProperty("notifications", notifications)
     if desktop:
         trace_startup('qml_begin')

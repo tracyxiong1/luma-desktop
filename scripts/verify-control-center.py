@@ -738,6 +738,8 @@ def main():
     modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
     modes.add_argument('--live-panel-resize', action='store_true', help='grow and shrink an open Control Center with a device focused')
     parser.add_argument('--panel-height', type=int, choices=(240, 480), default=480)
+    parser.add_argument('--expect-deferred-services', action='store_true',
+                        help='check Shell service allocation before and after the popup is used')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
@@ -805,6 +807,14 @@ def main():
                             try:
                                 wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
                                 desk = helpers.Desktop(run, session, control, remote)
+
+                                def services_initialized(expected):
+                                    state = helpers.read(run/'shell-state.json')
+                                    return state.get('control_services_initialized') is expected
+
+                                if args.expect_deferred_services:
+                                    wait(lambda: services_initialized(False), 'Shell begins without Control Center services')
+                                    record('cold Shell leaves Control Center services uninitialized', audio_configured=configured)
                                 if args.compact_panel or args.live_panel_resize:
                                     exercise_compact_panel(desk, a11y, audio, record, result, panel_height,
                                                            live_resize=args.live_panel_resize)
@@ -813,6 +823,11 @@ def main():
                                 else:
                                     scenario = exercise_settings if args.settings else exercise
                                     scenario(desk, a11y, audio, record, configured)
+                                if args.expect_deferred_services:
+                                    wait(lambda: services_initialized(not settings_mode),
+                                         'Control Center services initialize only if its popup was used')
+                                    record('service initialization follows the use of the Control Center popup',
+                                           initialized=not settings_mode, audio_configured=configured)
                             finally:
                                 a11y.close()
                                 if remote:
