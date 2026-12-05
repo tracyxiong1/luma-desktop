@@ -637,8 +637,7 @@ def main():
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
                 width, height = DUAL_SIZE if args.mixed_dpi_dual_output else (1280, 800)
-                if args.mixed_dpi_dual_output:
-                    set_fixed_viewer_size(page, width, height)
+                set_fixed_viewer_size(page, width, height)
                 bandwidth = page.locator('#bandwidth-saving')
                 switch_offset = exporter_log.stat().st_size
                 changed = bandwidth.evaluate('''(input, requested) => {
