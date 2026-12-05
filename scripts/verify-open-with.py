@@ -415,6 +415,40 @@ builtins.__import__=importing
                 original_request = c['request']
                 original_dialog = dialog()
                 assert 0 < original_dialog['height'] < 400, original_dialog
+
+                def open_point(view, window):
+                    box = view['ui']['open']
+                    return (round(window['x'] + box['x'] + box['width']/2),
+                            round(window['y'] + box['y'] + box['height']/2))
+
+                def held_launches():
+                    return read(desktop/'shell-state.json')['launch_actions']['presses']
+
+                original_point = open_point(c, original_dialog)
+                ev('mousemove', *original_point, 'mousedown', 1)
+                try:
+                    wait(lambda: held_launches() == 1, 'the actual Open press is armed')
+                    resize_output(1040, 660)
+
+                    def moved_open():
+                        current = chooser_ready()
+                        window = dialog()
+                        if not current or current['request'] != original_request or window['id'] != original_dialog['id']:
+                            return None
+                        point = open_point(current, window)
+                        return point if point != original_point else None
+
+                    moved = wait(moved_open, 'the same Open button moves with the resized output')
+                    wait(lambda: held_launches() == 0, 'moving the Open button withdraws the held pointer launch')
+                    ev('mousemove', *moved)
+                finally:
+                    ev('mouseup', 1)
+                assert not any(row['desktop_id'] == 'org.luma.OpenProbe.desktop'
+                               for row in read(desktop/'application-service-state.json')['launches'])
+                check('a held pointer release on the moved Open button cannot launch; a new confirmation is required')
+                ev('key', 'shift+Tab', 'shift+Tab')
+                wait(lambda: chooser_ready() and chooser()['ui']['list_focused'],
+                     'keyboard navigation returns from Open to the handler list')
                 resize_output(320, 240)
 
                 def compact_actions():

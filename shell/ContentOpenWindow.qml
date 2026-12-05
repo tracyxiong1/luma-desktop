@@ -273,6 +273,7 @@ Window {
             color: theme.tokens.colors.text
         }
         RowLayout {
+            id: actions
             Layout.alignment: Qt.AlignRight
             Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.revealingItem && !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
             Button {
@@ -292,7 +293,14 @@ Window {
                 property string launchContentRequest: root.controller.requestKey
                 property string activationHandle: ""
                 property int activationKey: 0
+                readonly property rect pointerBounds: Qt.rect(root.x + form.x + actions.x + x,
+                    root.y + form.y + actions.y + y, width, height)
+                readonly property size outputSize: Qt.size(root.bridge.outputWidth, root.bridge.outputHeight)
+                readonly property real outputScale: root.bridge.panelDisplays[0]?.scale ?? 1
                 function cancel() { if (activationHandle.length) desktop.cancelLaunchAction(activationHandle); activationHandle = ""; activationKey = 0; }
+                function cancelPointer() {
+                    if (!activationKey && activationHandle.length) cancel()
+                }
                 function begin() { if (root.controller.busy) return; cancel(); activationHandle = desktop.beginLaunchActivation(null, openButton, launchTarget, desktop.captureInput()); }
                 function finish() {
                     const original = activationHandle
@@ -308,6 +316,9 @@ Window {
                 }
                 onLaunchFingerprintChanged: cancel()
                 onActiveFocusChanged: if (!activeFocus) cancel()
+                onPointerBoundsChanged: cancelPointer()
+                onOutputSizeChanged: cancelPointer()
+                onOutputScaleChanged: cancelPointer()
                 Keys.onPressed: function(event) {
                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                         event.accepted = true
