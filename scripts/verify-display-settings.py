@@ -166,10 +166,16 @@ def main():
                      'ordinary background Qt client mapped with real changing title')
                 activate_window_menu(control,run,original['id'],ev)
                 result['background_pid']=noise.pid
-            def click(name):
+            def click(name, *, require_enabled=False):
+                def settled():
+                    diagnostic = settings()
+                    ui = diagnostic['ui']
+                    if not ui['scrolling'] and (not require_enabled or ui[name]['enabled']):
+                        return diagnostic
+
                 for _ in range(16):
-                    wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
-                    diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
+                    diagnostic = wait(settled, f'{name} available to click after Settings scrolling stops')
+                    box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
                     if name in ('close','keep_display','revert_display') or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
                     direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
                     scale=state()['outputs'][0]['scale']
@@ -232,7 +238,8 @@ def main():
                     if args.default_output_limit else [(1120,720,1.25),(1280,800,2.0),(960,640,1.5),(1280,800,1.0)])
                 for width,height,scale in cases:
                     # Choose scale with a real ComboBox, then edit logical dimensions.
-                    click('scale');ev('key','Home')
+                    # The reverted output can be visible before Settings enables editing.
+                    click('scale', require_enabled=True);ev('key','Home')
                     for _ in range([1.0,1.25,1.5,2.0].index(scale)):ev('key','Down')
                     ev('key','Return')
                     wait(lambda:settings()['model']['draft']['scale']==scale,'user selects actual scale')
@@ -271,7 +278,7 @@ def main():
 
                 def preview(width=1120, height=720, scale=1.0):
                     if settings()['model']['draft']['scale'] != scale:
-                        click('scale')
+                        click('scale', require_enabled=True)
                         ev('key', 'Home', *['Down'] * [1.0, 1.25, 1.5, 2.0].index(scale), 'Return')
                         wait(lambda: settings()['model']['draft']['scale'] == scale, 'select the trial scale')
                     number('width', width)
