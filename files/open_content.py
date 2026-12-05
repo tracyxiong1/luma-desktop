@@ -67,6 +67,16 @@ class OpenContent(QObject):
         if any(not row.get('_identity')for row in rows):self.publish('The selected files are unavailable. Refresh the folder and choose again.');return
         self.connect_request(dict(sources=[dict(uri=Path(row['_path']).as_uri(),identity=row['_identity'])for row in rows]))
 
+    def showPreviewed(self, row, target):
+        if self.browser._closing:
+            return False
+        if self.socket is not None:
+            self.publish('Finish or cancel Open With before choosing another selection.')
+            return False
+        self.connect_request(dict(sources=[dict(uri=Path(row['_path']).as_uri(),
+                                               identity=row['_identity'], target_identity=target)]))
+        return True
+
     def connect_request(self,value):
         self.cancel();self.pending=value
         if len(json.dumps(self.pending,ensure_ascii=True).encode())>16384:self.publish('This file selection is too large.');return

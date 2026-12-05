@@ -538,6 +538,15 @@ ApplicationWindow {
         title: "Quick Preview"
         closePolicy: Popup.CloseOnPressOutside
         standardButtons: Dialog.Close
+        footer: DialogButtonBox {
+            Button {
+                id: previewOpenWith
+                text: "Open With…"
+                enabled: !browser.busy && filePreview.canOpenWith
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: filePreview.openWith()
+            }
+        }
         onRejected: filePreview.close()
         onClosed: { if (filePreview.opened) filePreview.close(); Qt.callLater(root.focusFiles); }
         // Resolve Escape before Qt's asynchronous accessibility key delivery can
@@ -3391,6 +3400,7 @@ ApplicationWindow {
             previewPassword: box(pdfPassword),
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
             previewFindStatus: findStatus.text,
+            previewOpenWith: previewDialog.visible ? box(previewOpenWith) : ({}),
             previewWrap: box(previewWrap), previewTextWrapped: previewWrap.checked,
             previewTextContentWidth: previewTextScroll.contentWidth,
             previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,

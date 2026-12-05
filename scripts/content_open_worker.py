@@ -100,11 +100,16 @@ def main():
             raise EntryError('Choose one desktop item')
         results=[];frozen=[]
         for source in sources:
-            keys = {'uri','identity','target_identity'} if desktop_item else {'uri','identity'}
-            if not isinstance(source,dict)or set(source)!=keys:raise EntryError('Invalid selected source')
+            keys = {'uri', 'identity'}
+            with_target = keys | {'target_identity'}
+            valid_keys = (with_target,) if desktop_item else (keys, with_target)
+            if not isinstance(source, dict) or set(source) not in valid_keys:
+                raise EntryError('Invalid selected source')
             result=resolve(source,os.environ);results.append(result)
-            if desktop_item and result['target_identity'] != source['target_identity']:
-                raise EntryError('The desktop item changed. Select it again.')
+            if 'target_identity' in source and result['target_identity'] != source['target_identity']:
+                if desktop_item:
+                    raise EntryError('The desktop item changed. Select it again.')
+                raise EntryError('The previewed file changed. Reopen its preview and try again.')
             frozen.append(dict(uri=result['uri'],identity=result['source_identity'],target_identity=result['target_identity']))
         if desktop_item and stat.S_ISDIR(frozen[0]['target_identity']['mode']):
             content=ContentIntent.parse(dict(version=2,sources=frozen))

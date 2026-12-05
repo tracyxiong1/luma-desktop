@@ -83,6 +83,10 @@ class Preview(QObject):
     def status(self):return 'loading'if self.busy else self._result.get('status','')
     @Property(bool, notify=changed)
     def passwordRequired(self):return self._password_needed
+    @Property(bool, notify=changed)
+    def canOpenWith(self):
+        return bool(self._opened and not self.busy and self._result.get('source_identity')
+                    and self._result.get('target_identity') and not self._result.get('target_changed'))
     @Property(str,notify=changed)
     def message(self):return display(self._animation_message or self._copy_message or self._result.get('message',''))
     @Property(str, notify=changed)
@@ -183,6 +187,16 @@ class Preview(QObject):
         row=self.selected()
         if row is None:return
         self._opened=True;self._page=0;self.refresh()
+
+    @Slot()
+    def openWith(self):
+        if self.closing or self.browser.busy or not self.canOpenWith:
+            return
+        row = self.selected()
+        if row is None or self.signature(row) != self._signature or row['_identity'] != self._result['source_identity']:
+            return
+        if self.browser.opener.showPreviewed(row, self._result['target_identity']):
+            self.close()
 
     def selection_changed(self):
         if not self._opened:return

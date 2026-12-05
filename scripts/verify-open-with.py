@@ -31,6 +31,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     parser.add_argument('--context-menu', action='store_true', help='invoke Open With from the real file row menu')
+    parser.add_argument('--preview-open-with', action='store_true',
+                        help='invoke Open With for only the document displayed in Quick Preview')
     parser.add_argument('--default-applications', action='store_true')
     parser.add_argument('--direct-default', action='store_true')
     parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
@@ -46,6 +48,8 @@ def main():
         args.direct_default = True
     if args.context_menu and args.direct_default:
         parser.error('--context-menu exercises the explicit application chooser')
+    if args.preview_open_with and (args.context_menu or args.direct_default):
+        parser.error('--preview-open-with exercises a separate entry to the explicit application chooser')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     if args.cancel_prepared_default and args.installed_bundle:
@@ -64,6 +68,9 @@ def main():
         release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
+    if args.preview_open_with:
+        other_preview_file = fixture/'second preview source.txt'
+        other_preview_file.write_text('This selected file must not be opened.')
     probe=run/'probe.py';probe.write_text('''import sys,os,json
 from pathlib import Path
 sys.path.insert(0,ROOT_SCRIPTS)
@@ -104,7 +111,27 @@ raise SystemExit(app.exec())
     try:
         flags=['--with-remote']if args.remote_input else[]
         result['context_menu']=args.context_menu
+        result['preview_open_with'] = args.preview_open_with
         launch_env=dict(os.environ,HOME=str(home))
+        if args.preview_open_with:
+            from content_handlers import identity
+
+            original = run/'original-preview.txt'
+            original.write_text('Previewed document')
+            link = run/'linked-preview.txt'
+            link.symlink_to(original)
+            frozen = dict(uri=link.as_uri(), identity=identity(link.lstat()),
+                          target_identity=identity(original.stat()))
+            replacement = run/'replacement-preview.txt'
+            replacement.write_text('Replacement document')
+            replacement.replace(original)
+            worker = subprocess.run([sys.executable, str(product_root/'scripts/content_open_worker.py')],
+                                    input=json.dumps(dict(sources=[frozen])), capture_output=True,
+                                    text=True, env=launch_env, timeout=12, check=True)
+            refusal = json.loads(worker.stdout)
+            assert refusal['status'] == 'error' and 'previewed file changed' in refusal['message'], refusal
+            check('the real application lookup rejects a changed preview target despite the unchanged symlink',
+                  refusal=refusal)
         if args.context_menu:
             launch_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         if args.cancel_prepared_default:
@@ -289,13 +316,43 @@ builtins.__import__=importing
             if args.context_menu:
                 menu_opening()
                 ev('mousemove', *menu_point('Open With…'), 'click', 1)
+                action = 'context Open With'
+            elif args.preview_open_with:
+                ev('key', 'ctrl+a')
+                wait(lambda: len(files()['selected_rows']) == 2, 'both original documents are selected')
+
+                def open_preview():
+                    ev('key', 'space')
+                    def ready():
+                        view = files()
+                        preview, ui = view['preview'], view['ui']
+                        return (ui if preview.get('name') == source.name and preview['status'] == 'ready'
+                                and ui['previewOpened'] and ui['previewOpenWith']['enabled'] else None)
+                    return wait(ready, 'the original Quick Preview and its Open With control')
+
+                def click_preview(box):
+                    offset = w['geometry_offset']
+                    ev('mousemove', round(w['x'] - offset['x'] + box['x'] + box['width']/2),
+                       round(w['y'] - offset['y'] + box['y'] + box['height']/2), 'click', 1)
+
+                preview = open_preview()
+                click_preview(preview['previewClose'])
+                wait(lambda: not files()['ui']['previewOpened'] and files()['ui']['listingFocused'],
+                     'the original Close control returns focus to Files')
+                assert not chooser().get('request') and len(files()['selected_rows']) == 2
+                click_preview(open_preview()['previewOpenWith'])
+                wait(lambda: not files()['ui']['previewOpened'], 'Open With dismisses the original preview')
+                action = 'Quick Preview Open With'
             else:
                 ev('key','ctrl+o')
+                action = 'Ctrl+O'
             c=wait(chooser_ready,'actual content confirmation ready',20)
             assert str(source.as_uri())in c['files'] or str(source)in c['files']
+            if args.preview_open_with:
+                assert c['files'].splitlines() in ([str(source)], [source.as_uri()])
+                assert len(files()['selected_rows']) == 2
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
-            action = 'context Open With' if args.context_menu else 'Ctrl+O'
             check(f'real Files {action} resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
             d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launch():return next((r for r in read(desktop/'application-service-state.json').get('launches',[])if r['desktop_id']=='org.luma.OpenProbe.desktop'and r.get('pid')),None)
@@ -393,6 +450,9 @@ builtins.__import__=importing
                 entry.write_bytes(original_entry)
                 prefs.write_bytes(original_prefs)
             wait(lambda: len(files()['rows']) == 1 and not files()['busy'], 'the private mixed fixture is removed')
+        if args.preview_open_with:
+            other_preview_file.unlink()
+            wait(lambda: len(files()['rows']) == 1 and not files()['busy'], 'the second preview fixture is removed')
         c=focus_selection();click_dialog('cancel');wait(lambda:not chooser().get('request'),'actual Cancel closes')
         assert len(launches())==1
         check('actual Cancel withdraws the fixed request without another application launch')
