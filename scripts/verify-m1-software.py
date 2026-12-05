@@ -148,10 +148,19 @@ def main():
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
             jobs = [pool.submit(run_lane, report, bundle, lane) for lane in lanes]
             cases = [result for job in jobs for result in job.result()]
-    passed = all(case['exit_code'] == 0 for case in cases)
+        seal_error = None
+        try:
+            sealed = releases.validate(name) == (product, manifest)
+        except (OSError, ValueError) as error:
+            sealed = False
+            seal_error = str(error)
+    passed = sealed and all(case['exit_code'] == 0 for case in cases)
     result = dict(passed=passed, scope='M1 software matrix', bundle=manifest, inputs=inputs, cases=cases,
+                  sealed_after_run=sealed,
                   interaction_regressions=args.interaction_regressions,
                   xwayland_drag_regressions=args.xwayland_drag_regressions)
+    if seal_error:
+        result['seal_error'] = seal_error
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if passed else 1
 
