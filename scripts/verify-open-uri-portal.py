@@ -18,6 +18,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -34,7 +35,7 @@ CHOOSER = 'org.luma.OpenLink'
 MAILTO = 'x-scheme-handler/mailto'
 
 
-def install(profile, base, web_default=False):
+def install(profile, base, web_default=False, *, product=ROOT):
     SessionProfile(profile).close()
     data = profile/'data'
     members = (APP_A, APP_B, APP_C) if web_default else (APP_A, APP_B)
@@ -44,7 +45,7 @@ def install(profile, base, web_default=False):
     for app_id in members:
         supported = (*schemes, MAILTO) if web_default and app_id != APP_B else schemes
         entry = install_fixture_entry(data, app_id+'.desktop', 'URI Handler '+app_id[-1],
-            [ROOT/'.local/venv/bin/python', PROBE, app_id, base/'opened.jsonl'],
+            [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, base/'opened.jsonl'],
             visible=True, app_ids=(app_id,), mime_types=supported)
         lines = entry.read_text().splitlines()
         entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
@@ -530,6 +531,7 @@ def main():
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -537,7 +539,6 @@ def main():
     print(base, flush=True)
     home, profile, run = (base/name for name in ('home', 'profile', 'desktop'))
     home.mkdir(mode=0o700)
-    install(profile, base, args.web_default)
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
@@ -561,11 +562,32 @@ def main():
         result['checks'].append(note)
         print(note, flush=True)
     try:
-        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                               extra_args=['--profile', args.profile,
-                                           '--with-document-portal' if args.sandbox else '--with-portal'],
-                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
+        product, bundle, launch = ROOT, None, HELPERS['launch']
+        extra_args = ['--with-document-portal' if args.sandbox else '--with-portal']
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+            result['product_source_sha256'] = {
+                name: hashlib.sha256((product/name).read_bytes()).hexdigest()
+                for name in (PROBE.relative_to(ROOT).as_posix(), *names)
+            }
+        else:
+            extra_args.extend(('--profile', args.profile))
+        install(profile, base, args.web_default, product=product)
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
+            if bundle:
+                proof['verify_compositor'](session, product, bundle)
+                lock = product/'dependencies/portal/frontend-source.json'
+                source_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
+                frontend = product/'.local/portal-builds'/('source-'+source_hash)/'xdg-desktop-portal'
+                process = Path('/proc', str(session['portal_frontend_pid']), 'exe')
+                assert process.resolve(strict=True) == frontend
+                result['frontend_sha256'] = hashlib.sha256(process.read_bytes()).hexdigest()
+                assert result['frontend_sha256'] == json.loads(lock.read_text())['binaries']['xdg-desktop-portal']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -586,6 +608,10 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in reference]
         record('the private application runtime retired without changing the reference display')
+        if bundle:
+            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            result['sealed_after_run'] = True
+            record('the real OpenURI frontend and compositor use the selected sealed bundle')
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
