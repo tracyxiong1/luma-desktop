@@ -45,6 +45,49 @@ NETWORK_PROFILES = {
     'rtt20-50mbps': (.01, 50_000_000), 'rtt80-5mbps': (.04, 5_000_000),
     'rtt20-unlimited': (.01, None), 'rtt0-50mbps': (0, 50_000_000),
 }
+LOSS_ORIGIN_NAMESPACE = 'LUMA_LATENCY_LOSS_ORIGIN_NETNS'
+
+
+def isolate_tcp_packet_loss():
+    namespace = os.readlink('/proc/self/ns/net')
+    caller = os.environ.get(LOSS_ORIGIN_NAMESPACE)
+    if caller is None:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', **{LOSS_ORIGIN_NAMESPACE: namespace})
+        os.execvpe('unshare', [
+            'unshare', '--user', '--map-current-user', '--keep-caps', '--net', '--',
+            'setpriv', '--bounding-set=-all,+net_admin', '--inh-caps=-all,+net_admin',
+            '--ambient-caps=-all,+net_admin', '--',
+            sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:],
+        ], env)
+    interfaces = json.loads(subprocess.check_output(['ip', '-j', 'link', 'show'], text=True))
+    if caller == namespace or [link['ifname'] for link in interfaces] != ['lo']:
+        raise RuntimeError('TCP packet loss requires a fresh network namespace with only loopback')
+    # Keep CAP_NET_ADMIN for shaping without granting filesystem permission overrides to browser children.
+    bounding = next(line.split()[1] for line in Path('/proc/self/status').read_text().splitlines()
+                    if line.startswith('CapBnd:'))
+    if int(bounding, 16) != 1 << 12:
+        raise RuntimeError('TCP packet loss requires CAP_NET_ADMIN as the only retained capability')
+    subprocess.run(['ip', 'link', 'set', 'dev', 'lo', 'mtu', '1500', 'up'], check=True)
+    subprocess.run(['ethtool', '-K', 'lo', 'tso', 'off', 'gso', 'off', 'gro', 'off'], check=True)
+    return namespace
+
+
+def configure_tcp_packet_loss(port, percent):
+    # Keep browser automation, capture, and the relay-to-gateway leg out of netem.
+    subprocess.run(['tc', 'qdisc', 'add', 'dev', 'lo', 'root', 'handle', '1:', 'prio',
+                    'bands', '2', 'priomap', *(['0'] * 16)], check=True)
+    subprocess.run(['tc', 'qdisc', 'add', 'dev', 'lo', 'parent', '1:2', 'handle', '20:',
+                    'netem', 'loss', 'random', f'{percent}%'], check=True)
+    for endpoint in ('sport', 'dport'):
+        subprocess.run(['tc', 'filter', 'add', 'dev', 'lo', 'parent', '1:', 'protocol', 'ip', 'prio', '1', 'u32',
+                        'match', 'ip', 'protocol', '6', '0xff', 'match', 'ip', endpoint, str(port), '0xffff',
+                        'flowid', '1:2'], check=True)
+
+
+def tcp_packet_counters():
+    queues = json.loads(subprocess.check_output(['tc', '-s', '-j', 'qdisc', 'show', 'dev', 'lo'], text=True))
+    queue = next(item for item in queues if (item['kind'], item['handle']) == ('netem', '20:'))
+    return {field: queue[field] for field in ('packets', 'drops', 'bytes', 'overlimits')}
 
 
 def calibrate(rate, delay):
@@ -596,6 +639,8 @@ def main():
                         help='wait a random number of milliseconds after observing each sample (default: 5 45)')
     parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(DEFAULT_LINKS),
                         help='run selected network profiles in the specified order')
+    parser.add_argument('--tcp-loss-percent', type=int, choices=(0, 1),
+                        help='apply random kernel packet loss to the browser TCP leg in a private network namespace')
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -655,6 +700,7 @@ def main():
         parser.error('--input-output secondary requires --mixed-dpi-dual-output')
     if args.bundled_viewer and not args.installed_bundle:
         parser.error('--bundled-viewer requires --installed-bundle')
+    loss_namespace = isolate_tcp_packet_loss() if args.tcp_loss_percent is not None else None
     firefox = args.firefox_executable
     if firefox is not None:
         firefox = firefox.resolve()
@@ -724,6 +770,10 @@ def main():
               'network_model': 'loopback TCP relay, no artificial loss',
               'source_sha256': {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                 for name, path in source_files.items()}}
+    if loss_namespace:
+        result['network_model'] = 'private loopback with port-scoped TCP netem; relay profiles calibrated without loss'
+        result['tcp_loss_percent'] = args.tcp_loss_percent
+        result['network_namespace'] = loss_namespace
     if manifest:
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     process = fixture = load = browser = proxy = session = host_probe = browser_probe = None
@@ -830,6 +880,9 @@ def main():
                 if name != 'direct-loopback':
                     proxy = FaultProxy(session['remote']['port'], delay=delay, bits_per_second=rate)
                     link = proxy.url(link)
+                if loss_namespace:
+                    loss_port = proxy.port if proxy else session['remote']['port']
+                    configure_tcp_packet_loss(loss_port, args.tcp_loss_percent)
                 export_offset = exporter_log.stat().st_size
                 previous_overrides = overrides
                 if args.bounding_canvas:
@@ -967,6 +1020,7 @@ def main():
                 assert initial == sequence, (initial, sequence)
                 redraw_before = control.request('metrics')
                 relay_before = proxy.latest().copy() if proxy else None
+                packets_before = tcp_packet_counters() if loss_namespace else None
                 spacing = []
                 for index in range(args.samples + 10):
                     delay_ms = rng.uniform(*args.spacing_ms)
@@ -987,6 +1041,15 @@ def main():
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
                 relay_after = proxy.latest().copy() if proxy else None
+                if packets_before:
+                    packets_after = tcp_packet_counters()
+                    packet_delta = {key: packets_after[key] - count for key, count in packets_before.items()}
+                    packet_total = packet_delta['packets'] + packet_delta['drops']
+                    assert packet_delta['packets'] > 0 and not packet_delta['overlimits'], packet_delta
+                    assert bool(packet_delta['drops']) == bool(args.tcp_loss_percent), packet_delta
+                    tcp_loss = {'port': loss_port, 'requested_percent': args.tcp_loss_percent,
+                                'during_samples': packet_delta,
+                                'observed_percent': 100 * packet_delta['drops'] / packet_total}
                 redraw_after = control.request('metrics')
                 stage.extend(clock_anchors(page))
                 bounds = clock_bounds(stage)
@@ -1078,6 +1141,8 @@ def main():
                             direction: relay_after['sent_' + direction] - relay_before['sent_' + direction]
                             for direction in ('up', 'down')} if relay_after else None,
                         'geometry': geom, 'viewport': page.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})')}
+                if loss_namespace:
+                    case['tcp_packet_loss'] = tcp_loss
                 if args.browser_window_timing:
                     case['browser_window_marker'] = browser_marker
                     case['browser_window_calibration'] = browser_calibration
@@ -1108,6 +1173,8 @@ def main():
                     proxy.close()
                     proxy = None
                 page.goto('about:blank')
+                if loss_namespace:
+                    subprocess.run(['tc', 'qdisc', 'del', 'dev', 'lo', 'root'], check=True)
                 if args.bounding_canvas:
                     page.unroute('**/canvas-damage.js', use_bounding_canvas)
             browser.close()

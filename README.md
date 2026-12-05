@@ -621,6 +621,8 @@ scripts/bootstrap-video.sh
 结果与端点限制见 [输入到画布测量](docs/verification/2026-11-06-m0-latency.md)。
 这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
 
+可用 `--tcp-loss-percent 0` 和 `--tcp-loss-percent 1` 在独立网络命名空间内对照 TCP 丢包。报告记录浏览器链路的实际内核丢包计数。[丢包与点击延迟实测](docs/verification/2026-12-06-m4-rfb-tcp-packet-loss.md)
+
 混合缩放双屏可用 `--background-load --mixed-dpi-dual-output`，加 `--input-output secondary` 测量副屏上的 Qt 窗口。两种模式都核对两个输出在采样期间的动画像素。加 `--host-timing` 可记录 Qt 帧入队、Xvfb 画面、RFB 解码和浏览器画布采样。[主副屏实测](docs/verification/2026-11-26-m0-secondary-browser-latency.md)
 
 原生 Wayland 与受管 X11 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
