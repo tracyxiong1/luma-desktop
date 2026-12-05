@@ -18,6 +18,7 @@ import traceback
 import uuid
 
 from control_client import ControlClient
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -77,7 +78,7 @@ def add_settled_history(database, count):
     # Represent the older user's accumulated terminal metadata without copying
     # fixture bytes 108 times. The outstanding batches themselves are real.
     with sqlite3.connect(database) as db:
-        after = db.execute('SELECT MAX(created) FROM batches').fetchone()[0]
+        after = db.execute('SELECT MAX(MAX(created,updated_ns)) FROM batches').fetchone()[0]
         for index in range(count):
             batch_id, child = str(uuid.uuid4()), str(uuid.uuid4())
             db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
@@ -147,9 +148,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--remote-exporter-build', type=Path)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.remote_exporter_build and not args.remote_input:
         parser.error('--remote-exporter-build requires --remote-input')
+    if args.remote_exporter_build and args.installed_bundle:
+        parser.error('the installed bundle supplies its own remote exporter')
     reopened_flags = ['--profile', 'release']
     if args.remote_exporter_build:
         reopened_flags += ['--remote-exporter-build', str(args.remote_exporter_build.resolve())]
@@ -169,6 +173,15 @@ def main():
         print(name, flush=True)
 
     try:
+        launch = HELPERS.launch
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            product, bundle, launch = HELPERS.installed_launch(store, name)
+            releases = Releases(Path(store))
+            release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            for source in ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml'):
+                assert hashlib.sha256((product/source).read_bytes()).hexdigest() == result['source_sha256'][source], source
         lease = SessionProfile(profile)
         try:
             environment = dict(os.environ, HOME=str(home), **lease.environment())
@@ -185,13 +198,19 @@ def main():
         idle_id = enqueue(environment, item(source, queued))
         interrupted_id = enqueue(environment, item(source, conflict), item(sibling, second))
         interrupted = interrupt_at_conflict(environment, interrupted_id)
+        old_copy = home/'older-copy.txt'
+        old_id = enqueue(environment, item(source, old_copy))
+        with request(environment, 'run_batch', target_id=old_id) as worker:
+            events = [json.loads(line) for line in worker.stdout]
+            assert worker.wait(timeout=5) == 0 and not any(event.get('event') == 'error' for event in events)
+        assert old_copy.read_bytes() == source.read_bytes()
         assert not queued.exists() and not second.exists()
         db_path = profile/'state/luma/file-queue/queue.sqlite3'
-        result['fixture'] = dict(queued=idle_id, interrupted=interrupted_id, interrupted_item=interrupted['id'])
+        result['fixture'] = dict(queued=idle_id, interrupted=interrupted_id, interrupted_item=interrupted['id'],
+                                 older_completed=old_id)
 
         run = base/'original'
-        with HELPERS.launch(run, home, profile, demo=False,
-                            extra_args=('--profile', 'release')) as (_, session):
+        with launch(run, home, profile, demo=False, extra_args=('--profile', 'release')) as (_, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = HELPERS.Desktop(run, session, control)
@@ -205,11 +224,10 @@ def main():
                 assert original and not queued.exists() and not second.exists()
         record('the original desktop shuts down with one queued and one interrupted batch')
 
-        add_settled_history(db_path, 108)
+        add_settled_history(db_path, 100)
         run = base/'reopened'
-        with HELPERS.launch(run, home, profile, demo=False, restore_apps=True, remote=args.remote_input,
-                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'},
-                            extra_args=reopened_flags) as (_, session):
+        with launch(run, home, profile, demo=False, restore_apps=True, remote=args.remote_input,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}, extra_args=reopened_flags) as (_, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -217,6 +235,9 @@ def main():
                     desk = HELPERS.Desktop(run, session, control, remote)
                     reopened = wait(lambda: desk.window(FILES), 'the new session automatically restores Files')
                     assert reopened['pid'] != pid
+                    if args.installed_bundle:
+                        release_checks['verify_compositor'](session, product, bundle)
+                        release_checks['verify_qt'](reopened['pid'], product, 'files/main.py')
                     activate_window_menu(control, run, reopened['id'], desk.send)
                     value = wait(lambda: reporting(run), 'the automatically restored Files has loaded')
                     desk.click(desk.window(FILES), value['ui']['queueButton'])
@@ -243,6 +264,38 @@ def main():
                             (row for row in state(run)['batches'] if row['id'] == batch_id
                              and row['counts'] == expected_counts), None),
                             'the recorded batch reaches the expected durable result')
+
+                    def queue_page(page):
+                        def current():
+                            ui = state(run)['ui']
+                            nav = ui.get('queueNavigation', {})
+                            if nav.get('page') == page and not nav['loading'] and nav['pages'] == 2:
+                                return nav
+                        return wait(current, f'the Queue shows page {page + 1} of two')
+
+                    latest = queue_page(0)
+                    assert old_id not in latest['ids'] and len(latest['ids']) == 102
+                    desk.click(desk.window(FILES), latest['older'])
+                    earlier = queue_page(1)
+                    assert set(earlier['ids'][:2]) == {idle_id, interrupted_id} and earlier['ids'][2:] == [old_id]
+                    details = wait(lambda: queue_button(run, 'details-batch-'+old_id),
+                                   'the earlier settled batch has a Details button')
+                    desk.click(desk.window(FILES), details)
+                    wait(lambda: state(run)['ui']['batchDetailsVisible'] and not state(run)['task_busy'],
+                         'the earlier completed copy opens in real Details')
+                    desk.send('key', 'Escape')
+                    wait(lambda: not state(run)['ui']['batchDetailsVisible'], 'closing Details returns to the Queue')
+                    assert queue_page(1)['ids'][2:] == [old_id]
+                    record('the Older page keeps unfinished batches visible and opens Details for the older copy')
+
+                    undo = wait(lambda: queue_button(run, 'undo-batch-'+old_id),
+                                'the earlier completed batch has an Undo completed button')
+                    desk.click(desk.window(FILES), undo)
+                    outcome(old_id, {'undone': 1})
+                    assert not old_copy.exists() and source.stat().st_ino == original_inode
+                    desk.click(desk.window(FILES), queue_page(1)['newer'])
+                    assert old_id in queue_page(0)['ids']
+                    record('undoing the older batch removes its copy and brings its updated result to the latest page')
 
                     resume(idle_id)
                     assert outcome(idle_id, {'completed': 1})['remaining'] == 0
@@ -282,13 +335,15 @@ def main():
                     record('the old interrupted item can be reviewed from Queue Details and confirmed after login')
 
                     with sqlite3.connect(db_path) as db:
-                        assert db.execute('SELECT COUNT(*) FROM batches').fetchone()[0] == 110
+                        assert db.execute('SELECT COUNT(*) FROM batches').fetchone()[0] == 103
                         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
                     record('the recent view limit preserves original SQLite records')
                 finally:
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in refs] == original_refs
+        if args.installed_bundle:
+            assert releases.validate(name) == (product, bundle)
         record('both private sessions retire and leave the reference display intact')
         result['passed'] = True
     except Exception:

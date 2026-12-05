@@ -19,6 +19,10 @@ BATCH_PROGRESS_INTERVAL = .1
 SAMPLED_BATCH_MIN_ITEMS = 64
 UNSETTLED_STATES = ('queued', 'running', 'needs_attention')
 UNSETTLED_SQL = 'state IN ("queued","running","needs_attention")'
+PENDING_BATCHES_SQL = f'''WITH pending AS (
+    SELECT batch AS id FROM items WHERE {UNSETTLED_SQL}
+    UNION SELECT id FROM batches WHERE cancel_requested=1
+)'''
 
 
 @contextmanager
@@ -204,23 +208,41 @@ def reconcile_item(db, directory, item):
         db.execute('UPDATE items SET state=? WHERE id=?', (state, item['id']))
 
 
-def history(directory,idle=False):
+def batch_pending(row):
+    return row['cancel_requested'] or any(row['counts'].get(state) for state in UNSETTLED_STATES)
+
+
+def history(directory, idle=False):
+    return history_view(directory, idle)['batches']
+
+
+def history_view(directory, idle=False, page=None):
+    paged = page is not None
+    if paged and (type(page) is not int or page < 0):
+        raise ValueError('Invalid batch history page.')
     with connect(directory) as db:
         if idle:
             with transaction(db):
                 prune_dispatch(db)
         # A long finished history must never evict work the user can still resume or review.
-        visible = db.execute(f'''
-            WITH pending AS (
-                SELECT batch AS id FROM items WHERE {UNSETTLED_SQL}
-                UNION SELECT id FROM batches WHERE cancel_requested=1
-            ), recent AS (
-                SELECT id FROM batches WHERE id NOT IN (SELECT id FROM pending)
-                ORDER BY MAX(created,updated_ns) DESC,id DESC LIMIT ?
-            )
-            SELECT id FROM pending UNION ALL SELECT id FROM recent
-        ''', (RECENT_SETTLED_LIMIT,)).fetchall()
-        rows = [summary(db, row['id']) for row in visible]
+        db.execute('BEGIN')
+        try:
+            pages = 1
+            if paged:
+                settled = db.execute(PENDING_BATCHES_SQL +
+                    ' SELECT count(*) FROM batches WHERE id NOT IN (SELECT id FROM pending)').fetchone()[0]
+                pages = max(1, (settled + RECENT_SETTLED_LIMIT - 1) // RECENT_SETTLED_LIMIT)
+                page = min(page, pages - 1)
+            visible = db.execute(PENDING_BATCHES_SQL + ''',
+                recent AS (
+                    SELECT id FROM batches WHERE id NOT IN (SELECT id FROM pending)
+                    ORDER BY MAX(created,updated_ns) DESC,id DESC LIMIT ? OFFSET ?
+                )
+                SELECT id FROM pending UNION ALL SELECT id FROM recent
+            ''', (RECENT_SETTLED_LIMIT, (page or 0) * RECENT_SETTLED_LIMIT)).fetchall()
+            rows = [summary(db, row['id']) for row in visible]
+        finally:
+            db.rollback()
         if idle:
             for row in rows:
                 with transaction(db):
@@ -241,11 +263,11 @@ def history(directory,idle=False):
                     row['state'] = 'needs_attention'
         recent, pending = [], []
         for row in sorted(rows, key=lambda row: (max(row['created'], row['updated_ns']), row['id']), reverse=True):
-            if row['cancel_requested'] or any(row['counts'].get(state) for state in UNSETTLED_STATES):
+            if batch_pending(row):
                 pending.append(row)
             else:
                 recent.append(row)
-        return pending + recent[:RECENT_SETTLED_LIMIT]
+        return dict(page=page or 0, pages=pages, batches=pending + recent[:RECENT_SETTLED_LIMIT])
 
 
 def enqueue(request,channel,directory):

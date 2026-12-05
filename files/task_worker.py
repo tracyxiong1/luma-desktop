@@ -1001,15 +1001,15 @@ def undo(request, channel, directory):
         raise
 
 
-def queue_snapshot(directory):
+def queue_snapshot(directory, page=None):
     import file_queue
 
     with (directory/'.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return file_queue.history(directory)
-        return file_queue.history(directory, idle=True)
+            return file_queue.history_view(directory, page=page)
+        return file_queue.history_view(directory, idle=True, page=page)
 
 
 def main():
@@ -1024,7 +1024,13 @@ def main():
     if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
     if os.getppid()!=request['parent_pid']:raise Cancelled()
     if request['operation'] == 'queue_history':
-        channel.emit(event='batches', batches=queue_snapshot(directory))
+        channel.emit(event='batches', batches=queue_snapshot(directory)['batches'])
+        return 0
+    if request['operation'] == 'queue_history_page':
+        page = request['page']
+        if page is None:
+            raise ValueError('Invalid batch history page.')
+        channel.emit(event='queue_page', **queue_snapshot(directory, page))
         return 0
     if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details','abandon_dispatch'):
         import file_queue
@@ -1081,7 +1087,8 @@ def main():
             # Assign the same ordering point to both views while the mutation lock is held.
             journal_ns = time.monotonic_ns()
             channel.emit(event='history', **history_page(directory), journal_ns=journal_ns)
-            channel.emit(event='batches', batches=file_queue.history(directory, idle=True), journal_ns=journal_ns)
+            channel.emit(event='batches', **file_queue.history_view(directory, idle=True, page=0),
+                         journal_ns=journal_ns)
         lock.close()
     return 0
 

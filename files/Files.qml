@@ -1447,38 +1447,63 @@ ApplicationWindow {
         title: "File task queue"
         standardButtons: Dialog.Close
         onOpened: queueViewport.view.positionViewAtBeginning()
-        contentItem: TaskResultsView {
-            id: queueViewport
-            objectName: "file-task-queue"
-            accessibleLabel: qsTr("File task queue entries")
-            view.spacing: 10
-            model: queueDialog.visible ? fileTasks.batches : []
-            delegate: ColumnLayout {
-                required property var modelData
-                width: ListView.view.width
-                objectName: "queue-row-" + modelData.id
-                Label {
-                    Layout.fillWidth: true
-                    text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"
-                    textFormat: Text.PlainText
-                    wrapMode: Text.WordWrap
+        readonly property var view: fileTasks.queueView
+        onClosed: fileTasks.dismissQueue()
+        readonly property int page: view.page
+        onPageChanged: Qt.callLater(queueViewport.view.positionViewAtBeginning)
+        contentItem: ColumnLayout {
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                visible: queueDialog.view.pages > 1
+                PageButton {
+                    id: queueNewer
+                    label: qsTr("Newer")
+                    symbol: "‹"
+                    enabled: !queueDialog.view.loading && queueDialog.page > 0
+                    onClicked: fileTasks.showQueuePage(queueDialog.page - 1)
                 }
-                GridLayout {
-                    columns: root.compactWidth ? 2 : 4
-                    Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
-                    Button {
-                        objectName: "cancel-batch-" + modelData.id
-                        text: modelData.cancel_requested ? "Cancelling…" : "Cancel batch"
-                        visible: modelData.state === "queued" || modelData.state === "running"
-                        enabled: !modelData.cancel_requested
-                        onClicked: fileTasks.cancelBatch(modelData.id)
+                Label { text: qsTr("Page %1 of %2").arg(queueDialog.page + 1).arg(queueDialog.view.pages) }
+                PageButton {
+                    id: queueOlder
+                    label: qsTr("Older")
+                    symbol: "›"
+                    enabled: !queueDialog.view.loading && queueDialog.page + 1 < queueDialog.view.pages
+                    onClicked: fileTasks.showQueuePage(queueDialog.page + 1)
+                }
+            }
+            TaskResultsView {
+                id: queueViewport
+                objectName: "file-task-queue"
+                accessibleLabel: qsTr("File task queue entries")
+                view.spacing: 10
+                model: queueDialog.visible ? queueDialog.view.batches : []
+                delegate: ColumnLayout {
+                    required property var modelData
+                    width: ListView.view.width
+                    objectName: "queue-row-" + modelData.id
+                    Label {
+                        Layout.fillWidth: true
+                        text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
                     }
-                    Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
-                    Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
-                    Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
+                    GridLayout {
+                        columns: root.compactWidth ? 2 : 4
+                        Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
+                        Button {
+                            objectName: "cancel-batch-" + modelData.id
+                            text: modelData.cancel_requested ? "Cancelling…" : "Cancel batch"
+                            visible: modelData.state === "queued" || modelData.state === "running"
+                            enabled: !modelData.cancel_requested
+                            onClicked: fileTasks.cancelBatch(modelData.id)
+                        }
+                        Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
+                        Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
+                        Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
+                    }
+                    Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 }
-                Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
             }
         }
     }
@@ -3325,6 +3350,10 @@ ApplicationWindow {
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             queueScroll: queueDialog.visible ? queueViewport.scrollState : null,
+            queueNavigation: queueDialog.visible ? {
+                page: queueDialog.page, pages: queueDialog.view.pages, loading: queueDialog.view.loading,
+                ids: queueDialog.view.batches.map(row => row.id), newer: box(queueNewer), older: box(queueOlder)
+            } : {},
             batchDetailsFrame: batchDetailsDialog.visible ? box(batchDetailsDialog.background) : ({}),
             batchDetailsScroll: batchDetailsDialog.visible ? batchDetailsViewport.scrollState : null,
             batchDetailsClose: batchDetailsDialog.visible ? box(batchDetailsDialog.standardButton(Dialog.Close)) : ({}),

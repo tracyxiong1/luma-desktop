@@ -39,6 +39,7 @@ def case_lanes():
             (f'{mode}-file-tasks', 'verify-files.py',
              (*remote, '--tasks', '--batch-tasks', '--task-recovery', '--task-history-pagination')),
             (f'{mode}-batch-results', 'verify-files-queue-pages.py', (*remote, '--compact-primary')),
+            (f'{mode}-queue-history', 'verify-files-queue-reopen.py', remote),
         ))
         associations.extend((
             (f'{mode}-chooser-accessible', 'verify-file-chooser.py', (*remote, '--accessibility', '--list-navigation')),

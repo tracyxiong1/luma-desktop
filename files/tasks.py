@@ -11,6 +11,7 @@ from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from file_clipboard_formats import bind_desktop_item
 from file_names import copy_path
+from file_queue import batch_pending
 from scan import display
 from task_worker import latest_undo, valid_entry_name
 
@@ -43,6 +44,8 @@ class FileTasks(QObject):
         self._journal_ns = 0
         self._deferred_journal = None
         self._details_request = None
+        self._queue_view = None
+        self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
@@ -60,10 +63,30 @@ class FileTasks(QObject):
 
     @Property('QVariantList',notify=changed)
     def batches(self):
+        return self.batch_rows(self._batches)
+
+    @staticmethod
+    def batch_rows(batches):
         return [dict(row, operation_name=operation_name(row['operation']),
                      can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0
                      and row.get('dispatch_order') is None)
-                for row in self._batches]
+                for row in batches]
+
+    def queue_rows(self):
+        if self._queue_view is None or self._queue_view['page'] == 0:
+            return self._batches
+        latest = {row['id']: row for row in self._batches}
+        older = self._queue_view['batches']
+        pending = [row for row in latest.values() if batch_pending(row)]
+        pending.extend(row for row in older if row['id'] not in latest and batch_pending(row))
+        settled = [latest.get(row['id'], row) for row in older if not batch_pending(row)]
+        return pending + [row for row in settled if not batch_pending(row)]
+
+    @Property('QVariantMap', notify=changed)
+    def queueView(self):
+        view = self._queue_view or {'page': 0, 'pages': 1}
+        return dict(page=view['page'], pages=view['pages'], loading=self._queue_request is not None,
+                    batches=self.batch_rows(self.queue_rows()))
 
     @Property('QVariantMap',notify=changed)
     def batchDetails(self):return self._batch_details
@@ -590,7 +613,7 @@ class FileTasks(QObject):
         if batch_id==self._running_batch and self.process is not None:
             self.cancel();return
         if batch_id in self._pending:self._pending.remove(batch_id)
-        if batch_id not in self._accepted and batch_id not in {b['id']for b in self._batches}:
+        if batch_id not in self._accepted and not any(row['id'] == batch_id for row in self.queue_rows()):
             self._cancel_after_accept.add(batch_id);return
         self._accepted.pop(batch_id, None)
         self._cancel_after_accept.discard(batch_id)
@@ -603,8 +626,34 @@ class FileTasks(QObject):
 
     @Slot()
     def reloadQueue(self):
-        if not self.closing:
-            self.sidecar(dict(operation='queue_history'))
+        self.dismissQueue()
+        self.showQueuePage(0)
+
+    @Slot()
+    def dismissQueue(self):
+        self._queue_view = None
+        self._queue_request = None
+        self.changed.emit()
+
+    @Slot(int)
+    def showQueuePage(self, page):
+        if self.closing or self._queue_request is not None or page < 0:
+            return
+        request = str(uuid.uuid4())
+        self._queue_request = request
+        previous = self._batches
+
+        def returned(events):
+            if self._queue_request != request:
+                return
+            self._queue_request = None
+            snapshot = next((event for event in events if event.get('event') == 'queue_page'), None)
+            if snapshot is not None:
+                self._queue_view = snapshot
+                if snapshot['page'] == 0 and self._batches is previous:
+                    self._batches = snapshot['batches']
+
+        self.sidecar(dict(operation='queue_history_page', id=request, page=page), returned)
 
     def sidecar(self,request,callback=None):
         process=QProcess(self);self._sidecars[process]=request['operation'];buffer=bytearray();events=[]
@@ -675,10 +724,16 @@ class FileTasks(QObject):
 
     def apply_journal(self, journal):
         stamp, history, batches = journal
-        if stamp > self._journal_ns:
-            self._journal_ns = stamp
-            self.handle_event(history)
-            self.handle_event(batches)
+        if stamp <= self._journal_ns:
+            return
+        self._journal_ns = stamp
+        self.handle_event(history)
+        self.handle_event(batches)
+        if self._queue_view is not None:
+            # Keep the browsed rows stable during mutations. A deliberate page
+            # change reads the current ordering and clamps an obsolete page.
+            pages = batches.get('pages', self._queue_view['pages'])
+            self._queue_view['pages'] = max(pages, self._queue_view['page'] + 1)
 
     def receive_journal(self, journal):
         if self.closing or journal[0] <= self._journal_ns:
@@ -747,7 +802,7 @@ class FileTasks(QObject):
     @Slot(str)
     def undoBatch(self, batch_id):
         if (not self.busy and not self.closing
-                and any(row['id'] == batch_id and row.get('can_undo_completed') for row in self._batches)):
+                and any(row['id'] == batch_id and row.get('can_undo_completed') for row in self.queue_rows())):
             self.launch(dict(operation='undo_batch', target_id=batch_id))
 
     @Slot(str, bool)
