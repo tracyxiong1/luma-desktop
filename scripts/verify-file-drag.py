@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive real pointer file drags between Files and GTK in a private Luma session."""
 import argparse
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
@@ -25,7 +26,7 @@ helpers = application.helpers
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
-             location_drop=False, breadcrumb_drop=False, favorite_drop=False):
+             location_drop=False, breadcrumb_drop=False, favorite_drop=False, assert_x11_drag_icon=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -1042,6 +1043,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         generation = control.request('metrics')['clipboard_generation']
         initial_scan = files()['generation']
         incoming(folder, lambda: highlighted(folder))
+        if assert_x11_drag_icon:
+            from x11_test_client import X11Windows
+
+            icon = gtk_state().get('file_drag_icon')
+            assert icon is not None, 'the real X11 GTK source reports its mapped drag icon'
+            with closing(X11Windows(desk.session['xwayland_display'], desk.session['xwayland_authority'])) as x11:
+                assert x11.input_shape_rectangle_count(icon) == 0, 'the X11 drag icon has an empty input shape'
+            record('the real X11 drag icon remains mapped with an empty input shape')
         finish()
         wait(lambda: settled_layout(initial_scan), 'Files refreshes after the first copy')
         assert {item.name: item.read_bytes() for item in folder.iterdir()} == originals
@@ -1451,7 +1460,11 @@ def main():
     backend.add_argument('--xwayland', action='store_true', help='exercise Files to XWayland GTK copy drags')
     backend.add_argument('--xwayland-source', action='store_true', help='exercise XWayland GTK to Files copy drags')
     backend.add_argument('--xwayland-incremental', action='store_true', help='exercise large X11 source transfers into Files')
+    parser.add_argument('--assert-x11-drag-icon', action='store_true',
+                        help='check the actual GTK drag icon input shape during a folder-row copy')
     args = parser.parse_args()
+    if args.assert_x11_drag_icon and not (args.xwayland_source and args.folder_row):
+        parser.error('--assert-x11-drag-icon requires --folder-row and --xwayland-source')
     if args.folder_row and (args.xwayland or args.xwayland_incremental):
         parser.error('--folder-row exercises a regular GTK source; use --xwayland-source for X11')
     if args.move and (args.folder_row or args.xwayland_source or args.xwayland_incremental):
@@ -1532,6 +1545,8 @@ def main():
     x11_incremental = base/'xdnd-uri-list' if args.xwayland_incremental else None
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
+    if args.assert_x11_drag_icon:
+        file_drag_env['LUMA_GTK_REPORT_DRAG_ICON'] = '1'
     probe_gate = None
     if args.hold_tab_probe or args.favorite_drop:
         probe_gate = base/'tab-probe-gate'
@@ -1576,6 +1591,8 @@ if sys.argv[0].endswith('/files/scan.py'):
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
               'dependencies/smithay/0016-xwayland-file-drag-import.patch',str(Path(__file__).relative_to(ROOT)))
     hashes = application.sources() | {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in extras}
+    if args.assert_x11_drag_icon:
+        hashes['scripts/x11_test_client.py'] = hashlib.sha256((ROOT/'scripts/x11_test_client.py').read_bytes()).hexdigest()
     if bundle:
         hashes = {name: hashlib.sha256((session_root/name).read_bytes()).hexdigest() for name in hashes}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -1609,7 +1626,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
-                             args.location_drop, args.breadcrumb_drop, args.favorite_drop)
+                             args.location_drop, args.breadcrumb_drop, args.favorite_drop, args.assert_x11_drag_icon)
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')

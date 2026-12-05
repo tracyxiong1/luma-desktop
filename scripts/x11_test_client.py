@@ -79,6 +79,21 @@ class X11Windows:
     def destroy(self, window):
         self.x.XDestroyWindow(self.display, window); self.x.XSync(self.display, 0)
 
+    def input_shape_rectangle_count(self, window):
+        shape_input = 2
+        shape = C.CDLL('libXext.so.6')
+        shape.XShapeGetRectangles.argtypes = [C.c_void_p, C.c_ulong, C.c_int,
+                                             C.POINTER(C.c_int), C.POINTER(C.c_int)]
+        shape.XShapeGetRectangles.restype = C.c_void_p
+        self.x.XFree.argtypes = [C.c_void_p]
+        count, ordering = C.c_int(-1), C.c_int()
+        rectangles = shape.XShapeGetRectangles(self.display, window, shape_input, C.byref(count), C.byref(ordering))
+        if rectangles:
+            self.x.XFree(rectangles)
+        if count.value < 0:
+            raise RuntimeError(f'Could not read the X11 input shape for window {window:#x}')
+        return count.value
+
     def set_close_protocol(self, window, enabled):
         if enabled:
             atom = C.c_ulong(self.delete_window)

@@ -1,0 +1,31 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -128,6 +128,7 @@
+         composite::{ConnectionExt as _, Redirect},
+         randr::{ConnectionExt, Notify, NotifyMask},
+         render::{ConnectionExt as _, CreatePictureAux, PictureWrapper},
++        shape::{ConnectionExt as _, SK, SO},
+         xfixes::{ConnectionExt as _, SelectionEventMask},
+         xproto::{
+             Atom, AtomEnum, ChangeWindowAttributesAux, ConfigWindow, ConfigureNotifyEvent,
+@@ -2169,6 +2170,20 @@
+                 surface.state.lock().unwrap().override_redirect = n.override_redirect;
+ 
+                 if n.override_redirect {
++                    if surface.window_type() == Some(WmWindowType::Dnd) {
++                        // XWayland hit-tests within its own window tree even when
++                        // the compositor routes the pointer past this visual icon.
++                        // GTK can leave it mapped while animating a refused drop.
++                        conn.shape_rectangles(
++                            SO::SET,
++                            SK::INPUT,
++                            x11rb::protocol::xproto::ClipOrdering::UNSORTED,
++                            n.window,
++                            0,
++                            0,
++                            &[],
++                        )?;
++                    }
+                     drop(_guard);
+                     state.mapped_override_redirect_window(xwm_id, surface);
+                 } else {

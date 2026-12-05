@@ -171,6 +171,12 @@ class Probe(Gtk.Application):
                                   else os.environ['LUMA_GTK_FILE_DRAG'].encode('ascii'))
         self.file_drags_started += 1
         self.file_drag_accepted = False
+        if os.environ.get('LUMA_GTK_REPORT_DRAG_ICON') == '1':
+            gi.require_version('GdkX11', '3.0')
+            from gi.repository import GdkX11
+
+            icon = context.get_drag_window()
+            self.file_drag_icon = icon.get_xid() if isinstance(icon, GdkX11.X11Window) else None
         context.connect('action-changed', self.file_drag_action_changed)
         self.record()
 
@@ -238,6 +244,8 @@ class Probe(Gtk.Application):
                         file_drag_accepted=self.file_drag_accepted, file_drag_reads=self.file_drag_reads,
                         file_drop_active=self.file_drop_active,
                         file_drop_data=self.file_drop_data)
+        if hasattr(self, 'file_drag_icon'):
+            data['file_drag_icon'] = self.file_drag_icon
         return data
 
     def record(self, *_):
