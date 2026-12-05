@@ -6,6 +6,7 @@ import signal
 import secrets
 import subprocess
 import sys
+import time
 
 from application_content import entry_plan
 from application_model import install_fixture_entry
@@ -82,7 +83,23 @@ builtins.__import__=importing
             ev('key','Tab')
             wait(lambda:geometry()or(settings().get('ui',{}).get('focus_item')and settings()['ui']['focus_item']!=previous),'actual original Tab focus advances before scrolling '+name,8)
             wait(lambda:not settings().get('ui',{}).get('scrolling'),'original Settings focus scrolling settles',8)
-        w,b=wait(geometry,'original Settings '+name+' visible with native focus',8)
+        previous = None
+        changed = time.monotonic()
+
+        def settled():
+            nonlocal previous, changed
+            pair = geometry()
+            if pair:
+                window, button = pair
+                snapshot = (window['x'], window['y'], window['geometry_offset'], button)
+            else:
+                snapshot = None
+            if snapshot != previous:
+                previous, changed = snapshot, time.monotonic()
+            return pair if time.monotonic() - changed >= .10 else None
+
+        # Focus reveal can start on the next frame after the control becomes visible.
+        w,b=wait(settled,'original Settings '+name+' has stable geometry and native focus',8)
         scale=state()['outputs'][0]['scale']
         ev('mousemove',round((w['x']-w['geometry_offset']['x']+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+b['y']+b['height']/2)*scale),'click',1)
     wait(lambda:shell().get('application_service_ready'),'application service ready before actual Launcher refresh',15)
