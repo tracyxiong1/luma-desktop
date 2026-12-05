@@ -30,49 +30,100 @@ def digest(path):
 
 def process_stat(pid):
     try:
-        fields = (Path('/proc') / str(pid) / 'stat').read_text().rsplit(') ', 1)[1].split()
-    except (FileNotFoundError, ProcessLookupError):
+        fields = (Path('/proc') / str(pid) / 'stat').read_bytes().rsplit(b') ', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
         return None
-    return int(fields[19]), int(fields[11]) + int(fields[12])
+    return dict(parent_pid=int(fields[1]), start_ticks=int(fields[19]),
+                cpu_ticks=int(fields[11]) + int(fields[12]),
+                waited_child_ticks=int(fields[13]) + int(fields[14]))
 
 
-def measure_tree(root, other_roots):
-    pending = [root]
-    processes = {}
-    while pending:
-        pid = pending.pop()
-        if pid in processes or pid in other_roots:
-            continue
-        proc = Path('/proc') / str(pid)
-        previous = process_stat(pid)
-        if previous is None:
-            continue
-        pss = pss_anon = None
-        try:
-            for task in (proc / 'task').iterdir():
-                try:
-                    pending.extend(map(int, (task / 'children').read_text().split()))
-                except (FileNotFoundError, ProcessLookupError):
-                    continue
-            reading = (proc / 'smaps_rollup').read_text().splitlines()
-            pss = next(int(line.split()[1]) for line in reading if line.startswith('Pss:'))
-            pss_anon = next((int(line.split()[1]) for line in reading if line.startswith('Pss_Anon:')), None)
-        except (PermissionError, FileNotFoundError, ProcessLookupError):
-            pass
-        current = process_stat(pid)
-        if current is not None and current[0] == previous[0]:
-            processes[pid] = dict(start_ticks=current[0], cpu_ticks=current[1], pss_kib=pss, pss_anon_kib=pss_anon)
-    return processes
+def process_groups(roots):
+    table = {}
+    children = {}
+    # Reading a live task's children file can omit surviving siblings when
+    # another child exits. Use each process's own parent PID instead.
+    with os.scandir('/proc') as entries:
+        for entry in entries:
+            if entry.name.isascii() and entry.name.isdecimal():
+                pid = int(entry.name)
+                stat = process_stat(pid)
+                if stat is not None:
+                    table[pid] = stat
+                    children.setdefault(stat['parent_pid'], []).append(pid)
+
+    groups = {}
+    seen = set(roots.values())
+    assert seen <= table.keys(), 'A measured root disappeared'
+    for name, root in roots.items():
+        pending = [root]
+        group = groups[name] = {}
+        while pending:
+            pid = pending.pop()
+            group[pid] = table[pid]
+            for child in children.get(pid, ()):
+                if child not in seen:
+                    pending.append(child)
+                    seen.add(child)
+    return groups
+
+
+def process_memory(pid):
+    try:
+        values = (Path('/proc') / str(pid) / 'smaps_rollup').read_text().splitlines()
+        return {fields[0]: int(fields[1]) for line in values
+                if (fields := line.split()) and fields[0] in ('Pss:', 'Pss_Anon:')}
+    except (PermissionError, FileNotFoundError, ProcessLookupError):
+        return {}
+
+
+def accounting_identity(group):
+    return {pid: (stat['start_ticks'], stat['parent_pid'], stat['waited_child_ticks'])
+            for pid, stat in group.items()}
 
 
 def sample(control, roots):
-    all_roots = set(roots.values())
-    groups = {name: measure_tree(pid, all_roots - {pid}) for name, pid in roots.items()}
-    assert all(roots[name] in group for name, group in groups.items()), 'A measured root disappeared'
-    processes = [pid for group in groups.values() for pid in group]
-    assert len(set(processes)) == len(processes), 'A process was counted twice'
+    # Bound both sides of the slower PSS reads. A reap between process reads
+    # could otherwise count the same CPU time in both the child and parent.
+    for _ in range(3):
+        before = process_groups(roots)
+        memory = {pid: process_memory(pid) for group in before.values() for pid in group}
+        groups = process_groups(roots)
+        coherent = {name: accounting_identity(group) == accounting_identity(before[name])
+                    for name, group in groups.items()}
+        if all(coherent.values()):
+            break
+    for name, group in groups.items():
+        for pid, stat in group.items():
+            values = memory[pid] if coherent[name] else {}
+            stat.update(pss_kib=values.get('Pss:'), pss_anon_kib=values.get('Pss_Anon:'))
     return dict(monotonic=time.monotonic(), rendered_frames=control.request('metrics')['rendered_frames'],
-                components=groups)
+                components=groups, coherent=coherent)
+
+
+def cpu_accounting(groups):
+    # Child ticks move from a live process to its parent's waited counters.
+    # Subtract whole-tree totals to count that transfer once, including
+    # short-lived children spawned and waited for between snapshots.
+    def total(group):
+        return sum(proc['cpu_ticks'] + proc['waited_child_ticks'] for proc in group.values())
+
+    def identities(group):
+        return {(pid, proc['start_ticks']): proc for pid, proc in group.items()}
+
+    retired = 0
+    for before, after in zip(groups, groups[1:]):
+        original, final = identities(before), identities(after)
+        gone = original.keys() - final.keys()
+        retired += len(gone)
+        retained = original.keys() & final.keys()
+        waited = sum(final[key]['waited_child_ticks'] - original[key]['waited_child_ticks']
+                     for key in retained)
+        if waited < sum(original[key]['cpu_ticks'] + original[key]['waited_child_ticks'] for key in gone):
+            return None, retired, 'unaccounted_child_exit'
+        if total(after) < total(before):
+            return None, retired, 'counter_decreased'
+    return total(groups[-1]) - total(groups[0]), retired, 'observed_with_waited_children'
 
 
 def summarize(samples):
@@ -81,18 +132,23 @@ def summarize(samples):
     result = {}
     for name, original in before['components'].items():
         final = after['components'][name]
+        groups = [reading['components'][name] for reading in samples]
 
         def pss(processes):
             values = [entry['pss_kib'] for entry in processes.values()]
             return sum(values) if all(value is not None for value in values) else None
 
-        cpu_ticks = sum(value['cpu_ticks'] - original[pid]['cpu_ticks'] for pid, value in final.items()
-                        if pid in original and value['start_ticks'] == original[pid]['start_ticks'])
-        same = ({pid: item['start_ticks'] for pid, item in original.items()}
-                == {pid: item['start_ticks'] for pid, item in final.items()})
-        cpu_percent = round(cpu_ticks / CLOCK_TICKS / seconds * 100, 3) if same else None
+        original_identities = {(pid, entry['start_ticks']) for pid, entry in original.items()}
+        same = all({(pid, entry['start_ticks']) for pid, entry in group.items()} == original_identities
+                   for group in groups[1:])
+        if all(reading['coherent'][name] for reading in samples):
+            cpu_ticks, retired, accounting = cpu_accounting(groups)
+        else:
+            cpu_ticks, retired, accounting = None, None, 'inconsistent_snapshot'
+        cpu_percent = round(cpu_ticks / CLOCK_TICKS / seconds * 100, 3) if cpu_ticks is not None else None
         result[name] = dict(pss_initial_kib=pss(original), pss_final_kib=pss(final),
-                            stable_process_set=same, cpu_percent_of_one_core=cpu_percent)
+                            stable_process_set=same, retired_processes=retired,
+                            cpu_accounting=accounting, cpu_ticks=cpu_ticks, cpu_percent_of_one_core=cpu_percent)
     return dict(seconds=round(seconds, 3), idle_rendered_frames=after['rendered_frames'] - before['rendered_frames'],
                 components=result)
 
