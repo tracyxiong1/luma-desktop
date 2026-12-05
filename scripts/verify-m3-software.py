@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def case_lanes():
     search, applications, documents, recovery, terminal, actions = [], [], [], [], [], []
+    open_with = []
     for mode in ('native', 'rfb'):
         remote = ('--remote-input',) if mode == 'rfb' else ()
         search.extend((
@@ -45,6 +46,10 @@ def case_lanes():
         ))
         terminal.append((f'{mode}-terminal-launcher', 'verify-terminal-launcher.py', remote))
         actions.append((f'{mode}-system-actions', 'verify-system-actions.py', remote))
+        open_with.extend((
+            (f'{mode}-preview-open-with', 'verify-open-with.py', (*remote, '--preview-open-with')),
+            (f'{mode}-open-with-keyboard', 'verify-open-with.py', (*remote, '--chooser-keyboard')),
+        ))
     actions.append(('native-system-actions-compact', 'verify-system-actions.py',
                     ('--short-output', '--short-height', '240')))
     for backend in ('wayland', 'x11'):
@@ -56,7 +61,7 @@ def case_lanes():
         ('native-clipboard-formatting', 'verify-clipboard-history.py', ('--formatting',)),
         ('rfb-clipboard-isolation', 'verify-clipboard-history.py', ('--remote-input',)),
     )
-    return search, applications, documents, recovery, clipboard, terminal, actions
+    return search, applications, documents, recovery, clipboard, terminal, actions, open_with
 
 
 def main():
