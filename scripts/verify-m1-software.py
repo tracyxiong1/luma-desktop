@@ -28,6 +28,7 @@ def input_lane(mode, electron):
          ('--profile', 'release', '--toolkits', '--pointer-menu-held-key', '--unfocused', '--cycles', '8', *remote)),
         (f'{mode}-window-state', 'verify-window-state-toolkits.py',
          ('--extended-toolkits', str(electron), '--escape-on-layout', *remote)),
+        (f'{mode}-window-withdrawal', 'verify-window-state-withdrawal.py', remote),
         (f'{mode}-staged-layout', 'verify-staged-layout-recovery.py', remote),
         (f'{mode}-keyboard-settings', 'verify-keyboard-settings.py', ('--live', *remote)),
         (f'{mode}-browser-paste', 'verify-chromium-paste-menu.py',
