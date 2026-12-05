@@ -140,14 +140,16 @@ def exercise(desk, batch_id, database, record, result, compact):
     wait(lambda: scroll()['y'] < lower, 'Page Up rolls back the viewport')
     desk.send('key', 'Up')
     wait(lambda: scroll()['atBeginning'], 'Up returns to the beginning')
+    desk.send('key', 'Page_Down')
+    wait(lambda: scroll()['y'] > first, 'Page Down leaves the beginning again')
+    desk.send('key', 'Home')
+    wait(lambda: scroll()['atBeginning'], 'Home returns to the start of the same page')
     desk.send('key', 'End')
     wait(lambda: scroll()['atEnd'], 'End reaches the bottom of the current page')
     if compact:
         shot = run/'compact-results-keyboard-end.png'
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
         result['scroll_screenshot'] = str(shot.relative_to(ROOT))
-    desk.send('key', 'Home')
-    wait(lambda: scroll()['atBeginning'], 'Home returns to the start of the same page')
     positions(page(0), 0)
     record('the read-only results scroll with Tab, arrows, Page Up, Page Down, Home and End')
 
@@ -165,26 +167,30 @@ def exercise(desk, batch_id, database, record, result, compact):
             shot = run/'compact-queue-pages.png'
             capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
             result['screenshot'] = str(shot.relative_to(ROOT))
-        for _ in range(5):
-            if page(0)['next']['focused']:
-                break
-            desk.send('key', 'Tab')
-            time.sleep(0.12)
-        assert page(0)['next']['focused'], 'Tab reaches the enabled Next page control'
-        desk.send('key', 'space')
-        positions(page(1), PAGE)
-        record('Tab and Space advance the real results to page two')
         accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
         actor = accessibility(desk.session, run)
         try:
             wait(lambda: actor.request('retarget', pid=window['pid']), 'the real Files registers with AT-SPI')
+            results_list = actor.node('Batch item results', 'list', focused=True)
+            assert 'focusable' in results_list['states']
+            result['atspi_results'] = {key: results_list[key] for key in ('name', 'role', 'states')}
+            record('AT-SPI exposes the focused batch results list after keyboard scrolling')
+            for _ in range(5):
+                if page(0)['next']['focused']:
+                    break
+                desk.send('key', 'Tab')
+                time.sleep(.12)
+            assert page(0)['next']['focused'], 'Tab reaches the enabled Next page control'
+            desk.send('key', 'space')
+            positions(page(1), PAGE)
+            wait(lambda: scroll()['atBeginning'], 'page two opens at its first row')
+            record('Tab and Space advance to the top of page two after scrolling to the end of page one')
             names = ('First page', 'Previous page', 'Next page', 'Last page')
             result['atspi_page_buttons'] = [actor.node(name, 'push button')['name'] for name in names]
         finally:
             actor.close()
         record('AT-SPI exposes the four full pagination names when the controls use symbols')
 
-    # Start away from the top to verify that switching result pages resets the viewport.
     desk.click(desk.window(FILES), page(1 if compact else 0)['last'])
     final = page(ITEMS//PAGE-1)
     positions(final, ITEMS-PAGE)

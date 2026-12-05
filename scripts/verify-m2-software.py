@@ -38,6 +38,7 @@ def case_lanes():
             (f'{mode}-queue-cancel', 'verify-files-queue-capacity.py', (*remote, '--cancel-at-conflict')),
             (f'{mode}-file-tasks', 'verify-files.py',
              (*remote, '--tasks', '--batch-tasks', '--task-recovery', '--task-history-pagination')),
+            (f'{mode}-batch-results', 'verify-files-queue-pages.py', (*remote, '--compact-primary')),
         ))
         associations.extend((
             (f'{mode}-chooser-accessible', 'verify-file-chooser.py', (*remote, '--accessibility', '--list-navigation')),
