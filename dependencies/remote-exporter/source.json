@@ -232,11 +232,6 @@
       "file": "patches/0008-clear-standard-locks-before-terminal.patch",
       "sha256": "7b6205a356481d207225ccc48709dd638d6439d94045b29486a74d83f7bc5c5c",
       "size": 3142
-    },
-    {
-      "file": "patches/0009-wake-on-established-client-input.patch",
-      "sha256": "cda5e9ba8dfb406ef790f390572ac26d956108485a651f95d5da5e61562d66b1",
-      "size": 1568
     }
   ],
   "source_packages": [

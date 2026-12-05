@@ -918,8 +918,6 @@ def main():
                         - redraw_before.get('remote_pointer_redraw_requests', 0),
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summary,
-                        'exporter_input_wakeup_observed': b'LUMA_RFB_INPUT_WAKE observed client readiness'
-                        in exporter_log.read_bytes(),
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,
                         'warmup': state['samples'][:10], 'samples': measured, 'output': output, 'canvas': view,
                         'relay_bytes': {direction: relay['sent_' + direction] for direction in ('up', 'down')} if relay else None,
