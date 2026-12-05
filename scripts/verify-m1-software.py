@@ -60,16 +60,22 @@ def browser_lane(chromium, firefox, gesture_host):
     ]
 
 
-def interaction_regressions(firefox):
+def interaction_regressions(firefox, xwayland_drag):
+    rfb = [
+        ('rfb-dock-scroll', 'verify-dock-scroll.py', ('--profile', 'release', '--remote-input')),
+        ('rfb-files-folder-drop', 'verify-file-drag.py',
+         ('--folder-row', '--remote-input', '--xwayland-source',
+          *(('--assert-x11-drag-icon',) if xwayland_drag else ()))),
+    ]
+    if xwayland_drag:
+        rfb.append(('rfb-dock-file-drop', 'verify-dock-file-drop.py',
+                    ('--profile', 'release', '--remote-input', '--xwayland-source')))
     return (
         [
             ('native-dock-scroll', 'verify-dock-scroll.py', ('--profile', 'release')),
             ('native-files-breadcrumb-drop', 'verify-file-drag.py', ('--breadcrumb-drop',)),
         ],
-        [
-            ('rfb-dock-scroll', 'verify-dock-scroll.py', ('--profile', 'release', '--remote-input')),
-            ('rfb-files-folder-drop', 'verify-file-drag.py', ('--folder-row', '--remote-input', '--xwayland-source')),
-        ],
+        rfb,
         [
             ('browser-touch', 'verify-remote-touch.py', ()),
             ('firefox-input', 'verify-remote-firefox.py', ('--profile', 'release', '--firefox-executable', str(firefox))),
@@ -102,8 +108,12 @@ def main():
     parser.add_argument('--gesture-host', type=Path, required=True)
     parser.add_argument('--interaction-regressions', action='store_true',
                         help='also verify Dock overflow, browser pointer and keyboard input, and Files drops')
+    parser.add_argument('--xwayland-drag-regressions', action='store_true',
+                        help='assert the X11 drag icon input shape and verify drops onto the Dock after reconnect')
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
     args = parser.parse_args()
+    if args.xwayland_drag_regressions and not args.interaction_regressions:
+        parser.error('--xwayland-drag-regressions requires --interaction-regressions')
     electron = args.electron_executable.resolve(strict=True)
     firefox = args.firefox_executable.resolve(strict=True)
     gesture_host = args.gesture_host.resolve(strict=True)
@@ -132,14 +142,15 @@ def main():
         for lane, cases in zip(lanes, display_regressions(), strict=True):
             lane.extend(cases)
         if args.interaction_regressions:
-            for lane, cases in zip(lanes, interaction_regressions(firefox), strict=True):
+            for lane, cases in zip(lanes, interaction_regressions(firefox, args.xwayland_drag_regressions), strict=True):
                 lane.extend(cases)
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
             jobs = [pool.submit(run_lane, report, bundle, lane) for lane in lanes]
             cases = [result for job in jobs for result in job.result()]
     passed = all(case['exit_code'] == 0 for case in cases)
     result = dict(passed=passed, scope='M1 software matrix', bundle=manifest, inputs=inputs, cases=cases,
-                  interaction_regressions=args.interaction_regressions)
+                  interaction_regressions=args.interaction_regressions,
+                  xwayland_drag_regressions=args.xwayland_drag_regressions)
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if passed else 1
 
