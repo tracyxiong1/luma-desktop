@@ -1263,9 +1263,9 @@ class Desktop(QObject):
     def system_choices(self):
         return self._system_actions.choices(self.workspaces, lock_available=self.sessionLockAvailable)
 
-    @Slot(str, str)
-    def notification_action_reply(self, action_id, status):
-        result = self._system_actions.notification_reply(action_id, status)
+    @Slot(str, str, dict)
+    def notification_action_reply(self, action_id, status, reply):
+        result = self._system_actions.notification_reply(action_id, status, reply)
         if result:
             self.refresh_system_results()
             self.systemActionFinished.emit(*result)
@@ -2004,7 +2004,7 @@ class Desktop(QObject):
         action_id = self.send_workspace_action(replace(action, popup_context=context), system=True)
         actions.plans[action_id] = plan
         if choice.quiet is not None:
-            actions.notification_pending = action_id, choice.quiet
+            actions.notification_pending = action_id, choice
         if automation:
             self._automation.submitted(action_id)
             self.refresh_system_results()

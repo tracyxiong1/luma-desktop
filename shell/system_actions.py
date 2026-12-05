@@ -26,6 +26,7 @@ SHOW = Choice('system:desktop.show', 'Show Desktop', 'show_desktop', keywords=('
 RESTORE = Choice('system:desktop.restore', 'Restore Windows', 'hide_desktop', keywords=('恢复窗口',))
 LOCK = Choice('system:session.lock', 'Lock Screen', 'lock_session', keywords=('lock session', '锁屏', '锁定屏幕'))
 UNDO = 'system:undo'
+UNDO_QUIET_NAME = 'Undo Do Not Disturb setting'
 
 
 class SystemActions(WorkspaceActions):
@@ -53,8 +54,11 @@ class SystemActions(WorkspaceActions):
                                       quiet_revision=self.notifications.quiet_revision))
         if lock_available:
             choices.append(LOCK)
-        if self.undo and self.undo[0] == revision:
-            choices.append(self.undo[1])
+        if self.undo:
+            expected, undo = self.undo
+            current = self.notifications.quiet_revision if undo.quiet is not None else revision
+            if expected == current:
+                choices.append(undo)
         return choices
 
     def inverse(self, choice, state):
@@ -139,19 +143,28 @@ class SystemActions(WorkspaceActions):
             self.feedback = 'Desktop action could not be applied. Search again and retry.'
         return action.action_id, applied
 
-    def notification_reply(self, action_id, status):
+    def notification_reply(self, action_id, status, reply=None):
         pending = self.notification_pending
         if not pending or action_id != pending[0]:
             return None
+        choice = pending[1]
         self.notification_pending = None
         if self.last and self.last.get('action_id') == action_id:
             self.last['notification_status'] = status
         if status in ('applied', 'save_failed', 'unknown'):
             self.undo = None
-        if status in ('applied', 'unchanged'):
-            state = 'on' if pending[1] else 'off'
-            self.feedback = (f'Do Not Disturb is {state}. Undo unavailable.'
-                             if status == 'applied' else f'Do Not Disturb is already {state}.')
+        state = 'on' if choice.quiet else 'off'
+        if status == 'applied':
+            self.feedback = f'Do Not Disturb is {state}.'
+            if choice.key != UNDO and reply:
+                previous, revision = reply.get('previous'), reply.get('revision')
+                if (type(previous) is bool and previous != choice.quiet and isinstance(revision, str)
+                        and revision and revision != choice.quiet_revision):
+                    self.undo = revision, Choice(UNDO, UNDO_QUIET_NAME, choice.operation,
+                                                 keywords=('撤销勿扰',), quiet=previous, quiet_revision=revision)
+                    self.feedback += ' Undo setting.'
+        elif status == 'unchanged':
+            self.feedback = f'Do Not Disturb is already {state}.'
         else:
             self.feedback = {
                 'save_failed': 'Do Not Disturb changed for this session. Could not save the preference.',

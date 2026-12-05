@@ -177,7 +177,7 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
         def toggle_quiet(enabled):
             mode = 'on' if enabled else 'off'
             key = f'system:dnd.{mode}'
-            feedback = f'Do Not Disturb is {mode}. Undo unavailable.'
+            feedback = f'Do Not Disturb is {mode}. Undo setting.'
             action(f'> turn {mode} do not disturb', key)
             opening = shell()['switcher_ui']['catalog_actions']['opening']
             previous = shell()['system_actions']['last']['action_id']
@@ -208,6 +208,24 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
             toggle_quiet(False)
             record('turning Do Not Disturb back off shows its new state without covering the selected action')
             send('key', 'Up')
+            action('> undo', 'system:undo')
+            undo_opening = shell()['switcher_ui']['catalog_actions']['opening']
+            previous = shell()['system_actions']['last']['action_id']
+            send('key', 'Down')
+            visible_action(undo_opening, 'system:undo', 'quiet_undo')
+            send('key', 'Return')
+            def quiet_undone():
+                view = shell()['system_actions']
+                last = view['last'] or {}
+                return (last.get('action_id') != previous and last.get('notification_status') == 'applied'
+                        and last['action'] == {'type': 'notification_quiet', 'enabled': True}
+                        and view['feedback'] == 'Do Not Disturb is on.')
+
+            wait(quiet_undone, 'the visible compact Undo restores the prior preference')
+            assert preference.read_bytes() == b'1\n'
+            record('the compact Undo row stays visible and restores the previously persisted Quiet setting')
+            if not ready():
+                send('key', 'Up')
             wait(ready, 'the same search accepts another desktop action')
             action('> show desktop', 'system:desktop.show')
             apply('Show Desktop', 'show_desktop', lambda s: s['desktop_shown'])
@@ -322,10 +340,13 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
     def notification_state():
         return shell().get('top_panel', {}).get('notification_center', {}).get('quiet')
 
-    def apply_quiet(enabled, *, status='applied', assist=None, click=False):
+    def apply_quiet(enabled, *, status='applied', assist=None, click=False, undo=False):
         verb = 'On' if enabled else 'Off'
-        label = f'Turn {verb} Do Not Disturb'
-        action('> ' + label.lower(), 'system:dnd.' + verb.lower())
+        label = 'Undo Do Not Disturb setting' if undo else f'Turn {verb} Do Not Disturb'
+        if undo:
+            action('> undo', 'system:undo')
+        else:
+            action('> ' + label.lower(), 'system:dnd.' + verb.lower())
         previous = (shell()['system_actions'].get('last') or {}).get('action_id')
         if assist is not None:
             assist.press(label, 'list item')
@@ -347,7 +368,12 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
         if status in ('applied', 'unchanged'):
             assert preference.read_bytes() == (b'1\n' if enabled else b'0\n')
             feedback = shell()['system_actions']['feedback']
-            assert ('Undo unavailable' if status == 'applied' else 'is already') in feedback
+            mode = 'on' if enabled else 'off'
+            expected = (f'Do Not Disturb is {mode}.' if status == 'applied'
+                        else f'Do Not Disturb is already {mode}.')
+            if status == 'applied' and not undo:
+                expected += ' Undo setting.'
+            assert feedback == expected, feedback
         else:
             assert preference.is_dir() and 'Could not save' in shell()['system_actions']['feedback']
         return applied
@@ -398,18 +424,18 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
             apply_quiet(True, status='unchanged')
             assert preference.stat().st_ino == before.st_ino and not banner()
             record('repeating Turn On confirms the current value without rewriting the preference or selecting Turn Off')
-            query('> undo')
-            wait(matches, 'notification suppression has no inverse in the action history')
             if not desk.remote:
                 Access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = Access(desk.session, run)
                 wait(lambda: actor.request('locate'), 'AT-SPI Shell registration for notifications')
-            row = apply_quiet(False, assist=actor, click=bool(desk.remote))
+            row = apply_quiet(False, assist=actor, click=bool(desk.remote), undo=True)
             assert row['actor'] == ('input' if desk.remote else 'native_accessibility')
             assert not banner()
+            query('> undo')
+            wait(matches, 'a completed preference undo cannot be replayed')
             await notify('New banner after Launcher Quiet ends')
-            wait(banner, 'a new D-Bus banner appears after turning Quiet off')
-            record('native AT-SPI or authenticated RFB pointer turns Quiet off and only new banners appear')
+            wait(banner, 'a new D-Bus banner appears after undoing the preference')
+            record('native AT-SPI or authenticated RFB pointer undoes the saved preference once without replaying earlier banners')
 
             preference.unlink()
             preference.mkdir()
@@ -419,6 +445,8 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
             wait(lambda: not banner(), 'failed preference save still suppresses current session banners')
             wait(lambda: 'Could not save' in shell()['switcher_ui']['catalog_actions']['error'],
                  'Launcher presents the broker persistence failure')
+            query('> undo')
+            wait(matches, 'a session-only change does not offer persisted preference undo')
             record('Launcher reports a preference write failure while Quiet takes effect in the session')
             preference.rmdir()
             apply_quiet(False)
@@ -460,23 +488,30 @@ def exercise_preference_revision(product, preference, record):
                         message = json.loads(wire.readline())
                         if message.get('event') == 'quiet_result':
                             assert message['id'] == identity
-                            return message['status'], snapshots
+                            return message, snapshots
                         snapshots.append(message)
 
                 send(operation='set_quiet', enabled=True)
                 send(operation='set_quiet', enabled=False)
                 identity = '1'*32
                 send(operation='set_quiet_if', enabled=True, revision=revision, id=identity)
-                status, snapshots = reply(identity)
-                assert status == 'stale' and preference.read_bytes() == b'0\n'
+                rejected, snapshots = reply(identity)
+                assert rejected['status'] == 'stale' and preference.read_bytes() == b'0\n'
                 if not snapshots or snapshots[-1]['quiet'] is not False:
                     snapshots.append(json.loads(wire.readline()))
                 latest = snapshots[-1]
                 assert latest['quiet'] is False and latest['quiet_revision'] != revision
                 identity = '2'*32
                 send(operation='set_quiet_if', enabled=True, revision=latest['quiet_revision'], id=identity)
-                assert reply(identity)[0] == 'applied' and preference.read_bytes() == b'1\n'
-        record('private broker rejects stale intent after Quiet returns to its original value, then accepts the new revision')
+                changed, _ = reply(identity)
+                assert changed['status'] == 'applied' and changed['previous'] is False
+                assert changed['revision'] != latest['quiet_revision'] and preference.read_bytes() == b'1\n'
+                send(operation='set_quiet', enabled=False)
+                send(operation='set_quiet', enabled=True)
+                identity = '3'*32
+                send(operation='set_quiet_if', enabled=False, revision=changed['revision'], id=identity)
+                assert reply(identity)[0]['status'] == 'stale' and preference.read_bytes() == b'1\n'
+        record('the broker returns the previous preference and rejects old undo after intervening changes')
     finally:
         if broker is not None:
             broker.close()

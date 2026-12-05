@@ -12,7 +12,7 @@ class Notifications(QObject):
     changed = Signal()
     centerChanged = Signal()
     quietChanged = Signal()
-    quietResult = Signal(str, str)
+    quietResult = Signal(str, str, dict)
     historyChanging = Signal()
     historyChanged = Signal()
 
@@ -58,7 +58,7 @@ class Notifications(QObject):
                 return
             if message.get('event') == 'quiet_result':
                 if self.pending_quiet and message.get('id') == self.pending_quiet:
-                    reply = message.get('status')
+                    reply = message
             elif 'event' not in message:
                 snapshot = message
         if self.socket.bytesAvailable() >= MAX_SNAPSHOT:
@@ -66,8 +66,8 @@ class Notifications(QObject):
             return
         if snapshot is not None:
             self.set_view(snapshot)
-        if reply in ('applied', 'unchanged', 'stale', 'save_failed'):
-            self.finish_quiet(reply)
+        if reply and reply.get('status') in ('applied', 'unchanged', 'stale', 'save_failed'):
+            self.finish_quiet(reply['status'], reply)
 
     def set_view(self, snapshot):
         notice = snapshot.get('banner') or {}
@@ -130,11 +130,11 @@ class Notifications(QObject):
         self.send('set_quiet_if', id=identity, enabled=enabled, revision=revision)
         return True
 
-    def finish_quiet(self, status):
+    def finish_quiet(self, status, reply=None):
         identity, self.pending_quiet = self.pending_quiet, ''
         if identity:
             self.quiet_timer.stop()
-            self.quietResult.emit(identity, status)
+            self.quietResult.emit(identity, status, reply or {})
 
     @Slot(str)
     def presented(self, ticket):

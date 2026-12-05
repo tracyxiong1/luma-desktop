@@ -418,10 +418,11 @@ class NotificationBroker:
                     and all(ch in '0123456789abcdef' for ch in identity)):
                 return None
             if message.get('revision') != self.service.quiet_revision:
-                status = 'stale'
-            else:
-                status = self.service.set_quiet(message['enabled'])
-            return dict(event='quiet_result', id=identity, status=status)
+                return dict(event='quiet_result', id=identity, status='stale')
+            previous = self.service.quiet
+            status = self.service.set_quiet(message['enabled'])
+            return dict(event='quiet_result', id=identity, status=status,
+                        previous=previous, revision=self.service.quiet_revision)
         elif operation == 'clear_history':
             self.service.clear_history()
         elif operation == 'clear_group_history' and isinstance(ticket, str) and len(ticket) == 64:
