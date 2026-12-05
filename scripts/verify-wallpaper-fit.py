@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -115,6 +116,7 @@ def preview(desk, name, target, colors, placement):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='wallpaper-fit-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -130,11 +132,12 @@ def main():
         lease.close()
     left_fit, right_fit = [path.with_suffix('.layout.json') for path in (left, right)]
     image_digests = [digest(path) for path in (left, right)]
-    inputs = (Path(__file__), *(ROOT/name for name in ('settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
-              'ui/Luma/WallpaperImage.qml', 'ui/Luma/qmldir', 'scripts/wallpaper.py', 'scripts/profile_record.py',
-              'scripts/verify-wallpaper.py', 'scripts/verify-dual-wallpaper.py')))
-    result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[],
-                  sources={str(path.relative_to(ROOT)):digest(path) for path in inputs})
+    product_sources = ('settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
+                       'ui/Luma/WallpaperImage.qml', 'ui/Luma/qmldir',
+                       'scripts/wallpaper.py', 'scripts/profile_record.py')
+    harness_sources = ('scripts/verify-wallpaper.py', 'scripts/verify-dual-wallpaper.py',
+                       'scripts/verify-wallpaper-fit.py')
+    result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -149,9 +152,21 @@ def main():
     flags = ('--with-virtual-dual-output',)
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
+    product, launch = ROOT, HELPERS.launch
     try:
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle, launch = HELPERS.installed_launch(store, bundle_name)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        result['sources'] = {path: digest(product/path) for path in product_sources}
+        result['sources'].update({path: digest(ROOT/path) for path in harness_sources})
+
         run = base/'edit'
-        with HELPERS.launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+            if args.installed_bundle:
+                release_checks['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -161,6 +176,8 @@ def main():
                     record('existing profile images render with Fill and require no migration', pixels=values)
 
                     set_fit(desk, PRIMARY, 'fit')
+                    if args.installed_bundle:
+                        release_checks['verify_qt'](desk.window(WALLPAPER.SETTINGS)['pid'], product, 'settings/main.py')
                     painted = preview(desk, 'primary-fit-preview', PRIMARY, COLORS, 'fit')
                     persist(left_fit, 'fit')
                     values = desktop_pixels(desk, 'primary-fit', expected(COLORS, 'fit'), expected(OTHER, 'fill'))
@@ -217,13 +234,17 @@ def main():
                         remote.close(control)
 
         run = base/'reopened'
-        with HELPERS.launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+            if args.installed_bundle:
+                release_checks['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = HELPERS.Desktop(run, session, control, remote)
                     values = desktop_pixels(desk, 'restored-modes', expected(COLORS, 'fit'), expected(OTHER, 'stretch'))
                     settings_page(desk, PRIMARY)
+                    if args.installed_bundle:
+                        release_checks['verify_qt'](desk.window(WALLPAPER.SETTINGS)['pid'], product, 'settings/main.py')
                     assert ui(desk)['visible_fit'] == 'fit'
                     settings_page(desk, SECONDARY)
                     assert ui(desk)['visible_fit'] == 'stretch'
@@ -240,7 +261,13 @@ def main():
                     if remote:
                         remote.close(control)
         assert before == [path_identity(path) for path in refs]
+        if args.installed_bundle:
+            assert releases.validate(bundle_name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
 

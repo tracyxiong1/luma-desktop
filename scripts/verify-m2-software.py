@@ -31,6 +31,7 @@ def case_lanes():
             visuals.append((f'{mode}-palette-{scale}', 'verify-control-palette.py',
                             (*remote, '--scale', scale)))
         visuals.append((f'{mode}-dock-material', 'verify-dock-material.py', remote))
+        visuals.append((f'{mode}-wallpaper-fit', 'verify-wallpaper-fit.py', remote))
 
         files.extend((
             (f'{mode}-queue-capacity', 'verify-files-queue-capacity.py', remote),
