@@ -58,10 +58,13 @@ def picker(desk):
     wait(lambda: section(desk).get('draft') == 'reviewed', 'real review for the selected source')
 
 
-def review(desk):
-    controls = wait(lambda: section(desk).get('reviews'), 'installed widget Manage button')
-    desk.click(desk.window(SETTINGS), controls[0])
-    wait(lambda: section(desk).get('draft') == 'reviewed', 'actual extension settings')
+def review(desk, identifier='reviewed'):
+    def manage_button():
+        state = section(desk)
+        return next((box for row, box in zip(state.get('installed', []), state.get('reviews', []))
+                     if row['id'] == identifier), None)
+    desk.click(desk.window(SETTINGS), wait(manage_button, 'installed widget Manage button'))
+    wait(lambda: section(desk).get('draft') == identifier, 'actual extension settings')
 
 
 def change(desk, setting, expected):
