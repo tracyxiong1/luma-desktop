@@ -102,6 +102,7 @@ def main():
     parser.add_argument('--preview-password', action='store_true', help='verify unlocking a protected PDF and clearing its password')
     parser.add_argument('--preview-pdf-target', action='store_true', help='verify paging and zoom keep the original PDF target')
     parser.add_argument('--preview-animation', action='store_true', help='verify GIF and WebP preview playback and cancellation')
+    parser.add_argument('--preview-burst', action='store_true', help='switch rapidly between text, image and PDF previews')
     parser.add_argument('--standard-find-announcements', action='store_true',
                         help='require the PDF search reader to receive the standard AT-SPI Announcement signal')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
@@ -130,7 +131,7 @@ def main():
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
-    args.preview = args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation
+    args.preview = args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_burst
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
@@ -366,6 +367,23 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
             (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
             (preview_folder/'14-after-late.txt').write_text('Current selection after completed old response')
+            held_targets = [str(preview_folder/'11-held.txt')]
+            if args.preview_burst:
+                burst_folder = preview_folder/'Rapid'
+                burst_folder.mkdir()
+                burst_names = ['00-first.txt']
+                (burst_folder/burst_names[0]).write_text('This reader is cancelled before the burst.')
+                held_targets.append(str(burst_folder/burst_names[0]))
+                burst_sources = ('02-image.png', '03-pages.pdf', '01-text.txt')
+                for index in range(1, 24):
+                    source = preview_folder/burst_sources[(index - 1) % len(burst_sources)]
+                    name = f'{index:02d}{source.suffix}'
+                    shutil.copyfile(source, burst_folder/name)
+                    burst_names.append(name)
+                burst_names.append('24-last.txt')
+                burst_final_text = 'Only the final selected file belongs in the preview.'
+                (burst_folder/burst_names[-1]).write_text(burst_final_text)
+                burst_hashes = {name: digest(burst_folder/name) for name in burst_names}
             if args.preview_text_find:
                 filler = '正文预览 keeps its original line breaks.\r\n' * 70
                 (preview_folder/'00-find.txt').write_bytes(
@@ -409,7 +427,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         if fd>2:
             try:path=os.readlink('/proc/self/fd/'+str(fd))
             except OSError:path=''
-            if path==HELD_TARGET and (_preview_gate/'arm').exists():_hold('after_actual_read')
+            if path in HELD_TARGETS and (_preview_gate/'arm').exists():_hold('after_actual_read')
             if path==LATE_TARGET and (_preview_gate/'arm-late').exists():_late=True
             if path==_find_target and (_preview_gate/'arm-find').exists():_hold('after_find_read')
             if path==_animation_target and (_preview_gate/'arm-animation').exists():_hold('after_animation_read')
@@ -421,7 +439,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     os.read=_preview_read
     builtins.print=_preview_print
     json.loads=_preview_loads
-""".replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGET',repr(str(preview_folder/'11-held.txt'))).replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt'))))
+""".replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGETS',repr(held_targets)).replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt'))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
         with ControlClient(session['runtime'])as control:
@@ -5119,6 +5137,47 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
                 result['preview_final']=files();result['preview_source_hashes']=preview_hashes
                 click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'normal preview Close')
+                if args.preview_burst:
+                    ev('key', 'ctrl+l');ev('key', 'ctrl+a');ev('type', '--clearmodifiers', str(burst_folder));ev('key', 'Return')
+                    assert [row['name'] for row in loaded(burst_folder)['rows']] == burst_names
+                    (preview_gate/'held.json').unlink(missing_ok=True)
+                    (preview_gate/'arm').touch()
+                    choose(burst_names[0], False)
+                    ev('key', 'space')
+                    held = held_preview()
+                    worker_script = product_root/'files/preview_worker.py'
+                    worker_cmdline = Path('/proc', str(held['pid']), 'cmdline').read_bytes().split(b'\0')
+                    assert os.fsencode(worker_script) in worker_cmdline
+                    initial = files()
+                    assert initial['preview']['name'] == burst_names[0]
+                    assert initial['ui']['previewNext']['enabled']
+                    actions = ['mousemove', *box_point(initial['ui']['previewNext'])]
+                    for _ in burst_names[1:]:
+                        actions.extend(('click', 1, 'sleep', '.03'))
+                    started = time.monotonic()
+                    ev(*actions)
+                    input_seconds = time.monotonic() - started
+                    final = preview_ready(burst_names[-1], 'text')
+                    settled_seconds = time.monotonic() - started
+                    assert final['rows'][final['selected']]['name'] == burst_names[-1]
+                    assert final['ui']['previewTextPrefix'] == burst_final_text
+                    assert final['preview']['generation'] >= initial['preview']['generation'] + len(burst_names) - 1
+                    wait(lambda: not files()['preview']['workers'] and not files()['preview']['watchdogs'],
+                         'all preview workers and watchdogs retire while Files stays open')
+                    wait(lambda: not (info := _transport.identity(held['pid']))
+                         or info['start_ticks'] != held['start_ticks'], 'the initially held reader retires')
+                    assert (window()['id'], window()['pid']) == (original['id'], app_pid)
+                    assert all(digest(burst_folder/name) == before for name, before in burst_hashes.items())
+                    (preview_gate/'arm').unlink()
+                    result['preview_burst'] = dict(
+                        held=held, worker_script=str(worker_script), input_seconds=input_seconds,
+                        settled_seconds=settled_seconds, source_hashes=burst_hashes,
+                        clicks=len(burst_names) - 1, finished_generation=final['preview']['generation'],
+                        started_generation=initial['preview']['generation'], final_name=final['preview']['name'],
+                        final_text=final['ui']['previewTextPrefix'])
+                    record('a burst of real Next clicks keeps the final preview and retires earlier readers in the same Files window')
+                    click('previewClose')
+                    wait(lambda: not files()['ui'].get('previewVisible'), 'close the final preview back to the file list')
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture));ev('key','Return');loaded(fixture)
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
