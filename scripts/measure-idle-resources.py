@@ -6,14 +6,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 
 from control_client import ControlClient
-from validation import wait
+from releasectl import Releases
+from validation import path_identity, wait
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK_TICKS = os.sysconf('SC_CLK_TCK')
@@ -94,13 +97,14 @@ def summarize(samples):
                 components=result)
 
 
-def browser_dock_focus(stack, run, control, resources):
+def browser_dock_focus(stack, run, control, resources, chromium_executable=None):
     from playwright.sync_api import sync_playwright
 
     from browser_fixture import BrowserFixture
     from validation_remote import wait_for_frame_encoding
 
-    browser = BrowserFixture(run, stack.enter_context(sync_playwright()))
+    browser = BrowserFixture(run, stack.enter_context(sync_playwright()),
+                             chromium_executable=chromium_executable)
     stack.callback(browser.close)
     resources.update(display=browser.display_lease.number, pids=[child.pid for child in browser.children])
     resources['port'] = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
@@ -138,6 +142,7 @@ def main():
     parser.add_argument('--interval', type=int, default=5)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--remote', action='store_true', help='measure with a real authenticated Chromium viewer connected')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.seconds < 10 or not 1 <= args.interval <= args.seconds:
         parser.error('Use a measurement of at least 10 seconds and an interval within that measurement')
@@ -154,28 +159,46 @@ def main():
                   passed=False, connected_browser=args.remote, samples=[], source_sha256=hashes,
                   clock_ticks=CLOCK_TICKS, load_average_before=os.getloadavg())
     session = None
+    process = None
+    product, bundle = ROOT, None
     roots = {}
     browser_resources = {}
-    flags = ['--with-remote'] if args.remote else []
-    process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-chromium',
-                                '--with-x11', '--profile', args.profile, *flags, '--output-dir', str(run)],
-                               start_new_session=True,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_before = tuple(map(path_identity, references))
     try:
+        launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        chromium_executable = None
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(bundle_name)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+            if 'chromium' in bundle:
+                chromium_executable = product/'.local/chromium/chrome'
+            launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'),
+                      '--store', str(releases.store), 'launch', '--bundle', bundle_name, '--']
+        flags = ['--with-remote'] if args.remote else []
+        process = subprocess.Popen([*launch, '--with-demo', '--with-gtk', '--with-chromium',
+                                    '--with-x11', *flags, '--output-dir', str(run)], cwd=product,
+                                   start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         manifest = run / 'session.json'
         wait(lambda: manifest.exists() or process.poll() is not None, 'isolated desktop starts', 40)
         if process.poll() is not None:
             raise RuntimeError('Isolated desktop exited before measurement')
         session = json.loads(manifest.read_text())
         roots = {name: session[f'{name}_pid'] for name in COMPONENTS}
+        roots['xvfb'] = json.loads((run/'backend-display.json').read_text())['server_pid']
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'], roots=roots)
-        assert session['compositor_build']['profile'] == args.profile
-        assert digest(f'/proc/{roots["compositor"]}/exe') == session['compositor_build']['sha256']
+        if bundle:
+            proof['verify_compositor'](session, product, bundle)
+        else:
+            assert session['compositor_build']['profile'] == args.profile
+            assert digest(f'/proc/{roots["compositor"]}/exe') == session['compositor_build']['sha256']
         if args.remote:
             exporter = session['remote_exporter']
             gateway, = set(session['remote_pids']) - {exporter['pid']}
-            host = json.loads((run / 'backend-display.json').read_text())['server_pid']
-            roots.update(exporter=exporter['pid'], gateway=gateway, xvfb=host)
+            roots.update(exporter=exporter['pid'], gateway=gateway)
             result['remote_exporter'] = {'sha256': exporter['binary_sha256'], 'xdamage': '-xdamage' in exporter['argv']}
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             def ready():
@@ -186,8 +209,14 @@ def main():
                         and {roots[name] for name in ('shell', 'demo', 'gtk', 'chromium', 'x11')} <= windows)
 
             wait(ready, 'four clients and original Shell present actual buffers')
+            if bundle:
+                proof['verify_qt'](roots['shell'], product, 'shell/main.py')
+                proof['verify_qt'](roots['demo'], product, 'shell/main.py')
+                if chromium_executable is not None:
+                    assert Path(f'/proc/{roots["chromium"]}/exe').resolve() == chromium_executable
             if args.remote:
-                settle, result['browser_version'] = browser_dock_focus(stack, run, control, browser_resources)
+                settle, result['browser_version'] = browser_dock_focus(
+                    stack, run, control, browser_resources, chromium_executable)
             else:
                 settle = time.sleep
                 env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
@@ -222,18 +251,19 @@ def main():
     except BaseException as error:
         result.update(error=str(error), traceback=traceback.format_exc())
     finally:
-        if process.poll() is None:
+        if process and process.poll() is None:
             if session:
                 os.kill(session['session_pid'], signal.SIGTERM)
             else:
                 os.killpg(process.pid, signal.SIGTERM)
-        try:
-            out, err = process.communicate(timeout=20)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            out, err = process.communicate(timeout=5)
         run.mkdir(parents=True, exist_ok=True)
-        (run / 'launcher.log').write_bytes(out + err)
+        if process:
+            try:
+                out, err = process.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                out, err = process.communicate(timeout=5)
+            (run / 'launcher.log').write_bytes(out + err)
         cleanup = False
         if session:
             displays = [session[key].lstrip(':') for key in ('display', 'xwayland_display')]
@@ -249,7 +279,15 @@ def main():
                        and all(not Path(f'/tmp/.X{display}-lock').exists() for display in displays)
                        and all(process_stat(pid) is None for pid in owned) and all(port_closed(port) for port in ports))
         unchanged = all(digest(ROOT / path) == value for path, value in hashes.items())
-        result.update(cleanup=cleanup, sources_unchanged=unchanged, passed=result['passed'] and cleanup and unchanged)
+        reference_unchanged = tuple(map(path_identity, references)) == reference_before
+        result.update(cleanup=cleanup, sources_unchanged=unchanged, reference_display_unchanged=reference_unchanged,
+                      passed=result['passed'] and cleanup and unchanged and reference_unchanged)
+        if bundle:
+            try:
+                result['sealed_after_run'] = releases.validate(bundle_name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
+            result['passed'] &= result['sealed_after_run']
         (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
         print(run, flush=True)
     return 0 if result['passed'] else 1
