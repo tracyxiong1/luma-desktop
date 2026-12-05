@@ -8,15 +8,18 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
+import sys
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from releasectl import Releases
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_motion import verify_switcher_motion, verify_window_button_motion
 from validation_remote import RemoteInput
@@ -54,6 +57,8 @@ def main():
     parser.add_argument('--auto', action='store_true', help='exercise the schedule editor and wait for both real local-time transitions')
     parser.add_argument('--accent', action='store_true', help='exercise accent colors and retained preferences')
     parser.add_argument('--portal-settings', action='store_true', help='read and subscribe through the standard Settings portal')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.portal_settings:
         args.auto = args.accent = True
@@ -75,15 +80,27 @@ def main():
         input_mode='RFB' if args.remote_input else 'Native XTEST', portal_settings=args.portal_settings, checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = portal = None
+    product, bundle = ROOT, None
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_before = tuple(map(path_identity, references))
     preference = run / 'config/luma/appearance.json'
     try:
+        launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(bundle_name)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+            launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store',
+                      str(releases.store), 'launch', '--bundle', bundle_name, '--']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
         if args.with_ime:flags.append('--with-ime')
         if args.portal_settings:flags.append('--with-portal')
         environment=dict(os.environ,QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1',GSETTINGS_BACKEND='memory')
         for key in ('DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS','DBUS_STARTER_ADDRESS','DBUS_STARTER_BUS_TYPE','SESSION_MANAGER','NO_AT_BRIDGE'):environment.pop(key,None)
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=environment)
+        process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
+            cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=environment)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()
@@ -93,6 +110,8 @@ def main():
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
         assert result['running_core_sha256'] == result['compositor_build']['sha256']
+        if bundle:
+            proof['verify_compositor'](session, product, bundle)
         if args.motion or args.contrast:
             # Use the isolated session's own config and the previous build's schema.
             preference.parent.mkdir(parents=True, exist_ok=True)
@@ -131,6 +150,8 @@ def main():
             root=wait(lambda:next((w for w in state()['windows'] if w['pid']==session['shell_pid']
                                   and w['shell_panel']=='dock' and w['mapped'] and w['visible'] and w['buffer']),None),
                       'original authenticated Dock maps and commits a buffer')
+            if bundle:
+                proof['verify_qt'](session['shell_pid'], product, 'shell/main.py')
             if args.interaction=='pointer':
                 launcher=shell()['switcher_ui']['buttons']['launcher']
                 ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
@@ -146,6 +167,8 @@ def main():
             def app():return next((w for w in state()['windows']if w['app_id']=='org.luma.Settings'and w['mapped']and w['buffer']),None)
             original=wait(app,'real settings window')
             app_pid=original['pid'];result['original_window']=original
+            if bundle:
+                proof['verify_qt'](app_pid, product, 'settings/main.py')
             def claimed():
                 current=state();window=next(w for w in current['windows']if w['id']==original['id'])
                 return next((a for a in current['applications']if a['id']==window['application']and a['desktop_id']=='org.luma.Settings.desktop'and a['identity_source']=='session_launch'),None)
@@ -172,7 +195,7 @@ def main():
                             point=(round((w['x']+box['x']+1)*scale),round((w['y']+box['y']+box['height']/2)*scale))
                             actual=shot.getpixel(point)[:3]
                             palette_key='highContrastColors' if view['high_contrast'] else 'colors'
-                            token=json.loads((ROOT/'ui/tokens.json').read_text())[palette_key][view['scheme']]['focus']
+                            token=json.loads((product/'ui/tokens.json').read_text())[palette_key][view['scheme']]['focus']
                             expected=tuple(bytes.fromhex(token.lstrip('#')))
                             result['keyboard_focus_pixel']=dict(point=point,actual=actual,expected=expected,ui=view)
                             assert actual==expected
@@ -253,9 +276,12 @@ def main():
                 wait(lambda:app()['width']<=640 and app()['height']<=state()['outputs'][0]['work_area']['height'],'Settings fits the actual small work area')
                 result['small_output_state']=state()['outputs'][0]
                 record('actual 640 by 480 output retains original Settings inside the work area')
-            tokens=json.loads((ROOT/'ui/tokens.json').read_text())
-            token_sha=digest(ROOT/'ui/tokens.json')
+            token_file = product/'ui/tokens.json'
+            tokens=json.loads(token_file.read_text())
+            token_sha=digest(token_file)
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
+            if bundle:
+                proof['verify_qt'](note['pid'], product, 'shell/main.py')
             result['original_note']=note
             activate_window_menu(control,run,note['id'],ev)
             if args.interaction=='pointer':
@@ -576,6 +602,9 @@ def main():
                 return new if theme_states('dark')else None
             result['recovered_shell']=wait(recovered,'actual replacement Shell loads persisted dark scheme',20)
             result['replaced_shell_pids'].append(result['recovered_shell']['pid'])
+            if bundle:
+                proof['verify_qt'](result['recovered_shell']['pid'], product, 'shell/main.py')
+                record('the original and replacement desktop processes use the installed compositor and Qt runtime')
             assert app()['id']==original['id']and app()['pid']==app_pid
             assert (run/'input.txt').read_text()==expected_note
             record('actual Shell replacement loads persisted dark appearance while original Settings and Notes remain alive')
@@ -795,6 +824,15 @@ def main():
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
+        result['reference_display_unchanged'] = tuple(map(path_identity, references)) == reference_before
+        result['passed'] &= result['reference_display_unchanged']
+        if bundle:
+            try:
+                result['sealed_after_run'] = releases.validate(bundle_name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result['sealed_after_run'] = False
+                result['seal_error'] = str(error)
+            result['passed'] &= result['sealed_after_run']
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 
