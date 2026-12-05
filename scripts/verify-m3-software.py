@@ -40,6 +40,7 @@ def case_lanes():
         recovery.extend((
             (f'{mode}-session-bus-recovery', 'verify-core-recovery.py', ('--session-bus-only', mode)),
             (f'{mode}-logind-recovery', 'verify-logind-core-recovery.py', remote),
+            (f'{mode}-logind-resume-output', 'verify-logind-resume-output.py', remote),
         ))
         terminal.append((f'{mode}-terminal-launcher', 'verify-terminal-launcher.py', remote))
     for backend in ('wayland', 'x11'):

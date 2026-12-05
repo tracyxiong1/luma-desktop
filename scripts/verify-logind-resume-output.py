@@ -4,10 +4,12 @@ import argparse
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import time
 
 from capture import capture
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -162,17 +164,36 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--case', choices=('both', 'focus', 'frame'), default='both')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch_options = ROOT, None, {}
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launch_options = dict(session_root=product, session_launcher=[
+            sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--',
+        ])
     base = Path(tempfile.mkdtemp(prefix='logind-resume-output-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    files = [Path(__file__).resolve(), ROOT/'tests/clients/session-lock.c']
-    files.extend(ROOT/'scripts'/name for name in ('verify-logind-lock.py', 'verify-logind-sleep.py',
-                 'verify-session-lock.py', 'validation_remote.py', 'run-session.py', 'logind-lock.py'))
-    files.extend(ROOT/'crates/luma-compositor/src'/name for name in
-                 ('winit.rs', 'winit/virtual_secondary.rs', 'session_lock.rs', 'logind_lock.rs'))
+    sources = {name: ROOT/name for name in (
+        'scripts/verify-logind-resume-output.py', 'scripts/verify-logind-lock.py',
+        'scripts/verify-logind-sleep.py', 'scripts/verify-session-lock.py',
+        'scripts/validation_remote.py', 'tests/clients/session-lock.c',
+    )}
+    sources.update((name, product/name) for name in (
+        'scripts/run-session.py', 'scripts/logind-lock.py', 'crates/luma-compositor/src/winit.rs',
+        'crates/luma-compositor/src/winit/virtual_secondary.rs',
+        'crates/luma-compositor/src/session_lock.rs', 'crates/luma-compositor/src/logind_lock.rs',
+    ))
+    if bundle:
+        sources['scripts/verify-release-bundle.py'] = ROOT/'scripts/verify-release-bundle.py'
     result = dict(passed=False, case=args.case, remote_input=args.remote_input, gpu_validation=False,
-                  actual_suspend=False, compositor_sha256=LOCK['digest'](LOCK['CORE']), checks=[],
-                  source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
+                  actual_suspend=False, checks=[],
+                  source_sha256={name: LOCK['digest'](path) for name, path in sources.items()})
+    if bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'), Path('/run/dbus/system_bus_socket')]
     before = [path_identity(path) for path in reference]
 
@@ -194,7 +215,15 @@ def main():
                 if not args.remote_input:
                     flags += ['--max-output-size', '3200x2400']
                 with SLEEP['launch'](base/'fixture', binary, args.remote_input, bus, sleep=True,
-                                     extra_args=flags) as (session, run, commands, control):
+                                     extra_args=flags, **launch_options) as (session, run, commands, control):
+                    executable = Path(f"/proc/{session['compositor_pid']}/exe")
+                    result['compositor_sha256'] = LOCK['digest'](executable)
+                    assert result['compositor_sha256'] == session['compositor_build']['sha256']
+                    if bundle:
+                        checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+                        checks['verify_compositor'](session, product, bundle)
+                        checks['verify_qt'](session['shell_pid'], product, 'shell/main.py')
+                        record('the real compositor and Shell run from the sealed installation')
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         exercise(bus, service, session, run, commands, control, remote, args.case, record)
@@ -205,7 +234,10 @@ def main():
                 bus.close()
                 service.close()
         assert before == [path_identity(path) for path in reference]
-        assert all(LOCK['digest'](ROOT/path) == value for path, value in result['source_sha256'].items())
+        assert all(LOCK['digest'](path) == result['source_sha256'][name] for name, path in sources.items())
+        if bundle:
+            assert releases.validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
