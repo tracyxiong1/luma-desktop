@@ -501,17 +501,28 @@ impl Luma {
         target.rect.loc
     }
 
-    fn refit_painted_wayland_position(&mut self, window: &Window, top: &ToplevelSurface) {
+    fn refit_painted_wayland_position(
+        &mut self,
+        window: &Window,
+        top: &ToplevelSurface,
+        previous_extent: Option<Size<i32, Logical>>,
+    ) {
         if !self.can_restore_floating_position(window) {
             return;
         }
-        let Some((location, area)) = self
-            .space
-            .element_location(window)
-            .zip(self.window_work_area(window))
-        else {
+        let Some(location) = self.space.element_location(window) else {
             return;
         };
+        let area = if let Some(size) = previous_extent {
+            // Keep a client resize on the output that contained its old frame.
+            let previous = Rectangle::new(location, size);
+            self.output_for_window_rect(window, previous)
+                .and_then(|output| self.output_work_area(output))
+                .filter(|area| area.contains_rect(previous))
+        } else {
+            self.window_work_area(window)
+        };
+        let Some(area) = area else { return };
         let rect = Rectangle::new(location, window.geometry().size);
         if self
             .fit_floating_position(window, rect, area, area.loc)
@@ -1277,20 +1288,29 @@ impl Luma {
         self.needs_redraw = true;
     }
 
-    pub fn apply_window_layout(&mut self, window: &Window, root_contents_committed: bool) {
+    pub fn apply_window_layout(
+        &mut self,
+        window: &Window,
+        root_contents_committed: bool,
+        previous_extent: Option<Size<i32, Logical>>,
+    ) {
         if window.x11_surface().is_some() {
             self.apply_x11_layout(window);
             return;
         }
         let Some(top) = window.toplevel() else { return };
         let Some(mut layout) = self.window_layouts.get(window).cloned() else {
+            // A floating client can grow its own buffer without a layout configure.
+            if previous_extent.is_some() {
+                self.refit_painted_wayland_position(window, top, previous_extent);
+            }
             return;
         };
         if layout.before_output_fit.is_some() && layout.pending.is_none() {
             // A client can complete the fit with a cropped frame and expand
             // its viewport on a later commit without another configure.
             if root_contents_committed {
-                self.refit_painted_wayland_position(window, top);
+                self.refit_painted_wayland_position(window, top, None);
             }
             return;
         }

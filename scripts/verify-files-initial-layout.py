@@ -99,13 +99,61 @@ def exercise(desk, remote, folder, result):
     fallback = shown('compact_without_work_area', 320, 300)
     assert hold.with_suffix('.observed').exists()
     assert not hold.with_suffix('.ready').exists()
-    hold.unlink()
-    wait(hold.with_suffix('.ready').exists, 'the original Files observer receives the work area')
     APPLICATION['navigate'](desk, folder)
     APPLICATION['expect_tabs'](desk.run, [folder], 0)
-    assert desk.window(APP_ID)['id'] == fallback['id']
-    close(fallback)
-    result['checks'].append('navigation_and_close_in_compact_window')
+    hold.unlink()
+    wait(hold.with_suffix('.ready').exists, 'the original Files observer receives the work area')
+    def restored():
+        window = desk.window(APP_ID)
+        if window:
+            result['after_late_work_area'] = {key: window[key] for key in
+                                             ('id', 'pid', 'active', 'x', 'y', 'width', 'height', 'buffer')}
+        return (window and (window['id'], window['pid']) == (fallback['id'], fallback['pid'])
+                and (window['width'], window['height']) == (area['width'], area['height'])
+                and window['active'] and not window['layout_pending']
+                and window['x'] == area['x'] and window['y'] == area['y'])
+
+    wait(restored, 'the same compact Files window grows to its delayed work area')
+    APPLICATION['expect_tabs'](desk.run, [folder], 0)
+    close(desk.window(APP_ID))
+    result['checks'].append('late_work_area_reflows_the_fallback_with_its_original_folder_and_focus')
+
+    hold.with_suffix('.ready').unlink()
+    hold.touch()
+    resized = shown('fallback_before_manual_resize', 320, 300)
+
+    def right_handle():
+        frame = APPLICATION['files_state'](desk.run).get('ui', {}).get('resizeFrame')
+        if frame and (frame['width'], frame['height']) == (320, 300):
+            handle = next(item for item in frame['handles'] if item['name'] == 'right')
+            return frame['origin'], handle
+
+    origin, handle = wait(right_handle, 'the compact Files right resize handle is mapped')
+    scale = output['scale']
+    x = round((resized['x'] - resized['geometry_offset']['x'] + origin['x'] + handle['x'] + handle['w']/2)*scale)
+    y = round((resized['y'] - resized['geometry_offset']['y'] + origin['y'] + handle['y'] + handle['h']/2)*scale)
+    desk.send('mousemove', x, y, 'mousedown', 1)
+    try:
+        wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the compositor starts the actual Files resize')
+        desk.send('mousemove', x + round(48*scale), y)
+    finally:
+        desk.send('mouseup', 1)
+
+    def manual_size():
+        window = desk.window(APP_ID)
+        return (window and (window['id'], window['pid']) == (resized['id'], resized['pid'])
+                and (window['width'], window['height']) == (368, 300) and not window['layout_pending'])
+
+    wait(manual_size, 'Files presents the manually resized fallback')
+    hold.unlink()
+    wait(hold.with_suffix('.ready').exists, 'the manually resized Files receives the work area')
+    APPLICATION['navigate'](desk, folder)
+    APPLICATION['expect_tabs'](desk.run, [folder], 0)
+    assert manual_size()
+    window = desk.window(APP_ID)
+    result['manual_size_after_late_work_area'] = {key: window[key] for key in ('id', 'pid', 'width', 'height', 'buffer')}
+    close(window)
+    result['checks'].append('late_work_area_preserves_a_manually_resized_fallback')
 
     close(shown('fitted_with_work_area', area['width'], area['height']))
     result['checks'].append('close_in_fitted_window')

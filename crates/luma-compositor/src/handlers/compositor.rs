@@ -88,6 +88,7 @@ impl CompositorHandler for Luma {
                 self.frame_trace.commit(started, source);
             }
             if let Some(window) = window.filter(|_| !synchronized) {
+                let previous_extent = window.bbox().size;
                 window.on_commit();
                 if let Some(top) = window
                     .toplevel()
@@ -126,7 +127,14 @@ impl CompositorHandler for Luma {
                             || with_renderer_surface_state(surface, |state| state.view())
                                 .flatten()
                                 != previous_view);
-                    self.apply_window_layout(&window, root_contents_committed);
+                    let resized = root_contents_committed
+                        && !previous_extent.is_empty()
+                        && window.bbox().size != previous_extent;
+                    self.apply_window_layout(
+                        &window,
+                        root_contents_committed,
+                        resized.then_some(previous_extent),
+                    );
                 }
                 if (self.remote_key_redraw.waiting() || self.remote_pointer_redraw.waiting())
                     && window.toplevel().is_some()

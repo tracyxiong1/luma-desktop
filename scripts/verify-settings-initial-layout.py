@@ -105,15 +105,24 @@ def exercise(desk, remote, result, record, product):
     wait(lambda: hold.with_suffix('.observed').exists() and view().get('model', {}).get('ready') is False,
          'Settings still has no work-area connection')
     record('Settings has a usable compact first frame with its work-area connection withheld')
-    hold.unlink()
-    wait(lambda: view().get('model', {}).get('ready'), 'the original Settings socket connects')
     desk.control_click('display-settings.json', APP_ID, 'sections_button')
     wait(lambda: view()['ui']['sections_open'], 'the compact Settings sections drawer opens')
     desk.control_click('display-settings.json', APP_ID, 'appearance')
     wait(lambda: view()['ui']['section'] == 'appearance', 'Appearance opens in the same compact Settings window')
-    assert desk.window(APP_ID)['id'] == fallback['id']
+    hold.unlink()
+
+    def recovered():
+        window = desk.window(APP_ID)
+        return (window and (window['id'], window['pid']) == (fallback['id'], fallback['pid'])
+                and all(window[key] == area[key] for key in ('x', 'y', 'width', 'height'))
+                and not window['layout_pending'] and window['active']
+                and view().get('model', {}).get('ready') and view()['ui']['section'] == 'appearance')
+
+    wait(recovered, 'the original Settings restores its work-area size and keeps Appearance open')
+    window = desk.window(APP_ID)
+    result['recovered_fallback'] = {key: window[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer')}
     close(fallback)
-    record('the compact window reconnects and Appearance and Close remain reachable')
+    record('the original Settings fits the late work area with Appearance still open and Close available')
 
     fitted = shown('observed', area['width'], area['height'], DESKTOP_ID)
     wait(lambda: view().get('model', {}).get('ready'), 'fresh Settings reports the actual output')

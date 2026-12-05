@@ -108,10 +108,16 @@ def exercise(desk, remote, managed, hold, result):
     assert hold.with_suffix('.observed').exists() and not hold.with_suffix('.ready').exists()
     hold.unlink()
     wait(hold.with_suffix('.ready').exists, 'the original Notes observer receives the work area')
-    assert desk.window(APP)['id'] == compact['id']
-    assert NOTES['diagnostic'](desk.run, compact)[1].get('focused')
-    close(compact)
-    result['checks'].append('compact_window_reconnects_with_editor_focus_and_closes')
+
+    def recovered_notes():
+        window = observe(compact, 'after_late_work_area')
+        if window and fits(window, narrow) and not window['layout_pending']:
+            return window
+
+    recovered = wait(recovered_notes, 'the original Notes fits its delayed work area')
+    assert recovered['pid'] == compact['pid'] and NOTES['diagnostic'](desk.run, recovered)[1].get('focused')
+    close(recovered)
+    result['checks'].append('compact_window_reconnects_at_fitted_size_with_editor_focus_and_closes')
     wide = result['wide_work_area'] = configure(960, 720)
     original = open_note('wide_first_frame', wide)
 

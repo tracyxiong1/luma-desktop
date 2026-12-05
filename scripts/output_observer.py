@@ -3,35 +3,71 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, Signal, QTimer
+from PySide6.QtCore import QObject, Property, QSize, Signal, QTimer
+from PySide6.QtGui import QWindow
 from PySide6.QtNetwork import QLocalSocket
 
 from control_frames import ControlFrames
 
 
 def show_window_with_work_area(window, changed, work_area, *, on_show=None, fallback_size=(0, 0)):
-    """Fit the first buffer to the work area, with a bounded compact fallback."""
+    """Fit the first buffer, and recover an untouched fallback when the area arrives."""
+    preferred = None
+    fallback = None
+    fallback_connections = []
     timeout = QTimer(window)
     timeout.setSingleShot(True)
 
-    def show(fallback=False):
-        area = work_area()
-        if not area and not fallback:
-            return
-        timeout.stop()
-        changed.disconnect(show)
-        window.resize(
-            min(window.width(), max(window.minimumWidth(), area.get('width', fallback_size[0]))),
-            min(window.height(), max(window.minimumHeight(), area.get('height', fallback_size[1]))),
+    def size_for(requested, area):
+        return QSize(
+            min(requested.width(), max(window.minimumWidth(), area.get('width', fallback_size[0]))),
+            min(requested.height(), max(window.minimumHeight(), area.get('height', fallback_size[1]))),
         )
+
+    def detach_area(*_):
+        QObject.disconnect(area_connection)
+
+    def finish(*_):
+        detach_area()
+        QObject.disconnect(destroyed_connection)
+        for connection in fallback_connections:
+            QObject.disconnect(connection)
+        timeout.stop()
+        timeout.deleteLater()
+
+    def show(size):
+        window.resize(size)
         window.show()
+        if fallback is not None:
+            # Once shown, a size or visibility change supersedes startup sizing.
+            for signal in (window.widthChanged, window.heightChanged, window.visibilityChanged):
+                fallback_connections.append(signal.connect(finish))
         if on_show is not None:
             on_show(window)
 
-    changed.connect(show)
-    timeout.timeout.connect(lambda: show(fallback=True))
+    def fit():
+        area = work_area()
+        if not area:
+            return False
+        finish()
+        if fallback is None:
+            show(size_for(window.size(), area))
+        elif window.visibility() == QWindow.Visibility.Windowed and window.size() == fallback:
+            window.resize(size_for(preferred, area))
+        return True
+
+    def show_fallback():
+        nonlocal preferred, fallback
+        if not fit():
+            preferred = window.size()
+            fallback = size_for(preferred, {})
+            show(fallback)
+
+    area_connection = changed.connect(fit)
+    destroyed_connection = window.destroyed.connect(detach_area)
+    timeout.timeout.connect(show_fallback)
     timeout.start(500)
-    show()
+    fit()
 
 
 class OutputObserver(QObject):

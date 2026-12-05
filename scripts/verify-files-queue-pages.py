@@ -76,6 +76,28 @@ def resize_primary(desk, width, height):
                 'the private primary output reaches the requested size')
 
 
+def open_wide_files(desk, result):
+    resize_primary(desk, 640, 800)
+    original = desk.open_app('Files', FILES)
+
+    def ready():
+        state = desk.state()
+        primary = state['outputs'][0]
+        area = primary['work_area']
+        window = next((row for row in state['windows'] if row['id'] == original['id']), None)
+        if window and area:
+            expected = [min(940, area['width']), min(620, area['height'])]
+            actual = [window['width'], window['height']]
+            result['wide_start'] = dict(work_area=area, expected=expected, actual=actual, buffer=window['buffer'])
+            if ((primary['width'], primary['height']) == (640, 800)
+                    and primary['configuration_id'] == primary['presented_configuration_id']
+                    and window['active'] and window['visible'] and window['mapped'] and window['buffer']
+                    and not window['layout_pending'] and actual == expected):
+                return window
+
+    return wait(ready, 'the original Files has presented its fitted wide startup size')
+
+
 def fit_compact_primary(desk, original, result):
     width, height = 320, 480
     initial = resize_primary(desk, width, height)
@@ -200,8 +222,7 @@ def verify_task_list_reflow(desk, original, result, pane, label):
 
 
 def exercise_task_lists(desk, record, result):
-    resize_primary(desk, 640, 800)
-    original = desk.open_app('Files', FILES)
+    original = open_wide_files(desk, result)
     desk.control_click('files-state.json', FILES, 'queueButton')
     wait(lambda: (ui := STATE(desk.run)['ui'])['queueVisible'] and len(ui['queueNavigation']['ids']) == 13,
          'the Queue shows the original batch and 12 settled batches')
@@ -231,9 +252,7 @@ def exercise(desk, batch_id, database, record, result, compact):
         return all(bounds[axis] <= box[axis] < box[axis]+box[extent] <= bounds[axis]+bounds[extent]
                    for axis, extent in (('x', 'width'), ('y', 'height')))
 
-    if compact:
-        resize_primary(desk, 640, 800)
-    original = desk.open_app('Files', FILES)
+    original = open_wide_files(desk, result) if compact else desk.open_app('Files', FILES)
     if compact:
         window = fit_compact_primary(desk, original, result)
         assert window['id'] == original['id'] and window['pid'] == original['pid']
