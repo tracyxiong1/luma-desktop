@@ -101,7 +101,7 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind, windowPixelsOnly}) => {
+OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, inputKind, windowPixelsOnly}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = windowPixelsOnly ? null : canvas.getContext('2d');
@@ -134,15 +134,39 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind, wind
     const update = RFB.prototype._framebufferUpdate;
     const rectangle = RFB.prototype._handleRect;
     let incoming = null;
+    let restoreFlip = () => {};
+    function addRectangle(list, rect) {
+      if (list.length < 128) list.push(rect);
+      else incoming.damage.truncated = true;
+    }
+    if (rfbRectangles) {
+      const {default: Display} = await import('/novnc/core/display.js');
+      const flip = Display.prototype.flip;
+      Display.prototype.flip = function (fromQueue) {
+        if (this._target === canvas && incoming?.damage && (!this.pending() || fromQueue)) {
+          const bounds = this._damageBounds;
+          const view = this._viewportLoc;
+          const left = Math.max(bounds.left, view.x), top = Math.max(bounds.top, view.y);
+          const right = Math.min(bounds.right, view.x + view.w), bottom = Math.min(bounds.bottom, view.y + view.h);
+          if (left < right && top < bottom) {
+            addRectangle(incoming.damage.copies, [left, top, right - left, bottom - top]);
+          }
+        }
+        return flip.call(this, fromQueue);
+      };
+      restoreFlip = () => { Display.prototype.flip = flip; };
+    }
     RFB.prototype._framebufferUpdate = function () {
       if (this._canvas !== canvas) return update.call(this);
-      incoming ??= {start_ms: performance.now(), touches_marker: false};
+      incoming ??= {start_ms: performance.now(), touches_marker: false,
+                    damage: rfbRectangles ? {rectangles: [], copies: [], truncated: false} : null};
       const complete = update.call(this);
       if (complete) {
         const done = performance.now();
         if (pending && !pending.rfb && incoming.touches_marker &&
             !this._display.pending() && barcode() === pending.sequence) {
           pending.rfb = {start_ms: incoming.start_ms, complete_ms: done};
+          if (incoming.damage) pending.rfb.damage = incoming.damage;
         }
         incoming = null;
       }
@@ -151,15 +175,18 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind, wind
     RFB.prototype._handleRect = function () {
       const {encoding, x: rx, y: ry, width: rw, height: rh} = this._FBU;
       const decoded = rectangle.call(this);
-      if (this._canvas === canvas && incoming && decoded && encoding >= 0 &&
-          ry <= top && top < ry + rh && rx < left + width && left < rx + rw) {
-        incoming.touches_marker = true;
+      if (this._canvas === canvas && incoming && decoded && encoding >= 0) {
+        if (ry <= top && top < ry + rh && rx < left + width && left < rx + rw) {
+          incoming.touches_marker = true;
+        }
+        if (incoming.damage) addRectangle(incoming.damage.rectangles, [rx, ry, rw, rh]);
       }
       return decoded;
     };
     restoreRfb = () => {
       RFB.prototype._framebufferUpdate = update;
       RFB.prototype._handleRect = rectangle;
+      restoreFlip();
     };
   }
 
@@ -534,6 +561,8 @@ def main():
                         help='enable the viewer’s lossless bandwidth-saving option')
     parser.add_argument('--rfb-timing', action='store_true',
                         help='measure the browser parser’s matching RFB update as well as canvas sampling')
+    parser.add_argument('--rfb-rectangles', action='store_true',
+                        help='record decoded rectangles and visible canvas copies in each matching RFB update')
     parser.add_argument('--host-timing', action='store_true',
                         help='also observe numbered pixels on the private Xvfb window after XDamage')
     parser.add_argument('--browser-window-timing', action='store_true',
@@ -541,8 +570,9 @@ def main():
     parser.add_argument('--window-pixels-only', action='store_true',
                         help='measure the Chromium window without reading the browser canvas or instrumenting RFB')
     args = parser.parse_args()
+    args.rfb_timing = args.rfb_timing or args.rfb_rectangles
     if args.window_pixels_only and args.rfb_timing:
-        parser.error('--window-pixels-only cannot be combined with --rfb-timing')
+        parser.error('--window-pixels-only cannot be combined with --rfb-timing or --rfb-rectangles')
     args.browser_window_timing = args.browser_window_timing or args.window_pixels_only
     if not args.window_pixels_only:
         args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
@@ -610,6 +640,7 @@ def main():
               'input_output': args.input_output,
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
+              'rfb_rectangles': args.rfb_rectangles,
               'browser_window_timing': args.browser_window_timing,
               'window_pixels_only': args.window_pixels_only,
               'requested_profile': profile,
@@ -821,6 +852,7 @@ def main():
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
+                                                       rfbRectangles=args.rfb_rectangles,
                                                        windowPixelsOnly=args.window_pixels_only,
                                                        motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
