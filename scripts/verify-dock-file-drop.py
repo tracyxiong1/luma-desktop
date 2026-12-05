@@ -141,6 +141,28 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             if area['x'] <= center < area['x']+area['width']:
                 return row
 
+    def reveal_drop_target(dock, desktop_id):
+        def current():
+            ui = shell()['switcher_ui']
+            row = next((row for row in ui['dock_buttons'] if row['desktop_id'] == desktop_id), None)
+            return (ui, row) if row and ui.get('dock_area') else None
+
+        for _ in range(12):
+            if button := dock_button(desktop_id):
+                return button
+            ui, row = wait(current, 'the original Dock entry appears')
+            area = ui['dock_area']
+            box = row['geometry']
+            center = box['x'] + box['width']/2
+            if area['x'] <= center < area['x'] + area['width']:
+                return wait(lambda: dock_button(desktop_id), 'the original Dock entry becomes visible')
+            direction = 4 if center < area['x'] else 5
+            before = ui['dock_scroll']['position']
+            desk.send('mousemove', *point(dock, area), 'click', direction)
+            wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] != before,
+                 'a real wheel step moves the requested Dock entry toward the viewport')
+        raise AssertionError('Could not reveal the original Dock entry: '+desktop_id)
+
     def drag(paths, desktop_id):
         if x11_payload is None:
             origin = activate_source()
@@ -154,7 +176,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             source_box = dict(zip(('x','y','width','height'), x11_box))
             previous = x11_state()
         dock = reveal_dock()
-        button = wait(lambda: dock_button(desktop_id), 'visible original Dock entry: '+desktop_id)
+        button = reveal_drop_target(dock, desktop_id)
         sx, sy = point(origin, source_box)
         target = button['pin_grip'] if pinned and desktop_id == documents.DESKTOP else button['geometry']
         assert target['visible']
