@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def case_lanes():
-    search, applications, documents, recovery, terminal = [], [], [], [], []
+    search, applications, documents, recovery, terminal, actions = [], [], [], [], [], []
     for mode in ('native', 'rfb'):
         remote = ('--remote-input',) if mode == 'rfb' else ()
         search.extend((
@@ -35,6 +35,7 @@ def case_lanes():
             (f'{mode}-preview-switching', 'verify-files.py',
              (*remote, '--preview-burst', '--preview-link-target', '--preview-pdf-target',
               '--preview-neighbors', '--preview-password', '--preview-animation')),
+            (f'{mode}-preview-text-wrap', 'verify-files.py', (*remote, '--preview-text-find')),
             (f'{mode}-document-permissions', 'verify-document-permission-persistence.py', remote),
         ))
         recovery.extend((
@@ -43,6 +44,9 @@ def case_lanes():
             (f'{mode}-logind-resume-output', 'verify-logind-resume-output.py', remote),
         ))
         terminal.append((f'{mode}-terminal-launcher', 'verify-terminal-launcher.py', remote))
+        actions.append((f'{mode}-system-actions', 'verify-system-actions.py', remote))
+    actions.append(('native-system-actions-compact', 'verify-system-actions.py',
+                    ('--short-output', '--short-height', '240')))
     for backend in ('wayland', 'x11'):
         recovery.append((f'chromium-{backend}-recovery', 'verify-chromium-document-recovery.py',
                          ('--backend', backend)))
@@ -52,7 +56,7 @@ def case_lanes():
         ('native-clipboard-formatting', 'verify-clipboard-history.py', ('--formatting',)),
         ('rfb-clipboard-isolation', 'verify-clipboard-history.py', ('--remote-input',)),
     )
-    return search, applications, documents, recovery, clipboard, terminal
+    return search, applications, documents, recovery, clipboard, terminal, actions
 
 
 def main():
