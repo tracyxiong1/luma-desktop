@@ -1367,8 +1367,8 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         readonly property var view: fileTasks.historyView
         readonly property int currentPage: view.page
-        onCurrentPageChanged: Qt.callLater(historyList.positionViewAtBeginning)
-        onOpened: historyList.positionViewAtBeginning()
+        onCurrentPageChanged: Qt.callLater(historyViewport.view.positionViewAtBeginning)
+        onOpened: historyViewport.view.positionViewAtBeginning()
         onClosed: fileTasks.dismissHistory()
         contentItem: ColumnLayout {
             RowLayout {
@@ -1390,60 +1390,23 @@ ApplicationWindow {
                     onClicked: fileTasks.showHistoryPage(historyDialog.currentPage + 1)
                 }
             }
-            Frame {
+            TaskResultsView {
                 id: historyViewport
                 objectName: "history-receipts"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                padding: 2
-                focusPolicy: historyList.count > 0 ? Qt.TabFocus : Qt.NoFocus
-                Accessible.role: Accessible.List
-                Accessible.name: qsTr("File task receipts")
-                background: Rectangle {
-                    color: "transparent"
-                    border.color: theme.tokens.colors.focus
-                    border.width: historyViewport.activeFocus ? 2 : 0
-                }
-                Keys.onPressed: event => {
-                    if (!activeFocus || event.modifiers !== Qt.NoModifier) return
-                    const page = Math.max(32, historyList.height - 32)
-                    switch (event.key) {
-                    case Qt.Key_Up: historyList.scrollBy(-32); break
-                    case Qt.Key_Down: historyList.scrollBy(32); break
-                    case Qt.Key_PageUp: historyList.scrollBy(-page); break
-                    case Qt.Key_PageDown: historyList.scrollBy(page); break
-                    case Qt.Key_Home: historyList.cancelFlick(); historyList.positionViewAtBeginning(); break
-                    case Qt.Key_End: historyList.cancelFlick(); historyList.positionViewAtEnd(); break
-                    default: return
-                    }
-                    event.accepted = true
-                }
-                contentItem: ListView {
-                    id: historyList
-                    clip: true
-                    spacing: 8
-                    keyNavigationEnabled: false
-                    model: historyDialog.visible ? historyDialog.view.items : []
-
-                    function scrollBy(amount) {
-                        cancelFlick()
-                        const end = originY + Math.max(0, contentHeight - height)
-                        contentY = Math.max(originY, Math.min(contentY + amount, end))
-                    }
-                    delegate: ColumnLayout {
-                        id: historyRow
-                        required property var modelData
-                        objectName: "history-row-" + modelData.id
-                        width: ListView.view.width
-                        Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
-                        Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
-                        Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                        Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                        Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
-                        Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    }
-                    ScrollBar.vertical: ScrollBar {}
+                accessibleLabel: qsTr("File task receipts")
+                model: historyDialog.visible ? historyDialog.view.items : []
+                delegate: ColumnLayout {
+                    id: historyRow
+                    required property var modelData
+                    objectName: "history-row-" + modelData.id
+                    width: ListView.view.width
+                    Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
+                    Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                    Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 }
             }
         }
@@ -1518,6 +1481,58 @@ ApplicationWindow {
             ScrollBar.vertical: ScrollBar {}
         }
     }
+    component TaskResultsView: Frame {
+        id: viewport
+        required property string accessibleLabel
+        property alias model: results.model
+        property alias delegate: results.delegate
+        readonly property alias view: results
+        readonly property var scrollState: ({
+            y: results.contentY - results.originY,
+            atBeginning: results.atYBeginning,
+            atEnd: results.atYEnd
+        })
+
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        padding: 2
+        focusPolicy: results.count > 0 ? Qt.TabFocus : Qt.NoFocus
+        Accessible.role: Accessible.List
+        Accessible.name: accessibleLabel
+
+        background: Rectangle {
+            color: "transparent"
+            border.color: theme.tokens.colors.focus
+            border.width: viewport.activeFocus ? 2 : 0
+        }
+        Keys.onPressed: event => {
+            if (!activeFocus || event.modifiers !== Qt.NoModifier) return
+            const page = Math.max(32, results.height - 32)
+            switch (event.key) {
+            case Qt.Key_Up: results.scrollBy(-32); break
+            case Qt.Key_Down: results.scrollBy(32); break
+            case Qt.Key_PageUp: results.scrollBy(-page); break
+            case Qt.Key_PageDown: results.scrollBy(page); break
+            case Qt.Key_Home: results.cancelFlick(); results.positionViewAtBeginning(); break
+            case Qt.Key_End: results.cancelFlick(); results.positionViewAtEnd(); break
+            default: return
+            }
+            event.accepted = true
+        }
+        contentItem: ListView {
+            id: results
+            clip: true
+            spacing: 8
+            keyNavigationEnabled: false
+
+            function scrollBy(amount) {
+                cancelFlick()
+                const end = originY + Math.max(0, contentHeight - height)
+                contentY = Math.max(originY, Math.min(contentY + amount, end))
+            }
+            ScrollBar.vertical: ScrollBar {}
+        }
+    }
     component PageButton: Button {
         required property string label
         required property string symbol
@@ -1537,7 +1552,7 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         readonly property int currentPage: fileTasks.batchDetails.page || 0
         readonly property int pageCount: fileTasks.batchDetails.pages || 1
-        onCurrentPageChanged: Qt.callLater(batchDetailsList.positionViewAtBeginning)
+        onCurrentPageChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onRejected: fileTasks.dismissBatch()
         contentItem: ColumnLayout {
             RowLayout {
@@ -1580,12 +1595,10 @@ ApplicationWindow {
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.pageCount - 1)
                 }
             }
-            ListView {
-                id: batchDetailsList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 8
+            TaskResultsView {
+                id: batchDetailsViewport
+                objectName: "batch-item-results"
+                accessibleLabel: qsTr("Batch item results")
                 model: fileTasks.batchDetails.items || []
                 delegate: ColumnLayout {
                     required property var modelData
@@ -1607,7 +1620,6 @@ ApplicationWindow {
                     Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                     Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 }
-                ScrollBar.vertical: ScrollBar {}
             }
         }
     }
@@ -3257,7 +3269,7 @@ ApplicationWindow {
                                  pressed: item.pressed, geometry: box(item)});
             }
             let recoveryButtons = [];
-            for (let row of historyList.contentItem.children) {
+            for (let row of historyViewport.view.contentItem.children) {
                 if (row.objectName && row.objectName.indexOf("history-row-") === 0) {
                     for (let item of row.children) {
                         if (item.objectName && item.objectName.indexOf("review-recovery-") === 0 && item.visible && item.enabled)
@@ -3278,7 +3290,7 @@ ApplicationWindow {
                 }
             }
             let retryButtons = [];
-            for (let row of batchDetailsList.contentItem.children) {
+            for (let row of batchDetailsViewport.view.contentItem.children) {
                 if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
                 for (let container of row.children) {
                     for (let item of container.children) {
@@ -3308,15 +3320,16 @@ ApplicationWindow {
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
-            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons, retryButtons: retryButtons,
+            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             batchDetailsFrame: batchDetailsDialog.visible ? box(batchDetailsDialog.background) : ({}),
+            batchDetailsScroll: batchDetailsDialog.visible ? batchDetailsViewport.scrollState : null,
             batchDetailsClose: batchDetailsDialog.visible ? box(batchDetailsDialog.standardButton(Dialog.Close)) : ({}),
-            batchDetailsNavigation: batchDetailsDialog.visible && batchDetailsList.count ? {
+            batchDetailsNavigation: batchDetailsDialog.visible && batchDetailsViewport.view.count ? {
                 page: batchDetailsDialog.currentPage, pages: batchDetailsDialog.pageCount,
-                firstPosition: batchDetailsList.model[0].position,
-                lastPosition: batchDetailsList.model[batchDetailsList.count - 1].position,
+                firstPosition: batchDetailsViewport.view.model[0].position,
+                lastPosition: batchDetailsViewport.view.model[batchDetailsViewport.view.count - 1].position,
                 controls: box(pageControls), label: box(detailsPageLabel),
                 first: box(detailsFirst), previous: box(detailsPrevious), next: box(detailsNext), last: box(detailsLast)
             } : {},
@@ -3335,12 +3348,11 @@ ApplicationWindow {
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
-            historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
+            historyVisible: historyDialog.visible, historyCount: historyViewport.view.count, recoveryButtons: recoveryButtons,
             historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
             historyNewer: box(historyNewer), historyOlder: box(historyOlder),
             historyClose: box(historyDialog.standardButton(Dialog.Close)),
-            historyScroll: historyDialog.visible ? {y: historyList.contentY - historyList.originY,
-                atBeginning: historyList.atYBeginning, atEnd: historyList.atYEnd} : null,
+            historyScroll: historyDialog.visible ? historyViewport.scrollState : null,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,

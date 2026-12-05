@@ -15,6 +15,7 @@ import uuid
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -119,6 +120,37 @@ def exercise(desk, batch_id, database, record, result, compact):
     positions(initial, 0)
     record('the real Files dialog opens 4096 long-path items using only its first 64 rows')
 
+    def scroll():
+        return STATE(run)['ui']['batchDetailsScroll']
+
+    for _ in range(6):
+        if STATE(run)['ui']['focusItem'] == 'batch-item-results':
+            break
+        desk.send('key', 'Tab')
+        time.sleep(.12)
+    wait(lambda: STATE(run)['ui']['focusItem'] == 'batch-item-results', 'Tab reaches the batch results list')
+    assert scroll()['atBeginning']
+    desk.send('key', 'Down')
+    first = wait(lambda: offset if (offset := scroll()['y']) > 0 else None,
+                 'Down scrolls the batch results')
+    desk.send('key', 'Page_Down')
+    lower = wait(lambda: offset if (offset := scroll()['y']) > first else None,
+                 'Page Down scrolls farther on the same page')
+    desk.send('key', 'Page_Up')
+    wait(lambda: scroll()['y'] < lower, 'Page Up rolls back the viewport')
+    desk.send('key', 'Up')
+    wait(lambda: scroll()['atBeginning'], 'Up returns to the beginning')
+    desk.send('key', 'End')
+    wait(lambda: scroll()['atEnd'], 'End reaches the bottom of the current page')
+    if compact:
+        shot = run/'compact-results-keyboard-end.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['scroll_screenshot'] = str(shot.relative_to(ROOT))
+    desk.send('key', 'Home')
+    wait(lambda: scroll()['atBeginning'], 'Home returns to the start of the same page')
+    positions(page(0), 0)
+    record('the read-only results scroll with Tab, arrows, Page Up, Page Down, Home and End')
+
     if compact:
         view = STATE(run)['ui']
         frame, close = view['batchDetailsFrame'], view['batchDetailsClose']
@@ -152,9 +184,11 @@ def exercise(desk, batch_id, database, record, result, compact):
             actor.close()
         record('AT-SPI exposes the four full pagination names when the controls use symbols')
 
-    desk.click(desk.window(FILES), initial['last'])
+    # Start away from the top to verify that switching result pages resets the viewport.
+    desk.click(desk.window(FILES), page(1 if compact else 0)['last'])
     final = page(ITEMS//PAGE-1)
     positions(final, ITEMS-PAGE)
+    wait(lambda: scroll()['atBeginning'], 'the last result page opens at its first row')
     assert not final['last']['enabled']
     record('Last reaches the final original item with stable position and no trailing page')
 
@@ -202,6 +236,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'files-queue-pages-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
@@ -220,6 +255,15 @@ def main():
         print(name, flush=True)
 
     try:
+        product, bundle, launch = ROOT, None, HELPERS.launch
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle, launch = HELPERS.installed_launch(store, name)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            for source in ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml'):
+                result['source_sha256'][source] = hashlib.sha256((product/source).read_bytes()).hexdigest()
         profile = SessionProfile(base/'profile')
         try:
             batch_id, database = fixture(profile, home)
@@ -243,18 +287,25 @@ def main():
         if args.compact_primary:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             extra_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
-        with HELPERS.launch(run, home, profile.path, demo=False, remote=args.remote_input,
-                            extra_env=extra_env, extra_args=flags) as (_, session):
+        with launch(run, home, profile.path, demo=False, remote=args.remote_input,
+                    extra_env=extra_env, extra_args=flags) as (_, session):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                release_checks['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), batch_id, database, record,
-                             result, args.compact_primary)
+                    desk = HELPERS.Desktop(run, session, control, remote)
+                    exercise(desk, batch_id, database, record, result, args.compact_primary)
+                    if bundle:
+                        release_checks['verify_qt'](desk.window(FILES)['pid'], product, 'files/main.py')
                 finally:
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in refs] == original_refs
+        if bundle:
+            result['sealed_after_run'] = releases.validate(name) == (product, bundle)
+            assert result['sealed_after_run']
         record('the private session closes and leaves the reference display intact')
         result['passed'] = True
     except Exception:
