@@ -2392,6 +2392,60 @@ try:
             record('static desktop stays connected with actual WebSocket echo and forced framebuffer requests',
                    probes=static_probes)
 
+            result['stage'] = 'automatic-bandwidth-recovery'
+            bandwidth = page.locator('#bandwidth-saving')
+            exporter_log = run / 'remote-exporter-1.log'
+            # The shared encoding checks above last selected Tight manually.
+            page.locator('#bandwidth-automatic').click()
+            expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+            expect(bandwidth).not_to_be_checked(timeout=12000)
+            connection = fault_proxy.latest()
+            unchanged_lease = leases[-1]
+
+            def wait_for_socket_events(predicate, description):
+                def observed():
+                    page.wait_for_timeout(50)
+                    return predicate()
+                wait(observed, description)
+
+            def collect_echoes(count):
+                received = health_frames['received']
+                wait_for_socket_events(lambda: health_frames['received'] - received >= count,
+                                       f'{count} actual RFB probe echoes')
+
+            try:
+                offset, start = exporter_log.stat().st_size, len(encodings)
+                connection['delay'] = .085
+                expect(bandwidth).to_be_checked(timeout=12000)
+                wait_for_socket_events(lambda: len(encodings) > start, 'offer lossless Tight on the slower link')
+                verify_frame_encoding(encodings[start:], exporter_log, bandwidth_saving=True, offset=offset)
+
+                connection['delay'] = .05
+                collect_echoes(6)
+                expect(bandwidth).to_be_checked()
+
+                offset, start = exporter_log.stat().st_size, len(encodings)
+                connection['delay'] = 0
+                collect_echoes(2)
+                expect(bandwidth).to_be_checked()
+                expect(bandwidth).not_to_be_checked(timeout=12000)
+                wait_for_socket_events(lambda: len(encodings) > start, 'offer Hextile again on the recovered link')
+                verify_frame_encoding(encodings[start:], exporter_log, offset=offset)
+
+                bandwidth.check()
+                expect(bandwidth).to_have_attribute('data-mode', 'manual')
+                collect_echoes(6)
+                expect(bandwidth).to_be_checked()
+                page.locator('#bandwidth-automatic').click()
+                expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+                expect(bandwidth).not_to_be_checked()
+                assert fault_proxy.latest() is connection and leases[-1] == unchanged_lease
+                assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+                wait(same_pixels, 'recovered Hextile preserves exact desktop pixels', 15)
+            finally:
+                connection['delay'] = 0
+            record('automatic encoding returns to Hextile on sustained recovery, with hysteresis and manual override')
+
             result['stage'] = 'browser-background-tab'
             editor()
             page.keyboard.down('Control')

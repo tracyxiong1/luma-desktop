@@ -34,6 +34,9 @@ function rotatedBoundsOrigin([a, b, c, d], x, width, height) {
 }
 
 const SLOW_RFB_ROUND_TRIP_MS = 120;
+const RECOVERED_RFB_ROUND_TRIP_MS = 80;
+const SLOW_RFB_PROBES = 2;
+const RECOVERED_RFB_PROBES = 5;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
 const CONNECTION_END_MESSAGES = {
   graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
@@ -103,6 +106,8 @@ class ClearRFB extends RFB {
     this.pinchControlSent = null;
     this.previewView = 'all';
     this.previewRegions = {};
+    this.slowRoundTrips = 0;
+    this.recoveredRoundTrips = 0;
     this.previewFrame = document.createElement('div');
     this.previewFrame.className = 'preview-frame';
     this.previewContent = document.createElement('div');
@@ -168,12 +173,22 @@ class ClearRFB extends RFB {
     return super._initMsg();
   }
 
-  preferBandwidthSaving(roundTripMs) {
-    if (roundTripMs < SLOW_RFB_ROUND_TRIP_MS) return false;
-    this.automaticBandwidthSaving = true;
-    if (this.bandwidthPreference !== null || this.bandwidthSaving) return false;
-    this.bandwidthSaving = true;
+  setAutomaticBandwidthSaving(enabled) {
+    this.automaticBandwidthSaving = enabled;
+    if (this.bandwidthPreference !== null || this.bandwidthSaving === enabled) return false;
+    this.bandwidthSaving = enabled;
     return true;
+  }
+
+  observeBandwidthRoundTrip(roundTripMs) {
+    this.slowRoundTrips = roundTripMs >= SLOW_RFB_ROUND_TRIP_MS ? this.slowRoundTrips + 1 : 0;
+    this.recoveredRoundTrips = roundTripMs <= RECOVERED_RFB_ROUND_TRIP_MS ? this.recoveredRoundTrips + 1 : 0;
+    if (this.slowRoundTrips >= SLOW_RFB_PROBES) return this.setAutomaticBandwidthSaving(true);
+    // A fast echo measures latency, so keep the encoding suggested by a slow resource download.
+    if (this.recoveredRoundTrips >= RECOVERED_RFB_PROBES && !isNarrowDownload(this.startupBitsPerSecond)) {
+      return this.setAutomaticBandwidthSaving(false);
+    }
+    return false;
   }
 
   get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
@@ -535,7 +550,7 @@ class ClearRFB extends RFB {
     if (this.clientInitSentAt !== undefined) {
       this.initRoundTripMs = Math.round(performance.now() - this.clientInitSentAt);
       this.clientInitSentAt = undefined;
-      this.preferBandwidthSaving(this.initRoundTripMs);
+      if (this.initRoundTripMs >= SLOW_RFB_ROUND_TRIP_MS) this.setAutomaticBandwidthSaving(true);
     }
     const available = [encodings.encodingCopyRect];
     if (this.bandwidthSaving && this._fbDepth === 24) {
@@ -944,12 +959,10 @@ async function connect() {
       closeDetails = { closeCode: event.code, cleanClose: event.wasClean };
     }, { once: true });
     let client;
-    let slowProbes = 0;
     const health = new ConnectionHealth(socket, session.transport.browser,
       (reason, details) => connectionLost(client, connectionLease, reason, details),
       roundTripMs => {
-        slowProbes = roundTripMs < SLOW_RFB_ROUND_TRIP_MS ? 0 : slowProbes + 1;
-        if (rfb === client && slowProbes >= 2 && client.preferBandwidthSaving(roundTripMs)) {
+        if (rfb === client && client.observeBandwidthRoundTrip(roundTripMs)) {
           client._sendEncodings();
           showBandwidthSelection(client);
         }
