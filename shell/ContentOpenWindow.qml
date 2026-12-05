@@ -15,10 +15,11 @@ Window {
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint
     width: Math.min(600, Math.max(1, bridge.outputWidth - 32))
-    height: Math.min(controller.revealingItem ? 252 : 500, Math.max(1, bridge.outputHeight - 64))
+    height: Math.min(heightLimit, controller.revealingItem ? 252 : Math.ceil(form.implicitHeight + 2 * form.anchors.margins))
+    readonly property int heightLimit: Math.max(1, bridge.outputHeight - 64)
     readonly property bool compactLayout: width < 360
-    readonly property bool shortLayout: !controller.revealingItem && height < 280
-    readonly property bool veryShortLayout: shortLayout && height < 200
+    readonly property bool shortLayout: !controller.revealingItem && heightLimit < 280
+    readonly property bool veryShortLayout: shortLayout && heightLimit < 200
     readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
@@ -75,6 +76,7 @@ Window {
         }
     }
     ColumnLayout {
+        id: form
         anchors.fill: parent
         anchors.margins: root.veryShortLayout ? 6 : root.shortLayout ? 8 : root.compactLayout ? 12 : 16
         spacing: root.veryShortLayout ? 2 : root.shortLayout ? 4 : root.compactLayout ? 8 : 10
@@ -115,6 +117,8 @@ Window {
             visible: !root.controller.revealingItem
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.minimumHeight: count ? rowHeight : 0
+            Layout.preferredHeight: Math.min(count, 7) * rowHeight
             clip: true
             model: root.controller.handlers
             currentIndex: root.controller.selected
@@ -125,6 +129,7 @@ Window {
             Accessible.description: "Type an application name to select it. Press Enter to focus "
                 + openButton.text + ", then press Enter again to confirm."
             property int confirmationKey: 0
+            readonly property int rowHeight: Math.max(root.veryShortLayout ? 32 : 36, theme.tokens.font.body + 12)
             Luma.NameJump {
                 id: handlerJump
                 available: root.visible && root.active && applications.activeFocus && applications.count > 0
@@ -194,6 +199,7 @@ Window {
                 required property int index
                 objectName: "content-handler-" + index
                 width: ListView.view.width
+                height: applications.rowHeight
                 text: modelData.name + (modelData.default && !root.controller.folder ? " (Default)" : "")
                 highlighted: root.controller.selected === index
                 focus: ListView.isCurrentItem
@@ -236,7 +242,25 @@ Window {
             onHeightChanged: Qt.callLater(revealSelection)
             ScrollBar.vertical: ScrollBar {}
         }
-        Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+        ScrollView {
+            Layout.fillWidth: true
+            Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout ? 32 : 40
+            contentWidth: availableWidth
+            clip: true
+            TextArea {
+                text: [root.controller.message, root.controller.revealingItem ? ""
+                    : root.controller.defaultApplications.message].filter(message => message.length).join("\n")
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnTab: text.length > 0
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                padding: 0
+                background: null
+                color: theme.tokens.colors.text
+                Accessible.name: "Application chooser status"
+            }
+        }
         Label {
             Layout.fillWidth: true
             visible: !root.controller.revealingItem
@@ -248,7 +272,6 @@ Window {
             HoverHandler { id: typeHover }
             color: theme.tokens.colors.text
         }
-        Label { Layout.fillWidth: true; visible: !root.controller.revealingItem && text.length > 0; text: root.controller.defaultApplications.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.revealingItem && !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }

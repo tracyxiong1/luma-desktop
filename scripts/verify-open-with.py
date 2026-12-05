@@ -39,6 +39,8 @@ def main():
                         help='invoke Open With for only the document displayed in Quick Preview')
     parser.add_argument('--chooser-keyboard', action='store_true',
                         help='exercise initial keyboard focus and recover from an empty application list')
+    parser.add_argument('--compact-chooser', action='store_true',
+                        help='resize the open application chooser and confirm on a 320×240 output')
     parser.add_argument('--default-applications', action='store_true')
     parser.add_argument('--direct-default', action='store_true')
     parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
@@ -60,6 +62,8 @@ def main():
         parser.error('--preview-open-with exercises a separate entry to the explicit application chooser')
     if args.chooser_keyboard and args.direct_default:
         parser.error('--chooser-keyboard requires the explicit application chooser')
+    if args.compact_chooser and not args.chooser_keyboard:
+        parser.error('--compact-chooser requires --chooser-keyboard')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     if args.cancel_prepared_default and args.installed_bundle:
@@ -261,6 +265,33 @@ builtins.__import__=importing
             return value if (value.get('request') and ui.get('open', {}).get('enabled')
                              and ui.get('request') == value['request'] and not value.get('busy') and dialog()) else None
 
+        def resize_output(width, height):
+            environment = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width), str(height)],
+                           env=environment, check=True, timeout=10)
+
+            def presented():
+                output, = state()['outputs']
+                return ((output['width'], output['height']) == (width, height)
+                        and output['configuration_id'] == output['presented_configuration_id'])
+
+            wait(presented, 'the isolated display presents the requested output size')
+
+        def compact_controls(request):
+            current, window = chooser(), dialog()
+            if not window or current.get('request') != request or current.get('busy'):
+                return None
+            if window['width'] > 320 or window['height'] > 240:
+                return None
+            for name in ('defaults', 'cancel', 'open'):
+                box = current['ui'][name]
+                left, top = window['x'] + box['x'], window['y'] + box['y']
+                if not (0 <= box['x'] < box['x'] + box['width'] <= window['width']
+                        and 0 <= box['y'] < box['y'] + box['height'] <= window['height']
+                        and 0 <= left < left + box['width'] <= 320 and 0 <= top < top + box['height'] <= 240):
+                    return None
+            return window
+
         def menu_opening(keyboard=False):
             row = files()['selected'] if keyboard else 0
             if keyboard:
@@ -379,6 +410,26 @@ builtins.__import__=importing
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
             check(f'real Files {action} resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
+            if args.compact_chooser:
+                original_output = state()['outputs'][0]
+                original_request = c['request']
+                original_dialog = dialog()
+                assert 0 < original_dialog['height'] < 400, original_dialog
+                resize_output(320, 240)
+
+                def compact_actions():
+                    current = chooser_ready()
+                    window = compact_controls(original_request)
+                    if not current or not window:
+                        return None
+                    if window['id'] != original_dialog['id'] or not current['ui']['list_focused']:
+                        return None
+                    if not any(row['index'] == current['selected'] and row['in_view'] for row in current['ui']['handlers']):
+                        return None
+                    return window
+
+                check('the chooser fits one handler at the default size and keeps its real actions and focus after a 320×240 resize',
+                      original=original_dialog, compact=wait(compact_actions, 'the compact chooser keeps the selected row and all actions visible'))
             if args.chooser_keyboard:
                 wait(lambda: chooser_ready() and dialog()['active'] and chooser()['ui']['list_focused'],
                      'opening the application chooser gives its list real keyboard focus')
@@ -414,6 +465,8 @@ builtins.__import__=importing
         wait(lambda:any(row['desktop_id']=='org.luma.OpenProbe.desktop'and row['instance']==launched['instance']and row['identity_source']=='session_launch'and row['mapped_window_ids']for row in state()['applications']),'real native target bound',15)
         check('a real Files activation is accepted directly by Core and the original worker/gate executes the default application'if args.direct_default else'a real Shell Open press is accepted by Core and the original worker/gate executes the selected file in the managed native target',launch=launched,observed=observed)
         wait(lambda:not chooser().get('request'),'original confirmation closes after the actual target maps',8)
+        if args.compact_chooser:
+            resize_output(original_output['width'], original_output['height'])
         check('the original file request settles after its actual default target maps'if args.direct_default else'the accepted content window maps before its original confirmation is withdrawn')
         if args.replay_default and not args.cancel_prepared_default:
             wait(lambda:any(text in files().get('open_message','')for text in ('receipt_unavailable','gesture_consumed')),'same original File process replay is actually refused',15)
@@ -529,7 +582,13 @@ builtins.__import__=importing
         assert not(desktop/'applications'/failed['instance']/'probe.json').exists()
         wait(lambda:'changed before execution'in chooser().get('message',''),'visible content change failure')
         check('source changes after the actual dialog opens refuse target execution and show the original gate error',failed=failed)
+        if args.compact_chooser:
+            resize_output(320, 240)
+            error_window = wait(lambda: compact_controls(c['request']), 'the error leaves the compact chooser actions visible')
         click_dialog('cancel');wait(lambda:not chooser().get('request'),'failed request cancelled')
+        if args.compact_chooser:
+            check('the compact chooser keeps Cancel available after a real content change failure', compact=error_window)
+            resize_output(original_output['width'], original_output['height'])
         second=fixture/'02-second.txt';second.write_text('second original')
         raw_name=os.fsencode(fixture)+b'/raw-\xff.txt';fd=os.open(raw_name,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd)
         wait(lambda:len(files().get('rows',[]))==3 and not files().get('busy'),'three actual watched files')

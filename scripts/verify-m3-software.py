@@ -48,7 +48,7 @@ def case_lanes():
         actions.append((f'{mode}-system-actions', 'verify-system-actions.py', remote))
         open_with.extend((
             (f'{mode}-preview-open-with', 'verify-open-with.py', (*remote, '--preview-open-with')),
-            (f'{mode}-open-with-keyboard', 'verify-open-with.py', (*remote, '--chooser-keyboard')),
+            (f'{mode}-open-with-keyboard', 'verify-open-with.py', (*remote, '--chooser-keyboard', '--compact-chooser')),
         ))
     actions.append(('native-system-actions-compact', 'verify-system-actions.py',
                     ('--short-output', '--short-height', '240')))
