@@ -6,12 +6,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
-import time
 
 from releasectl import Releases
+from validation import run_bundle_cases
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,23 +82,6 @@ def interaction_regressions(firefox, xwayland_drag):
     )
 
 
-def run_lane(report, bundle, cases):
-    results = []
-    for key, verifier, options in cases:
-        script = ROOT/'scripts'/verifier
-        argv = [sys.executable, '-B', str(script), *options, *bundle]
-        verifier_sha256 = hashlib.sha256(script.read_bytes()).hexdigest()
-        log = report/f'{key}.log'
-        started = time.monotonic()
-        with log.open('xb') as out:
-            process = subprocess.run(argv, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, check=False)
-        results.append(dict(case=key, command=argv, exit_code=process.returncode, log=log.name,
-                            verifier_sha256=verifier_sha256,
-                            seconds=round(time.monotonic()-started, 3)))
-        print(f'{key} {"passed" if process.returncode == 0 else "failed"}', flush=True)
-    return results
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
@@ -146,7 +127,7 @@ def main():
             for lane, cases in zip(lanes, interaction_regressions(firefox, args.xwayland_drag_regressions), strict=True):
                 lane.extend(cases)
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            jobs = [pool.submit(run_lane, report, bundle, lane) for lane in lanes]
+            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
             cases = [result for job in jobs for result in job.result()]
         seal_error = None
         try:

@@ -1,7 +1,9 @@
 from contextlib import contextmanager, ExitStack
+import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 
@@ -41,6 +43,24 @@ def wait(check, description, timeout=15):
             return result
         time.sleep(0.05)
     raise AssertionError(f"Timed out: {description}")
+
+
+def run_bundle_cases(report, bundle, cases):
+    """Run one lane of isolated verifiers and record the exact commands and scripts."""
+    directory = Path(__file__).resolve().parent
+    results = []
+    for key, verifier, options in cases:
+        script = directory/verifier
+        argv = [sys.executable, '-B', str(script), *options, *bundle]
+        verifier_sha256 = hashlib.sha256(script.read_bytes()).hexdigest()
+        log = report/f'{key}.log'
+        started = time.monotonic()
+        with log.open('xb') as out:
+            process = subprocess.run(argv, cwd=directory.parent, stdout=out, stderr=subprocess.STDOUT, check=False)
+        results.append(dict(case=key, command=argv, exit_code=process.returncode, log=log.name,
+                            verifier_sha256=verifier_sha256, seconds=round(time.monotonic()-started, 3)))
+        print(f'{key} {"passed" if process.returncode == 0 else "failed"}', flush=True)
+    return results
 
 
 @contextmanager
