@@ -913,6 +913,9 @@ def main():
                         'rendered_frames_during_samples': redraw_after['rendered_frames'] - redraw_before['rendered_frames'],
                         'remote_key_redraw_requests': redraw_after.get('remote_key_redraw_requests', 0)
                         - redraw_before.get('remote_key_redraw_requests', 0),
+                        'remote_pointer_redraw_enabled': redraw_after.get('remote_pointer_redraw_enabled', False),
+                        'remote_pointer_redraw_requests': redraw_after.get('remote_pointer_redraw_requests', 0)
+                        - redraw_before.get('remote_pointer_redraw_requests', 0),
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summary,
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,

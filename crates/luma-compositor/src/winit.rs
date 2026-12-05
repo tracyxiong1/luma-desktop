@@ -28,11 +28,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
 
-use crate::{
-    remote_input::{InputSource, RemoteInput},
-    window_state::fit_window_origin,
-    Luma,
-};
+use crate::{remote_input::InputSource, window_state::fit_window_origin, Luma};
 
 mod display_profile;
 mod render;
@@ -47,8 +43,8 @@ const OUTPUT_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-const KEY_REDRAW_MIN_INTERVAL: Duration = Duration::from_millis(2);
-const KEY_REDRAW_VALIDITY: Duration = Duration::from_millis(48);
+const INPUT_REDRAW_MIN_INTERVAL: Duration = Duration::from_millis(2);
+const INPUT_REDRAW_VALIDITY: Duration = Duration::from_millis(48);
 const OUTPUT_PREVIEW_START_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_PREVIEW_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -86,33 +82,33 @@ struct RedrawScheduler {
     next_frame: Cell<Option<Instant>>,
     timer: Cell<Option<RegistrationToken>>,
     requested: Cell<bool>,
-    expedited_key_this_tick: Cell<bool>,
+    expedited_input_this_tick: Cell<bool>,
 }
 
 #[derive(Default)]
-pub(crate) struct RemoteKeyRedraw {
-    enabled: bool,
-    pending: Option<KeyResponse>,
+pub(crate) struct RemoteInputRedraw {
+    pub(crate) enabled: bool,
+    pending: Option<InputResponse>,
     pub requests: u64,
 }
 
-struct KeyResponse {
+struct InputResponse {
     surface: WlSurface,
     source: InputSource,
     expires: Instant,
     committed: bool,
 }
 
-impl RemoteKeyRedraw {
-    pub fn pressed(&mut self, surface: &WlSurface, remote: &RemoteInput) {
+impl RemoteInputRedraw {
+    pub fn pressed(&mut self, surface: &WlSurface, origin: Option<InputSource>) {
         if !self.enabled {
             return;
         }
-        if let Some(source @ InputSource::Remote { .. }) = remote.input_source() {
-            self.pending = Some(KeyResponse {
+        if let Some(source @ InputSource::Remote { .. }) = origin {
+            self.pending = Some(InputResponse {
                 surface: surface.clone(),
                 source,
-                expires: Instant::now() + KEY_REDRAW_VALIDITY,
+                expires: Instant::now() + INPUT_REDRAW_VALIDITY,
                 committed: false,
             });
         }
@@ -1262,9 +1258,13 @@ pub fn init_winit(
             )
             .ok()
     });
-    let key_redraw_enabled = presenter.is_some()
-        && state.remote_input.enabled()
+    let remote_redraw_available = presenter.is_some() && state.remote_input.enabled();
+    let key_redraw_enabled = remote_redraw_available
         && std::env::var_os("LUMA_REMOTE_KEY_REDRAW").as_deref() != Some(std::ffi::OsStr::new("0"));
+    let pointer_redraw_enabled = remote_redraw_available
+        && std::env::var_os("LUMA_REMOTE_POINTER_REDRAW").as_deref()
+            != Some(std::ffi::OsStr::new("0"));
+    let input_redraw_enabled = key_redraw_enabled || pointer_redraw_enabled;
     let mut canvas = render::Canvas::new(retain_host, presenter);
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
@@ -1273,12 +1273,13 @@ pub fn init_winit(
     // Per-dispatch redraws increased tail latency in the software RFB workload.
     let schedule_after_dispatch = !state.remote_input.enabled();
     state.remote_key_redraw.enabled = key_redraw_enabled;
+    state.remote_pointer_redraw.enabled = pointer_redraw_enabled;
     let redraw = Rc::new(RedrawScheduler {
         backend: backend.clone(),
         next_frame: Cell::new(None),
         timer: Cell::new(None),
         requested: Cell::new(false),
-        expedited_key_this_tick: Cell::new(false),
+        expedited_input_this_tick: Cell::new(false),
     });
     state.dock_thumbnail_cache = Some(DockThumbnailCache {
         backend: backend.clone(),
@@ -1289,7 +1290,7 @@ pub fn init_winit(
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
-            periodic_redraw.expedited_key_this_tick.set(false);
+            periodic_redraw.expedited_input_this_tick.set(false);
             data.refresh_session_lock();
             data.refresh_screencast();
             data.expire_output_preview();
@@ -1316,7 +1317,7 @@ pub fn init_winit(
                 }
             }
             if !schedule_after_dispatch && data.needs_redraw {
-                if key_redraw_enabled {
+                if input_redraw_enabled {
                     if !periodic_redraw.requested.get() {
                         periodic_redraw.request(data);
                     }
@@ -1392,7 +1393,7 @@ pub fn init_winit(
                     state.release_host_keys();
                 }
                 WinitEvent::Redraw => {
-                    if schedule_after_dispatch || key_redraw_enabled {
+                    if schedule_after_dispatch || input_redraw_enabled {
                         redraw_event.begin(state);
                     }
                     let force_upload = !state.needs_redraw;
@@ -1687,28 +1688,43 @@ pub fn init_winit(
     Ok(move |state: &mut Luma| {
         if schedule_after_dispatch {
             redraw.schedule(state);
-        } else if key_redraw_enabled
-            && state
-                .remote_key_redraw
-                .take_ready(state.remote_input.input_source())
-                .is_some_and(|surface| {
-                    state
-                        .seat
-                        .get_keyboard()
-                        .and_then(|keyboard| keyboard.current_focus())
-                        .is_some_and(|focus| *focus.surface() == surface)
-                })
+            return;
+        }
+        if !input_redraw_enabled {
+            return;
+        }
+        let source = state.remote_input.input_source();
+        let key = state.remote_key_redraw.take_ready(source);
+        let pointer = state.remote_pointer_redraw.take_ready(source);
+        if key.is_none() && pointer.is_none() {
+            return;
+        }
+        let focus = state
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let focused = |target: Option<WlSurface>| {
+            target.is_some_and(|surface| {
+                focus
+                    .as_ref()
+                    .is_some_and(|focus| *focus.surface() == surface)
+            })
+        };
+        let key = focused(key);
+        let pointer = focused(pointer);
+        if (key || pointer)
             && state.needs_redraw
             && !state.session_locked()
             && !redraw.requested.get()
             && redraw.next_frame.get().is_none_or(|deadline| {
-                Instant::now() >= deadline - (FRAME_INTERVAL - KEY_REDRAW_MIN_INTERVAL)
+                Instant::now() >= deadline - (FRAME_INTERVAL - INPUT_REDRAW_MIN_INTERVAL)
             })
-            && !redraw.expedited_key_this_tick.replace(true)
+            && !redraw.expedited_input_this_tick.replace(true)
         {
             // A matching client commit gets one early redraw. Periodic redraws
             // continue to handle animations and commits unrelated to input.
-            state.remote_key_redraw.requests += 1;
+            state.remote_key_redraw.requests += u64::from(key);
+            state.remote_pointer_redraw.requests += u64::from(pointer);
             redraw.request(state);
         }
     })

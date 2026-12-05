@@ -93,6 +93,18 @@ pub struct InputEvent {
     pub time: u32,
 }
 
+impl From<&ButtonEvent> for InputEvent {
+    fn from(event: &ButtonEvent) -> Self {
+        Self {
+            kind: InputKind::Button,
+            serial: event.serial.into(),
+            code: event.button,
+            state: u32::from(event.state == ButtonState::Pressed),
+            time: event.time,
+        }
+    }
+}
+
 #[derive(Clone)]
 enum Feed {
     Keyboard(Weak<LumaShellKeyboardV1>, WlKeyboard),
@@ -714,17 +726,7 @@ impl Luma {
         surface: &WlSurface,
         event: &ButtonEvent,
     ) {
-        self.issue_shell_delivery(
-            seat,
-            surface,
-            InputEvent {
-                kind: InputKind::Button,
-                serial: event.serial.into(),
-                code: event.button,
-                state: u32::from(event.state == ButtonState::Pressed),
-                time: event.time,
-            },
-        );
+        self.issue_shell_delivery(seat, surface, InputEvent::from(event));
     }
 }
 

@@ -82,7 +82,8 @@ pub struct Luma {
     pub(crate) remote_clipboard: crate::remote_clipboard::RemoteClipboard,
     pub(crate) remote_text_input: crate::remote_text_input::RemoteTextInput,
     pub remote_input: crate::remote_input::RemoteInput,
-    pub(crate) remote_key_redraw: crate::winit::RemoteKeyRedraw,
+    pub(crate) remote_key_redraw: crate::winit::RemoteInputRedraw,
+    pub(crate) remote_pointer_redraw: crate::winit::RemoteInputRedraw,
     pub remote_return_target: Option<Window>,
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
@@ -271,6 +272,7 @@ impl Luma {
             dock_keyboard: Default::default(),
             remote_input: Default::default(),
             remote_key_redraw: Default::default(),
+            remote_pointer_redraw: Default::default(),
             remote_return_target: None,
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),

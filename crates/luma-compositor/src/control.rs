@@ -1050,6 +1050,10 @@ impl Control {
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["remote_key_redraw_requests"] =
                                 json!(state.remote_key_redraw.requests);
+                            reply["remote_pointer_redraw_enabled"] =
+                                json!(state.remote_pointer_redraw.enabled);
+                            reply["remote_pointer_redraw_requests"] =
+                                json!(state.remote_pointer_redraw.requests);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["clipboard_snapshot_formats"] = json!(state.clipboard_snapshot_formats());

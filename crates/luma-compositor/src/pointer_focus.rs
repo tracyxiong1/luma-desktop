@@ -2,6 +2,7 @@
 use std::borrow::Cow;
 
 use smithay::{
+    backend::input::ButtonState,
     desktop::PopupKind,
     input::{
         pointer::{
@@ -14,10 +15,13 @@ use smithay::{
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{IsAlive, Logical, Point, Serial},
-    wayland::seat::WaylandFocus,
+    wayland::{compositor::get_parent, seat::WaylandFocus},
 };
 
-use crate::{focus::KeyboardFocus, pointer_gestures::BrowserPinch, scrolling::Scrolling, Luma};
+use crate::{
+    focus::KeyboardFocus, pointer_gestures::BrowserPinch, remote_input::InputSource,
+    scrolling::Scrolling, shell_input::InputEvent, Luma,
+};
 
 #[derive(Clone, Debug)]
 pub struct PointerFocus {
@@ -171,6 +175,24 @@ impl PointerTarget<Luma> for PointerFocus {
         // must only inspect its captured origin and external resource metadata.
         data.issue_shell_button(seat, &self.surface, event);
         PointerTarget::<Luma>::button(&self.surface, seat, data, event);
+        if data.remote_pointer_redraw.enabled
+            && event.state == ButtonState::Pressed
+            && seat == &data.seat
+            && self.surface.alive()
+        {
+            let source = data
+                .shell_input_delivery
+                .filter(|delivery| delivery.event == InputEvent::from(event))
+                .and_then(|delivery| delivery.origin)
+                .map(|origin| origin.source);
+            if matches!(source, Some(InputSource::Remote { .. })) {
+                let mut surface = self.surface.clone();
+                while let Some(parent) = get_parent(&surface) {
+                    surface = parent;
+                }
+                data.remote_pointer_redraw.pressed(&surface, source);
+            }
+        }
     }
 
     fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, mut frame: AxisFrame) {
