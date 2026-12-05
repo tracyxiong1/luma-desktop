@@ -581,13 +581,7 @@ def main():
             result['core'] = session['compositor_build']
             if bundle:
                 proof['verify_compositor'](session, product, bundle)
-                lock = product/'dependencies/portal/frontend-source.json'
-                source_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
-                frontend = product/'.local/portal-builds'/('source-'+source_hash)/'xdg-desktop-portal'
-                process = Path('/proc', str(session['portal_frontend_pid']), 'exe')
-                assert process.resolve(strict=True) == frontend
-                result['frontend_sha256'] = hashlib.sha256(process.read_bytes()).hexdigest()
-                assert result['frontend_sha256'] == json.loads(lock.read_text())['binaries']['xdg-desktop-portal']
+                result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:

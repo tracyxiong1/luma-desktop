@@ -97,6 +97,16 @@ def verify_compositor(session, root, manifest):
     assert executable_digest(exe) == session['compositor_build']['sha256'] == executable_digest(compositor)
 
 
+def verify_portal_frontend(session, root):
+    lock = root/'dependencies/portal/frontend-source.json'
+    binary = root/'.local/portal-builds'/('source-'+executable_digest(lock))/'xdg-desktop-portal'
+    running = Path('/proc', str(session['portal_frontend_pid']), 'exe')
+    assert running.resolve(strict=True) == binary
+    actual = executable_digest(running)
+    assert actual == json.loads(lock.read_text())['binaries'][binary.name]
+    return actual
+
+
 def verify_qt(pid, root, command):
     directory = Path('/proc', str(pid))
     args = (directory/'cmdline').read_bytes().split(b'\0')

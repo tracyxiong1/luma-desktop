@@ -14,6 +14,7 @@ from uuid import uuid4
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -170,6 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -192,9 +194,20 @@ def main():
         print(note, flush=True)
 
     try:
-        with HELPERS['launch'](run, home, None, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal' if args.sandbox else '--with-portal']) as (_, session):
-            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+        bundle, launch = None, HELPERS['launch']
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+        with launch(run, home, None, demo=False, remote=args.remote_input,
+                    extra_args=['--with-document-portal' if args.sandbox else '--with-portal']) as (_, session):
+            result['core'] = session['compositor_build']
+            if bundle:
+                proof['verify_compositor'](session, product, bundle)
+                result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+            else:
+                result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -219,6 +232,9 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in refs]
         record('the isolated desktop stops and preserves the reference display')
+        if bundle:
+            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

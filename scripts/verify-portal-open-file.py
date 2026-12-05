@@ -16,6 +16,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -33,7 +34,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def profile_with_handlers(profile, output):
+def profile_with_handlers(profile, output, *, product=ROOT):
     SessionProfile(profile).close()
     data = profile/'data'
     packages = data/'mime/packages'
@@ -49,7 +50,7 @@ def profile_with_handlers(profile, output):
                    capture_output=True, timeout=10)
     for app_id, types in ((APP_A, (MIME, MIME_SINGLE)), (APP_B, (MIME,))):
         entry = install_fixture_entry(data, app_id+'.desktop', 'File Handler '+app_id[-1],
-            [ROOT/'.local/venv/bin/python', PROBE, app_id, output],
+            [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, output],
             visible=True, app_ids=(app_id,), mime_types=types, file_argument=True)
         entry.write_text(entry.read_text().replace(' %f\n', ' %U\n', 1))
     (data/'applications/mimeinfo.cache').write_text(
@@ -266,6 +267,7 @@ def main():
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -273,7 +275,6 @@ def main():
     print(base, flush=True)
     home, profile, run, output = (base/name for name in ('home', 'profile', 'desktop', 'opened.jsonl'))
     home.mkdir(mode=0o700)
-    profile_with_handlers(profile, output)
     locker, protocol = PORTAL['LOCK']['build_fixture'](base)
     commands = base/'lock-commands'
     commands.mkdir(mode=0o700)
@@ -300,12 +301,25 @@ def main():
         print(note, flush=True)
 
     try:
-        with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal' if args.sandbox else '--with-portal',
-                                           '--session-locker', str(wrapper), '--profile', args.profile],
-                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
+        product, bundle, launch = ROOT, None, HELPERS['launch']
+        extra_args = ['--with-document-portal' if args.sandbox else '--with-portal',
+                      '--session-locker', str(wrapper)]
+        if args.installed_bundle:
+            store, bundle_name = args.installed_bundle
+            product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+        else:
+            extra_args.extend(('--profile', args.profile))
+        profile_with_handlers(profile, output, product=product)
+        with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
-            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+            if bundle:
+                proof['verify_compositor'](session, product, bundle)
+                result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+            else:
+                result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -330,6 +344,9 @@ def main():
             result['adopted_children_reaped'] = reap_adopted()
         assert before == [path_identity(path) for path in refs]
         record('the isolated runtime retires without changing the reference display')
+        if bundle:
+            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
