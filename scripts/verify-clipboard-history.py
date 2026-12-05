@@ -43,13 +43,36 @@ class HistoryUI:
     def view(self):
         return self.center().get('clipboard', {})
 
-    def click(self, name):
-        box = wait(lambda: self.view().get(name), 'clipboard '+name)
-        scale = self.desktop.state()['outputs'][0]['scale']
+    def trace(self, **entry):
         with (self.desktop.run/'history-input.jsonl').open('a') as trace:
-            trace.write(json.dumps({'click':name, 'box':box, 'view':self.view()})+'\n')
-        self.desktop.send('mousemove', round((box['x']+box['width']/2)*scale),
-                          round((box['y']+box['height']/2)*scale), 'click', 1)
+            trace.write(json.dumps(entry)+'\n')
+
+    def click(self, name, opening=None):
+        def target():
+            center = self.center()
+            if opening and center.get('opening') != opening:
+                raise RuntimeError('The original Control Center opening ended before the clipboard click')
+            box = center.get('clipboard', {}).get(name)
+            if not box or not center.get('native_focused'):
+                return None
+            popup = self.desktop.control.request('metrics').get('shell_popup_geometry')
+            x, y = box['x'] + box['width']/2, box['y'] + box['height']/2
+            if (popup and popup['x'] <= x < popup['x'] + popup['width']
+                    and popup['y'] <= y < popup['y'] + popup['height']):
+                return center, box, popup, x, y
+            return None
+
+        try:
+            center, box, popup, x, y = wait(target, 'a presented clipboard '+name+' target')
+        except (RuntimeError, AssertionError) as error:
+            self.trace(click=name, stage='before', error=str(error), center=self.center(),
+                       popup=self.desktop.control.request('metrics').get('shell_popup_geometry'))
+            raise
+        scale = self.desktop.state()['outputs'][0]['scale']
+        point = (round(x*scale), round(y*scale))
+        self.trace(click=name, box=box, view=center['clipboard'], opening=center['opening'],
+                   popup=popup, scale=scale, point=point)
+        self.desktop.send('mousemove', *point, 'click', 1)
         return box
 
     def open(self):
@@ -62,17 +85,30 @@ class HistoryUI:
             desk.click(root, dict(control, y=0, height=root['height']))
             wait(lambda: self.center().get('native_focused') and self.center().get('opening'),
                  'real Control Center popup opens')
+        opening = self.center()['opening']
         for attempt in range(3):
             if self.view().get('open'):
                 break
-            box = self.click('entry')
+            box = self.click('entry', opening)
+
+            def changed():
+                center = self.center()
+                view = center.get('clipboard', {})
+                if center.get('opening') != opening or view.get('open') or view.get('entry') != box:
+                    return center,
+                return None
+
             # Optional service rows can reflow the panel before the entry is pressed.
             try:
-                wait(lambda: self.view().get('open') or self.view().get('entry') != box,
-                     'clipboard history opens or the panel reports a new entry position', timeout=1)
+                center, = wait(changed, 'the original Controls opening reports the clipboard click outcome', timeout=1)
             except AssertionError:
+                self.trace(click='entry', stage='after', outcome='unchanged', center=self.center())
                 if attempt == 2:
                     raise
+            else:
+                self.trace(click='entry', stage='after', center=center)
+                if center.get('opening') != opening:
+                    raise AssertionError('The original Control Center closed before opening Clipboard History')
         def ready():
             view = self.view()
             if not view.get('open') or not view.get('loaded'):
