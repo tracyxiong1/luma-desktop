@@ -125,7 +125,8 @@ def native_input(session, log, *, timeout=NATIVE_INPUT_TIMEOUT):
 def scheduler_targets(roots):
     targets = [(name, roots[name]) for name in ('compositor', 'xvfb', 'exporter', 'gateway', 'chromium', 'native_input')
                if name in roots]
-    for pid in RESOURCE['measure_tree'](roots['chromium'], set()):
+    browser = RESOURCE['process_groups']({'chromium': roots['chromium']})['chromium']
+    for pid in browser:
         try:
             # Chromium can rewrite the entire command line as one argv entry.
             command = Path(f'/proc/{pid}/cmdline').read_bytes().replace(b'\0', b' ')
@@ -138,7 +139,7 @@ def scheduler_targets(roots):
     for role, pid in targets:
         process = RESOURCE['process_stat'](pid)
         if process is not None:
-            identities.append((role, pid, process[0]))
+            identities.append((role, pid, process['start_ticks']))
     return identities
 
 
@@ -151,7 +152,7 @@ def scheduler_snapshot(targets):
             if int(fields[19]) != start_ticks:
                 continue
             running, ready_wait, slices = map(int, (process/'schedstat').read_text().split())
-            if (current := RESOURCE['process_stat'](pid)) and current[0] == start_ticks:
+            if (current := RESOURCE['process_stat'](pid)) and current['start_ticks'] == start_ticks:
                 rows.append(dict(role=role, pid=pid, start_ticks=start_ticks, state=fields[0],
                                  running_ns=running, runnable_wait_ns=ready_wait, slices=slices))
         except (OSError, ValueError, IndexError):
@@ -256,7 +257,8 @@ class Workload:
 
 
 def sample_resources(start, session, roots):
-    tree = RESOURCE['measure_tree'](session['session_pid'], set())
+    groups, _ = RESOURCE['snapshot_process_groups']({'session': session['session_pid']})
+    tree = groups['session']
     assert set(roots.values()) <= tree.keys(), 'a session root disappeared or left its process tree'
     values = [row['pss_kib'] for row in tree.values()]
     return dict(elapsed_seconds=round(time.monotonic() - start, 3), process_count=len(tree),
@@ -506,7 +508,7 @@ def exercise(args, run, home, result, product, launch_options):
                 initial = RESOURCE['process_stat'](pid)
                 fd = os.pidfd_open(pid)
                 stack.callback(os.close, fd)
-                pidfds[fd] = dict(role=role, pid=pid, start_ticks=initial[0] if initial else None)
+                pidfds[fd] = dict(role=role, pid=pid, start_ticks=initial['start_ticks'] if initial else None)
                 poll.register(fd, select.POLLIN)
 
             def note_process_exits(events):
@@ -671,7 +673,7 @@ def main():
                   workload_finished=False, memory_budget_required=memory_required,
                   warmup_cycles=args.warmup, period_seconds=args.period, driver_pid=os.getpid(),
                   chromium_trace=args.chromium_trace,
-                  driver_start_ticks=RESOURCE['process_stat'](os.getpid())[0],
+                  driver_start_ticks=RESOURCE['process_stat'](os.getpid())['start_ticks'],
                   driver_sha256=RESOURCE['digest'](Path(__file__)))
     if bundle:
         result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'],

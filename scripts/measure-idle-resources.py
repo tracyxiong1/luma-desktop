@@ -54,10 +54,11 @@ def process_groups(roots):
 
     groups = {}
     seen = set(roots.values())
-    assert seen <= table.keys(), 'A measured root disappeared'
     for name, root in roots.items():
-        pending = [root]
         group = groups[name] = {}
+        if root not in table:
+            continue
+        pending = [root]
         while pending:
             pid = pending.pop()
             group[pid] = table[pid]
@@ -82,7 +83,7 @@ def accounting_identity(group):
             for pid, stat in group.items()}
 
 
-def sample(control, roots):
+def snapshot_process_groups(roots):
     # Bound both sides of the slower PSS reads. A reap between process reads
     # could otherwise count the same CPU time in both the child and parent.
     for _ in range(3):
@@ -97,6 +98,12 @@ def sample(control, roots):
         for pid, stat in group.items():
             values = memory[pid] if coherent[name] else {}
             stat.update(pss_kib=values.get('Pss:'), pss_anon_kib=values.get('Pss_Anon:'))
+    return groups, coherent
+
+
+def sample(control, roots):
+    groups, coherent = snapshot_process_groups(roots)
+    assert all(pid in groups[name] for name, pid in roots.items()), 'A measured root disappeared'
     return dict(monotonic=time.monotonic(), rendered_frames=control.request('metrics')['rendered_frames'],
                 components=groups, coherent=coherent)
 

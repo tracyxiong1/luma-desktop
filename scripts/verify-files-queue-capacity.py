@@ -25,7 +25,7 @@ HELPERS, FILES, STATE = REOPEN['HELPERS'], REOPEN['FILES'], REOPEN['state']
 APPLICATION = REOPEN['APPLICATION']
 TOTAL = 4096
 CONFLICT_INDEX = 64
-MEASURE_TREE = runpy.run_path(str(ROOT/'scripts/measure-idle-resources.py'))['measure_tree']
+SNAPSHOT_PROCESS_GROUPS = runpy.run_path(str(ROOT/'scripts/measure-idle-resources.py'))['snapshot_process_groups']
 
 
 def name(position):
@@ -37,7 +37,8 @@ def body(position):
 
 
 def files_usage(pid):
-    processes = MEASURE_TREE(pid, set())
+    groups, _ = SNAPSHOT_PROCESS_GROUPS({'files': pid})
+    processes = groups['files']
     values = [process['pss_kib'] for process in processes.values()]
     if pid not in processes or any(value is None for value in values):
         return None
