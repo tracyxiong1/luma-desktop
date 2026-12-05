@@ -212,7 +212,7 @@ def main():
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
             scales = (2,) if args.repeat_mixed_2x else (1, 2)
             cases = ('mixed',)*args.repeat_mixed_2x if args.repeat_mixed_2x else (
-                'hide', 'destroy', 'replace', 'mixed', 'unrelated')
+                'hide', 'destroy', 'replace', 'mixed', 'unrelated', 'unrelated-activation', 'unrelated-pointer')
             for scale in scales:
                 reply = (remote.configure_output(1280,800,scale) if remote else
                     control.request('configure_output',width=1280,height=800,scale=scale))
@@ -222,49 +222,65 @@ def main():
                     parent = wait(lambda: window('parent') and window('parent')['mapped'] and window('parent'), 'original parent mapped')
                     activate('parent')
                     menu, opening = opened_menu(parent['id'])
-                    ev('key','Right')
-                    wait(lambda: any(c['focused'] and c['operation']=='minimize' for c in menu()['state_controls']), 'state controls focused')
-                    ev('key','Right')
-                    fill = wait(lambda: next((c for c in menu()['state_controls'] if c['focused'] and c['operation']=='maximize'), None), 'original Fill focused')
-                    assert fill['window']==str(parent['id'])
+                    keyboard_press = kind in ('unrelated', 'unrelated-activation')
+                    operation = 'activate' if kind == 'unrelated-activation' else 'maximize'
+                    if operation == 'maximize':
+                        ev('key','Right')
+                        wait(lambda: any(c['focused'] and c['operation']=='minimize' for c in menu()['state_controls']), 'state controls focused')
+                        ev('key','Right')
+                        fill = wait(lambda: next((c for c in menu()['state_controls'] if c['focused'] and c['operation']=='maximize'), None), 'original Fill focused')
+                        assert fill['window']==str(parent['id'])
                     before_action = diagnostic()['window_actions']['last']
-                    if kind=='unrelated':
+                    if keyboard_press:
                         ev('keydown','Return')
                     else:
-                        ev('mousemove',*point(fill,scale),'mousedown',1)
+                        press_point = point(fill, scale)
+                        ev('mousemove',*press_point,'mousedown',1)
                     held = wait(lambda: (d if (d:=diagnostic())['window_actions']['pending']==1 else None), 'real press retained before withdrawal')
                     assert held['window_actions']['inflight']==0
-                    if kind!='unrelated':
+                    if not keyboard_press:
                         assert control.request('metrics')['pointer_buttons_pressed']==1
                     stage = dict(kind=kind,scale=scale,original=parent,opening=opening,held=held)
                     result.setdefault('stages',[]).append(stage)
-                    if kind=='unrelated':
-                        # Removing an unselected row must preserve the exact
-                        # surviving target and its original keyboard gesture.
+                    if keyboard_press or kind == 'unrelated-pointer':
                         command('hide',name='other')
                         wait(lambda: by_id(other['id']) is None or not by_id(other['id'])['mapped'], 'unselected window withdrawn')
+                        def remaining_menu():
+                            current = menu()
+                            if (current and current['opening'] == opening and current['native_focused']
+                                    and [item['window'] for item in current['items']] == [str(parent['id'])]
+                                    and current['state_controls']
+                                    and all(c['window'] == str(parent['id']) for c in current['state_controls'])):
+                                return current
+                        wait(remaining_menu, 'original popup with the surviving window')
+                    if keyboard_press:
                         def retained():
-                            d=diagnostic()
-                            current=menu()
-                            return (d if current and len(current['items'])==1
-                                and all(c['window']==str(parent['id']) for c in current['state_controls'])
-                                and d['window_actions']['pending']==1 else None)
+                            d = diagnostic()
+                            live = remaining_menu()
+                            if live and d['window_actions']['pending'] == 1:
+                                focused = live['items'] if operation == 'activate' else [
+                                    c for c in live['state_controls'] if c['operation'] == operation]
+                                if any(item['focused'] for item in focused):
+                                    return d
                         stage['retained_after_row_removal']=wait(retained,'surviving original press retained')
                         ev('keyup','Return')
                         def applied():
                             last=diagnostic()['window_actions']['last'] or {}
                             return (last if last!=before_action and last.get('event')=='reply'
-                                and last.get('window')==str(parent['id']) and last.get('operation')=='maximize'
+                                and last.get('window')==str(parent['id']) and last.get('operation')==operation
                                 and last.get('status')=='accepted' and last.get('consumed') is True else None)
                         stage['original_reply']=wait(applied,'original held keyboard action accepted')
-                        wait(lambda: by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'surviving original target filled')
-                        stage['filled_original']=by_id(parent['id'])
-                        activate_window_menu(control,run,parent['id'],ev,operation='unmaximize')
-                        wait(lambda: not by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'original target restored')
+                        if operation == 'maximize':
+                            wait(lambda: by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'surviving original target filled')
+                            stage['filled_original']=by_id(parent['id'])
+                            activate_window_menu(control,run,parent['id'],ev,operation='unmaximize')
+                            wait(lambda: not by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'original target restored')
+                        else:
+                            wait(lambda: by_id(parent['id'])['active'], 'surviving original target activated')
                         command('show',name='other')
                         other=wait(lambda: window('other') and window('other')['mapped'] and window('other'), 'same unselected widget shown')
                         stage['shown_other']=other
-                        record(f'unselected row withdrawal at {scale}x preserves original held target and action')
+                        record(f'unselected row withdrawal at {scale}x preserves original keyboard {operation}')
                         continue
                     if kind=='hide':
                         command('hide',name='parent')
@@ -276,6 +292,16 @@ def main():
                             replacement = create('parent',size=[600,400])
                             assert replacement['id']!=parent['id'] and replacement['pid']==parent['pid']
                             stage['replacement'] = replacement
+                    elif kind == 'unrelated-pointer':
+                        def moved_fill():
+                            current = remaining_menu()
+                            if current:
+                                button = next(c for c in current['state_controls'] if c['operation'] == operation)
+                                current_point = point(button, scale)
+                                if current_point != press_point:
+                                    return current_point
+                        stage['original_press_point'] = press_point
+                        stage['moved_button_point'] = wait(moved_fill, 'Fill moved under the held pointer after the row withdrew')
                     else:
                         # A pressed Qt button owns mouse delivery, so hovering
                         # another delegate need not change selection. Use real
@@ -323,6 +349,10 @@ def main():
                     elif kind=='destroy':
                         replacement = create('parent',size=[600,400])
                         assert replacement['id']!=parent['id']
+                    elif kind == 'unrelated-pointer':
+                        command('show', name='other')
+                        other = wait(lambda: window('other') and window('other')['mapped'] and window('other'),
+                                     'same unselected widget shown after the canceled pointer action')
                     # A fresh physical gesture must still apply to its exact
                     # target and the original independent editor must work.
                     stage['before_recovery'] = diagnostic()

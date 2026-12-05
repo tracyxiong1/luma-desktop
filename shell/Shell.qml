@@ -3054,7 +3054,7 @@ ApplicationWindow {
                                         shellWindow.recordDockKeyboardFocus()
                                     }
                                 }
-                                function cancelPresses() {
+                                function cancelPresses(keepKeyboardWindowPresses = false) {
                                     // The repeater can still reference a delegate whose QML methods
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
@@ -3062,10 +3062,14 @@ ApplicationWindow {
                                     dockPinLeftButton?.cancelConfirmation?.()
                                     dockPinRightButton?.cancelConfirmation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
-                                        windowItems.itemAt(i)?.cancelActivation?.()
+                                        const item = windowItems.itemAt(i)
+                                        if (!keepKeyboardWindowPresses || !item?.activationKey)
+                                            item?.cancelActivation?.()
                                     }
                                     for (let i = 0; i < windowStateItems.count; ++i) {
-                                        windowStateItems.itemAt(i)?.cancelState?.()
+                                        const item = windowStateItems.itemAt(i)
+                                        if (!keepKeyboardWindowPresses || !item?.stateKey)
+                                            item?.cancelState?.()
                                     }
                                     for (let i = 0; i < desktopActionItems.count; ++i) {
                                         desktopActionItems.itemAt(i)?.cancelActivation?.()
@@ -3409,7 +3413,10 @@ ApplicationWindow {
                                         contentWidth: width
                                         contentHeight: windowList.implicitHeight
                                         onContentHeightChanged: if (windowsMenu.opened) {
-                                            windowsMenu.cancelPresses()
+                                            // Reflow can move a pointer target. A focused key
+                                            // action still belongs to its original window;
+                                            // the delegate cancels it on focus or target loss.
+                                            windowsMenu.cancelPresses(true)
                                             Qt.callLater(windowsMenu.revealFocusedControl)
                                         }
                                         clip: true
