@@ -293,12 +293,11 @@ builtins.__import__=importing
             wait(lambda: chooser_actor.request('locate'), 'the original Shell accessibility application')
             subscriptions = {'object:statechanged:focused', 'window:activate'}
 
-            def focus_subscriptions():
-                registered = {event.casefold().replace('-', '').rstrip(':')
-                              for event in chooser_actor.request('registered_event_types')}
-                return subscriptions <= registered
+            def registered_a11y_events():
+                return {event.casefold().replace('-', '').rstrip(':')
+                        for event in chooser_actor.request('registered_event_types')}
 
-            assert not focus_subscriptions(), 'the private session already has a focus listener'
+            assert not subscriptions & registered_a11y_events(), 'the private session already has a focus listener'
             speech = OrcaSpeech(args.orca_runtime, session, run)
             spoken = result['chooser_speech'] = {}
 
@@ -311,7 +310,8 @@ builtins.__import__=importing
 
             accessibility_lifetime.callback(close_speech)
             spoken['startup'] = speech.start(key_echo=False, debug=False)
-            wait(focus_subscriptions, 'Orca subscribes to focus and window activation')
+            wait(lambda: subscriptions <= registered_a11y_events(),
+                 'Orca subscribes to focus and window activation')
 
             def hear_default_choice(checkpoint, action):
                 handler = chooser_actor.node(default_handler, 'list item', focused=True, selected=True)
@@ -681,15 +681,52 @@ builtins.__import__=importing
         assert len(launches())==1
         check('actual Cancel withdraws the fixed request without another application launch')
         c=focus_selection();source.write_text('changed while the application confirmation is visible')
+        if speech:
+            original_dialog = dialog()['id']
+            assert dialog()['active']
+            error_checkpoint = speech.checkpoint()
+            events = chooser_actor.request('events')
+            error_mark = events[-1]['sequence'] if events else 0
         click_dialog('open')
         failed=wait(lambda:next((row for row in launches()if row['instance']!=launched['instance']and row['execution_state']=='exec_failed'),None),'changed source refused by actual worker gate',15)
         assert not(desktop/'applications'/failed['instance']/'probe.json').exists()
-        wait(lambda:'changed before execution'in chooser().get('message',''),'visible content change failure')
+        error_message = wait(lambda: message if 'changed before execution' in (message := chooser().get('message', '')) else None,
+                             'visible content change failure')
         check('source changes after the actual dialog opens refuse target execution and show the original gate error',failed=failed)
+        if speech:
+            spoken['refused_open'] = speech.hear(error_checkpoint, error_message)
+            standard = 'object:announcement' in registered_a11y_events()
+            events = chooser_actor.request('events', after=error_mark)
+            delivered = [event for event in events if event['member'] == 'Announcement'
+                         and event['args'][3] == error_message]
+            if standard:
+                assert len(delivered) == 1 and delivered[0]['args'][1:3] == [1, 0], delivered
+                notice = chooser_actor.node(error_message, 'label')
+                assert notice['service'] == delivered[0]['sender'] and notice['path'] == delivered[0]['path']
+            else:
+                assert not delivered
+                notice = chooser_actor.node(error_message, 'notification')
+                delivered = [event for event in events if event['sender'] == notice['service']
+                             and event['path'] == notice['path'] and event['member'] == 'StateChanged'
+                             and event['args'][:2] == ['showing', 1]]
+                assert len(delivered) == 1, delivered
+            assert 'focused' not in notice['states']
+            open_control = chooser_actor.node('Open', 'push button', focused=True)
+            assert dialog()['id'] == original_dialog and dialog()['active']
+            check('Orca speaks the refusal without taking focus away from the original chooser',
+                  notice=notice, standard=standard, events=delivered, open_control=open_control)
         if args.compact_chooser:
             resize_output(320, 240)
             error_window = wait(lambda: compact_controls(c['request']), 'the error leaves the compact chooser actions visible')
-        click_dialog('cancel');wait(lambda:not chooser().get('request'),'failed request cancelled')
+        if speech:
+            ev('key', 'Escape')
+        else:
+            click_dialog('cancel')
+        wait(lambda:not chooser().get('request'),'failed request cancelled')
+        if speech:
+            wait(lambda: files()['ui']['nativeFocused'], 'Escape returns focus to the original Files window')
+            assert len(launches()) == 2
+            check('Escape cancels after the spoken refusal and restores the original Files window')
         if args.compact_chooser:
             check('the compact chooser keeps Cancel available after a real content change failure', compact=error_window)
             resize_output(original_output['width'], original_output['height'])

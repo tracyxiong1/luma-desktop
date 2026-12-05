@@ -272,6 +272,14 @@ Window {
                 background: null
                 color: theme.tokens.colors.text
                 Accessible.name: "Application chooser status"
+                AccessibleAnnouncement {
+                    anchors.fill: parent
+                    bridge: root.bridge
+                    sourceVisible: root.visible && root.active && !root.emptyChoice
+                    announcement: root.controller.messageIsFailure ? root.controller.message : ""
+                    // Let legacy readers process the restored Open button focus before the refusal.
+                    legacyDelay: 500
+                }
             }
         }
         Label {

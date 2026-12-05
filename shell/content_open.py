@@ -29,6 +29,7 @@ class ContentOpen(QObject):
     def __init__(self,desktop):
         super().__init__(desktop);self.desktop=desktop;self.peer=None;self.process=None;self.workers=set();self._window_identity=secrets.token_hex(16)
         self.identity='';self.content=None;self.rows=[];self.index=-1;self._message='';self.pending='';self.awaiting='';self.accepted_instance=''
+        self._message_is_failure = False
         self.accepted_bus = False
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
@@ -71,6 +72,8 @@ class ContentOpen(QObject):
     def folder(self):return bool(self.content and self.content.folder)
     @Property(str,notify=changed)
     def message(self):return self._message
+    @Property(bool, notify=changed)
+    def messageIsFailure(self):return self._message_is_failure
     @Property('QVariantList',notify=changed)
     def handlers(self):return self.rows
     @Property(int,notify=changed)
@@ -105,8 +108,10 @@ class ContentOpen(QObject):
         return next((window for window in QGuiApplication.allWindows()if shiboken6.isValid(window)
             and window.property('_luma_content_root_identity')==self._window_identity),None)
 
-    def publish(self,message=None):
-        if message is not None:self._message=message
+    def publish(self, message=None, *, failure=False):
+        if message is not None:
+            self._message = message
+            self._message_is_failure = failure
         self.changed.emit();self.desktop.record_state()
 
     def send(self,message,status='pending'):
@@ -195,7 +200,7 @@ class ContentOpen(QObject):
                 if 'target_identity' not in source:
                     raise ValueError('The desktop drag item is invalid. Drag it again.')
         except ValueError as error:
-            self.publish(str(error))
+            self.publish(str(error), failure=True)
         else:
             self.timer.start()
             lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
@@ -238,7 +243,7 @@ class ContentOpen(QObject):
         self.rows = []
         self.index = -1
         self.timer.stop()
-        self.publish(message)
+        self.publish(message, failure=True)
 
     def dock_target_is_current(self):
         target = self.dock_drop
@@ -289,7 +294,7 @@ class ContentOpen(QObject):
         process.deleteLater()
 
     def timeout(self):
-        if self.process:self.process.kill();self.publish('Application lookup timed out.')
+        if self.process:self.process.kill();self.publish('Application lookup timed out.', failure=True)
         elif self.folder_stage:self.refuse_folder_drop('Files did not respond to this folder drop.')
         elif not self.identity:self.cancel()
 
@@ -342,7 +347,7 @@ class ContentOpen(QObject):
     def failed(self,message):
         if self.folder_stage:self.refuse_folder_drop(message)
         elif self.direct:self.cancel(message)
-        else:self.publish(message)
+        else:self.publish(message, failure=True)
 
     def owner_content(self,item,desktop_id):
         if self.dock_drop is not None and not self.dock_target_is_current():
@@ -355,7 +360,9 @@ class ContentOpen(QObject):
         return None
 
     @Slot(str)
-    def started(self,action):self.pending=action;self.publish('Opening…'if action else 'Could not accept this action. Please try again.')
+    def started(self, action):
+        self.pending = action
+        self.publish('Opening…' if action else 'Could not accept this action. Please try again.', failure=not action)
 
     def launch_finished(self,action_id,accepted,reason):
         if action_id!=self.pending:return

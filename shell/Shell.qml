@@ -537,29 +537,6 @@ ApplicationWindow {
         onLoaded: loadedOnce = true
     }
 
-    component PopupFeedbackAnnouncement: Item {
-        required property bool popupOpen
-        required property string announcement
-        visible: false
-        property bool standardAnnouncement: false
-        Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-        Accessible.name: announcement
-        Accessible.focusable: false
-        onAnnouncementChanged: queue()
-        onPopupOpenChanged: queue()
-        function queue() {
-            visible = false
-            if (popupOpen && announcement.length) Qt.callLater(publish)
-        }
-        function publish() {
-            if (!popupOpen || !announcement.length || visible) return
-            standardAnnouncement = desktop.hasAnnouncementListener()
-            visible = true
-            if (standardAnnouncement)
-                Accessible.announce(announcement, Accessible.Polite)
-        }
-    }
-
     component DockFocusRing: Rectangle {
         anchors.fill: parent
         anchors.margins: theme.tokens.space.hairline
@@ -1867,10 +1844,11 @@ ApplicationWindow {
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.ignored: true
                                 }
-                                PopupFeedbackAnnouncement {
+                                AccessibleAnnouncement {
                                     id: catalogFeedbackSpeech
                                     anchors.fill: catalogFeedback
-                                    popupOpen: applicationDirectory.opened
+                                    bridge: desktop
+                                    sourceVisible: applicationDirectory.opened
                                     announcement: catalogFeedback.speechText
                                 }
                             }
@@ -3831,9 +3809,10 @@ ApplicationWindow {
                                             color: theme.tokens.colors.errorStrong
                                             Accessible.ignored: true
                                         }
-                                        PopupFeedbackAnnouncement {
+                                        AccessibleAnnouncement {
                                             anchors.fill: windowMenuError
-                                            popupOpen: windowsMenu.opened
+                                            bridge: desktop
+                                            sourceVisible: windowsMenu.opened
                                             announcement: windowMenuError.text
                                         }
                                     }
@@ -3914,9 +3893,10 @@ ApplicationWindow {
                         textFormat: Text.PlainText
                         Accessible.name: text
                         Accessible.description: switcherScope.destinationDetail
-                        PopupFeedbackAnnouncement {
+                        AccessibleAnnouncement {
                             anchors.fill: parent
-                            popupOpen: switcherLayout.visible
+                            bridge: desktop
+                            sourceVisible: switcherLayout.visible
                             announcement: {
                                 if (shellWindow.selectedIndex < 0) return ""
                                 const scope = switcherScope.windowMode ? qsTr("Windows") : qsTr("Applications")
