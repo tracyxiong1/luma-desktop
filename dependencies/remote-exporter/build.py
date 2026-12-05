@@ -30,8 +30,14 @@ def verify(path, record):
         raise ValueError(f'Locked size/SHA256 mismatch: {path}')
 
 
-def download(record, directory):
+def download(record, directory, cache=None):
     target = directory / record['file']
+    if cache is not None:
+        source = cache / record['file']
+        verify(source, record)
+        shutil.copyfile(source, target)
+        verify(target, record)
+        return dict(file=record['file'], size=target.stat().st_size, sha256=record['sha256'], reused=True)
     partial = target.with_name(target.name + '.partial')
     with urllib.request.urlopen(record['url'], timeout=45) as response, partial.open('xb') as stream:
         total = 0
@@ -48,6 +54,8 @@ def download(record, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path, default=ROOT / '.local/remote-exporter')
+    parser.add_argument('--archives-from', type=Path, metavar='DIR',
+                        help='reuse locked archives from an existing download directory')
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     if not 1 <= args.jobs <= 32:
@@ -117,7 +125,8 @@ def main():
                 installed=str(installed), installed_sha256=digest(installed), member_sha256=member_hash))
             run(['dpkg-deb', '-x', package, output / 'sysroot'], 'extract-' + row['file'])
         with ThreadPoolExecutor(max_workers=4) as executor:
-            result['downloads'] = list(executor.map(lambda row: download(row, output / 'downloads'), lock['archives']))
+            result['downloads'] = list(executor.map(
+                lambda row: download(row, output / 'downloads', args.archives_from), lock['archives']))
         for row in lock['archives']:
             if row['kind'] == 'build-deb':
                 package = output / 'downloads' / row['file']

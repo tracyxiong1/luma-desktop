@@ -446,12 +446,13 @@ def relocate_remote_audio(remote):
             link.unlink()
 
 
-def prepare_remote(candidate, work):
+def prepare_remote(candidate, work, source=None):
     from remote_exporter import ExporterBuild, default_exporter_build
 
     # Validate the producer before copying, then validate the copy using the
     # selected revision's launcher and its own dependency lock.
-    source = ExporterBuild(default_exporter_build())
+    if source is None:
+        source = ExporterBuild(default_exporter_build())
     exporter = candidate/'.local/remote-exporter'
     shutil.copytree(source.directory, exporter, symlinks=True)
     checked = json.loads(work.output(
@@ -689,9 +690,17 @@ class Releases:
         return value
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
-              with_screen_cast=False, without_gtk3=False, chromium_build=None, chromium_from=None, work=None):
+              with_screen_cast=False, without_gtk3=False, chromium_build=None, chromium_from=None,
+              remote_exporter_build=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
+        exporter = None
+        if remote_exporter_build is not None:
+            if not with_remote:
+                raise ValueError('--remote-exporter-build requires --with-remote')
+            from remote_exporter import ExporterBuild
+
+            exporter = ExporterBuild(remote_exporter_build)
         if chromium_build is not None and chromium_from is not None:
             raise ValueError('Use one of --chromium-build and --chromium-from')
         with_chromium = chromium_build is not None or chromium_from is not None
@@ -717,6 +726,10 @@ class Releases:
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
             if runtime_source is not None and manifest['chromium'] != source_lock:
                 raise ValueError(f'Chromium lock differs between {chromium_from} and {name}')
+            if exporter is not None and (
+                    remote.get('exporter_sha256') != exporter.binary_sha256
+                    or remote.get('build_manifest_sha256') != exporter.manifest_sha256):
+                raise FileExistsError(f'Bundle already exists with a different exporter build: {name}')
             if prefix := os.environ.get(QT_RUNTIME_ENV):
                 requested = Path(prefix).expanduser()/'build.json'
                 bundled = directory/'.local/qt-wayland/build.json'
@@ -751,7 +764,7 @@ class Releases:
                 elif chromium_build is not None:
                     prepare_chromium(candidate, chromium_build, chromium, work)
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
-                remote = prepare_remote(candidate, work) if with_remote else None
+                remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
                 screencast = prepare_screencast(candidate, work) if with_screen_cast else None
@@ -1207,6 +1220,8 @@ def main():
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
+    stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
+                       help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
     chromium = stage.add_mutually_exclusive_group()
@@ -1254,7 +1269,8 @@ def main():
                                         with_remote_video=args.with_remote_video,
                                         with_screen_cast=args.with_screen_cast,
                                         without_gtk3=args.without_gtk3, chromium_build=args.chromium_build,
-                                        chromium_from=args.chromium_from, work=work)
+                                        chromium_from=args.chromium_from,
+                                        remote_exporter_build=args.remote_exporter_build, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():
