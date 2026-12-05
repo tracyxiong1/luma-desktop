@@ -49,6 +49,8 @@ parser.add_argument('--max-layout-rate', type=int,
                     help='bit rate in each direction for the maximum-size layout check')
 parser.add_argument('--continuous-updates-control', action='store_true',
                     help='exercise switching a continuous-update-capable connection to pull mode and back')
+parser.add_argument('--encoding-preferences-reload', action='store_true',
+                    help='verify the browser restores encoding choices after reloading and can return to automatic')
 parser.add_argument('--expect-desynchronized-canvas', action='store_true',
                     help='require an opaque low-latency context on the visible canvas')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -63,6 +65,8 @@ if args.max_layout_rate is not None and (not args.max_layout or args.max_layout_
     parser.error('--max-layout-rate requires --max-layout and a positive bit rate')
 if args.continuous_updates_control and not args.display:
     parser.error('--continuous-updates-control requires --display')
+if args.encoding_preferences_reload and not args.display:
+    parser.error('--encoding-preferences-reload requires --display')
 kind = ('remote-network' if args.network else 'remote-display' if args.display else
         'remote-follow-window' if args.follow_window else 'remote')
 run = args.report_dir.resolve() if args.report_dir else (
@@ -1645,6 +1649,20 @@ try:
             assert not any(frame['hex'].startswith('9601') for frame in input_diagnostics['frames'])
             record('a reconnect retains pull mode and the original editor')
 
+            if args.encoding_preferences_reload:
+                prior_lease = leases[-1]
+                input_diagnostics['frames'].clear()
+                page.reload(wait_until='domcontentloaded')
+                page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+                expect(continuous).to_be_enabled()
+                expect(continuous).not_to_be_checked()
+                wait(lambda: any(frame['hex'].startswith('0301') for frame in input_diagnostics['frames']),
+                     'reloaded viewer requests incremental frames')
+                assert not any(frame['hex'].startswith('9601') for frame in input_diagnostics['frames'])
+                assert leases[-1] != prior_lease and (window()['id'], window()['pid']) == identity
+                assert client_state()['text'] == expected
+                record('a reload retains pull mode and the original editor without enabling a subscription')
+
             input_diagnostics['frames'].clear()
             prior_lease = leases[-1]
             continuous.check()
@@ -1682,6 +1700,43 @@ try:
         assert len(leases) == socket_count and leases[-1] == connected_lease
         assert (window()['id'], window()['pid']) == identity
         record('the same browser lease switches between Hextile and lossless Tight with exact pixels and live input')
+
+        if args.encoding_preferences_reload:
+            result['stage'] = 'reload-encoding-preferences'
+            bandwidth = page.locator('#bandwidth-saving')
+            automatic = page.get_by_role('button', name='恢复自动省流量')
+            for saving in (False, True):
+                bandwidth.set_checked(saving)
+                first_offer = len(encodings)
+                offset = exporter_log.stat().st_size
+                prior_lease = leases[-1]
+                page.reload(wait_until='domcontentloaded')
+                page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+                expect(bandwidth).to_have_attribute('data-mode', 'manual')
+                assert bandwidth.is_checked() == saving
+                verify_frame_encoding(encodings[first_offer:first_offer + 1], exporter_log,
+                                      bandwidth_saving=saving, offset=offset)
+                assert leases[-1] != prior_lease and (window()['id'], window()['pid']) == identity
+                assert client_state()['text'] == expected
+                record('the first encoding offer after reload follows the manual lossless preference',
+                       bandwidth_saving=saving)
+            prior_lease = leases[-1]
+            first_offer = len(encodings)
+            offset = exporter_log.stat().st_size
+            automatic.click()
+            expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+            expect(bandwidth).to_be_focused()
+            expect(automatic).to_be_hidden()
+            observed = wait(lambda: encodings[first_offer:] or None, 'automatic encoding is offered on the same socket')
+            verify_frame_encoding(observed, exporter_log, bandwidth_saving=bandwidth.is_checked(), offset=offset)
+            assert leases[-1] == prior_lease
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+            expect(automatic).to_be_hidden()
+            assert leases[-1] != prior_lease and (window()['id'], window()['pid']) == identity
+            assert client_state()['text'] == expected
+            record('restoring automatic encoding preserves the editor, the current connection and the next reload')
 
         if args.display:
             metrics = context.new_cdp_session(page)

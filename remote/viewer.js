@@ -169,7 +169,9 @@ class ClearRFB extends RFB {
   }
 
   preferBandwidthSaving(roundTripMs) {
-    if (this.bandwidthPreference !== null || this.bandwidthSaving || roundTripMs < SLOW_RFB_ROUND_TRIP_MS) return false;
+    if (roundTripMs < SLOW_RFB_ROUND_TRIP_MS) return false;
+    this.automaticBandwidthSaving = true;
+    if (this.bandwidthPreference !== null || this.bandwidthSaving) return false;
     this.bandwidthSaving = true;
     return true;
   }
@@ -579,11 +581,15 @@ const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
 const nativePreviewScroll = { all: [0, 0], primary: [0, 0], secondary: [0, 0] };
 let selectedPreview = 'all';
+const encodingOptionsKey = 'luma.viewer.encoding';
+const savedEncodingOptions = loadSessionOptions(encodingOptionsKey);
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
-let bandwidthPreference = bandwidthSaving.checked ? true : null;
+const bandwidthAutomatic = document.querySelector('#bandwidth-automatic');
+let bandwidthPreference = typeof savedEncodingOptions?.bandwidthSaving === 'boolean'
+  ? savedEncodingOptions.bandwidthSaving : bandwidthSaving.checked ? true : null;
 const continuousUpdates = document.querySelector('#continuous-updates');
 const continuousUpdatesControl = document.querySelector('#continuous-updates-control');
-let continuousUpdatesPreference = true;
+let continuousUpdatesPreference = savedEncodingOptions?.continuousUpdates !== false;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
@@ -636,11 +642,14 @@ let clipboardAbort = null;
 let textInputCapability = null;
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
 
-function restoreDisplayOptions(followWindow) {
-  let saved;
+function loadSessionOptions(key) {
   try {
-    saved = JSON.parse(sessionStorage.getItem(displayOptionsKey));
-  } catch { /* Storage can be blocked by the browser. */ }
+    return JSON.parse(sessionStorage.getItem(key));
+  } catch { return null; }
+}
+
+function restoreDisplayOptions(followWindow) {
+  const saved = loadSessionOptions(displayOptionsKey);
   const follow = followWindow === true;
   fit.checked = saved?.fit !== false;
   resizeDesktop.checked = typeof saved?.resize === 'boolean' ? saved.resize : follow;
@@ -675,6 +684,14 @@ function saveDisplayOptions() {
     sessionStorage.setItem(displayOptionsKey, JSON.stringify({
       fit: fit.checked, resize: resizeDesktop.checked, fixedSize,
       nativeScroll: all, previewOutput: selectedPreview, previewScroll: perOutput,
+    }));
+  } catch { /* The current page can still use the choices. */ }
+}
+
+function saveEncodingOptions() {
+  try {
+    sessionStorage.setItem(encodingOptionsKey, JSON.stringify({
+      bandwidthSaving: bandwidthPreference, continuousUpdates: continuousUpdatesPreference,
     }));
   } catch { /* The current page can still use the choices. */ }
 }
@@ -735,12 +752,25 @@ function stopClient(client) {
 }
 
 function showBandwidthSelection(client) {
-  bandwidthSaving.checked = client.bandwidthSaving;
-  bandwidthSaving.dataset.mode = client.bandwidthPreference === null ? 'automatic' : 'manual';
-  bandwidthSaving.dataset.handshakeMs = String(client.initRoundTripMs ?? '');
-  bandwidthSaving.dataset.startupBitsPerSecond = String(client.startupBitsPerSecond ?? '');
-  bandwidthSaving.title = client.bandwidthPreference === null && client.bandwidthSaving
+  bandwidthSaving.checked = client?.bandwidthSaving ?? (bandwidthPreference === true);
+  bandwidthAutomatic.hidden = bandwidthPreference === null;
+  bandwidthSaving.dataset.mode = bandwidthPreference === null ? 'automatic' : 'manual';
+  bandwidthSaving.dataset.handshakeMs = String(client?.initRoundTripMs ?? '');
+  bandwidthSaving.dataset.startupBitsPerSecond = String(client?.startupBitsPerSecond ?? '');
+  bandwidthSaving.title = bandwidthPreference === null && bandwidthSaving.checked
     ? '已根据连接状况启用无损省流量' : '';
+}
+
+function setBandwidthPreference(preference) {
+  bandwidthPreference = preference;
+  saveEncodingOptions();
+  const client = rfb;
+  if (client) {
+    client.bandwidthPreference = preference;
+    client.bandwidthSaving = preference ?? client.automaticBandwidthSaving;
+    if (client.transportConnected) client._sendEncodings();
+  }
+  showBandwidthSelection(client);
 }
 
 function showContinuousUpdates(client) {
@@ -927,8 +957,9 @@ async function connect() {
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.continuousUpdatesPreference = continuousUpdatesPreference;
-    client.startupBitsPerSecond = bandwidthPreference === null ? startupBitsPerSecond : null;
-    client.bandwidthSaving = bandwidthPreference ?? isNarrowDownload(client.startupBitsPerSecond);
+    client.startupBitsPerSecond = startupBitsPerSecond;
+    client.automaticBandwidthSaving = isNarrowDownload(startupBitsPerSecond);
+    client.bandwidthSaving = bandwidthPreference ?? client.automaticBandwidthSaving;
     client.health = health;
     rfb = client;
     client.viewOnly = true;
@@ -1538,19 +1569,15 @@ resizeDesktop.addEventListener('change', () => {
   saveDisplayOptions();
   scheduleOutput(true);
 });
-bandwidthSaving.addEventListener('change', () => {
-  bandwidthPreference = bandwidthSaving.checked;
-  if (!rfb) return;
-  rfb.bandwidthPreference = bandwidthPreference;
-  rfb.bandwidthSaving = bandwidthPreference;
-  if (rfb.transportConnected) {
-    rfb._sendEncodings();
-    showBandwidthSelection(rfb);
-  }
+bandwidthSaving.addEventListener('change', () => setBandwidthPreference(bandwidthSaving.checked));
+bandwidthAutomatic.addEventListener('click', () => {
+  bandwidthSaving.focus();
+  setBandwidthPreference(null);
 });
 continuousUpdates.addEventListener('change', () => {
   if (continuousUpdates.disabled || !rfb) return;
   continuousUpdatesPreference = continuousUpdates.checked;
+  saveEncodingOptions();
   rfb.setContinuousUpdates(continuousUpdatesPreference);
 });
 secondaryDisplay.addEventListener('click', () => {
@@ -1661,4 +1688,5 @@ async function connectFromLink(event) {
 // Following its new credential link then changes only the fragment; modules
 // do not run again on that navigation.
 window.addEventListener('hashchange', connectFromLink);
+showBandwidthSelection(null);
 await connectFromLink();
