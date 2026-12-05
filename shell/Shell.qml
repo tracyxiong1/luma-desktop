@@ -467,10 +467,12 @@ ApplicationWindow {
         const controls = dockControls().map(control => {
             const geometry = buttonGeometry(control, true)
             const area = buttonGeometry(dockApplications, !switcherState.active)
+            // Flickable can settle a floating-point step short of an edge.
+            const tolerance = 0.000001
             return {key: control.dockKey, name: control.Accessible.name,
                 focused: desktop.rootFocused && control.activeFocus,
-                in_view: !control.dockEntry || (dockAxis(geometry) >= dockAxis(area)
-                    && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area)),
+                in_view: !control.dockEntry || (dockAxis(geometry) >= dockAxis(area) - tolerance
+                    && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area) + tolerance),
                 geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
