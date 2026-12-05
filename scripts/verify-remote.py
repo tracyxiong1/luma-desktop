@@ -47,6 +47,8 @@ parser.add_argument('--max-layout', action='store_true',
                     help='with --display, exercise a 3200x2400 same-size layout change on a narrow link')
 parser.add_argument('--max-layout-rate', type=int,
                     help='bit rate in each direction for the maximum-size layout check')
+parser.add_argument('--continuous-updates-control', action='store_true',
+                    help='exercise switching a continuous-update-capable connection to pull mode and back')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
 parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
@@ -55,6 +57,8 @@ if args.max_layout and not args.display:
     parser.error('--max-layout requires --display')
 if args.max_layout_rate is not None and (not args.max_layout or args.max_layout_rate <= 0):
     parser.error('--max-layout-rate requires --max-layout and a positive bit rate')
+if args.continuous_updates_control and not args.display:
+    parser.error('--continuous-updates-control requires --display')
 kind = ('remote-network' if args.network else 'remote-display' if args.display else
         'remote-follow-window' if args.follow_window else 'remote')
 run = args.report_dir.resolve() if args.report_dir else (
@@ -1579,6 +1583,66 @@ try:
         wait(same_pixels, 'exact static lossless pixels', 15)
         page.screenshot(path=str(run / '04-browser.png'))
         record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
+
+        if args.continuous_updates_control:
+            result['stage'] = 'continuous-updates-control'
+            continuous = page.get_by_role('checkbox', name='连续更新')
+            expect(continuous).to_be_checked()
+            expect(continuous).to_be_enabled()
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
+            connection = fault_proxy.latest()
+            connection['downstream_limit'] = connection['sent_down']
+            try:
+                continuous.click()
+                expect(continuous).to_be_disabled()
+                expect(continuous).to_be_checked()
+                wait(lambda: any(frame['hex'].startswith('9600') for frame in input_diagnostics['frames']),
+                     'viewer sends continuous update stop')
+                assert not any(frame['hex'].startswith('0301') for frame in input_diagnostics['frames'])
+            finally:
+                connection['downstream_limit'] = None
+            expect(continuous).not_to_be_checked()
+            expect(continuous).to_be_enabled()
+            wait(lambda: any(frame['hex'].startswith('0301') for frame in input_diagnostics['frames']),
+                 'viewer resumes incremental pull after the acknowledgement')
+            record('continuous update stop waits for the acknowledgement before requesting pixels')
+
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-pull', delay=25)
+            expected += '-pull'
+            wait(lambda: client_state()['text'] == expected, 'editor input resumes in pull mode')
+            blur_editor()
+            wait(same_pixels, 'pull mode paints new input', 15)
+
+            input_diagnostics['frames'].clear()
+            prior_lease = leases[-1]
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            expect(continuous).to_be_enabled()
+            expect(continuous).not_to_be_checked()
+            assert leases[-1] != prior_lease and (window()['id'], window()['pid']) == identity
+            assert client_state()['text'] == expected
+            assert not any(frame['hex'].startswith('9601') for frame in input_diagnostics['frames'])
+            record('a reconnect retains pull mode and the original editor')
+
+            input_diagnostics['frames'].clear()
+            prior_lease = leases[-1]
+            continuous.check()
+            expect(continuous).to_be_enabled()
+            wait(lambda: any(frame['hex'].startswith('9601') for frame in input_diagnostics['frames']),
+                 'viewer sends continuous update enable')
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-continuous', delay=25)
+            expected += '-continuous'
+            wait(lambda: client_state()['text'] == expected, 'original editor accepts input in continuous mode')
+            blur_editor()
+            wait(same_pixels, 'resumed continuous updates paint new input', 15)
+            assert leases[-1] == prior_lease and (window()['id'], window()['pid']) == identity
+            input_diagnostics['active'] = False
+            record('continuous updates resume on the same lease with exact pixels and live input')
 
         # Switch on the existing socket, paint new text with each encoding, and
         # keep the original window and lease through both transitions.

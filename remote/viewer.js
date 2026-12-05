@@ -59,6 +59,7 @@ function startupDownloadRate() {
 }
 
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
+const END_CONTINUOUS_UPDATES = 150;
 
 class BrowserGestures extends GestureHandler {
   constructor(interrupt, finish, discarding = false) {
@@ -90,6 +91,7 @@ class ClearRFB extends RFB {
     super(...args);
     installCanvasDamage(this._display);
     this.initialUpdateReceived = false;
+    this.continuousStopPending = false;
     this.pinchControlSent = null;
     this.previewView = 'all';
     this.previewRegions = {};
@@ -161,6 +163,47 @@ class ClearRFB extends RFB {
   preferBandwidthSaving(roundTripMs) {
     if (this.bandwidthPreference !== null || this.bandwidthSaving || roundTripMs < SLOW_RFB_ROUND_TRIP_MS) return false;
     this.bandwidthSaving = true;
+    return true;
+  }
+
+  get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
+  get continuousUpdatesEnabled() { return this._enabledContinuousUpdates; }
+
+  setContinuousUpdates(enabled) {
+    if (!this.transportConnected || !this.continuousUpdatesSupported ||
+        this.continuousStopPending || enabled === this._enabledContinuousUpdates) return;
+    if (enabled) {
+      this._enabledContinuousUpdates = true;
+      this._updateContinuousUpdates();
+    } else {
+      this.continuousStopPending = true;
+      RFB.messages.enableContinuousUpdates(this._sock, false, 0, 0, 0, 0);
+    }
+    this.dispatchEvent(new Event('continuousupdateschange'));
+  }
+
+  _updateContinuousUpdates() {
+    // A DesktopSize rectangle can arrive before the stop acknowledgement.
+    if (!this.continuousStopPending) super._updateContinuousUpdates();
+  }
+
+  _normalMsg() {
+    if (this._FBU.rects > 0 || this._sock.rQpeek8() !== END_CONTINUOUS_UPDATES) {
+      return super._normalMsg();
+    }
+    this._sock.rQshift8();
+    const first = !this._supportsContinuousUpdates;
+    this._supportsContinuousUpdates = true;
+    this._enabledContinuousUpdates = false;
+    this.continuousStopPending = false;
+    if (first && this.continuousUpdatesPreference) {
+      this.setContinuousUpdates(true);
+    } else {
+      // ServerInit already issued the initial request. A stopped stream needs
+      // a fresh incremental request after the acknowledgement.
+      if (!first) RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      this.dispatchEvent(new Event('continuousupdateschange'));
+    }
     return true;
   }
 
@@ -530,6 +573,9 @@ const nativePreviewScroll = { all: [0, 0], primary: [0, 0], secondary: [0, 0] };
 let selectedPreview = 'all';
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
+const continuousUpdates = document.querySelector('#continuous-updates');
+const continuousUpdatesControl = document.querySelector('#continuous-updates-control');
+let continuousUpdatesPreference = true;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
@@ -646,6 +692,7 @@ function state(name, text, canCancelConnect = false) {
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
   disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
+  showContinuousUpdates(rfb);
   ime.disabled = !connected || !imeEnabled;
   shortcutOpen.disabled = !connected;
   if (!connected && shortcutPanel.open) {
@@ -686,6 +733,12 @@ function showBandwidthSelection(client) {
   bandwidthSaving.dataset.startupBitsPerSecond = String(client.startupBitsPerSecond ?? '');
   bandwidthSaving.title = client.bandwidthPreference === null && client.bandwidthSaving
     ? '已根据连接状况启用无损省流量' : '';
+}
+
+function showContinuousUpdates(client) {
+  continuousUpdatesControl.hidden = !client?.continuousUpdatesSupported;
+  continuousUpdates.checked = Boolean(client?.continuousUpdatesEnabled);
+  continuousUpdates.disabled = !connected || continuousUpdatesControl.hidden || client.continuousStopPending;
 }
 
 async function retireLease(connectionLease) {
@@ -865,6 +918,7 @@ async function connect() {
       });
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
+    client.continuousUpdatesPreference = continuousUpdatesPreference;
     client.startupBitsPerSecond = bandwidthPreference === null ? startupBitsPerSecond : null;
     client.bandwidthSaving = bandwidthPreference ?? isNarrowDownload(client.startupBitsPerSecond);
     client.health = health;
@@ -915,6 +969,9 @@ async function connect() {
       client.transportConnected = true;
       showBandwidthSelection(client);
       health.start(() => client.requestHealthFrame());
+    });
+    client.addEventListener('continuousupdateschange', () => {
+      if (rfb === client) showContinuousUpdates(client);
     });
     client.addEventListener('initialupdate', () => {
       updateOutput(client, connectionLease);
@@ -1482,6 +1539,11 @@ bandwidthSaving.addEventListener('change', () => {
     rfb._sendEncodings();
     showBandwidthSelection(rfb);
   }
+});
+continuousUpdates.addEventListener('change', () => {
+  if (continuousUpdates.disabled || !rfb) return;
+  continuousUpdatesPreference = continuousUpdates.checked;
+  rfb.setContinuousUpdates(continuousUpdatesPreference);
 });
 secondaryDisplay.addEventListener('click', () => {
   const client = rfb;
