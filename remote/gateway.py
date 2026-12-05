@@ -243,7 +243,7 @@ class Handler(ProxyRequestHandler):
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js', '/video.js',
+        if path not in ('/', '/viewer.js', '/canvas-damage.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js', '/video.js',
                         '/microphone.js', '/microphone-processor.js',
                         '/style.css') and not path.startswith('/novnc/'):
             return self.send_error(404)

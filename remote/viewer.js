@@ -2,6 +2,7 @@ import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
 import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture, stopEvent } from '/novnc/core/util/events.js';
+import { installCanvasDamage } from '/canvas-damage.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteVideo } from '/video.js';
 import { RemoteAudio } from '/audio.js';
@@ -87,6 +88,7 @@ class BrowserGestures extends GestureHandler {
 class ClearRFB extends RFB {
   constructor(...args) {
     super(...args);
+    installCanvasDamage(this._display);
     this.initialUpdateReceived = false;
     this.pinchControlSent = null;
     this.previewView = 'all';

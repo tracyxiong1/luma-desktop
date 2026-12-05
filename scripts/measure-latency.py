@@ -563,6 +563,8 @@ def main():
                         help='measure the browser parser’s matching RFB update as well as canvas sampling')
     parser.add_argument('--rfb-rectangles', action='store_true',
                         help='record decoded rectangles and visible canvas copies in each matching RFB update')
+    parser.add_argument('--bounding-canvas', action='store_true',
+                        help='bypass the regional copy module for a same-bundle comparison')
     parser.add_argument('--host-timing', action='store_true',
                         help='also observe numbered pixels on the private Xvfb window after XDamage')
     parser.add_argument('--browser-window-timing', action='store_true',
@@ -631,6 +633,11 @@ def main():
                'tests/clients/x11_frame_marker.c')
     source_files = {path: ROOT/path for path in harness}
     source_files.update((path, product_root/path) for path in runtime)
+    canvas_module = 'remote/canvas-damage.js'
+    if (product_root/canvas_module).is_file():
+        source_files[canvas_module] = product_root/canvas_module
+    elif args.bounding_canvas:
+        parser.error('--bounding-canvas requires a viewer with the regional copy module')
     observation = 'browser X11 window pixels' if args.window_pixels_only else 'canvas pixel observation'
     result = {'scope': f'trusted CDP browser input through RFB/native Qt to {observation}',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
@@ -641,6 +648,7 @@ def main():
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'rfb_rectangles': args.rfb_rectangles,
+              'bounding_canvas_override': args.bounding_canvas,
               'browser_window_timing': args.browser_window_timing,
               'window_pixels_only': args.window_pixels_only,
               'requested_profile': profile,
@@ -705,6 +713,13 @@ def main():
             browser_display = browser.display_lease.number
             browser_profile_port = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
             page = browser.page
+            overrides = 0
+            if args.bounding_canvas:
+                def use_bounding_canvas(route):
+                    nonlocal overrides
+                    overrides += 1
+                    route.fulfill(content_type='text/javascript', body='export function installCanvasDamage() {}')
+                page.route('**/canvas-damage.js', use_bounding_canvas)
             cdp = browser.browser.contexts[0].new_cdp_session(page)
             result['browser'] = browser.browser.version
             viewer_binary = Path('/proc', str(browser.children[-1].pid), 'exe')
@@ -731,8 +746,11 @@ def main():
                     proxy = FaultProxy(session['remote']['port'], delay=delay, bits_per_second=rate)
                     link = proxy.url(link)
                 export_offset = exporter_log.stat().st_size
+                previous_overrides = overrides
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
+                if args.bounding_canvas:
+                    assert overrides > previous_overrides, 'bounding canvas comparison module was not served'
                 width, height = DUAL_SIZE if args.mixed_dpi_dual_output else (1280, 800)
                 set_fixed_viewer_size(page, width, height)
                 bandwidth = page.locator('#bandwidth-saving')
