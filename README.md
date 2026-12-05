@@ -188,6 +188,8 @@ scripts/run-session.sh --with-demo
 
 重复执行同一个 `stage` 命令时，版本名、提交和打包选项一致即可校验并复用已有版本。改变提交、构建类型或打包选项时，请用新版本名。已封存的版本可继续用于启动和回退，需要传输时再执行 `export`。[装配复用验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#重复装配复用已封存版本)
 
+切换默认包后，可用 `.local/venv/bin/python -B scripts/verify-default-browser-entry.py` 统一验收 Chrome 和随包 Chromium。用 `--expected-bundle` 核对预期包名，使用 `--report` 指定新报告目录。[入口验收](docs/verification/2026-12-06-m1-default-browser-entry-command.md)
+
 装配期间按 Ctrl+C 或发送 SIGTERM 可以取消。正在执行的构建子命令先结束，随后工具回收尚未发布的暂存目录。同一个版本名可再次装配。[中断与重试验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#中断版本装配)
 
 若装配器被 SIGKILL 终止，下次 `stage` 会回收带有效标记且已没有进程持锁的暂存目录。仍在运行的构建和来源不明的目录会保留。[强制终止后的回收验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#强制终止后的暂存回收)

@@ -149,11 +149,14 @@ def main():
                         help='exercise the bundled browser without a session executable override')
     parser.add_argument('--use-active-bundle', action='store_true',
                         help='launch the active selection and verify it matches --installed-bundle')
+    parser.add_argument('--report', type=Path, help='new directory for the structured result')
     args = parser.parse_args()
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
     if args.use_active_bundle and not args.bundled_browser:
         parser.error('--use-active-bundle requires --bundled-browser')
+    if args.report:
+        args.report.mkdir(mode=0o700, parents=True)
     binary = args.chromium.resolve(strict=True)
     portal = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
     helpers = portal['HELPERS']
@@ -268,6 +271,8 @@ def main():
         assert prior == tuple(map(path_identity, reference))
         result['passed'] = True
     finally:
+        if args.report:
+            (args.report/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
         print(json.dumps(result, ensure_ascii=False), flush=True)
 
 

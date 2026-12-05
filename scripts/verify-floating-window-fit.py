@@ -739,12 +739,17 @@ def main():
     modes.add_argument('--active-bundle', type=Path, metavar='STORE',
                        help='check Chrome width and height through the selected release and its default remote entry')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--report', type=Path, help='new directory for the result and session evidence')
     args = parser.parse_args()
     if args.active_bundle and args.installed_bundle:
         parser.error('--active-bundle and --installed-bundle are mutually exclusive')
     remote_input = args.remote_input or args.active_bundle is not None
-    base = ROOT/'.local/verification'
-    report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
+    if args.report:
+        report = args.report.absolute()
+        report.mkdir(mode=0o700, parents=True)
+    else:
+        base = ROOT/'.local/verification'
+        report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
     print(report, flush=True)
     paths = ('crates/luma-compositor/src/handlers/compositor.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
