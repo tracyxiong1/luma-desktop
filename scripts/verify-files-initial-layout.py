@@ -17,6 +17,7 @@ from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from profile_record import write_private_json
+from releasectl import Releases
 from validation import wait
 from validation_orca import OrcaSpeech, capture_speech, private_audio
 from validation_remote import RemoteInput
@@ -28,13 +29,13 @@ APP_ID, DESKTOP_ID = APPLICATION['FILES'], APPLICATION['FILES_ID']
 Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
-def delay_files_connection(run, hold):
+def delay_files_connection(run, hold, product):
     wrapper = run/'files-layout-fixture.py'
     wrapper.write_text(f"""
 from pathlib import Path
 import sys
 
-sys.path.insert(0, {str(ROOT/'files')!r})
+sys.path.insert(0, {str(product/'files')!r})
 from main import OutputObserver, main
 
 hold = Path({str(hold)!r})
@@ -60,11 +61,11 @@ raise SystemExit(main())
 """)
     data = run/'data'
     argv = read_entry(DESKTOP_ID, data/'applications'/DESKTOP_ID, {}).argv({})
-    argv[argv.index(str(ROOT/'files/main.py'))] = str(wrapper)
+    argv[argv.index(str(product/'files/main.py'))] = str(wrapper)
     install_fixture_entry(data, DESKTOP_ID, 'Files', argv, visible=True, app_ids=[APP_ID])
 
 
-def exercise(desk, remote, folder, result):
+def exercise(desk, remote, folder, result, product):
     reply = (remote.configure_output(640, 480, 1.5) if remote else
              desk.control.request('configure_output', width=640, height=480, scale=1.5))
     assert reply['status'] == 'accepted', reply
@@ -72,7 +73,7 @@ def exercise(desk, remote, folder, result):
                   == reply['configuration_id'] else None, 'the narrow output is presented')
     area = result['work_area'] = output['work_area']
     hold = desk.run/'files-layout.hold'
-    delay_files_connection(desk.run, hold)
+    delay_files_connection(desk.run, hold, product)
 
     def shown(label, width, height):
         window = desk.open_app('Files', APP_ID)
@@ -132,17 +133,26 @@ def exercise(desk, remote, folder, result):
     scale = output['scale']
     x = round((resized['x'] - resized['geometry_offset']['x'] + origin['x'] + handle['x'] + handle['w']/2)*scale)
     y = round((resized['y'] - resized['geometry_offset']['y'] + origin['y'] + handle['y'] + handle['h']/2)*scale)
+
+    def manual_window():
+        window = desk.window(APP_ID)
+        if window and (window['id'], window['pid']) == (resized['id'], resized['pid']):
+            result['manual_resize_observed'] = {key: window[key] for key in ('width', 'height', 'buffer', 'layout_pending')}
+            if (window['width'], window['height']) == (368, 300):
+                return window
+
     desk.send('mousemove', x, y, 'mousedown', 1)
     try:
-        wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the compositor starts the actual Files resize')
+        wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == resized['id'],
+             'the compositor installs the resize grab on the original Files window')
         desk.send('mousemove', x + round(48*scale), y)
+        wait(manual_window, 'the Files window presents the requested size while the edge is held')
     finally:
         desk.send('mouseup', 1)
 
     def manual_size():
-        window = desk.window(APP_ID)
-        return (window and (window['id'], window['pid']) == (resized['id'], resized['pid'])
-                and (window['width'], window['height']) == (368, 300) and not window['layout_pending'])
+        return ((window := manual_window()) and not window['layout_pending']
+                and not desk.control.request('metrics')['pointer_grabbed'])
 
     wait(manual_size, 'Files presents the manually resized fallback')
     hold.unlink()
@@ -896,8 +906,6 @@ def main():
     parser.add_argument('--places-focus-events', action='store_true', help='check AT-SPI focus events when Places closes on expansion')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.installed_bundle and not args.compact_primary:
-        parser.error('--installed-bundle requires --compact-primary')
     if args.places_orca_runtime and not args.compact_primary:
         parser.error('--places-orca-runtime requires --compact-primary')
     if args.orca_from_start and not args.places_orca_runtime:
@@ -975,8 +983,12 @@ def main():
                     tokens = json.loads((product/'ui/tokens.json').read_text())
                     exercise_compact_primary(desk, folder, tokens, result, orca, cleanup)
                 else:
-                    exercise(desk, remote, folder, result)
+                    exercise(desk, remote, folder, result, product)
         assert process.returncode == 0
+        if bundle:
+            store, name = args.installed_bundle
+            result['sealed_after_run'] = Releases(Path(store)).validate(name) == (product, bundle)
+            assert result['sealed_after_run']
         if args.places_orca_runtime:
             assert result['orca_cleanup']
         if args.orca_pulse:
