@@ -135,6 +135,7 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, 
     const rectangle = RFB.prototype._handleRect;
     let incoming = null;
     let restoreFlip = () => {};
+    let restoreDisplayFlip = null;
     function addRectangle(list, rect) {
       if (list.length < 128) list.push(rect);
       else incoming.damage.truncated = true;
@@ -156,10 +157,33 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, 
       };
       restoreFlip = () => { Display.prototype.flip = flip; };
     }
+    function observeDisplayFlip(display) {
+      const saved = Object.getOwnPropertyDescriptor(display, 'flip');
+      const flip = display.flip;
+      display.flip = function (fromQueue) {
+        const damage = incoming?.damage;
+        if (!damage || (this.pending() && !fromQueue)) return flip.call(this, fromQueue);
+        const copiesBefore = damage.copies.length;
+        const started = performance.now();
+        const result = flip.call(this, fromQueue);
+        if (damage.copies.length > copiesBefore) {
+          damage.flip_start_ms ??= started;
+          damage.flip_end_ms = performance.now();
+          damage.flip_submit_ms += damage.flip_end_ms - started;
+        }
+        return result;
+      };
+      return () => {
+        if (saved) Object.defineProperty(display, 'flip', saved);
+        else delete display.flip;
+      };
+    }
     RFB.prototype._framebufferUpdate = function () {
       if (this._canvas !== canvas) return update.call(this);
+      if (rfbRectangles && !restoreDisplayFlip) restoreDisplayFlip = observeDisplayFlip(this._display);
       incoming ??= {start_ms: performance.now(), touches_marker: false,
-                    damage: rfbRectangles ? {rectangles: [], copies: [], truncated: false} : null};
+                    damage: rfbRectangles ? {rectangles: [], copies: [], truncated: false,
+                                             flip_submit_ms: 0} : null};
       const complete = update.call(this);
       if (complete) {
         const done = performance.now();
@@ -186,6 +210,7 @@ OBSERVER = """async ({marker, sequence, rfbTiming, rfbRectangles, motionPoints, 
     restoreRfb = () => {
       RFB.prototype._framebufferUpdate = update;
       RFB.prototype._handleRect = rectangle;
+      restoreDisplayFlip?.();
       restoreFlip();
     };
   }
@@ -422,6 +447,15 @@ def attach_segments(samples, qt_marks, bounds, event):
                                                                  for offset in (upper, lower)],
                               canvas_sample_to_browser_window_ms=[(browser_ns - observed_ns - offset) / 1_000_000
                                                                  for offset in (upper, lower)])
+            if damage := rfb.get('damage'):
+                flip_start, flip_end = damage['flip_start_ms'], damage['flip_end_ms']
+                assert rfb['start_ms'] <= flip_start <= flip_end <= rfb['complete_ms'], rfb
+                sample['rfb_start_to_visible_flip_ms'] = flip_start - rfb['start_ms']
+                sample['visible_flip_submit_ms'] = damage['flip_submit_ms']
+                if browser_ns is not None:
+                    flip_end_ns = round(flip_end * 1_000_000)
+                    sample['visible_flip_to_browser_window_ms'] = [
+                        (browser_ns - flip_end_ns - offset) / 1_000_000 for offset in (upper, lower)]
 
 
 def build_host_marker(run, exporter, source):
@@ -573,7 +607,7 @@ def main():
     parser.add_argument('--rfb-timing', action='store_true',
                         help='measure the browser parser’s matching RFB update as well as canvas sampling')
     parser.add_argument('--rfb-rectangles', action='store_true',
-                        help='record decoded rectangles and visible canvas copies in each matching RFB update')
+                        help='record decoded rectangles, visible canvas copies and flip timing in each matching RFB update')
     parser.add_argument('--bounding-canvas', action='store_true',
                         help='bypass the regional copy module for a same-bundle comparison')
     parser.add_argument('--host-timing', action='store_true',
@@ -986,6 +1020,10 @@ def main():
                 if args.rfb_timing:
                     bounded.append('qt_swap_to_rfb_start_ms')
                     local.extend(('rfb_update_ms', 'rfb_complete_to_sample_ms'))
+                if args.rfb_rectangles:
+                    local.extend(('rfb_start_to_visible_flip_ms', 'visible_flip_submit_ms'))
+                    if args.browser_window_timing:
+                        bounded.append('visible_flip_to_browser_window_ms')
                 if args.host_timing:
                     local.append('qt_swap_to_host_ms')
                     if args.rfb_timing:
