@@ -21,6 +21,8 @@ Window {
     readonly property bool shortLayout: !controller.revealingItem && heightLimit < 280
     readonly property bool veryShortLayout: shortLayout && heightLimit < 200
     readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
+    readonly property size outputSize: Qt.size(bridge.outputWidth, bridge.outputHeight)
+    readonly property real outputScale: bridge.panelDisplays[0]?.scale ?? 1
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
@@ -32,6 +34,16 @@ Window {
         if (visible && active && emptyChoice && applications.activeFocus)
             cancelButton.forceActiveFocus(Qt.OtherFocusReason)
     }
+    function actionBounds(button) {
+        return Qt.rect(x + form.x + actions.x + button.x, y + form.y + actions.y + button.y,
+                       button.width, button.height)
+    }
+    function cancelPointerActions() {
+        defaultButton?.cancelPointer()
+        openButton?.cancelPointer()
+    }
+    onOutputSizeChanged: cancelPointerActions()
+    onOutputScaleChanged: cancelPointerActions()
     Component.onCompleted: controller.bindWindow(root)
     onVisibleChanged: {
         initialRevealFocusPending = visible && controller.revealingItem
@@ -65,7 +77,8 @@ Window {
                 }
             }
             root.controller.recordUi({
-                defaults: {x: d.x, y: d.y, width: defaultButton.width, height: defaultButton.height, enabled: defaultButton.enabled},
+                defaults: {x: d.x, y: d.y, width: defaultButton.width, height: defaultButton.height,
+                    enabled: defaultButton.enabled, focused: defaultButton.activeFocus, pressed: defaultButton.pressed},
                 handlers: handlers, list_focused: applications.activeFocus, request: root.controller.requestKey,
                 open: {x: p.x, y: p.y, width: openButton.width, height: openButton.height,
                     enabled: openButton.enabled, focused: openButton.activeFocus},
@@ -275,7 +288,46 @@ Window {
         RowLayout {
             id: actions
             Layout.alignment: Qt.AlignRight
-            Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.revealingItem && !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
+            Button {
+                id: defaultButton
+                text: "Set as Default"
+                visible: !root.controller.revealingItem && !root.controller.dockAppName
+                enabled: visible && root.controller.ready && !root.controller.busy
+                    && !root.controller.target.default && root.controller.defaultApplications.canSave
+                readonly property rect pointerBounds: root.actionBounds(defaultButton)
+                readonly property string choice: root.controller.requestKey + ":"
+                    + (root.controller.target.desktop_id || "") + ":" + (root.controller.target.entry_fingerprint || "")
+                property string pressedChoice: ""
+                property int pressedKey: 0
+                function arm(key) { pressedChoice = choice; pressedKey = key; }
+                function cancel() { pressedChoice = ""; pressedKey = 0; }
+                function cancelPointer() { if (!pressedKey) cancel(); }
+                function confirm() {
+                    const original = pressedChoice
+                    cancel()
+                    if (enabled && original === choice) root.controller.defaultApplications.save()
+                }
+                onPressed: arm(0)
+                onClicked: confirm()
+                onCanceled: cancel()
+                onPointerBoundsChanged: cancelPointer()
+                onChoiceChanged: cancel()
+                onEnabledChanged: if (!enabled) cancel()
+                onActiveFocusChanged: if (!activeFocus) cancel()
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true
+                        if (!event.isAutoRepeat) arm(event.key)
+                    }
+                }
+                Keys.onReleased: function(event) {
+                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        event.accepted = true
+                        if (!event.isAutoRepeat && pressedKey === event.key) confirm()
+                    }
+                }
+                Accessible.onPressAction: if (enabled) root.controller.defaultApplications.save()
+            }
             Button {
                 id: cancelButton
                 text: "Cancel"
@@ -293,10 +345,7 @@ Window {
                 property string launchContentRequest: root.controller.requestKey
                 property string activationHandle: ""
                 property int activationKey: 0
-                readonly property rect pointerBounds: Qt.rect(root.x + form.x + actions.x + x,
-                    root.y + form.y + actions.y + y, width, height)
-                readonly property size outputSize: Qt.size(root.bridge.outputWidth, root.bridge.outputHeight)
-                readonly property real outputScale: root.bridge.panelDisplays[0]?.scale ?? 1
+                readonly property rect pointerBounds: root.actionBounds(openButton)
                 function cancel() { if (activationHandle.length) desktop.cancelLaunchAction(activationHandle); activationHandle = ""; activationKey = 0; }
                 function cancelPointer() {
                     if (!activationKey && activationHandle.length) cancel()
@@ -317,8 +366,6 @@ Window {
                 onLaunchFingerprintChanged: cancel()
                 onActiveFocusChanged: if (!activeFocus) cancel()
                 onPointerBoundsChanged: cancelPointer()
-                onOutputSizeChanged: cancelPointer()
-                onOutputScaleChanged: cancelPointer()
                 Keys.onPressed: function(event) {
                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                         event.accepted = true

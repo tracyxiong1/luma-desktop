@@ -45,7 +45,7 @@ def case_lanes():
             (f'{mode}-chooser-accessible', 'verify-file-chooser.py', (*remote, '--accessibility', '--list-navigation')),
             (f'{mode}-chooser-compact', 'verify-file-chooser.py', (*remote, '--compact')),
             (f'{mode}-chooser-document-portal', 'verify-file-chooser.py', (*remote, '--document-portal')),
-            (f'{mode}-open-with', 'verify-open-with.py', (*remote, '--context-menu', '--default-applications')),
+            (f'{mode}-open-with', 'verify-open-with.py', (*remote, '--context-menu', '--default-applications', '--default-resize')),
             (f'{mode}-settings-associations', 'verify-open-with.py', (*remote, '--direct-default', '--settings-defaults')),
             (f'{mode}-open-uri', 'verify-open-uri-portal.py', remote),
             (f'{mode}-web-and-mail', 'verify-open-uri-portal.py', (*remote, '--web-default')),

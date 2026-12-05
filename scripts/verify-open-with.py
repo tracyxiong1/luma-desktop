@@ -42,6 +42,8 @@ def main():
     parser.add_argument('--compact-chooser', action='store_true',
                         help='resize the open application chooser and confirm on a 320×240 output')
     parser.add_argument('--default-applications', action='store_true')
+    parser.add_argument('--default-resize', action='store_true',
+                        help='verify Set as Default requires a fresh click after a resize')
     parser.add_argument('--direct-default', action='store_true')
     parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
                         help='invoke the default application from the real file row menu')
@@ -64,6 +66,8 @@ def main():
         parser.error('--chooser-keyboard requires the explicit application chooser')
     if args.compact_chooser and not args.chooser_keyboard:
         parser.error('--compact-chooser requires --chooser-keyboard')
+    if args.default_resize and not args.default_applications:
+        parser.error('--default-resize requires --default-applications')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     if args.cancel_prepared_default and args.installed_bundle:
@@ -103,7 +107,7 @@ raise SystemExit(app.exec())
     sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                     ROOT/'scripts/filename_jump.py', ROOT/'scripts/validation_dock.py',
                     ROOT/'scripts/validation_shell_supervision.py'])
-    if args.context_menu or args.chooser_keyboard:
+    if args.context_menu or args.chooser_keyboard or args.default_resize:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
@@ -156,7 +160,7 @@ raise SystemExit(app.exec())
             assert refusal['status'] == 'error' and 'previewed file changed' in refusal['message'], refusal
             check('the real application lookup rejects a changed preview target despite the unchanged symlink',
                   refusal=refusal)
-        if args.context_menu or args.chooser_keyboard:
+        if args.context_menu or args.chooser_keyboard or args.default_resize:
             launch_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         if args.cancel_prepared_default:
             hook=run/'cancel-prepared';hook.mkdir();module=hook/'sitecustomize.py'
@@ -729,6 +733,53 @@ builtins.__import__=importing
             count_before=len(read(desktop/'application-service-state.json')['launches'])
             prefs=config/'mimeapps.list';old_preferences=prefs.read_bytes()
             wait(lambda:chooser().get('ui',{}).get('defaults',{}).get('enabled'),'actual Set as Default enabled')
+            if args.default_resize:
+                output = state()['outputs'][0]
+                original = (output['width'], output['height'])
+                request = chooser()['request']
+                original_dialog = dialog()['id']
+
+                def default_point():
+                    view = chooser()
+                    window = dialog()
+                    if not window or window['id'] != original_dialog or view.get('request') != request:
+                        return None
+                    box = view.get('ui', {}).get('defaults', {})
+                    if box.get('enabled'):
+                        return (round(window['x'] + box['x'] + box['width']/2),
+                                round(window['y'] + box['y'] + box['height']/2))
+                    return None
+
+                first = wait(default_point, 'the original enabled Set as Default button')
+                focus_report = run/'atspi-default-press'
+                focus_report.mkdir()
+                access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = access(session, focus_report)
+                try:
+                    ev('mousemove', *first, 'mousedown', 1)
+                    try:
+                        actor.node('Set as Default', 'push button', focused=True)
+                        if 'pressed' in chooser()['ui']['defaults']:
+                            wait(lambda: chooser()['ui']['defaults'].get('pressed'), 'the chooser receives the held pointer')
+                        resize_output(original[0] - 40, original[1])
+                        moved = wait(lambda: point if (point := default_point()) and point != first else None,
+                                     'Set as Default moves with the same chooser and selection')
+                        ev('mousemove', *moved)
+                    finally:
+                        ev('mouseup', 1)
+                finally:
+                    actor.close()
+                try:
+                    wait(lambda: prefs.read_bytes() != old_preferences or chooser()['defaults']['busy'],
+                         'stale pointer release starts a default preference write', timeout=2)
+                except AssertionError:
+                    pass
+                else:
+                    raise AssertionError('releasing the stale pointer on the moved button started a default preference write')
+                assert chooser()['request'] == request and prefs.read_bytes() == old_preferences
+                check('releasing a held Set as Default pointer after the button moves preserves the original preference bytes')
+                resize_output(*original)
+                wait(lambda: default_point() == first, 'Set as Default returns to its initial position')
             click_dialog('defaults')
             wait(lambda:chooser().get('defaults',{}).get('message')=='Default application saved.'and not chooser().get('busy'),'actual preference save reply',15)
             capture(session['display'],session['xauthority'],run/'default-saved.png',session['host_window'])
@@ -748,7 +799,12 @@ builtins.__import__=importing
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
             wait(lambda:chooser().get('selected')==primary and not chooser().get('busy')and chooser().get('ui',{}).get('defaults',{}).get('enabled'),'other app ready for default change')
             prefs.write_bytes(prefs.read_bytes()+b'# external preference edit\n');externally_edited=prefs.read_bytes()
-            click_dialog('defaults')
+            if args.default_resize:
+                ev('key', 'Tab')
+                wait(lambda: chooser()['ui']['defaults'].get('focused'), 'Tab focuses Set as Default')
+                ev('key', 'space')
+            else:
+                click_dialog('defaults')
             wait(lambda:'changed since'in chooser().get('defaults',{}).get('message',''),'actual stale preference error',15)
             assert prefs.read_bytes()==externally_edited
             check('an actual external MIME configuration edit refuses stale Set as Default and keeps the external bytes')
