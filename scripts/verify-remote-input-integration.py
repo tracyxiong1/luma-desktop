@@ -54,22 +54,29 @@ def identity(pid):
 
 
 def verification_input_method(pid):
-    # A sibling verifier owns its own Fcitx process. Its normal exit does not
-    # change the reference desktop used to check that our test stayed isolated.
+    # The document verifier cannot read sibling /proc environments from its
+    # private user namespace. Match the live parent and the session manifest.
     try:
-        environment = dict(row.split(b'=', 1) for row in
-                           Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in row)
-        theme = environment.get(b'LUMA_THEME_STATE_DIR')
-        runtime = environment.get(b'XDG_RUNTIME_DIR')
-        if not theme or not runtime:
+        process = Path('/proc') / str(pid)
+        parent_pid = int((process/'stat').read_text().rsplit(') ', 1)[1].split()[1])
+        args = (Path('/proc') / str(parent_pid) / 'cmdline').read_bytes().split(b'\0')
+        if Path(os.fsdecode(args[1])).parts[-2:] != ('scripts', 'run-session.py'):
             return False
-        run = Path(os.fsdecode(theme)).parent.resolve()
+        output = b''
+        for index, arg in enumerate(args[2:], 2):
+            option, separator, value = arg.partition(b'=')
+            if option == b'--output-dir':
+                output = value if separator else args[index + 1]
+        run = Path(os.fsdecode(output))
+        if not run.is_absolute():
+            return False
+        run = run.resolve()
         if not run.is_relative_to((ROOT/'.local/verification').resolve()):
             return False
         session = json.loads((run/'session.json').read_bytes())
-        return (isinstance(session, dict) and session.get('ime_pid') == pid
-                and session.get('runtime') == os.fsdecode(runtime))
-    except (OSError, RuntimeError, ValueError):
+        return (isinstance(session, dict) and session.get('session_pid') == parent_pid
+                and session.get('ime_pid') == pid)
+    except (IndexError, OSError, RuntimeError, ValueError):
         return False
 
 
