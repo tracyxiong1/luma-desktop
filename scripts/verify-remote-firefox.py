@@ -25,8 +25,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import (
     BrowserFixture, apply_short_preview_size, dialog_action_layout, file_archive_selection_on_refresh,
-    file_transfer_keyboard_focus,
-    focus_window_menu_action, return_from_window_menu, scroll_toolbar_with_wheel, upload_long_folder_in_short_preview,
+    file_transfer_keyboard_focus, focus_window_menu_action, read_clipboard_with_keyboard, return_from_window_menu,
+    scroll_toolbar_with_wheel, upload_long_folder_in_short_preview,
 )
 from capture import capture
 from control_client import ControlClient
@@ -665,8 +665,8 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     page.keyboard.press('Control+a')
     page.keyboard.press('Control+c')
     wait(lambda:desk.generation()>generation,'Qt owns a fresh native text clipboard')
-    assert desk.receive_text()==transferred
-    desk.panel.locator('#clipboard-copy').click()
+    read_clipboard_with_keyboard(page, transferred)
+    page.keyboard.press('Enter')
     expect(desk.status).to_have_text(re.compile(r'^已复制到本机(?:，保留格式)?。$'))
     clipboard = ['xclip', '-selection', 'clipboard', '-o', '-t']
     received = subprocess.check_output([*clipboard, 'UTF8_STRING'], env=browser.env, timeout=3)

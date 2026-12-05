@@ -530,6 +530,8 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 在剪贴板输入框粘贴图片后，可预览并点击「发送到远端」。要取回远端应用中复制的图片，点「读取图片」再点「复制到本机」。支持静态 PNG，单张最多 4 MiB、每边 4096 像素、合计 1200 万像素。[图片剪贴板验证](docs/verification/2026-11-20-m4-remote-clipboard.md#传输-png-图片)
 
+用键盘读取文本或图片后，可以从原读取按钮按 Tab 走到「复制到本机」。等待读取时移动焦点，读取完成后会保留新焦点。[键盘读取验证](docs/verification/2026-12-06-m4-clipboard-read-focus.md)
+
 远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
 点击“选择文件夹”，再点“上传文件夹”，可把本机目录连同层级送入 **Remote Inbox**。要保留空目录，把整个文件夹拖入文件面板的拖放区。目录收齐后才出现在收件箱。断线后在原页面重连，点“继续上传文件夹”可补传。网关更换或桌面经过锁屏后从头上传。[目录上传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录上传)

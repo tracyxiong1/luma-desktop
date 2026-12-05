@@ -216,6 +216,8 @@ def xwayland(desk, browser, session, root, record, firefox):
         desk.page.context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=desk.base)
     desk.focus_window('Luma X11 Probe')
     client = X11Selection(session['xwayland_display'], session['xwayland_authority'])
+    read = desk.panel.locator('#clipboard-receive-image')
+    copy = desk.panel.locator('#clipboard-copy')
     try:
         def request_png():
             source = client.create('PNG clipboard source')
@@ -226,18 +228,22 @@ def xwayland(desk, browser, session, root, record, firefox):
             client.targets(targets, [PNG])
             wait(lambda: desk.generation() > generation, 'XWayland PNG is published')
             desk.button.click()
-            desk.panel.locator('#clipboard-receive-image').click()
+            read.focus()
+            desk.page.keyboard.press('Enter')
             return wait(lambda: client.take(30, lambda event: event.owner == source and
                                             event.target == client.atom(PNG)), 'X11 reader requests PNG')
 
         request = request_png()
         client.data(request, data)
         expect(desk.status).to_contain_text('已读取图片')
-        desk.panel.locator('#clipboard-copy').click()
+        expect(read).to_be_focused()
+        desk.page.keyboard.press('Tab')
+        expect(copy).to_be_focused()
+        desk.page.keyboard.press('Enter')
         expect(desk.status).to_contain_text('图片已复制到本机')
         desk.close_panel()
         clipboard_pixels(browser.page, pixels)
-        record('a real XWayland clipboard source reaches the browser system as a PNG')
+        record('keyboard Read and Copy preserve focus and deliver the real XWayland PNG to the browser clipboard')
 
         paste_and_send(desk, 120)
         requestor = client.create('PNG clipboard requestor')
@@ -252,13 +258,17 @@ def xwayland(desk, browser, session, root, record, firefox):
         record('the real browser system clipboard PNG pastes back into an XWayland client')
 
         request_png()
+        close = desk.panel.get_by_role('button', name='关闭')
+        desk.page.keyboard.press('Shift+Tab')
+        expect(close).to_be_focused()
         generation = desk.generation()
         client.own(0)
         wait(lambda: desk.generation() > generation, 'source is withdrawn during the PNG transfer')
         expect(desk.status).to_contain_text('读取未完成')
         expect(desk.panel.locator('#clipboard-image')).to_be_hidden()
+        expect(close).to_be_focused()
         desk.close_panel()
-        record('withdrawing the actual XWayland selection cancels its unfinished PNG transfer')
+        record('withdrawing the actual XWayland selection cancels the unfinished PNG transfer without stealing later focus')
     finally:
         client.close()
 

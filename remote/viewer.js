@@ -1317,9 +1317,16 @@ async function transferClipboard(operation, receiveImage = false) {
     headers = {'Content-Type': 'application/json'};
     body = JSON.stringify(data);
   }
+  const readAction = receiveImage ? clipboardReceiveImage : clipboardReceive;
+  let returnToRead = operation === 'receive' && document.activeElement === readAction;
+  const keepNewFocus = () => { returnToRead = false; };
   clipboardStatus.textContent = '正在传输…';
   updateClipboardButtons();
-  clipboardText.focus();
+  clipboardText.focus({preventScroll: returnToRead});
+  if (returnToRead) {
+    clipboardPanel.addEventListener('focusin', keepNewFocus);
+    clipboardPanel.addEventListener('pointerdown', keepNewFocus);
+  }
   try {
     const response = await fetch(png ? '/clipboard/png' : '/clipboard', {
       method: 'POST', headers, body,
@@ -1362,9 +1369,13 @@ async function transferClipboard(operation, receiveImage = false) {
   } catch {
     if (current()) clipboardStatus.textContent = '传输未完成，请重试。';
   } finally {
+    clipboardPanel.removeEventListener('focusin', keepNewFocus);
+    clipboardPanel.removeEventListener('pointerdown', keepNewFocus);
     if (current()) {
       clipboardAbort = null;
       updateClipboardButtons();
+      if (returnToRead && !readAction.disabled && document.activeElement === clipboardText &&
+          document.hasFocus()) readAction.focus();
     }
   }
 }

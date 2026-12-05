@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture
+from browser_fixture import BrowserFixture, read_clipboard_with_keyboard
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
@@ -223,6 +223,9 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     page.keyboard.press('Control+a')
     page.keyboard.press('Control+c')
     wait(lambda: desk.generation() > before, 'ordinary application Ctrl+C')
+    read_clipboard_with_keyboard(page, NATIVE)
+    desk.close_panel()
+    record('the keyboard can go directly from reading the remote clipboard to the copy action')
     # Gate the browser's two fetches without pausing a Playwright route that a
     # newer output negotiation can cancel. Both endpoints still run normally.
     page.evaluate('''() => {

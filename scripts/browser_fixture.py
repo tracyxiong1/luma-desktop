@@ -203,6 +203,28 @@ def file_archive_selection_on_refresh(page, outbox, *, download_dir=None):
             path.unlink(missing_ok=True)
 
 
+def read_clipboard_with_keyboard(page, expected):
+    open_button = page.locator('#clipboard-open')
+    field = page.locator('#clipboard-text')
+    read = page.locator('#clipboard-receive')
+    read_image = page.locator('#clipboard-receive-image')
+    copy = page.locator('#clipboard-copy')
+    open_button.focus()
+    page.keyboard.press('Enter')
+    expect(field).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(read).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(page.locator('#clipboard-status')).to_contain_text('已读取')
+    expect(field).to_have_value(expected)
+    expect(read).to_be_focused()
+    if read_image.is_visible():
+        page.keyboard.press('Tab')
+        expect(read_image).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(copy).to_be_focused()
+
+
 def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
     payload = b'keyboard focus\x00\xff'
     fixture = 'keyboard-focus.bin'
