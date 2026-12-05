@@ -232,6 +232,11 @@
       "file": "patches/0008-clear-standard-locks-before-terminal.patch",
       "sha256": "7b6205a356481d207225ccc48709dd638d6439d94045b29486a74d83f7bc5c5c",
       "size": 3142
+    },
+    {
+      "file": "patches/0009-opt-in-continuous-framebuffer-updates.patch",
+      "sha256": "ddb9ba5f83dffdfe2c6230dbbf964318e45cff047cafc6cab9f5ece1da9e1cf9",
+      "size": 6460
     }
   ],
   "source_packages": [

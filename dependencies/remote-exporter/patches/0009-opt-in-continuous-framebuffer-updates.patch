@@ -1,0 +1,164 @@
+--- a/src/x11vnc.h
++++ b/src/x11vnc.h
+@@ -711,6 +711,10 @@
+         int under_cursor_buffer_len;
+         sraRegionPtr cursor_region;
+ 
++        rfbBool continuous_update_negotiated;
++        rfbBool continuous_update_active;
++        int continuous_x, continuous_y, continuous_width, continuous_height;
++        sraRegionPtr continuous_explicit_refresh;
+ } ClientData;
+ 
+ extern void nox11_exit(int rc);
+--- a/src/connections.h
++++ b/src/connections.h
+@@ -71,6 +71,7 @@
+ extern int accept_client(rfbClientPtr client);
+ extern void check_ipv6_listen(long usec);
+ extern void check_unix_sock(long usec);
++extern void luma_register_continuous_updates(rfbScreenInfoPtr server);
+ extern int run_user_command(char *cmd, rfbClientPtr client, char *mode, char *input,
+     int len, FILE *output);
+ extern int check_access(char *addr);
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -3647,6 +3647,7 @@
+ 
+ 	/* event callbacks: */
+ 	screen->newClientHook = new_client;
++	luma_register_continuous_updates(screen);
+ 	screen->kbdAddEvent = keyboard;
+ 	screen->ptrAddEvent = pointer_event;
+ 	screen->setXCutText = xcut_receive;
+--- a/src/connections.c
++++ b/src/connections.c
+@@ -852,9 +852,128 @@
+ 				cd->cursor_region = NULL;
+ 			}
+ 		}
++		if (cd && cd->continuous_explicit_refresh)
++			sraRgnDestroy(cd->continuous_explicit_refresh);
+ 		free(client->clientData);
+ 		client->clientData = NULL;
+ 	}
++}
++
++/* ContinuousUpdates is opt-in on the single private exporter. Keep the
++ * explicitly requested refresh distinct from persistent region interest. */
++#define LUMA_CONTINUOUS_ENCODING (-313)
++#define LUMA_CONTINUOUS_MESSAGE 150
++
++static void luma_continuous_end(rfbClientPtr client) {
++    const unsigned char end = LUMA_CONTINUOUS_MESSAGE;
++    if (rfbWriteExact(client, (const char *)&end, 1) < 0)
++        rfbCloseClient(client);
++}
++
++static void luma_continuous_rearm(rfbClientPtr client, ClientData *data) {
++    int x = data->continuous_x, y = data->continuous_y;
++    int right = x + data->continuous_width, bottom = y + data->continuous_height;
++    sraRegionPtr interest;
++
++    if (!data->continuous_update_active) return;
++    if (right > client->screen->width) right = client->screen->width;
++    if (bottom > client->screen->height) bottom = client->screen->height;
++    if (x >= right || y >= bottom) return;
++
++    interest = sraRgnCreateRect(x, y, right, bottom);
++    sraRgnOr(client->requestedRegion, interest);
++    sraRgnDestroy(interest);
++}
++
++static void luma_continuous_refresh(rfbClientPtr client, rfbFramebufferUpdateRequestMsg *message) {
++    ClientData *data = client->clientData;
++    sraRegionPtr region;
++
++    if (!data || !data->continuous_update_negotiated) return;
++    if (message->incremental) {
++        if (!data->continuous_update_active) return;
++        /* Keep the stock request path inside existing continuous interest. */
++        message->x = data->continuous_x;
++        message->y = data->continuous_y;
++        message->w = data->continuous_x < client->screen->width ? 1 : 0;
++        message->h = data->continuous_y < client->screen->height ? 1 : 0;
++        return;
++    }
++
++    region = sraRgnCreateRect(message->x, message->y,
++            message->x + message->w, message->y + message->h);
++    sraRgnOr(data->continuous_explicit_refresh, region);
++    sraRgnDestroy(region);
++}
++
++static void luma_continuous_finished(rfbClientPtr client, int success) {
++    ClientData *data = client->clientData;
++    if (!success || !data || !data->continuous_update_negotiated) return;
++    /* A size notification leaves the one-shot refresh pending. Ordinary
++     * completed framebuffer updates consume requestedRegion. */
++    if (sraRgnEmpty(client->requestedRegion))
++        sraRgnMakeEmpty(data->continuous_explicit_refresh);
++    luma_continuous_rearm(client, data);
++}
++
++static rfbBool luma_continuous_offer(rfbClientPtr client, void **private_data, int encoding) {
++    ClientData *data = client->clientData;
++    struct sockaddr_storage peer;
++    socklen_t peer_size = sizeof(peer);
++    if (encoding != LUMA_CONTINUOUS_ENCODING || !data ||
++            getpeername(client->sock, (struct sockaddr *)&peer, &peer_size) != 0 ||
++            peer.ss_family != AF_UNIX) return FALSE;
++    (void) private_data;
++    if (!data->continuous_update_negotiated) {
++        data->continuous_explicit_refresh = sraRgnCreate();
++        data->continuous_update_negotiated = TRUE;
++        client->clientFramebufferUpdateRequestHook = luma_continuous_refresh;
++        luma_continuous_end(client);
++    }
++    return TRUE;
++}
++
++static rfbBool luma_continuous_message(rfbClientPtr client, void *private_data,
++        const rfbClientToServerMsg *message) {
++    ClientData *data = client->clientData;
++    unsigned char payload[9];
++    (void) private_data;
++    if (message->type != LUMA_CONTINUOUS_MESSAGE || !data ||
++            !data->continuous_update_negotiated) return FALSE;
++    if (rfbReadExact(client, (char *)payload, sizeof(payload)) <= 0) {
++        rfbCloseClient(client);
++        return TRUE;
++    }
++    if (client->scaledScreen != client->screen) {
++        rfbCloseClient(client);
++        return TRUE;
++    }
++
++    data->continuous_update_active = payload[0] != 0;
++    data->continuous_x = (payload[1] << 8) | payload[2];
++    data->continuous_y = (payload[3] << 8) | payload[4];
++    data->continuous_width = (payload[5] << 8) | payload[6];
++    data->continuous_height = (payload[7] << 8) | payload[8];
++    sraRgnMakeEmpty(client->requestedRegion);
++    sraRgnOr(client->requestedRegion, data->continuous_explicit_refresh);
++    luma_continuous_rearm(client, data);
++    if (!data->continuous_update_active) luma_continuous_end(client);
++    return TRUE;
++}
++
++void luma_register_continuous_updates(rfbScreenInfoPtr server) {
++    static int encodings[] = {LUMA_CONTINUOUS_ENCODING, 0};
++    static rfbProtocolExtension extension = {
++        .pseudoEncodings = encodings,
++        .enablePseudoEncoding = luma_continuous_offer,
++        .handleMessage = luma_continuous_message,
++    };
++    const char *enable = getenv("LUMA_RFB_CONTINUOUS_UPDATES");
++    if (!enable || strcmp(enable, "1") != 0 || !unix_sock || use_threads ||
++            !luma_fence_enabled()) return;
++    server->displayFinishedHook = luma_continuous_finished;
++    rfbRegisterProtocolExtension(&extension);
++    rfbLog("Luma continuous framebuffer updates offered on private socket\n");
+ }
+ 
+ static int accepted_client = 0;

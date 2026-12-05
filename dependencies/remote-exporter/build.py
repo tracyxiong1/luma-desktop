@@ -184,7 +184,7 @@ def main():
             source / 'config.h', output / 'sysroot/usr/include/rfb/rfbconfig.h',
             *[source / 'src' / p for p in ('connections.c', 'connections.h', 'pointer.c', 'pointer.h',
                                             'xwrappers.c', 'inet.c', 'keyboard.c', 'keyboard.h', 'params.h',
-                                            'screen.c')]]}
+                                            'screen.c', 'x11vnc.h')]]}
         ldd_log = run(['ldd', binary], 'ldd')
         if 'not found' in ldd_log.read_text():
             raise RuntimeError('Built binary has unresolved runtime libraries')

@@ -493,6 +493,7 @@ class ClearRFB extends RFB {
       encodings.encodingRaw, encodings.pseudoEncodingDesktopSize,
       encodings.pseudoEncodingLastRect, encodings.pseudoEncodingQEMUExtendedKeyEvent,
       encodings.pseudoEncodingCursor, encodings.pseudoEncodingDesktopName,
+      encodings.pseudoEncodingContinuousUpdates,
       ...(outputBoundary ? [SUPPORTED_MESSAGES] : []),
     ]);
   }
