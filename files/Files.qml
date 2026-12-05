@@ -789,6 +789,14 @@ ApplicationWindow {
                         onClicked: filePreview.toggleAnimation()
                     }
                     Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+                    CheckBox {
+                        id: previewWrap
+                        text: "Wrap text"
+                        checked: true
+                        visible: previewDialog.textFind
+                        onToggled: if (checked)
+                            previewTextScroll.contentItem.contentX = previewTextScroll.contentItem.originX
+                    }
                     Button {
                         id: previewFind
                         text: "Find"
@@ -1142,6 +1150,12 @@ ApplicationWindow {
                     id: previewTextScroll
                     anchors.fill: parent
                     visible: filePreview.kind === "text"
+                    clip: true
+                    contentWidth: previewWrap.checked ? availableWidth
+                        : Math.max(availableWidth, previewText.contentWidth + previewText.leftPadding + previewText.rightPadding)
+                    ScrollBar.horizontal: ScrollBar {
+                        policy: previewWrap.checked ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
+                    }
                     property int highlightedStart: -1
                     property int highlightedEnd: -1
 
@@ -1160,7 +1174,12 @@ ApplicationWindow {
                         highlightedEnd = match.end
                         const scroll = contentItem
                         const rect = previewText.positionToRectangle(match.start)
+                        const x = previewText.x + rect.x
                         const y = previewText.y + rect.y
+                        if (!previewWrap.checked && (x < scroll.contentX || x + rect.width > scroll.contentX + scroll.width)) {
+                            const stop = scroll.originX + Math.max(0, scroll.contentWidth - scroll.width)
+                            scroll.contentX = Math.max(scroll.originX, Math.min(stop, x - 12))
+                        }
                         if (y < scroll.contentY || y + rect.height > scroll.contentY + scroll.height) {
                             const stop = scroll.originY + Math.max(0, scroll.contentHeight - scroll.height)
                             scroll.contentY = Math.max(scroll.originY, Math.min(stop, y - 12))
@@ -1174,7 +1193,7 @@ ApplicationWindow {
                         readOnly: true
                         selectByMouse: true
                         persistentSelection: previewDialog.findOpen
-                        wrapMode: TextEdit.Wrap
+                        wrapMode: previewWrap.checked ? TextEdit.Wrap : TextEdit.NoWrap
                         font: theme.editorFont
                         color: theme.tokens.colors.text
                         Accessible.name: "File preview text"
@@ -3372,8 +3391,12 @@ ApplicationWindow {
             previewPassword: box(pdfPassword),
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
             previewFindStatus: findStatus.text,
+            previewWrap: box(previewWrap), previewTextWrapped: previewWrap.checked,
+            previewTextContentWidth: previewTextScroll.contentWidth,
             previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
+                x: previewText.x + previewText.positionToRectangle(previewText.selectionStart).x,
                 y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
+                scrollX: previewTextScroll.contentItem.contentX,
                 scrollY: previewTextScroll.contentItem.contentY},
             selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask), copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),

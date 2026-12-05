@@ -393,7 +393,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 filler = '正文预览 keeps its original line breaks.\r\n' * 70
                 (preview_folder/'00-find.txt').write_bytes(
                     ('🐱 Needle.[X]\r\n' + filler + '🐶 needle.[x]\r\n' + filler + '🐈 NEEDLE.[X]\r\n'
-                     + 'many ' * 1100).encode())
+                     + 'many ' * 1100 + 'End of the long line').encode())
             if args.preview_animation:
                 animated(preview_folder)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
@@ -4520,6 +4520,29 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: not files()['ui']['previewFindOpen'] and files()['ui']['previewOpened'],
                          'Escape closes Find and leaves Quick Preview open')
                     assert actor.node('File preview text', 'text', focused=True)['path'] == text_node['path']
+                    assert 'checked' in actor.node('Wrap text', 'check box')['states']
+                    click('previewWrap')
+                    wait(lambda: not (ui := files()['ui'])['previewTextWrapped']
+                         and ui['previewTextContentWidth'] > 2 * ui['previewViewport']['width'],
+                         'unwrapped text expands the horizontally scrollable preview')
+                    assert 'checked' not in actor.node('Wrap text', 'check box')['states']
+                    click('previewFind')
+                    text_search('End of the long line')
+                    def visible_long_line_match():
+                        ui = files()['ui']
+                        match = ui['previewTextMatch']
+                        return match if (selection_text(match) == 'End of the long line' and match['scrollX'] > 0
+                                         and 0 <= match['x'] - match['scrollX'] < ui['previewViewport']['width']
+                                         and 0 <= match['y'] - match['scrollY'] < ui['previewViewport']['height']) else None
+                    result['text_unwrapped_match'] = wait(visible_long_line_match, 'find scrolls horizontally and vertically to the long line match')
+                    assert actor.node('Text search', 'text', focused=True)['path'] == search_node['path']
+                    record('unwrapped text scrolls horizontally and Find reveals a far-right match without moving query focus')
+                    ev('key', 'Escape')
+                    click('previewWrap')
+                    wait(lambda: (ui := files()['ui'])['previewTextWrapped'] and ui['previewTextMatch']['scrollX'] == 0,
+                         'wrapping the text restores the left edge')
+                    assert 'checked' in actor.node('Wrap text', 'check box')['states']
+                    record('wrapping text again removes the horizontal offset and exposes the checked state to AT-SPI')
                     click('previewFind')
                     actor.node('Text search', 'text', focused=True)
                     text_search('needle.[x]')
