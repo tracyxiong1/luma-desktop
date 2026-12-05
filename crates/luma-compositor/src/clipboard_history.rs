@@ -859,21 +859,34 @@ impl Luma {
                 }
             }
             Some("clear") if self.clipboard_history.enabled => self.clear_clipboard_history(),
-            Some("copy") if self.clipboard_history.enabled => {
+            Some(operation @ ("copy" | "remove")) if self.clipboard_history.enabled => {
                 let id = request["entry"]
                     .as_str()
                     .and_then(|id| id.parse::<u64>().ok())
                     .ok_or("invalid_history_entry")?;
-                let entry = self
+                let index = self
                     .clipboard_history
                     .entries
                     .iter()
-                    .find(|entry| entry.id == id)
+                    .position(|entry| entry.id == id)
                     .ok_or("history_entry_expired")?;
-                let mimes = entry.mimes();
-                self.cancel_clipboard_deliveries();
-                self.clipboard_history.capture = None;
-                self.publish_history_entry(id, mimes);
+                if operation == "remove" {
+                    self.clipboard_history.entries.remove(index);
+                    if self
+                        .clipboard_history
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.entry == Some(id))
+                    {
+                        self.clipboard_history.capture = None;
+                    }
+                    self.drop_retired_history_selection();
+                } else {
+                    let mimes = self.clipboard_history.entries[index].mimes();
+                    self.cancel_clipboard_deliveries();
+                    self.clipboard_history.capture = None;
+                    self.publish_history_entry(id, mimes);
+                }
             }
             _ => return Err("invalid_history_operation"),
         }

@@ -14,6 +14,7 @@ ColumnLayout {
     property alias imagesBox: images
     property alias formattingBox: formatting
     property alias clearButton: clear
+    property alias removeButton: remove
     property alias backButton: back
     readonly property alias list: results
     property string pressedEntry: ""
@@ -33,6 +34,14 @@ ColumnLayout {
     function cancelCopy() {
         pressedEntry = ""
         pressedKey = 0
+    }
+
+    function removeSelected(target) {
+        const selected = results.currentItem
+        if (!visible || !selected || selected.entryId !== target) return
+        cancelCopy()
+        if (results.count === 1) search.forceActiveFocus(Qt.TabFocusReason)
+        controller.remove(selected.entryId)
     }
 
     function copyKeyPress(event, entry) {
@@ -189,11 +198,15 @@ ColumnLayout {
             highlighted: activeFocus
             text: entryInfo.preview
             Accessible.name: text
-            Accessible.description: qsTr("Copy to clipboard")
+            Accessible.description: qsTr("Press Enter to copy or Delete to remove from history.")
             onActiveFocusChanged: if (!activeFocus) page.cancelCopy()
             Keys.onPressed: event => {
                 if (event.modifiers === Qt.NoModifier) {
                     switch (event.key) {
+                    case Qt.Key_Delete:
+                        event.accepted = true
+                        if (!event.isAutoRepeat && results.currentItem === entry) page.removeSelected(entryId)
+                        return
                     case Qt.Key_Up:
                         if (index === 0) search.forceActiveFocus(Qt.TabFocusReason)
                         else page.focusRow(index - 1)
@@ -235,6 +248,23 @@ ColumnLayout {
                 color: theme.tokens.colors.text
             }
         }
+    }
+    Button {
+        id: remove
+        readonly property string target: results.currentItem?.entryId ?? ""
+        property string pressTarget: ""
+        text: qsTr("Remove Selected")
+        visible: results.visible
+        enabled: target.length > 0
+        Layout.alignment: Qt.AlignRight
+        onPressed: pressTarget = target
+        onCanceled: pressTarget = ""
+        onClicked: {
+            const original = pressTarget
+            pressTarget = ""
+            page.removeSelected(original)
+        }
+        Accessible.onPressAction: if (enabled) page.removeSelected(target)
     }
     Label {
         Layout.fillWidth: true

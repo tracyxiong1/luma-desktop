@@ -125,7 +125,8 @@ Popup {
             formatting: popupBox(clipboardPage.formattingBox),
             activation_pending: clipboardPage.activationPending,
             matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
-            clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
+            clear: popupBox(clipboardPage.clearButton), remove: popupBox(clipboardPage.removeButton),
+            search: popupBox(clipboardPage.searchField),
             list_viewport: popupBox(clipboardPage.list), selected: popupBox(clipboardPage.list.currentItem),
             first: popupBox(clipboardPage.list.itemAtIndex(0)), back: popupBox(clipboardPage.backButton)}
     }

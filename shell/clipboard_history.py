@@ -97,6 +97,12 @@ class ClipboardHistory(QObject):
                 operation == 'copy' for operation, _query in self._requests.values()):
             self.send('copy', entry=entry)
 
+    @Slot(str)
+    def remove(self, entry):
+        if any(row['id'] == entry for row in self._history['rows']) and not any(
+                operation == 'remove' for operation, _query in self._requests.values()):
+            self.send('remove', entry=entry)
+
     def reply(self, message):
         request = message['id']
         original = self._requests.pop(request, None)

@@ -328,6 +328,17 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         assert receive(MIME, 'after-stale.bin') == b'Next independent copy'
         record('a stalled formatting source leaves plain text visible and cannot affect a later copy')
 
+        ui.open()
+        ui.click('search')
+        desk.send('type', '--clearmodifiers', '--', 'Next independent copy')
+        ui.expect(matches=1)
+        ui.click('remove')
+        ui.expect(matches=0)
+        ui.close()
+        focus()
+        source.wait(lambda value: not value['mimes'], 'the native client loses the deleted history offer')
+        record('a real native clipboard client sees the restored offer withdrawn after deleting its history row')
+
 
 def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, images=False,
              formatting=False, orca_runtime=None, speech=None, png_evidence=None, format_evidence=None):
@@ -718,6 +729,58 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
             wait(lambda: not ui.center().get('visible'), 'native AT-SPI copy closes the popup')
             paste_text('Clipboard sample 3')
             record('native AT-SPI Press restores the specifically selected search result')
+
+            ui.open()
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'sample')
+            ui.expect(count=8, matches=7)
+            desk.send('key', 'Down')
+            a11y.node('Clipboard sample 6', focused=True)
+            before = generation()
+            desk.send('keydown', 'Return')
+            try:
+                ui.expect(activation_pending=True)
+                desk.send('key', 'Delete')
+                ui.expect(count=7, matches=6, activation_pending=False)
+            finally:
+                desk.send('keyup', 'Return')
+            a11y.node('Clipboard sample 5', focused=True)
+            assert generation() == before
+            ui.close()
+            paste_text('Clipboard sample 3')
+            record('Delete removes the focused history row, cancels a held copy, and focuses the next match')
+
+            copy_text('Regular clipboard owner')
+            ui.open()
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'Regular clipboard owner')
+            ui.expect(count=8, matches=1)
+            before = generation()
+            desk.send('key', 'Down', 'Delete')
+            ui.expect(count=7, matches=0)
+            a11y.node('Search copied text', focused=True)
+            assert generation() == before
+            ui.close()
+            paste_text('Regular clipboard owner')
+            record('removing a history record for an ordinary clipboard copy preserves the regular clipboard owner')
+
+            ui.open()
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'sample 3')
+            ui.expect(matches=1)
+            desk.send('key', 'Return')
+            wait(lambda: not ui.center().get('visible'), 'the copied history record owns the clipboard')
+            paste_text('Clipboard sample 3')
+            ui.open()
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'sample 3')
+            ui.expect(matches=1)
+            before = generation()
+            ui.click('remove')
+            ui.expect(count=6, matches=0)
+            a11y.node('Search copied text', focused=True)
+            assert generation() == before + 1
+            record('Remove Selected purges the restored record and revokes its clipboard offer')
         finally:
             try:
                 if orca:
@@ -737,6 +800,7 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         assert not initial['available'] and initial['enable'] is None
         assert initial['images'] is None and not initial['images_enabled']
         assert initial['formatting'] is None and not initial['formatting_enabled']
+        assert initial['remove'] is None
         ui.close()
         focus_notes()
         desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
