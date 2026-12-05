@@ -87,6 +87,14 @@ class BrowserGestures extends GestureHandler {
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
+  // noVNC 1.3 assigns the visible canvas before Display opens its context.
+  get _canvas() { return this.visibleCanvas; }
+
+  set _canvas(canvas) {
+    canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.visibleCanvas = canvas;
+  }
+
   constructor(...args) {
     super(...args);
     installCanvasDamage(this._display);

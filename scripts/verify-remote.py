@@ -32,7 +32,7 @@ from browser_fixture import (
 )
 from capture import capture
 from control_client import ControlClient
-from releasectl import Releases
+from releasectl import CHROMIUM_RUNTIME, Releases
 from validation import wait
 from validation_remote import _transport, supports_remote_fixed_size, verify_frame_encoding
 from network_fault import FaultProxy
@@ -49,8 +49,12 @@ parser.add_argument('--max-layout-rate', type=int,
                     help='bit rate in each direction for the maximum-size layout check')
 parser.add_argument('--continuous-updates-control', action='store_true',
                     help='exercise switching a continuous-update-capable connection to pull mode and back')
+parser.add_argument('--expect-desynchronized-canvas', action='store_true',
+                    help='require an opaque low-latency context on the visible canvas')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+parser.add_argument('--bundled-viewer', action='store_true',
+                    help='open the viewer in the installed bundle’s Chromium')
 parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
 args = parser.parse_args()
 if args.max_layout and not args.display:
@@ -78,6 +82,11 @@ if args.installed_bundle:
     launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                 'launch', '--bundle', bundle_name, '--']
     result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=profile)
+viewer_executable = Path('/usr/bin/chromium')
+if args.bundled_viewer:
+    if not bundle or 'chromium' not in bundle:
+        parser.error('--bundled-viewer requires an installed bundle with Chromium')
+    viewer_executable = product_root/CHROMIUM_RUNTIME/'chrome'
 result['reference_processes'] = _transport.reference_processes()
 result['remote_directory_files'] = sorted(path.name for path in (product_root/'remote').iterdir() if path.is_file())
 source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
@@ -391,7 +400,7 @@ try:
         # our own new Chromium with no_defaults to test actual browser focus.
         profile = run / f'browser-profile-{len(browser_processes)}'
         with acquire_owned_resource(), (run / f'browser-{len(browser_processes)}.log').open('wb') as log:
-            child = subprocess.Popen(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu',
+            child = subprocess.Popen([str(viewer_executable), '--ozone-platform=x11', '--disable-gpu',
                                       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                                       '--disable-component-update', '--password-store=basic',
                                       '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
@@ -408,6 +417,8 @@ try:
                 return None
             return int(lines[0])
         port = wait(debug_endpoint, 'complete new browser debug endpoint')
+        if args.bundled_viewer:
+            assert Path('/proc', str(child.pid), 'exe').resolve(strict=True) == viewer_executable
         return playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
 
     with ExitStack() as services:
@@ -417,6 +428,8 @@ try:
         result['stage'] = 'browser-startup'
         browser = launch_browser(playwright)
         result['browser'] = browser.version
+        if args.bundled_viewer:
+            assert result['browser'] == bundle['chromium']['version']
         context = browser.contexts[0]
         if args.network or args.display:
             context.add_init_script("""(() => {
@@ -1583,6 +1596,11 @@ try:
         wait(same_pixels, 'exact static lossless pixels', 15)
         page.screenshot(path=str(run / '04-browser.png'))
         record('all 1280x800 static RGB pixels equal source', differing_pixels=0)
+
+        if args.expect_desynchronized_canvas:
+            attributes = page.locator('canvas').evaluate('node => node.getContext("2d").getContextAttributes()')
+            assert not attributes['alpha'] and attributes['desynchronized'], attributes
+            record('the visible canvas uses an opaque low-latency context', attributes=attributes)
 
         if args.continuous_updates_control:
             result['stage'] = 'continuous-updates-control'
