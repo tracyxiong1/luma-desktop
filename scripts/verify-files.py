@@ -3990,6 +3990,42 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                         wait(lambda: history_page(0, 100), 'latest History page shows the bounded recent receipts')
                         assert all(row['id'] != interrupted_id for row in files()['task_history'])
+                        close = files()['ui']['historyClose']
+                        height = window()['height']
+                        assert close['enabled'] and close['height'] > 0
+                        assert 0 <= close['y'] and close['y'] + close['height'] <= height - 6, (close, height)
+                        for _ in range(4):
+                            if files()['ui']['focusItem'] == 'history-receipts':
+                                break
+                            ev('key', 'Tab')
+                            time.sleep(.12)
+                        wait(lambda: files()['ui']['focusItem'] == 'history-receipts',
+                             'Tab reaches the receipts even when no visible item has an action')
+
+                        def history_scroll():
+                            return files()['ui']['historyScroll']
+
+                        assert history_scroll()['atBeginning']
+                        ev('key', 'Down')
+                        first = wait(lambda: scroll if (scroll := history_scroll())['y'] > 0 else None,
+                                     'Down scrolls the receipt viewport')
+                        ev('key', 'Page_Down')
+                        lower = wait(lambda: scroll if (scroll := history_scroll())['y'] > first['y'] else None,
+                                     'Page Down exposes later receipts on the current page')
+                        capture(session['display'], session['xauthority'], run/'history-keyboard-page-down.png',
+                                session['host_window'])
+                        ev('key', 'Page_Up')
+                        higher = wait(lambda: scroll if (scroll := history_scroll())['y'] < lower['y'] else None,
+                                      'Page Up exposes earlier receipts on the current page')
+                        ev('key', 'Up')
+                        wait(lambda: history_scroll()['atBeginning'], 'Up returns to the start')
+                        ev('key', 'End')
+                        wait(lambda: history_scroll()['atEnd'], 'End reaches the last receipt on the current page')
+                        ev('key', 'Home')
+                        wait(lambda: history_scroll()['atBeginning'], 'Home reaches the first receipt again')
+                        assert higher['y'] > 0 and history_page(0, 100)
+                        record('keyboard focus and scrolling reach settled task receipts without activating them',
+                               down=first, page_down=lower, page_up=higher, close=close, window_height=height)
                         click('historyOlder')
                         wait(lambda: history_page(1), 'actual Older control opens earlier receipts')
                         click('historyNewer')

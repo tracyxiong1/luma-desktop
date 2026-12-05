@@ -1361,7 +1361,7 @@ ApplicationWindow {
         id: historyDialog
         anchors.centerIn: parent
         width: Math.min(650, root.width - 24)
-        height: Math.min(450, root.height - 24)
+        height: Math.min(450, root.contentItem.height - 24)
         modal: true
         title: "File task history"
         standardButtons: Dialog.Close
@@ -1390,27 +1390,61 @@ ApplicationWindow {
                     onClicked: fileTasks.showHistoryPage(historyDialog.currentPage + 1)
                 }
             }
-            ListView {
-                id: historyList
+            Frame {
+                id: historyViewport
+                objectName: "history-receipts"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                spacing: 8
-                model: historyDialog.visible ? historyDialog.view.items : []
-                delegate: ColumnLayout {
-                    id: historyRow
-                    required property var modelData
-                    objectName: "history-row-" + modelData.id
-                    width: ListView.view.width
-                    Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
-                    Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
-                    Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
-                    Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                padding: 2
+                focusPolicy: historyList.count > 0 ? Qt.TabFocus : Qt.NoFocus
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("File task receipts")
+                background: Rectangle {
+                    color: "transparent"
+                    border.color: theme.tokens.colors.focus
+                    border.width: historyViewport.activeFocus ? 2 : 0
                 }
-                ScrollBar.vertical: ScrollBar {}
+                Keys.onPressed: event => {
+                    if (!activeFocus || event.modifiers !== Qt.NoModifier) return
+                    const page = Math.max(32, historyList.height - 32)
+                    switch (event.key) {
+                    case Qt.Key_Up: historyList.scrollBy(-32); break
+                    case Qt.Key_Down: historyList.scrollBy(32); break
+                    case Qt.Key_PageUp: historyList.scrollBy(-page); break
+                    case Qt.Key_PageDown: historyList.scrollBy(page); break
+                    case Qt.Key_Home: historyList.cancelFlick(); historyList.positionViewAtBeginning(); break
+                    case Qt.Key_End: historyList.cancelFlick(); historyList.positionViewAtEnd(); break
+                    default: return
+                    }
+                    event.accepted = true
+                }
+                contentItem: ListView {
+                    id: historyList
+                    clip: true
+                    spacing: 8
+                    keyNavigationEnabled: false
+                    model: historyDialog.visible ? historyDialog.view.items : []
+
+                    function scrollBy(amount) {
+                        cancelFlick()
+                        const end = originY + Math.max(0, contentHeight - height)
+                        contentY = Math.max(originY, Math.min(contentY + amount, end))
+                    }
+                    delegate: ColumnLayout {
+                        id: historyRow
+                        required property var modelData
+                        objectName: "history-row-" + modelData.id
+                        width: ListView.view.width
+                        Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
+                        Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                        Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                        Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                        Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                        Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    }
+                    ScrollBar.vertical: ScrollBar {}
+                }
             }
         }
     }
@@ -3304,6 +3338,9 @@ ApplicationWindow {
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
             historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
             historyNewer: box(historyNewer), historyOlder: box(historyOlder),
+            historyClose: box(historyDialog.standardButton(Dialog.Close)),
+            historyScroll: historyDialog.visible ? {y: historyList.contentY - historyList.originY,
+                atBeginning: historyList.atYBeginning, atEnd: historyList.atYEnd} : null,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
