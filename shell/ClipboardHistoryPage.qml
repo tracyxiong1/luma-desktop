@@ -22,6 +22,7 @@ ColumnLayout {
     spacing: theme.tokens.space.sm
 
     function focusRow(index) {
+        cancelCopy()
         if (index < 0 || index >= results.count) return
         results.currentIndex = index
         results.positionViewAtIndex(index, ListView.Contain)
@@ -205,7 +206,6 @@ ColumnLayout {
                     case Qt.Key_PageDown: {
                         const step = Math.max(1, Math.floor(results.height / entry.height))
                         const direction = event.key === Qt.Key_PageUp ? -1 : 1
-                        page.cancelCopy()
                         page.focusRow(Math.max(0, Math.min(results.count - 1, index + direction * step)))
                         event.accepted = true
                         return

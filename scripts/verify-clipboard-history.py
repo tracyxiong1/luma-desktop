@@ -91,6 +91,18 @@ class HistoryUI:
                     'clipboard history UI '+str(fields))
 
 
+def cancelled_boundary_copy(desk, ui, key, generation):
+    before = generation()
+    desk.send('keydown', 'Return')
+    try:
+        ui.expect(activation_pending=True)
+        desk.send('key', key)
+        ui.expect(activation_pending=False)
+    finally:
+        desk.send('keyup', 'Return')
+    assert ui.center().get('visible') and generation() == before
+
+
 def exercise_formatting(desk, base, selection_binary, record, evidence):
     ui = HistoryUI(desk)
     transfer = runpy.run_path(str(ROOT/'scripts/verify-selection-requestor-close.py'))
@@ -111,6 +123,8 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         ui.click('search')
         desk.send('type', '--clearmodifiers', '--', query)
         ui.expect(matches=1)
+        desk.send('key', 'Down')
+        cancelled_boundary_copy(desk, ui, 'End', generation)
         before = generation()
         desk.send('key', 'Return')
         wait(lambda: generation() > before and not ui.center().get('visible'), 'keyboard restores the selected text')
@@ -142,10 +156,15 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         def jobs(identity):
             return [job for job in source.state()['send']['transfers'] if job['source_generation'] == identity]
 
-        def completed(identity, count):
-            return source.wait(lambda _: value if len(value := jobs(identity)) == count
-                               and not any(job['active'] for job in value) else None,
-                               'history processes each requested MIME')
+        def completed(identity, formats=()):
+            def ready(_state):
+                value = jobs(identity)
+                # The live selection snapshot also reads plain text for paste.
+                if (any(job['mime'] == MIME for job in value)
+                        and sorted(job['mime'] for job in value if job['mime'] != MIME) == sorted(formats)
+                        and not any(job['active'] for job in value)):
+                    return value
+            return source.wait(ready, 'history processes each requested MIME')
 
         def receive(mime, name, *, held=False):
             path = base/name
@@ -154,7 +173,7 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
             return path.read_bytes()
 
         first = offer(body)
-        assert completed(first, 1)[0]['mime'] == MIME
+        assert all(job['done'] for job in completed(first))
         restore(plain)
         focus()
         source.wait(lambda value: set(value['mimes']) == text_types, 'plain offer without format consent')
@@ -167,7 +186,7 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         assert set(source.state()['mimes']) == text_types
         record('enabling formatting history does not replay markup from an earlier copy')
 
-        captured = completed(offer(body), 3)
+        captured = completed(offer(body), ('text/html;charset=utf-8', markdown))
         assert {job['mime'] for job in captured} == set(body) and all(job['done'] for job in captured)
         evidence['capture'] = captured
         ui.open()
@@ -249,7 +268,7 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         assert all(job['mime'] == MIME for job in jobs(sensitive))
         evidence['sensitive_source_requests'] = jobs(sensitive)
         malformed = offer({MIME: b'Plain fallback', html: b'\xff', markdown: b'a'*(192*1024)})
-        verdicts = {job['mime']:job for job in completed(malformed, 3)}
+        verdicts = {job['mime']:job for job in completed(malformed, (html, markdown))}
         assert verdicts[MIME]['done'] and verdicts[html]['done'] and not verdicts[markdown]['done']
         evidence['invalid_formats'] = verdicts
         restore('Plain fallback')
@@ -265,7 +284,7 @@ def exercise_formatting(desk, base, selection_binary, record, evidence):
         ui.open()
         ui.expect(count=3)
         ui.close()
-        assert completed(offer({MIME: b'Next independent copy'}), 1)[0]['done']
+        assert all(job['done'] for job in completed(offer({MIME: b'Next independent copy'})))
         source.command('resume-send')
         restore('Next independent copy')
         focus()
@@ -359,6 +378,8 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
                 ui.click('search')
                 desk.send('type', '--clearmodifiers', '--', 'PNG image')
                 ui.expect(matches=1)
+                desk.send('key', 'Down')
+                cancelled_boundary_copy(desk, ui, 'End', generation)
                 before = generation()
                 desk.send('key', 'Return')
                 wait(lambda: generation() > before and not ui.center().get('visible'), 'keyboard restores PNG')
@@ -513,8 +534,16 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
             a11y.node('Search copied text', focused=True)
             record('Tab and arrow navigation move real accessible focus between search and individual results')
 
-            desk.send('key', 'Down', 'End')
+            desk.send('key', 'Down')
+            a11y.node('Clipboard sample 6', focused=True)
+            cancelled_boundary_copy(desk, ui, 'Home', generation)
+            a11y.node('Clipboard sample 6', focused=True)
+            desk.send('key', 'End')
             a11y.node(ALPHA, focused=True)
+            cancelled_boundary_copy(desk, ui, 'Down', generation)
+            cancelled_boundary_copy(desk, ui, 'End', generation)
+            a11y.node(ALPHA, focused=True)
+            record('navigation at either end keeps the focused row and cancels a held copy')
             opening = ui.center()['opening']
             output = desk.state()['outputs'][0]
             original_size = (output['width'], output['height'])
