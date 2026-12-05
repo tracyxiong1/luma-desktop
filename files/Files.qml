@@ -1446,10 +1446,12 @@ ApplicationWindow {
         modal: true
         title: "File task queue"
         standardButtons: Dialog.Close
-        contentItem: ListView {
-            id: queueList
-            clip: true
-            spacing: 10
+        onOpened: queueViewport.view.positionViewAtBeginning()
+        contentItem: TaskResultsView {
+            id: queueViewport
+            objectName: "file-task-queue"
+            accessibleLabel: qsTr("File task queue entries")
+            view.spacing: 10
             model: queueDialog.visible ? fileTasks.batches : []
             delegate: ColumnLayout {
                 required property var modelData
@@ -1478,7 +1480,6 @@ ApplicationWindow {
                 Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
             }
-            ScrollBar.vertical: ScrollBar {}
         }
     }
     component TaskResultsView: Frame {
@@ -3278,7 +3279,7 @@ ApplicationWindow {
                 }
             }
             let batchButtons = [];
-            for (let row of queueList.contentItem.children) {
+            for (let row of queueViewport.view.contentItem.children) {
                 if (row.objectName && row.objectName.indexOf("queue-row-") === 0) {
                     for (let container of row.children) {
                         if (!container.children) continue;
@@ -3323,6 +3324,7 @@ ApplicationWindow {
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
+            queueScroll: queueDialog.visible ? queueViewport.scrollState : null,
             batchDetailsFrame: batchDetailsDialog.visible ? box(batchDetailsDialog.background) : ({}),
             batchDetailsScroll: batchDetailsDialog.visible ? batchDetailsViewport.scrollState : null,
             batchDetailsClose: batchDetailsDialog.visible ? box(batchDetailsDialog.standardButton(Dialog.Close)) : ({}),

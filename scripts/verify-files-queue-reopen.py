@@ -100,10 +100,59 @@ def queue_button(run, name):
                  if item['name'] == name), None)
 
 
+def verify_queue_keyboard(desk, pid):
+    def view():
+        return state(desk.run)['ui']
+
+    for _ in range(6):
+        if view()['focusItem'] == 'file-task-queue':
+            break
+        desk.send('key', 'Tab')
+        time.sleep(.12)
+    assert view()['focusItem'] == 'file-task-queue', 'Tab does not reach the Queue list'
+
+    def scroll():
+        return view()['queueScroll']
+
+    assert scroll()['atBeginning']
+    desk.send('key', 'Down')
+    first = wait(lambda: y if (y := scroll()['y']) > 0 else None,
+                 'Down scrolls the task queue')
+    desk.send('key', 'Page_Down')
+    lower = wait(lambda: y if (y := scroll()['y']) > first else None,
+                 'Page Down scrolls farther in the queue')
+    desk.send('key', 'Page_Up')
+    wait(lambda: scroll()['y'] < lower, 'Page Up returns toward the first batch')
+    desk.send('key', 'Up')
+    wait(lambda: scroll()['atBeginning'], 'Up returns to the beginning of the queue')
+    desk.send('key', 'End')
+    wait(lambda: scroll()['atEnd'], 'End reaches the last settled batch')
+    assert view()['focusItem'] == 'file-task-queue'
+
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessibility(desk.session, desk.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=pid), 'the reopened Files registers with AT-SPI')
+        node = actor.node('File task queue entries', 'list', focused=True)
+        assert 'focusable' in node['states']
+    finally:
+        actor.close()
+
+    desk.send('key', 'Home')
+    wait(lambda: scroll()['atBeginning'], 'Home returns to the outstanding batches')
+    return {key: node[key] for key in ('name', 'role', 'states')}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--remote-exporter-build', type=Path)
     args = parser.parse_args()
+    if args.remote_exporter_build and not args.remote_input:
+        parser.error('--remote-exporter-build requires --remote-input')
+    reopened_flags = ['--profile', 'release']
+    if args.remote_exporter_build:
+        reopened_flags += ['--remote-exporter-build', str(args.remote_exporter_build.resolve())]
     base = ROOT/'.local/verification'/f'files-queue-reopen-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700, parents=True)
@@ -160,7 +209,7 @@ def main():
         run = base/'reopened'
         with HELPERS.launch(run, home, profile, demo=False, restore_apps=True, remote=args.remote_input,
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'},
-                            extra_args=('--profile', 'release')) as (_, session):
+                            extra_args=reopened_flags) as (_, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -180,6 +229,9 @@ def main():
                     assert not queued.exists() and not second.exists()
                     assert conflict.read_bytes() == b'old destination'
                     record('on a new Files process both older unfinished batches are shown before 100 settled batches')
+
+                    record('the task queue scrolls by keyboard and exposes the focused list to AT-SPI',
+                           accessible_list=verify_queue_keyboard(desk, reopened['pid']))
 
                     def resume(batch_id):
                         button = wait(lambda: queue_button(run, 'resume-batch-'+batch_id),
