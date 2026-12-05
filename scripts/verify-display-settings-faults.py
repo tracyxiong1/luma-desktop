@@ -156,11 +156,27 @@ def main():
                                   visible=True, app_ids=['org.luma.Settings'])
             result['private_entry_argv'] = argv
             def state():return control.state()['state']
-            wait(lambda:shell().get('application_service_ready')and shell().get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher ready')
-            root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
-            launcher=shell()['switcher_ui']['buttons']['launcher']
-            ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),round(root['y']+launcher['y']+launcher['height']/2),'click',1)
-            wait(lambda:shell().get('catalog_popup_visible'),'real Launcher opens')
+
+            def launcher_target():
+                ui = shell()
+                button = ui.get('switcher_ui', {}).get('buttons', {}).get('launcher')
+                current = state()
+                dock = next((window for window in current['windows'] if window.get('shell_panel') == 'dock'), None)
+                scene = current['outputs'][0] if current['outputs'] else None
+                status = dict(service_ready=bool(ui.get('application_service_ready')), button=button,
+                              dock={key: dock[key] for key in ('id', 'mapped', 'visible', 'buffer')} if dock else None)
+                result['launcher_readiness'] = status
+                if (status['service_ready'] and button and button['visible'] and button['enabled']
+                        and button['width'] > 0 and button['height'] > 0
+                        and dock and dock['mapped'] and dock['visible'] and dock['buffer'] and scene):
+                    return dock, button, scene['scale']
+
+            dock, button, scale = wait(launcher_target, 'the real Dock buffer and Launcher button are ready')
+            offset = dock['geometry_offset']
+            ev('mousemove', round((dock['x'] - offset['x'] + button['x'] + button['width']/2)*scale),
+               round((dock['y'] - offset['y'] + button['y'] + button['height']/2)*scale), 'click', 1)
+            wait(lambda: (ui := shell().get('switcher_ui', {})).get('catalog_popup_native_focused')
+                 and ui.get('catalog_actions', {}).get('search_focused'), 'the real Launcher search receives focus')
             ev('key','ctrl+a');ev('type','--clearmodifiers','System Settings')
             wait(lambda:len(shell().get('filtered_catalog',[]))==1 and shell()['filtered_catalog'][0]['desktop_id']=='org.luma.Settings.desktop','settings is a real application catalog entry')
             ev('key','Return')
@@ -199,7 +215,10 @@ def main():
                      'actual original settings window and editable field focus')
                 ev('key','ctrl+a');ev('type','--clearmodifiers',str(value));ev('key','Tab')
                 wait(lambda:settings()['model']['draft'][name]==value,'user edits '+name)
-            note = next(w for w in state()['windows']if w['title']=='Luma Notes')
+            note = wait(lambda: next((window for window in state()['windows']
+                                     if window['pid'] == session['demo_pid'] and window['title'] == 'Luma Notes'
+                                     and window['mapped'] and window['visible'] and window['buffer']), None),
+                        'the original Notes editor presents its window')
             note_id, note_pid = note['id'], note['pid']
             note_ticks = Path('/proc',str(note_pid),'stat').read_text().rsplit(') ',1)[1].split()[19]
             assert note_pid == session['demo_pid']
