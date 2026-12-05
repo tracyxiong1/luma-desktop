@@ -99,10 +99,10 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind}) => {
+OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind, windowPixelsOnly}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
-  const ctx = canvas.getContext('2d');
+  const ctx = windowPixelsOnly ? null : canvas.getContext('2d');
   let active = true, raf, pending = null;
   const {left, top, width, columns} = marker;
   function barcode() {
@@ -115,7 +115,7 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind}) => 
     }
     return value;
   }
-  let initial = barcode();
+  let initial = windowPixelsOnly ? sequence : barcode();
   const readyUntil = performance.now() + 6000;
   while (initial !== sequence && performance.now() < readyUntil) {
     await new Promise(requestAnimationFrame);
@@ -168,7 +168,9 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind}) => 
     } else if (event.code !== 'Space' || event.repeat) return;
     if (pending) { state.error = 'Overlapping measurement inputs'; return; }
     const now = performance.now();
-    pending = {sequence: ++state.sequence, start_ms: now, last_missing_ms: now, trusted: event.isTrusted};
+    const input = {sequence: ++state.sequence, start_ms: now, trusted: event.isTrusted};
+    if (windowPixelsOnly) state.samples.push(input);
+    else pending = {...input, last_missing_ms: now};
   }
   function frame() {
     if (!active) return;
@@ -203,7 +205,7 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind}) => 
     restoreRfb();
   };
   window.latency = state;
-  raf = requestAnimationFrame(frame);
+  if (!windowPixelsOnly) raf = requestAnimationFrame(frame);
   return initial;
 }"""
 
@@ -272,7 +274,7 @@ def move_workload_window(page, control, canvas, outputs, window, handle, destina
     wait(lambda: not control.request('metrics')['pointer_grabbed'], f'{title} released')
 
 
-def observe_workload(page, control, outputs, expected, run, session):
+def observe_workload(page, control, outputs, expected, run, session, window_motion=None):
     windows = wait(lambda: (w := workload_windows(control)) and all(not row['layout_pending']
                    for row in w.values()) and w, 'all eight workload windows settled')
     identity = {title: [w[k] for k in ('id', 'pid', 'window_generation', 'backend')]
@@ -286,7 +288,7 @@ def observe_workload(page, control, outputs, expected, run, session):
         assert output['x'] <= window['x'] and window['x'] + window['width'] <= output['x'] + output['width']
         assert output['y'] <= window['y'] and window['y'] + window['height'] <= output['y'] + output['height']
     points = [list(map(round, canvas_position(outputs, w['x'] + 20, w['y'] + 56))) for w in panels]
-    observed = page.evaluate("""async points => {
+    observed = window_motion(points) if window_motion else page.evaluate("""async points => {
       const context = document.querySelector('#desktop canvas').getContext('2d');
       const palette = new Set(['206,34,34', '31,158,65', '40,65,198', '202,129,32']);
       const observed = points.map(() => new Set());
@@ -353,14 +355,28 @@ def attach_segments(samples, qt_marks, bounds, event):
         mark = qt_marks[str(sample['sequence'])]
         input_ns, swap_ns = mark[f'{event}_ns'], mark['frame_swapped_ns']
         start_ns = round(sample['start_ms'] * 1_000_000)
-        observed_ns = round(sample['observed_ms'] * 1_000_000)
         assert swap_ns >= input_ns, mark
         arrival = [(input_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)]
-        sample.update(qt_marks=mark, qt_swap_to_canvas_ms=[(observed_ns + offset - swap_ns) / 1_000_000
-                                                          for offset in (lower, upper)])
+        sample.update(qt_marks=mark)
         sample[f'qt_{event}_to_swap_ms'] = (swap_ns - input_ns) / 1_000_000
         sample[f'dom_to_qt_{event}_ms'] = arrival
-        assert arrival[1] >= 0 and observed_ns + upper >= input_ns, sample
+        assert arrival[1] >= 0, sample
+        observed_ns = None
+        if 'observed_ms' in sample:
+            observed_ns = round(sample['observed_ms'] * 1_000_000)
+            assert observed_ns + upper >= input_ns, sample
+            sample['qt_swap_to_canvas_ms'] = [(observed_ns + offset - swap_ns) / 1_000_000
+                                              for offset in (lower, upper)]
+        host_ns = sample.get('x11_observed_ns')
+        if host_ns is not None:
+            sample['qt_swap_to_host_ms'] = (host_ns - swap_ns) / 1_000_000
+        browser_ns = sample.get('browser_window_observed_ns')
+        if browser_ns is not None:
+            assert browser_ns >= input_ns, sample
+            sample['dom_to_browser_window_ms'] = [(browser_ns - start_ns - offset) / 1_000_000
+                                                 for offset in (upper, lower)]
+            if host_ns is not None:
+                sample['host_to_browser_window_ms'] = (browser_ns - host_ns) / 1_000_000
         if rfb := sample.get('rfb'):
             rfb_begin_ns = round(rfb['start_ms'] * 1_000_000)
             assert rfb['start_ms'] <= rfb['complete_ms'] <= sample['observed_ms']
@@ -368,15 +384,12 @@ def attach_segments(samples, qt_marks, bounds, event):
                 (rfb_begin_ns + offset - swap_ns) / 1_000_000 for offset in (lower, upper)],
                 rfb_update_ms=rfb['complete_ms'] - rfb['start_ms'],
                 rfb_complete_to_sample_ms=sample['observed_ms'] - rfb['complete_ms'])
-            if host_ns := sample.get('x11_observed_ns'):
-                sample.update(qt_swap_to_host_ms=(host_ns - swap_ns) / 1_000_000,
-                              host_to_rfb_start_ms=[(rfb_begin_ns + offset - host_ns) / 1_000_000
-                                                    for offset in (lower, upper)])
-            if browser_ns := sample.get('browser_window_observed_ns'):
+            if host_ns is not None:
+                sample['host_to_rfb_start_ms'] = [(rfb_begin_ns + offset - host_ns) / 1_000_000
+                                                 for offset in (lower, upper)]
+            if browser_ns is not None:
                 rfb_complete_ns = round(rfb['complete_ms'] * 1_000_000)
-                sample.update(dom_to_browser_window_ms=[(browser_ns - start_ns - offset) / 1_000_000
-                                                       for offset in (upper, lower)],
-                              rfb_complete_to_browser_window_ms=[(browser_ns - rfb_complete_ns - offset) / 1_000_000
+                sample.update(rfb_complete_to_browser_window_ms=[(browser_ns - rfb_complete_ns - offset) / 1_000_000
                                                                  for offset in (upper, lower)],
                               canvas_sample_to_browser_window_ms=[(browser_ns - observed_ns - offset) / 1_000_000
                                                                  for offset in (upper, lower)])
@@ -422,6 +435,29 @@ def wait_for_marker(probe, path, sequence):
     return wait(observed, f'frame {sequence} observed on the private Xvfb window')
 
 
+def browser_pixel(box, view, calibration, frame_x, frame_y):
+    scale_x, scale_y = calibration['css_to_x11_scale']
+    offset_x, offset_y = calibration['css_to_x11_offset']
+    css_x = box['x'] + (frame_x + .5) * box['width'] / view['width']
+    css_y = box['y'] + (frame_y + .5) * box['height'] / view['height']
+    return math.floor(offset_x + css_x * scale_x), math.floor(offset_y + css_y * scale_y)
+
+
+def observe_window_motion(browser, window, points):
+    palette = {(206, 34, 34), (31, 158, 65), (40, 65, 198), (202, 129, 32)}
+    colors = [set() for _ in points]
+    started = time.monotonic()
+    while time.monotonic() - started < 3.5 and any(len(seen) < 3 for seen in colors):
+        frame = capture(browser.env['DISPLAY'], browser.env['XAUTHORITY'], None, window)
+        for point, seen in zip(points, colors, strict=True):
+            rgb = frame.getpixel(point)[:3]
+            if rgb in palette:
+                seen.add(rgb)
+        time.sleep(.02)
+    return dict(colors=[[','.join(map(str, rgb)) for rgb in sorted(seen)] for seen in colors],
+                elapsed_ms=(time.monotonic() - started) * 1000)
+
+
 def browser_window_marker(browser, canvas, marker, view):
     window = int(subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser.env, timeout=5), 0)
     points = [(100, 100, [19, 239, 91]), (800, 160, [235, 21, 189]), (120, 640, [17, 111, 253])]
@@ -458,18 +494,17 @@ def browser_window_marker(browser, canvas, marker, view):
         assert abs(x - (offset_x + css_x * scale_x)) <= 1
         assert abs(y - (offset_y + css_y * scale_y)) <= 1
 
+    calibration = {
+        'css_to_x11_scale': [scale_x, scale_y], 'css_to_x11_offset': [offset_x, offset_y],
+        'calibration_css_points': [point[:2] for point in points], 'calibration_x11_bounds': bounds}
     box = canvas.bounding_box()
     def project(frame_x, frame_y):
-        css_x = box['x'] + (frame_x + .5) * box['width'] / view['width']
-        css_y = box['y'] + (frame_y + .5) * box['height'] / view['height']
-        return math.floor(offset_x + css_x * scale_x), math.floor(offset_y + css_y * scale_y)
+        return browser_pixel(box, view, calibration, frame_x, frame_y)
 
     left, top = project(marker['left'], marker['top'])
     columns = [project(marker['left'] + bit, marker['top'])[0] - left for bit in marker['columns']]
     assert columns[0] > 0 and len(set(columns)) == 16 and columns == sorted(columns)
-    return window, dict(left=left, top=top, width=columns[-1] + 1, columns=columns), {
-        'css_to_x11_scale': [scale_x, scale_y], 'css_to_x11_offset': [offset_x, offset_y],
-        'calibration_css_points': [point[:2] for point in points], 'calibration_x11_bounds': bounds}
+    return window, dict(left=left, top=top, width=columns[-1] + 1, columns=columns), calibration
 
 
 def main():
@@ -501,8 +536,14 @@ def main():
                         help='also observe numbered pixels on the private Xvfb window after XDamage')
     parser.add_argument('--browser-window-timing', action='store_true',
                         help='also observe numbered pixels on the Chromium window in its private Xvfb')
+    parser.add_argument('--window-pixels-only', action='store_true',
+                        help='measure the Chromium window without reading the browser canvas or instrumenting RFB')
     args = parser.parse_args()
-    args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
+    if args.window_pixels_only and args.rfb_timing:
+        parser.error('--window-pixels-only cannot be combined with --rfb-timing')
+    args.browser_window_timing = args.browser_window_timing or args.window_pixels_only
+    if not args.window_pixels_only:
+        args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
     event = 'pointer' if args.input_kind == 'pointer' else 'key'
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
@@ -558,7 +599,8 @@ def main():
                'tests/clients/x11_frame_marker.c')
     source_files = {path: ROOT/path for path in harness}
     source_files.update((path, product_root/path) for path in runtime)
-    result = {'scope': 'trusted CDP browser input through RFB/native Qt to canvas pixel observation',
+    observation = 'browser X11 window pixels' if args.window_pixels_only else 'canvas pixel observation'
+    result = {'scope': f'trusted CDP browser input through RFB/native Qt to {observation}',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'input_kind': args.input_kind,
               'background_load': args.background_load,
@@ -567,6 +609,7 @@ def main():
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'browser_window_timing': args.browser_window_timing,
+              'window_pixels_only': args.window_pixels_only,
               'requested_profile': profile,
               'spacing_seed': 20261106, 'spacing_range_ms': args.spacing_ms,
               'samples_per_case': args.samples, 'scales': args.scales,
@@ -740,9 +783,6 @@ def main():
                     original_window = identity
                 assert identity == original_window
                 assert page.evaluate('document.hasFocus()')
-                if args.background_load:
-                    workload_identity, load_before = observe_workload(page, control, outputs, workload_identity, run, session)
-                    result['workload_windows'] = workload_identity
                 if event == 'pointer':
                     click_point = browser_position(canvas.bounding_box(), outputs,
                         geom['x'] + geom['width'] * .75, geom['y'] + geom['height'] * .25)
@@ -760,9 +800,22 @@ def main():
                     browser_probe = start_marker(host_marker, browser_window, browser.env, browser_marker, browser_path)
                     marker_pids.append(browser_probe.pid)
                     wait_for_marker(browser_probe, browser_path, sequence)
+                window_motion = None
+                if args.window_pixels_only and args.background_load:
+                    canvas_box = canvas.bounding_box()
+
+                    def window_motion(points):
+                        projected = [browser_pixel(canvas_box, view, browser_calibration, x, y) for x, y in points]
+                        return observe_window_motion(browser, browser_window, projected)
+
+                if args.background_load:
+                    workload_identity, load_before = observe_workload(
+                        page, control, outputs, workload_identity, run, session, window_motion)
+                    result['workload_windows'] = workload_identity
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
+                                                       windowPixelsOnly=args.window_pixels_only,
                                                        motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
                 redraw_before = control.request('metrics')
@@ -777,10 +830,12 @@ def main():
                         page.mouse.up()
                     else:
                         page.keyboard.press('Space')
+                    if args.window_pixels_only:
+                        wait_for_marker(browser_probe, browser_path, sequence + index + 1)
                     page.wait_for_function('(n) => window.latency.error || window.latency.samples.length === n', arg=index + 1, timeout=7000)
                     error = page.evaluate('latency.error')
                     assert not error, error
-                    if args.browser_window_timing:
+                    if args.browser_window_timing and not args.window_pixels_only:
                         wait_for_marker(browser_probe, browser_path, sequence + index + 1)
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
@@ -818,7 +873,7 @@ def main():
                 previous = None
                 for sample, idle in zip(state['samples'], spacing):
                     sample[f'requested_idle_before_{event}_ms'] = idle
-                    if previous is not None:
+                    if previous is not None and 'observed_ms' in previous:
                         sample[f'canvas_idle_before_{event}_ms'] = sample['start_ms'] - previous['observed_ms']
                     previous = sample
                 assert all(s['trusted'] for s in state['samples'])
@@ -828,29 +883,38 @@ def main():
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
-                bounded = [f'dom_to_qt_{event}_ms', 'qt_swap_to_canvas_ms']
-                local = [f'qt_{event}_to_swap_ms', 'observation_window_ms']
+                bounded = [f'dom_to_qt_{event}_ms']
+                local = [f'qt_{event}_to_swap_ms']
+                if not args.window_pixels_only:
+                    bounded.append('qt_swap_to_canvas_ms')
+                    local.append('observation_window_ms')
                 if args.rfb_timing:
                     bounded.append('qt_swap_to_rfb_start_ms')
                     local.extend(('rfb_update_ms', 'rfb_complete_to_sample_ms'))
                 if args.host_timing:
-                    bounded.append('host_to_rfb_start_ms')
                     local.append('qt_swap_to_host_ms')
+                    if args.rfb_timing:
+                        bounded.append('host_to_rfb_start_ms')
+                    if args.browser_window_timing:
+                        local.append('host_to_browser_window_ms')
                 if args.browser_window_timing:
-                    bounded.extend(('dom_to_browser_window_ms', 'rfb_complete_to_browser_window_ms',
-                                    'canvas_sample_to_browser_window_ms'))
+                    bounded.append('dom_to_browser_window_ms')
+                    if args.rfb_timing:
+                        bounded.extend(('rfb_complete_to_browser_window_ms', 'canvas_sample_to_browser_window_ms'))
                 for field in bounded:
                     segments[field] = {'lower': summarize(s[field][0] for s in measured),
                                        'upper': summarize(s[field][1] for s in measured)}
                 for field in local:
                     label = 'canvas_observation_window_ms' if field == 'observation_window_ms' else field
                     segments[label] = summarize(s[field] for s in measured)
+                summary = (segments['dom_to_browser_window_ms']['upper'] if args.window_pixels_only
+                           else summarize(s['latency_ms'] for s in measured))
                 case = {'name': name, 'scale': scale, 'encoding': encoding,
                         'rendered_frames_during_samples': redraw_after['rendered_frames'] - redraw_before['rendered_frames'],
                         'remote_key_redraw_requests': redraw_after.get('remote_key_redraw_requests', 0)
                         - redraw_before.get('remote_key_redraw_requests', 0),
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
-                        'summary': summarize(s['latency_ms'] for s in measured),
+                        'summary': summary,
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,
                         'warmup': state['samples'][:10], 'samples': measured, 'output': output, 'canvas': view,
                         'relay_bytes': {direction: relay['sent_' + direction] for direction in ('up', 'down')} if relay else None,
@@ -862,18 +926,19 @@ def main():
                     case['browser_window_marker'] = browser_marker
                     case['browser_window_calibration'] = browser_calibration
                 if args.background_load:
-                    _, load_after = observe_workload(page, control, outputs, workload_identity, run, session)
+                    _, load_after = observe_workload(page, control, outputs, workload_identity, run, session, window_motion)
                     case['workload_animation'] = dict(before=load_before, after=load_after)
                 if args.mixed_dpi_dual_output:
                     case['outputs'] = outputs
                     case['input_display'] = target['name']
                     case['input_display_scale'] = target['scale']
                     case['frame_marker'] = marker
-                    colors = [sorted({s['motion_colors'][i] for s in measured}) for i in range(len(outputs))]
-                    for index, observed in enumerate(colors):
-                        reference = set(load_before['colors'][index]) | set(load_after['colors'][index])
-                        assert len(reference.intersection(observed)) >= 3, (colors, reference)
-                    case['workload_animation']['measured_colors'] = colors
+                    if not args.window_pixels_only:
+                        colors = [sorted({s['motion_colors'][i] for s in measured}) for i in range(len(outputs))]
+                        for index, observed in enumerate(colors):
+                            reference = set(load_before['colors'][index]) | set(load_after['colors'][index])
+                            assert len(reference.intersection(observed)) >= 3, (colors, reference)
+                        case['workload_animation']['measured_colors'] = colors
                 result['cases'].append(case)
                 (run / 'partial-result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
                 print(scale, name, case['summary'], flush=True)
