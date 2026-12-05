@@ -108,6 +108,53 @@ def fit_compact_primary(desk, original, result):
     return wait(fitted, 'the original Files exactly fits the currently presented 320-pixel work area')
 
 
+def focus_wide_batch_results(desk, original, trace):
+    def ready():
+        state = desk.state()
+        window = next((row for row in state['windows'] if row['id'] == original['id']), None)
+        canvas = state['output_canvas']
+        ui = STATE(desk.run)['ui']
+        remote = desk.control.request('remote_input_status')['remote_input'] if desk.remote else None
+        trace['readiness'] = dict(
+            configuration=canvas['configuration_id'], presented=canvas['presented_configuration_id'],
+            root_active=ui['rootActive'], window_active=bool(window and window['active']),
+            pending=window['layout_pending'] if window else None,
+            remote={key: remote[key] for key in ('phase', 'allows_input', 'lease_generation')} if remote else None,
+        )
+        return (window and window['pid'] == original['pid'] and window['active']
+                and window['visible'] and window['mapped'] and window['buffer'] and not window['layout_pending']
+                and (window['width'], window['height']) == (original['width'], original['height'])
+                and canvas['configuration_id'] == canvas['presented_configuration_id']
+                and ui['rootActive'] and ui['batchDetailsVisible'] and not ui['compactWidth']
+                and (not remote or (remote['allows_input'] and remote['browser_lease'] == desk.remote.lease)))
+
+    def focus():
+        ui = STATE(desk.run)['ui']
+        buttons = ui['batchDetailsNavigation']
+        return dict(
+            active=ui['rootActive'], item=ui['focusItem'],
+            close=ui['batchDetailsClose']['focused'],
+            paging=[name for name in ('first', 'previous', 'next', 'last') if buttons[name]['focused']],
+        )
+
+    wait(ready, 'the expanded Files window is presented and accepts keyboard input')
+    current = focus()
+    trace['focus_steps'] = [current]
+    for _ in range(6):
+        if current['active'] and current['item'] == 'batch-item-results':
+            return
+        desk.send('key', 'Tab')
+
+        def moved():
+            step = focus()
+            trace['last_focus'] = step
+            return step if step['active'] and step != current else None
+
+        current = wait(moved, 'Tab moves focus within the active wide Batch Details')
+        trace['focus_steps'].append(current)
+    assert current['active'] and current['item'] == 'batch-item-results', trace
+
+
 def verify_task_list_reflow(desk, original, result, pane, label):
     def ui():
         return STATE(desk.run)['ui']
@@ -350,12 +397,7 @@ def exercise(desk, batch_id, database, record, result, compact):
         result['expanded_pagination'] = wide
         record('expansion preserves the open Details and restores the full-width actions on page two')
 
-        for _ in range(6):
-            if STATE(run)['ui']['focusItem'] == 'batch-item-results':
-                break
-            desk.send('key', 'Tab')
-            time.sleep(.12)
-        wait(lambda: STATE(run)['ui']['focusItem'] == 'batch-item-results', 'focus is on the wide results list')
+        focus_wide_batch_results(desk, original, result.setdefault('expanded_results_focus', {}))
         def reading_position():
             return STATE(run)['ui']['batchDetailsReadingPosition']
 
