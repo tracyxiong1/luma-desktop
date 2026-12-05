@@ -1,0 +1,56 @@
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -4366,9 +4366,41 @@
+ }
+ 
+ /*
++ * Shorten only the ordinary sleep when an established private RFB client has
++ * input ready. The next watch iteration processes it through the normal path.
++ */
++static int wait_for_client_input(int wait) {
++	static double last_wakeup;
++	struct timeval timeout;
++	fd_set readable;
++	int ready;
++
++	if (wait <= 0 || !screen || screen->maxFd < 0 || screen->maxFd >= FD_SETSIZE ||
++	    client_count != 1 || client_normal_count != 1 || !all_clients_initialized() ||
++	    dnow() - last_wakeup < 0.008) {
++		return 0;
++	}
++
++	readable = screen->allFds;
++	timeout.tv_sec = wait / 1000;
++	timeout.tv_usec = (wait % 1000) * 1000;
++	ready = select(screen->maxFd + 1, &readable, NULL, NULL, &timeout);
++	if (ready > 0) {
++		if (!last_wakeup) {
++			rfbLog("LUMA_RFB_INPUT_WAKE observed client readiness\n");
++		}
++		last_wakeup = dnow();
++	}
++	return ready >= 0;
++}
++
++/*
+  * main x11vnc loop: polls, checks for events, iterate libvncserver, etc.
+  */
+ void watch_loop(void) {
++	const char *input_wake = getenv("LUMA_RFB_INPUT_WAKE");
++	const int wake_on_input = input_wake && !strcmp(input_wake, "1") &&
++	    unix_sock && !use_threads && getenv("LUMA_FENCE_PROTO");
+ 	int cnt = 0, tile_diffs = 0, skip_pe = 0, wait;
+ 	double tm, dtr, dt = 0.0;
+ 	time_t start = time(NULL);
+@@ -4728,6 +4760,11 @@
+ 				}
+ 			}
+ 
++			if (wake_on_input && wait_for_client_input(wait)) {
++				cnt++;
++				continue;
++			}
++
+ 			/* sometimes the sleep is too short, so measure it: */
+ 			t1 = dnow();
+ 			usleep(wait * 1000);
