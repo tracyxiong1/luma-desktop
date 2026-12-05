@@ -212,6 +212,15 @@ ScrollView {
         }
         ComboBox {
             id: applicationChoice
+            property bool pointerNavigation: true
+            property point lastPointer: Qt.point(-1, -1)
+            property point pointerAnchor
+
+            function awaitPointerMotion() {
+                pointerAnchor = lastPointer
+                pointerNavigation = false
+            }
+
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             model: preferences.handlers
@@ -219,6 +228,35 @@ ScrollView {
             currentIndex: preferences.applicationIndex
             enabled: !preferences.busy && !preferences.closing && count > 0
             Accessible.name: "Application for " + (preferences.mimeTypes.length === 1 ? preferences.mimeType : preferences.typeLabel)
+            Connections {
+                target: applicationChoice.popup
+                function onAboutToShow() { applicationChoice.awaitPointerMotion() }
+            }
+            Keys.onPressed: event => {
+                if (popup.visible && [Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End].includes(event.key))
+                    awaitPointerMotion()
+                event.accepted = false
+            }
+            HoverHandler {
+                parent: settingsWindow.contentItem
+                onPointChanged: {
+                    if (hovered && !applicationChoice.popup.visible)
+                        applicationChoice.lastPointer = point.scenePosition
+                }
+            }
+            HoverHandler {
+                parent: applicationChoice.popup.contentItem
+                enabled: applicationChoice.popup.visible
+                onPointChanged: {
+                    if (!hovered) return
+                    const position = point.scenePosition
+                    applicationChoice.lastPointer = position
+                    const anchor = applicationChoice.pointerAnchor
+                    // A popup can appear under a stationary cursor after the keyboard selects a row.
+                    if (position.x !== anchor.x || position.y !== anchor.y)
+                        applicationChoice.pointerNavigation = true
+                }
+            }
             contentItem: Text {
                 text: applicationChoice.displayText; textFormat: Text.PlainText
                 color: theme.tokens.colors.text; font: theme.uiFont; elide: Text.ElideRight
@@ -229,6 +267,7 @@ ScrollView {
                 required property var modelData
                 required property int index
                 width: applicationChoice.width
+                hoverEnabled: applicationChoice.pointerNavigation
                 highlighted: applicationChoice.highlightedIndex === index
                 contentItem: Text {
                     text: modelData.name
