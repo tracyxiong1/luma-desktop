@@ -11,6 +11,10 @@ from validation import run_bundle_cases
 
 
 ROOT = Path(__file__).resolve().parents[1]
+IDLE_CASES = (
+    ('native-idle', 'measure-idle-resources.py', ('--seconds', '90', '--interval', '5')),
+    ('rfb-idle', 'measure-idle-resources.py', ('--seconds', '90', '--interval', '5', '--remote')),
+)
 
 
 def case_lanes():
@@ -50,18 +54,24 @@ def case_lanes():
 
 
 def main():
+    lanes = case_lanes()
+    names = tuple(case[0] for lane in (IDLE_CASES, *lanes) for case in lane)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
+    parser.add_argument('--case', action='append', choices=names, metavar='NAME',
+                        help='run a named check on the sealed bundle; repeat to select multiple checks')
+    parser.epilog = 'Available checks: ' + ', '.join(names)
     args = parser.parse_args()
+
+    selected = set(args.case or names)
+    complete_matrix = selected == set(names)
+    idle_cases = [case for case in IDLE_CASES if case[0] in selected]
+    selected_lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
+    selected_lanes = [lane for lane in selected_lanes if lane]
 
     store, name = args.installed_bundle
     releases = Releases(Path(store))
-    idle_cases = (
-        ('native-idle', 'measure-idle-resources.py', ('--seconds', '90', '--interval', '5')),
-        ('rfb-idle', 'measure-idle-resources.py', ('--seconds', '90', '--interval', '5', '--remote')),
-    )
-    lanes = case_lanes()
     with releases.use_bundle(name) as (_, product, manifest, _):
         if 'chromium' not in manifest or 'remote' not in manifest:
             parser.error('the bundle must include a locked Chromium runtime and remote support')
@@ -74,9 +84,10 @@ def main():
         bundle = ('--installed-bundle', str(releases.store), name)
         # Measure idle processes while no other matrix lanes are running.
         cases = run_bundle_cases(report, bundle, idle_cases)
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
-            cases.extend(result for job in jobs for result in job.result())
+        if selected_lanes:
+            with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
+                jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
+                cases.extend(result for job in jobs for result in job.result())
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)
@@ -84,7 +95,9 @@ def main():
             sealed = False
             seal_error = str(error)
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
-    result = dict(passed=passed, scope='M2 software matrix', bundle=manifest, cases=cases, sealed_after_run=sealed)
+    scope = 'M2 software matrix' if complete_matrix else 'M2 selected software checks'
+    result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix, bundle=manifest,
+                  cases=cases, sealed_after_run=sealed)
     if seal_error:
         result['seal_error'] = seal_error
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
