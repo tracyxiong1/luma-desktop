@@ -136,7 +136,8 @@ def main():
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
-    args.preview = args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_burst
+    args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation
+                    or args.preview_burst or args.preview_pdf_target)
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
@@ -401,11 +402,38 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             preview_gate=run/'preview-gate-control';preview_gate.mkdir()
             module.write_text(module.read_text()+"""
-import builtins,json,os,signal,sys
+import builtins,json,os,signal,sys,time
 from pathlib import Path
 if sys.argv[0].endswith('/files/main.py'):
     import faulthandler
     faulthandler.register(signal.SIGUSR1,all_threads=True)
+if LINKED_PDF_DIRECTORY and sys.argv[0].endswith('/files/scan.py'):
+    _scan_loads = json.loads
+    _scan_print = builtins.print
+    _scan_path = None
+    _linked_gate = Path(PREVIEW_GATE)
+
+    def _scan_request(*args, **kwargs):
+        global _scan_path
+        request = _scan_loads(*args, **kwargs)
+        if isinstance(request, dict) and request.get('parent_pid') == os.getppid():
+            _scan_path = request.get('path')
+        return request
+
+    def _scan_event(*args, **kwargs):
+        hold = _linked_gate/'hold-linked-pdf-watch'
+        if (_scan_path == LINKED_PDF_DIRECTORY and hold.exists()
+                and args == ('{"event": "changed"}',)):
+            marker = _linked_gate/'linked-pdf-watch.tmp'
+            marker.write_text(json.dumps(dict(pid=os.getpid(), parent=os.getppid())))
+            marker.replace(_linked_gate/'linked-pdf-watch.json')
+            deadline = time.monotonic() + 40
+            while hold.exists() and time.monotonic() < deadline:
+                time.sleep(.01)
+        return _scan_print(*args, **kwargs)
+
+    json.loads = _scan_request
+    builtins.print = _scan_event
 if sys.argv[0].endswith('/files/preview_worker.py'):
     _preview_gate=Path(PREVIEW_GATE)
     _read=os.read
@@ -444,7 +472,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     os.read=_preview_read
     builtins.print=_preview_print
     json.loads=_preview_loads
-""".replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGETS',repr(held_targets)).replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt'))))
+""".replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGETS',repr(held_targets))
+                 .replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt')))
+                 .replace('LINKED_PDF_DIRECTORY', repr(str(fixture/'Linked preview') if args.preview_pdf_target else None)))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
         with ControlClient(session['runtime'])as control:
@@ -1111,11 +1141,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 first = replace_pdf(['red', 'blue'])
                 wait(lambda: not files()['busy'] and any(row['name'] == links.name for row in files()['rows']),
                      'the directory reader lists the new linked preview fixture')
-                choose(links.name)
-                loaded(links)
-                choose(alias.name, False)
-                ev('key', 'space')
-
                 def settled_pdf(after=-1):
                     def rendered():
                         view = files()
@@ -1127,30 +1152,34 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             return preview
                     return wait(rendered, 'linked PDF render settles')
 
-                preview = settled_pdf()
-                assert preview['page'] == 1 and preview['pages'] == 2 and preview['target_identity']['ino'] == first
-                # The render worker must still reject a replacement before the listing notices it.
-                reader = files()['worker_pid']
-                with os.fdopen(os.pidfd_open(reader), 'rb') as reader_fd:
-                    reader_stat = Path('/proc', str(reader), 'stat')
-                    assert int(reader_stat.read_text().rsplit(') ', 1)[1].split()[1]) == app_pid
-                    signal.pidfd_send_signal(reader_fd.fileno(), signal.SIGSTOP)
-                    try:
-                        wait(lambda: reader_stat.read_text().rsplit(') ', 1)[1].startswith('T '),
-                             'the isolated listing reader is stopped')
-                        second = replace_pdf(['green', 'yellow', 'blue'])
-                        assert second != first
-                        click('previewPageNext')
-                        refused = settled_pdf(preview['generation'])
-                        result['linked_pdf_first_turn'] = {key: refused.get(key) for key in
-                                                           ('status', 'page', 'pages', 'message', 'target_identity')}
-                        assert refused['status'] == 'error', result['linked_pdf_first_turn']
-                        assert 'PDF changed' in refused['message'] and not refused['image_url']
-                        click('previewPagePrevious')
-                        again = settled_pdf(refused['generation'])
-                        assert again['status'] == 'error' and not again['image_url'] and 'PDF changed' in again['message']
-                    finally:
-                        signal.pidfd_send_signal(reader_fd.fileno(), signal.SIGCONT)
+                # Hold the notification before opening the listing, including events already
+                # waiting to enter Files' refresh debounce when the PDF is replaced.
+                hold_watch = preview_gate/'hold-linked-pdf-watch'
+                hold_watch.touch()
+                try:
+                    choose(links.name)
+                    listing = loaded(links)
+                    choose(alias.name, False)
+                    ev('key', 'space')
+                    preview = settled_pdf()
+                    assert preview['page'] == 1 and preview['pages'] == 2 and preview['target_identity']['ino'] == first
+                    second = replace_pdf(['green', 'yellow', 'blue'])
+                    assert second != first
+                    watch = wait(lambda: read('preview-gate-control/linked-pdf-watch.json'),
+                                 'the real listing notice waits before delivery')
+                    assert watch == dict(pid=listing['worker_pid'], parent=app_pid), watch
+                    click('previewPageNext')
+                    refused = settled_pdf(preview['generation'])
+                    result['linked_pdf_first_turn'] = {key: refused.get(key) for key in
+                                                       ('status', 'page', 'pages', 'message', 'target_identity')}
+                    assert refused['status'] == 'error', result['linked_pdf_first_turn']
+                    assert 'PDF changed' in refused['message'] and not refused['image_url']
+                    click('previewPagePrevious')
+                    again = settled_pdf(refused['generation'])
+                    assert again['status'] == 'error' and not again['image_url'] and 'PDF changed' in again['message']
+                    assert files()['generation'] == listing['generation']
+                finally:
+                    hold_watch.unlink()
                 record('Next and Previous reject a replacement PDF before the listing reader reports it')
 
                 stale = settled_pdf(again['generation'])
