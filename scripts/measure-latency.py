@@ -578,6 +578,17 @@ def firefox_window_pid(browser):
     return int(subprocess.check_output(['xdotool', 'getwindowpid', window], env=browser.env, timeout=5))
 
 
+def framebuffer_update_mode(page):
+    return page.evaluate('''() => {
+        const control = document.querySelector('#continuous-updates-control');
+        const checkbox = document.querySelector('#continuous-updates');
+        if (!control || !checkbox || document.body.dataset.state !== 'connected') return null;
+        if (control.hidden) return 'pull';
+        if (checkbox.disabled) return null;
+        return checkbox.checked ? 'continuous' : 'pull';
+    }''')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
@@ -604,6 +615,8 @@ def main():
                         help='sample Space keydown or a left mouse press')
     parser.add_argument('--bandwidth-saving', action='store_true',
                         help='enable the viewer’s lossless bandwidth-saving option')
+    parser.add_argument('--expect-framebuffer-updates', choices=('pull', 'continuous'),
+                        help='require the selected viewer to report this framebuffer update mode')
     parser.add_argument('--rfb-timing', action='store_true',
                         help='measure the browser parser’s matching RFB update as well as canvas sampling')
     parser.add_argument('--rfb-rectangles', action='store_true',
@@ -697,6 +710,7 @@ def main():
               'mixed_dpi_dual_output': args.mixed_dpi_dual_output,
               'input_output': args.input_output,
               'bandwidth_saving': args.bandwidth_saving,
+              'expected_framebuffer_updates': args.expect_framebuffer_updates,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'rfb_rectangles': args.rfb_rectangles,
               'bounding_canvas_override': args.bounding_canvas,
@@ -940,6 +954,10 @@ def main():
                     workload_identity, load_before = observe_workload(
                         page, control, outputs, workload_identity, run, session, window_motion)
                     result['workload_windows'] = workload_identity
+                update_mode = framebuffer_update_mode(page)
+                if args.expect_framebuffer_updates is not None and update_mode != args.expect_framebuffer_updates:
+                    raise ValueError(f'Expected {args.expect_framebuffer_updates} framebuffer updates, '
+                                     f'viewer reported {update_mode or "no settled mode"}')
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
@@ -1009,6 +1027,8 @@ def main():
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
                 assert wait(lambda: settled(focused=True), 'focus and output stay valid through the case') == (geom, output, outputs)
+                if framebuffer_update_mode(page) != update_mode:
+                    raise ValueError('Viewer framebuffer update mode changed during sampling')
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
@@ -1042,7 +1062,7 @@ def main():
                     segments[label] = summarize(s[field] for s in measured)
                 summary = (segments['dom_to_browser_window_ms']['upper'] if args.window_pixels_only
                            else summarize(s['latency_ms'] for s in measured))
-                case = {'name': name, 'scale': scale, 'encoding': encoding,
+                case = {'name': name, 'scale': scale, 'encoding': encoding, 'framebuffer_updates': update_mode,
                         'rendered_frames_during_samples': redraw_after['rendered_frames'] - redraw_before['rendered_frames'],
                         'remote_key_redraw_requests': redraw_after.get('remote_key_redraw_requests', 0)
                         - redraw_before.get('remote_key_redraw_requests', 0),
