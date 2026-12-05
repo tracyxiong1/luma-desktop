@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real Files, Shell confirmation receipts and managed content execution."""
 import argparse
+from base64 import urlsafe_b64encode
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 import traceback
+from PIL import Image
 from application_model import install_fixture_entry
 from desktop_catalog import read_entry
 from control_client import ControlClient
@@ -30,6 +32,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
+    parser.add_argument('--remote-exporter-build', type=Path,
+                        help='use this checked exporter for a source-mode remote session')
     parser.add_argument('--context-menu', action='store_true', help='invoke Open With from the real file row menu')
     parser.add_argument('--preview-open-with', action='store_true',
                         help='invoke Open With for only the document displayed in Quick Preview')
@@ -44,6 +48,8 @@ def main():
     parser.add_argument('--cancel-prepared-default', action='store_true')
     parser.add_argument('--settings-defaults', action='store_true')
     args = parser.parse_args()
+    if args.remote_exporter_build and (not args.remote_input or args.installed_bundle):
+        parser.error('--remote-exporter-build requires source-mode --remote-input')
     if args.context_default:
         if args.double_click_default:
             parser.error('--context-default and --double-click-default are separate input paths')
@@ -114,6 +120,8 @@ raise SystemExit(app.exec())
         dest=snapshots/source_path.relative_to(product_root);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
     try:
         flags=['--with-remote']if args.remote_input else[]
+        if args.remote_exporter_build:
+            flags += ['--remote-exporter-build', str(args.remote_exporter_build.resolve(strict=True))]
         result['context_menu']=args.context_menu
         result['preview_open_with'] = args.preview_open_with
         result['chooser_keyboard'] = args.chooser_keyboard
@@ -215,7 +223,12 @@ builtins.__import__=importing
             argv.insert(1,'PYTHONPATH='+str(gate))
 
         install_fixture_entry(desktop/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
-        entry=install_fixture_entry(desktop/'data','org.luma.OpenProbe.desktop','Document Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
+        chooser_icon = None
+        icon_color = (219, 13, 173)
+        if args.chooser_keyboard:
+            chooser_icon = run/'document-app.png'
+            Image.new('RGB', (32, 32), icon_color).save(chooser_icon)
+        entry=install_fixture_entry(desktop/'data','org.luma.OpenProbe.desktop','Document Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'],icon=chooser_icon)
         entry.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in entry.read_text().splitlines())+'\nMimeType=text/plain;\n')
         config=desktop/'config';config.mkdir(exist_ok=True);(config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=org.luma.OpenProbe.desktop;\n[Added Associations]\ntext/plain=org.luma.OpenProbe.desktop;\n')
         if args.settings_defaults:
@@ -538,6 +551,26 @@ builtins.__import__=importing
         click_dialog('cancel');wait(lambda:not chooser().get('request'),'original multi selection cancelled')
         c=focus_selection(True)
         alternative=next(i for i,row in enumerate(c['handlers'])if row['desktop_id']=='org.luma.AlternateProbe.desktop')
+        if args.chooser_keyboard:
+            primary = next(i for i, row in enumerate(c['handlers']) if row['desktop_id'] == 'org.luma.OpenProbe.desktop')
+            key = urlsafe_b64encode(str(chooser_icon).encode()).decode().rstrip('=')
+            assert c['handlers'][primary].get('icon_url') == f'image://application-icons/{key}'
+            assert c['handlers'][alternative].get('icon_url') == 'image://application-icons/_'
+
+            def painted_icon():
+                window = dialog()
+                row = next((item for item in chooser()['ui'].get('handlers', []) if item['index'] == primary), None)
+                if not window or not row or not row['in_view']:
+                    return None
+                x, y = round(window['x'] + row['x']), round(window['y'] + row['y'])
+                frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                row_image = frame.crop((x, y, x + round(row['width']), y + round(row['height'])))
+                colors = row_image.getcolors(row_image.width * row_image.height)
+                return frame if any(color == icon_color and count >= 64 for count, color in colors) else None
+
+            frame = wait(painted_icon, 'the desktop entry icon is painted in the live chooser')
+            frame.save(run/'chooser-icons.png')
+            check('the chooser paints the registered application icon and uses the shared fallback for an entry without an icon')
         d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
         ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         wait(lambda:chooser().get('selected')==alternative and not chooser().get('busy')and chooser()['handlers'][alternative].get('entry_fingerprint'),'selected alternative frozen')

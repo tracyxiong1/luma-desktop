@@ -18,6 +18,7 @@ from actions import ActionError
 from desktop_catalog import normalize_uri, parse_local_uri_list
 from file_clipboard_formats import bind_desktop_item
 from default_applications import DefaultApplications
+from application_icons import icon_url
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -275,7 +276,8 @@ class ContentOpen(QObject):
             try:
                 result=json.loads(self.output)
                 if code or status!=QProcess.NormalExit or result.get('status')!='ready':raise ValueError(result.get('message','Could not inspect these files.'))
-                self.content=ContentIntent.parse(result['content']);self.rows=result['handlers']
+                self.content=ContentIntent.parse(result['content'])
+                self.rows = [dict(row, icon_url=icon_url(row.get('icon', ''))) for row in result['handlers']]
                 if self.dock_drop is None:self.defaults.bind(result)
                 if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
                 self.send('Choose an application in Open With.')

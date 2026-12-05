@@ -185,12 +185,22 @@ Window {
                 Accessible.selected: highlighted
                 Accessible.onPressAction: if (enabled) root.controller.choose(index)
                 onClicked: root.controller.choose(index)
-                contentItem: Label {
-                    text: parent.text
-                    textFormat: Text.PlainText
-                    color: parent.highlighted && !parent.down ? parent.palette.highlightedText : parent.palette.text
-                    elide: Text.ElideRight
-                    Accessible.ignored: true
+                id: handlerRow
+                contentItem: RowLayout {
+                    spacing: theme.tokens.space.sm
+                    Luma.PlatformIcon {
+                        source: handlerRow.modelData.icon_url
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: handlerRow.text
+                        textFormat: Text.PlainText
+                        color: handlerRow.highlighted && !handlerRow.down ? handlerRow.palette.highlightedText : handlerRow.palette.text
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
                 }
             }
             onCurrentIndexChanged: Qt.callLater(revealSelection)

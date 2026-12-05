@@ -15,6 +15,11 @@ parent=os.getppid()
 if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:raise SystemExit(1)
 
 
+def handler(entry, *, default=False):
+    return dict(desktop_id=entry.desktop_id, name=entry.name, default=default,
+                icon=entry.public().get('icon', ''))
+
+
 def resolve_dock_drop(request):
     desktop_id = request['desktop_id']
     path = resolve_entry_path(desktop_id, os.environ)
@@ -48,8 +53,7 @@ def resolve_dock_drop(request):
     version = 2 if desktop_id == FOLDER_HANDLER else 1
     content = ContentIntent.parse(dict(version=version, sources=sources))
     launch_argv(entry, os.environ, content.uris)
-    return dict(status='ready', content=content.public(),
-                handlers=[dict(desktop_id=entry.desktop_id, name=entry.name)])
+    return dict(status='ready', content=content.public(), handlers=[handler(entry)])
 
 
 def files_handler(content):
@@ -58,8 +62,7 @@ def files_handler(content):
         raise EntryError('Files is unavailable')
     entry = read_entry(FOLDER_HANDLER, path, os.environ, for_handlers=True)
     entry.argv(os.environ, content.uris)
-    return dict(status='ready', content=content.public(), handlers=[
-        dict(desktop_id=FOLDER_HANDLER, name=entry.name, default=True)])
+    return dict(status='ready', content=content.public(), handlers=[handler(entry, default=True)])
 
 
 def resolve_desktop_reveal(source):
@@ -126,7 +129,7 @@ def main():
             entry=read_entry(row['desktop_id'],resolve_entry_path(row['desktop_id'],os.environ),os.environ,for_handlers=True)
             try:launch_argv(entry,os.environ,content.uris)
             except EntryError:continue
-            handlers.append(dict(desktop_id=entry.desktop_id,name=entry.name,default=entry.desktop_id==default))
+            handlers.append(handler(entry, default=entry.desktop_id==default))
         handlers.sort(key=lambda row:(not row['default'],row['name'].casefold(),row['desktop_id']))
         reply=dict(status='ready',content=content.public(),handlers=handlers,
             mime_types=list(dict.fromkeys(result['mime_type']for result in results)))
