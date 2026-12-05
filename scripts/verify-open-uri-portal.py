@@ -380,22 +380,42 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                 button = control(original, 'initial', name)
                 assert applications['y']+applications['height'] <= button['y'], button
             record('the chooser and its address, list and buttons fit the initial narrow and short output')
+            access.node('Cancel', 'push button', focused=True)
+            desk.send('key', 'shift+Tab')
+            access.node('URI Handler A', 'list item', focused=True, selected=True)
+            desk.send('key', 'Down')
+            access.node('URI Handler B', 'list item', focused=True, selected=True)
+            desk.send('key', 'Up')
+            access.node('URI Handler A', 'list item', focused=True, selected=True)
+            assert not opened()
+            record('the initially safe Cancel focus leads back to the real application rows for keyboard selection')
 
             wide = resize(640, 490)
             window = inspect('expanded', wide, resized=lambda item: item['width'] > original['width']
                              and item['height'] > original['height'])
             assert window['id'] == original['id'], window
-            desk.click(window, control(window, 'expanded', 'URI Handler B'))
-            access.node('URI Handler B', selected=True)
-            record('the same request expands and accepts a non-default selection')
+            desk.send('type', '--clearmodifiers', 'zz')
+            access.node('URI Handler A', 'list item', focused=True, selected=True)
+            desk.send('type', '--clearmodifiers', 'uri handler b')
+            access.node('URI Handler B', 'list item', focused=True, selected=True)
+            desk.send('key', 'Return')
+            access.node('URI Handler B', 'list item', focused=True, selected=True)
+            assert not opened()
+            record('typing a matching name selects the original row and Return on that row does not open the URI')
 
             small = resize(320, 280)
             window = inspect('restored', small, resized=lambda item: item['width'] == original['width']
                              and item['height'] == original['height'])
             assert window['id'] == original['id'], window
             applications = control(window, 'restored', 'Applications')
-            chosen = control(window, 'restored', 'URI Handler B', selected=True)
+            chosen = control(window, 'restored', 'URI Handler B', role='list item', focused=True, selected=True)
             assert applications['y'] <= chosen['y'] < chosen['y']+chosen['height'] <= applications['y']+applications['height']
+            access.press('URI Handler A', 'list item')
+            access.node('URI Handler A', 'list item', focused=True, selected=True)
+            access.press('URI Handler B', 'list item')
+            access.node('URI Handler B', 'list item', focused=True, selected=True)
+            assert not opened()
+            record('AT-SPI Press selects the original application row without confirming Open')
             open_button = control(window, 'restored', 'Open')
             capture(desk.session['display'], desk.session['xauthority'], base/'compact-open-link.png',
                     desk.session['host_window'])
@@ -557,7 +577,7 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
-             'scripts/mime_associations.py',
+             'scripts/mime_associations.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
              'scripts/output_observer.py',
              'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',

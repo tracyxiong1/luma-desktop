@@ -130,7 +130,7 @@ async def exercise(desk, source, output, sandbox, result, record):
         return wait(lambda: (window if (window := desk.window('org.luma.OpenLink'))
                              and window['title'] == 'Open File With' else None), 'real local file chooser')
 
-    def select(handle, window, name):
+    def select(handle, window, name, *, by_name=False):
         access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
         try:
             pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
@@ -149,13 +149,26 @@ async def exercise(desk, source, output, sandbox, result, record):
                 with (desk.run/'file-choice-clicks.jsonl').open('a') as log:
                     log.write(json.dumps(dict(label=label, window=current, box=box))+'\n')
                 desk.click(current, box)
-            click(name)
-            access.node(name, selected=True)
+            if by_name:
+                access.node('Cancel', 'push button', focused=True)
+                desk.send('key', 'shift+Tab')
+                desk.send('type', '--clearmodifiers', name.lower())
+                access.node(name, 'list item', focused=True, selected=True)
+            else:
+                click(name)
+                access.node(name, selected=True)
             wait(lambda: any(row['id'] == window['id'] and row['active'] for row in desk.state()['windows']),
                  'file chooser has actual focus')
             capture(desk.session['display'], desk.session['xauthority'],
                     desk.run/f'file-choice-{pid}.png', desk.session['host_window'])
-            click('Open')
+            if by_name:
+                desk.send('key', 'Tab')
+                access.node('Cancel', 'push button', focused=True)
+                desk.send('key', 'Tab')
+                access.node('Open', 'push button', focused=True)
+                desk.send('key', 'Return')
+            else:
+                click('Open')
         finally:
             access.close()
 
@@ -185,12 +198,12 @@ async def exercise(desk, source, output, sandbox, result, record):
         assert len(rows()) == 1
         if not sandbox:
             assert frontend_holds(second)
-        select(handle, window, 'File Handler B')
+        select(handle, window, 'File Handler B', by_name=True)
         await response(handle, 0)
         arrived(APP_B, recipient, sha(second))
         if not sandbox:
             wait(lambda: not frontend_holds(second), 'original source descriptor is released')
-        record('the confirmed handler receives the chooser file through the originally verified descriptor')
+        record('typing the handler name then pressing Return on Open delivers the originally verified descriptor')
 
         stale = source/'replace.luma-file'
         stale.write_bytes(b'original stale test\n')
@@ -283,7 +296,8 @@ def main():
     wrapper.chmod(0o700)
     names = ('scripts/application_service.py', 'scripts/application_exec_gate.py', 'scripts/application_content.py',
              'scripts/desktop_catalog.py', 'scripts/portal_open_uri.py', 'scripts/portal_backend.py',
-             'scripts/portal_uri_chooser.py', 'scripts/document_portal_probe.py', 'scripts/portal_sandbox.py',
+             'scripts/portal_uri_chooser.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
+             'scripts/document_portal_probe.py', 'scripts/portal_sandbox.py',
              'scripts/run-session.py', 'portal/OpenLink.qml', 'dependencies/portal/frontend-source.json',
              'scripts/portal_screenshot.py', 'crates/luma-compositor/src/screenshot.rs',
              'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/window_layout.rs',

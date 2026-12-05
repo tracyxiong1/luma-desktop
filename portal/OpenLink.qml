@@ -79,7 +79,27 @@ ApplicationWindow {
             keyNavigationEnabled: true
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Applications")
+            Accessible.description: qsTr("Type an application name to select it. Move to Open to confirm.")
+            Luma.NameJump {
+                id: choiceJump
+                available: root.active && choices.activeFocus && choices.count > 0
+                modelGeneration: choices.model
+                pick: function(prefix, includeCurrent) {
+                    const index = review.findChoice(prefix, choices.currentIndex, includeCurrent)
+                    if (index < 0) return false
+                    choices.currentIndex = index
+                    return true
+                }
+            }
+            function handleKey(event) {
+                if ([Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key))
+                    choiceJump.clear()
+                else if (choiceJump.handleKey(event))
+                    event.accepted = true
+            }
+            Keys.onPressed: event => choices.handleKey(event)
             onHeightChanged: Qt.callLater(keepSelectionVisible)
+            onCurrentIndexChanged: Qt.callLater(keepSelectionVisible)
             function keepSelectionVisible() {
                 if (currentIndex >= 0 && height > 0) {
                     forceLayout()
@@ -93,8 +113,21 @@ ApplicationWindow {
                 verticalPadding: root.shortWindow ? 4 : padding
                 text: modelData.name
                 highlighted: choices.currentIndex === index
-                onClicked: choices.currentIndex = index
+                focus: ListView.isCurrentItem
+                activeFocusOnTab: false
+                Accessible.role: Accessible.ListItem
+                Accessible.name: text
+                Accessible.focusable: true
+                Accessible.selectable: true
                 Accessible.selected: highlighted
+                function selectChoice() {
+                    choiceJump.clear()
+                    choices.currentIndex = index
+                    choices.forceActiveFocus(Qt.OtherFocusReason)
+                }
+                onClicked: selectChoice()
+                Accessible.onPressAction: selectChoice()
+                Keys.onPressed: event => choices.handleKey(event)
                 contentItem: Label {
                     text: parent.text
                     textFormat: Text.PlainText

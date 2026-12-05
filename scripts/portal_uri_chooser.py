@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+from filename_jump import find_name_prefix
 from qt_runtime import preload_python_gui
 
 
@@ -31,6 +32,10 @@ def main():
 
     class Review(QObject):
         choice = None
+
+        @Slot(str, int, bool, result=int)
+        def findChoice(self, prefix, current, include_current):
+            return find_name_prefix(choices, prefix, current, include_current)
 
         @Slot(int)
         def finish(self, index):
