@@ -2,6 +2,7 @@
 """Real Files, Shell confirmation receipts and managed content execution."""
 import argparse
 from base64 import urlsafe_b64encode
+from contextlib import ExitStack, suppress
 import hashlib
 import json
 import os
@@ -122,6 +123,10 @@ raise SystemExit(app.exec())
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = sha(Path(__file__))
     process=None;session=None;control=None
+    accessibility_lifetime = ExitStack()
+    chooser_actor = speech = None
+    focus_report = run/'atspi-handler-focus'
+    default_handler = 'Document Probe (Default)'
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
     remote=None;owned={}
@@ -274,6 +279,46 @@ builtins.__import__=importing
             return value if (value.get('request') and ui.get('open', {}).get('enabled')
                              and ui.get('request') == value['request'] and not value.get('busy') and dialog()) else None
 
+        def observe_accessibility():
+            focus_report.mkdir()
+            access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            probe = access(session, focus_report)
+            accessibility_lifetime.callback(probe.close)
+            return probe
+
+        if args.orca_runtime:
+            from validation_orca import OrcaSpeech
+
+            chooser_actor = observe_accessibility()
+            wait(lambda: chooser_actor.request('locate'), 'the original Shell accessibility application')
+            subscriptions = {'object:statechanged:focused', 'window:activate'}
+
+            def focus_subscriptions():
+                registered = {event.casefold().replace('-', '').rstrip(':')
+                              for event in chooser_actor.request('registered_event_types')}
+                return subscriptions <= registered
+
+            assert not focus_subscriptions(), 'the private session already has a focus listener'
+            speech = OrcaSpeech(args.orca_runtime, session, run)
+            spoken = result['chooser_speech'] = {}
+
+            def close_speech():
+                def wake_reader():
+                    with suppress(Exception):
+                        ev('key', 'Down')
+
+                spoken['cleanup'] = speech.close(wake=wake_reader)
+
+            accessibility_lifetime.callback(close_speech)
+            spoken['startup'] = speech.start(key_echo=False, debug=False)
+            wait(focus_subscriptions, 'Orca subscribes to focus and window activation')
+
+            def hear_default_choice(checkpoint, action):
+                handler = chooser_actor.node(default_handler, 'list item', focused=True, selected=True)
+                spoken[action] = speech.hear(checkpoint, default_handler)
+                check('Orca reads the default choice on opening, without navigating the list',
+                      action=action, handler=handler)
+
         def resize_output(width, height):
             environment = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
             subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width), str(height)],
@@ -378,6 +423,8 @@ builtins.__import__=importing
                 else:ev('click','--repeat',2,'--delay',90,1)
             else:ev('key','Return')
         else:
+            if speech:
+                opened_speech = speech.checkpoint()
             if args.context_menu:
                 menu_opening()
                 ev('mousemove', *menu_point('Open With…'), 'click', 1)
@@ -419,6 +466,8 @@ builtins.__import__=importing
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
             check(f'real Files {action} resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
+            if speech:
+                hear_default_choice(opened_speech, 'first_open')
             if args.compact_chooser:
                 original_output = state()['outputs'][0]
                 original_request = c['request']
@@ -523,14 +572,20 @@ builtins.__import__=importing
             wait(lambda: files().get('ui', {}).get('nativeFocused'), 'actual Files focus before selecting contents')
             f=files();listing=f['ui']['listing']
             ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1)
+            wait(lambda: files()['selected_rows'] == [0], 'click selects only the first file row')
             if all_files:
                 ev('key','ctrl+a')
                 wait(lambda: len(files()['selected_rows']) == len(files()['rows']), 'all original file rows are selected')
 
-        def focus_selection(all_files=False):
+        def focus_selection(all_files=False, *, read_default=False):
             select_files(all_files)
+            if read_default:
+                checkpoint = speech.checkpoint()
             ev('key','ctrl+o')
-            return wait(chooser_ready,'next actual content confirmation',15)
+            view = wait(chooser_ready,'next actual content confirmation',15)
+            if read_default:
+                hear_default_choice(checkpoint, 'reopen')
+            return view
         def click_dialog(name):
             c=chooser();d=dialog();b=c['ui'][name]
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
@@ -541,6 +596,8 @@ builtins.__import__=importing
             wait(lambda: len(files()['rows']) == 2 and not files()['busy']
                  and files()['rows'][0]['name'] == unhandled.name, 'the unsupported document is listed first')
             select_files()
+            if speech:
+                empty_speech = speech.checkpoint()
             ev('key', 'ctrl+o')
             message = 'No installed application can open this selection.'
 
@@ -553,7 +610,11 @@ builtins.__import__=importing
 
             empty = wait(empty_focused, 'the empty application chooser focuses Cancel')
             assert empty['files'] == str(unhandled)
-            if not args.remote_input:
+            if speech:
+                assert chooser_actor.node('Cancel', 'push button', focused=True)['description'] == message
+                spoken['empty'] = speech.hear(empty_speech, message)
+                check('Orca explains that no application can open the selection before Cancel is pressed')
+            elif not args.remote_input:
                 access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = access(session, run)
                 try:
@@ -657,7 +718,8 @@ builtins.__import__=importing
                                          for line in almanac.read_text().splitlines()) + '\n')
         # Reopen so the actual MIME lookup includes the newly installed handler.
         click_dialog('cancel');wait(lambda:not chooser().get('request'),'original multi selection cancelled')
-        c=focus_selection(True)
+        c=focus_selection(True, read_default=speech is not None)
+        assert len(c['files'].splitlines()) == len(expected), c
         alternative=next(i for i,row in enumerate(c['handlers'])if row['desktop_id']=='org.luma.AlternateProbe.desktop')
         if args.chooser_keyboard:
             primary = next(i for i, row in enumerate(c['handlers']) if row['desktop_id'] == 'org.luma.OpenProbe.desktop')
@@ -707,46 +769,22 @@ builtins.__import__=importing
             check('repeating an initial cycles through matching applications after ordinary navigation clears the prefix')
 
             if not args.remote_input or args.orca_runtime:
-                focus_report = run/'atspi-handler-focus'
-                focus_report.mkdir()
-                access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
-                actor = access(session, focus_report)
+                if chooser_actor is None:
+                    chooser_actor = observe_accessibility()
                 events_path = focus_report/'atspi-events.jsonl'
-                speech = None
-                try:
-                    actor.node('Alternate Probe', 'list item', focused=True, selected=True)
-                    if args.orca_runtime:
-                        from validation_orca import OrcaSpeech
-
-                        subscriptions = {'object:statechanged:focused', 'window:activate'}
-
-                        def focus_subscriptions():
-                            registered = {event.casefold().replace('-', '').rstrip(':')
-                                          for event in actor.request('registered_event_types')}
-                            return subscriptions <= registered
-
-                        assert not focus_subscriptions(), 'the private session already has a focus listener'
-                        speech = OrcaSpeech(args.orca_runtime, session, run)
-                        spoken = result['chooser_speech'] = {}
-                        spoken['startup'] = speech.start(key_echo=False)
-                        wait(focus_subscriptions, 'Orca subscribes to focus and window activation')
-                    before = len(events_path.read_text().splitlines()) if events_path.exists() else 0
-                    focused = []
-                    for key, index, name in (('Home', primary, 'Document Probe (Default)'),
-                                             ('End', alternative, 'Alternate Probe')):
-                        if speech:
-                            checkpoint = speech.checkpoint()
-                        ev('key', key)
-                        wait(lambda: selection_ready(index), f'the original chooser selects {name}')
-                        focused.append(actor.node(name, 'list item', focused=True, selected=True))
-                        if speech:
-                            spoken[key] = speech.hear(checkpoint, name.split(' (')[0])
-                finally:
-                    try:
-                        if speech:
-                            result['chooser_speech']['cleanup'] = speech.close(wake=lambda: ev('key', 'Down'))
-                    finally:
-                        actor.close()
+                chooser_actor.node('Alternate Probe', 'list item', focused=True, selected=True)
+                before = len(events_path.read_text().splitlines()) if events_path.exists() else 0
+                focused = []
+                for key, index, name in (('Home', primary, default_handler),
+                                         ('End', alternative, 'Alternate Probe')):
+                    if speech:
+                        checkpoint = speech.checkpoint()
+                    ev('key', key)
+                    wait(lambda: selection_ready(index), f'the original chooser selects {name}')
+                    focused.append(chooser_actor.node(name, 'list item', focused=True, selected=True))
+                    if speech:
+                        spoken[key] = speech.hear(checkpoint, name)
+                accessibility_lifetime.close()
                 default, selected = focused
                 events = [json.loads(line) for line in events_path.read_text().splitlines()[before:]]
                 gains = [event['path'] for event in events if event['member'] == 'StateChanged'
@@ -889,6 +927,7 @@ builtins.__import__=importing
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception as error:result['capture_error']=str(error)
     finally:
+        accessibility_lifetime.close()
         if session:
             for row in read(desktop/'application-service-state.json').get('launches',[]):own(row.get('pid'))
             for key,pid in read(desktop/'session.json').items():
