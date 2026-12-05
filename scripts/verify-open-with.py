@@ -39,6 +39,7 @@ def main():
                         help='invoke Open With for only the document displayed in Quick Preview')
     parser.add_argument('--chooser-keyboard', action='store_true',
                         help='exercise initial keyboard focus and recover from an empty application list')
+    parser.add_argument('--orca-runtime', type=Path, help='verify spoken application choices with an isolated Orca runtime')
     parser.add_argument('--compact-chooser', action='store_true',
                         help='resize the open application chooser and confirm on a 320×240 output')
     parser.add_argument('--default-applications', action='store_true')
@@ -66,6 +67,8 @@ def main():
         parser.error('--chooser-keyboard requires the explicit application chooser')
     if args.compact_chooser and not args.chooser_keyboard:
         parser.error('--compact-chooser requires --chooser-keyboard')
+    if args.orca_runtime and not args.chooser_keyboard:
+        parser.error('--orca-runtime requires --chooser-keyboard')
     if args.default_resize and not args.default_applications:
         parser.error('--default-resize requires --default-applications')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
@@ -109,6 +112,8 @@ raise SystemExit(app.exec())
                     ROOT/'scripts/validation_shell_supervision.py'])
     if args.context_menu or args.chooser_keyboard or args.default_resize:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
+    if args.orca_runtime:
+        sources.extend((ROOT/'scripts/validation_orca.py', ROOT/'scripts/orca_runtime.py'))
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sources = [product_root/path.relative_to(ROOT) for path in sources]
@@ -701,23 +706,48 @@ builtins.__import__=importing
             wait(lambda: selection_ready(alternative), 'repeating the initial cycles to the next matching application')
             check('repeating an initial cycles through matching applications after ordinary navigation clears the prefix')
 
-            if not args.remote_input:
+            if not args.remote_input or args.orca_runtime:
                 focus_report = run/'atspi-handler-focus'
                 focus_report.mkdir()
                 access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = access(session, focus_report)
                 events_path = focus_report/'atspi-events.jsonl'
+                speech = None
                 try:
                     actor.node('Alternate Probe', 'list item', focused=True, selected=True)
+                    if args.orca_runtime:
+                        from validation_orca import OrcaSpeech
+
+                        subscriptions = {'object:statechanged:focused', 'window:activate'}
+
+                        def focus_subscriptions():
+                            registered = {event.casefold().replace('-', '').rstrip(':')
+                                          for event in actor.request('registered_event_types')}
+                            return subscriptions <= registered
+
+                        assert not focus_subscriptions(), 'the private session already has a focus listener'
+                        speech = OrcaSpeech(args.orca_runtime, session, run)
+                        spoken = result['chooser_speech'] = {}
+                        spoken['startup'] = speech.start(key_echo=False)
+                        wait(focus_subscriptions, 'Orca subscribes to focus and window activation')
                     before = len(events_path.read_text().splitlines()) if events_path.exists() else 0
-                    ev('key', 'Home')
-                    wait(lambda: selection_ready(primary), 'the default handler receives real focus')
-                    default = actor.node('Document Probe (Default)', 'list item', focused=True, selected=True)
-                    ev('key', 'End')
-                    wait(lambda: selection_ready(alternative), 'the alternate handler receives real focus again')
-                    selected = actor.node('Alternate Probe', 'list item', focused=True, selected=True)
+                    focused = []
+                    for key, index, name in (('Home', primary, 'Document Probe (Default)'),
+                                             ('End', alternative, 'Alternate Probe')):
+                        if speech:
+                            checkpoint = speech.checkpoint()
+                        ev('key', key)
+                        wait(lambda: selection_ready(index), f'the original chooser selects {name}')
+                        focused.append(actor.node(name, 'list item', focused=True, selected=True))
+                        if speech:
+                            spoken[key] = speech.hear(checkpoint, name.split(' (')[0])
                 finally:
-                    actor.close()
+                    try:
+                        if speech:
+                            result['chooser_speech']['cleanup'] = speech.close(wake=lambda: ev('key', 'Down'))
+                    finally:
+                        actor.close()
+                default, selected = focused
                 events = [json.loads(line) for line in events_path.read_text().splitlines()[before:]]
                 gains = [event['path'] for event in events if event['member'] == 'StateChanged'
                          and event['args'][:2] == ['focused', 1]]
@@ -725,6 +755,10 @@ builtins.__import__=importing
                     'a handler received repeat focus while checking the selection', gains, default['path'], selected['path'])
                 check('AT-SPI gets one focus gain per selected handler without repeating the row during lookup',
                       alternate=selected, default=default, focus_gains=gains)
+
+                if speech:
+                    assert spoken['cleanup']
+                    check('Orca speaks the focused application names after Home and End in the original chooser')
         else:
             d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
