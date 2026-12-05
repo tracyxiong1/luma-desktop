@@ -60,6 +60,38 @@ def resize_primary(desk, width, height):
                 'the private primary output reaches the requested size')
 
 
+def fit_compact_primary(desk, original, result):
+    width, height = 320, 480
+    initial = resize_primary(desk, width, height)
+    updates = []
+    result['compact_resize'] = dict(initial_work_area=initial['work_area'],
+                                    initial_configuration=initial['configuration_id'],
+                                    initial_presented_configuration=initial['presented_configuration_id'],
+                                    updates=updates)
+    geometry = ('x', 'y', 'width', 'height')
+
+    def fitted():
+        state = desk.state()
+        primary = state['outputs'][0]
+        window = next((w for w in state['windows'] if w['id'] == original['id']), None)
+        live_area = primary['work_area']
+        current = dict(output={key: primary[key] for key in (*geometry, 'work_area', 'configuration_id',
+                                                             'presented_configuration_id')},
+                       window={key: window[key] for key in (*geometry, 'pid', 'buffer', 'active',
+                                                            'visible', 'mapped', 'layout_pending')} if window else None)
+        if not updates or updates[-1] != current:
+            updates.append(current)
+        if (len(state['outputs']) != 2 or (primary['width'], primary['height']) != (width, height)
+                or primary['configuration_id'] != primary['presented_configuration_id']
+                or not window or not window['mapped'] or not window['visible'] or not window['buffer']
+                or window['layout_pending'] or not live_area):
+            return None
+        if all(window[key] == live_area[key] for key in geometry):
+            return window
+
+    return wait(fitted, 'the original Files exactly fits the currently presented 320-pixel work area')
+
+
 def exercise(desk, batch_id, database, record, result, compact):
     run = desk.run
 
@@ -71,11 +103,7 @@ def exercise(desk, batch_id, database, record, result, compact):
         resize_primary(desk, 640, 800)
     original = desk.open_app('Files', FILES)
     if compact:
-        area = resize_primary(desk, 320, 480)['work_area']
-        window = wait(lambda: w if (w := desk.window(FILES)) and not w['layout_pending']
-                      and (w['x'], w['y'], w['width'], w['height']) ==
-                      (area['x'], area['y'], area['width'], area['height']) else None,
-                      'the original Files fits the 320-pixel work area')
+        window = fit_compact_primary(desk, original, result)
         assert window['id'] == original['id'] and window['pid'] == original['pid']
         result['compact_window'] = {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
         client = dict(x=0, y=0, width=window['width'], height=window['height'])
