@@ -6,11 +6,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import time
 
 from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
 from desktop_catalog import read_entry
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -25,7 +27,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, cwd, record):
+def exercise(desk, cwd, foot, record):
     run = desk.run
     launched = run/'application-service-state.json'
     shell = run/'shell-state.json'
@@ -71,9 +73,15 @@ def exercise(desk, cwd, record):
     assert state['argv'] == ARGUMENTS and state['cwd'] == str(cwd)
     assert len(set(state['tty'])) == 1 and state['tty'][0].startswith('/dev/pts/')
     assert state['term'] == 'foot' and all(value > 0 for value in state['terminal_size'])
-    foot = ROOT/'.local/terminal/usr/bin/foot'
-    mappings = Path(f'/proc/{original["pid"]}/maps').read_text().splitlines()
-    assert any(line.endswith(' '+str(foot)) and 'r-xp' in line for line in mappings)
+    # The private wrapper invokes the ELF loader, which appears as /proc/PID/exe.
+    foot = foot.resolve(strict=True)
+    foot_stat = foot.stat()
+    device = os.major(foot_stat.st_dev), os.minor(foot_stat.st_dev)
+    maps = Path(f'/proc/{original["pid"]}/maps').read_text().splitlines()
+    assert any(len(mapping) == 6 and mapping[1] == 'r-xp' and mapping[5] == str(foot)
+               and tuple(int(part, 16) for part in mapping[3].split(':')) == device
+               and int(mapping[4]) == foot_stat.st_ino
+               for line in maps if (mapping := line.split(maxsplit=5)))
     record('the locked native foot window belongs to the original desktop ID and runs exact argv and Path on a real PTY',
            window=window['id'], child=state, foot_sha256=hashlib.sha256(foot.read_bytes()).hexdigest())
     enter('native or remote input')
@@ -144,45 +152,69 @@ def exercise(desk, cwd, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, helpers.launch
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        product, bundle, launch = helpers.installed_launch(store, name)
+    foot = product/'.local/terminal/usr/bin/foot'
     base = ROOT/'.local/verification'/f'terminal-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, cwd = base/'home', base/'session', base/'Project 路径'
     home.mkdir(parents=True, mode=0o700)
     cwd.mkdir()
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
-    source_paths = [Path(__file__), ROOT/'tests/clients/terminal_probe.py',
-                    *[ROOT/'scripts'/name for name in ('bootstrap-terminal.sh', 'desktop_catalog.py', 'application_content.py',
-                        'application_service.py', 'application_process.py', 'application_exec_gate.py', 'application_model.py',
-                        'run-session.py', 'env.sh', 'verify-session-profile.py', 'validation_remote.py',
-                        'verify-remote-input-integration.py')],
-                    ROOT/'dependencies/terminal-packages.txt', ROOT/'dependencies/terminal-packages.sha256', ROOT/'shell/Shell.qml']
-    sources = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths}
+    source_files = {name: product/name for name in (
+        'scripts/bootstrap-terminal.sh', 'scripts/desktop_catalog.py', 'scripts/application_content.py',
+        'scripts/application_service.py', 'scripts/application_process.py', 'scripts/application_exec_gate.py',
+        'scripts/application_model.py', 'scripts/run-session.py', 'scripts/env.sh',
+        'dependencies/terminal-packages.txt', 'dependencies/terminal-packages.sha256', 'shell/Shell.qml',
+    )}
+    source_files.update((name, ROOT/name) for name in (
+        'scripts/verify-terminal-launcher.py', 'scripts/verify-session-profile.py',
+        'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
+        'tests/clients/terminal_probe.py',
+    ))
+    if bundle:
+        source_files['scripts/verify-release-bundle.py'] = ROOT/'scripts/verify-release-bundle.py'
+    sources = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()}
     result = dict(passed=False, checks=[], source_sha256=sources,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    if bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
-        assert (ROOT/'.local/terminal/bin/foot').is_file(), 'Run scripts/bootstrap-terminal.sh first'
-        with helpers.launch(run, home, None, remote=args.remote_input, demo=False,
-                            extra_env={'XDG_DATA_DIRS': str(base/'empty-system-entries')}) as (_, session):
+        assert (product/'.local/terminal/bin/foot').is_file() and foot.is_file(), 'The private foot runtime is missing'
+        with launch(run, home, None, remote=args.remote_input, demo=False,
+                    extra_env={'XDG_DATA_DIRS': str(base/'empty-system-entries')}) as (proc, session):
             result['qt_build'] = session['qt_build']
             result['running_core_sha256'] = hashlib.sha256(Path(f'/proc/{session["compositor_pid"]}/exe').read_bytes()).hexdigest()
             assert result['running_core_sha256'] == session['compositor_build']['sha256']
+            if bundle:
+                checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+                checks['verify_compositor'](session, product, bundle)
+                checks['verify_qt'](session['shell_pid'], product, 'shell/main.py')
+                record('the real compositor and Shell run from the sealed installation')
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    running = exercise(helpers.Desktop(run, session, control, remote), cwd, record)
+                    running = exercise(helpers.Desktop(run, session, control, remote), cwd, foot, record)
                 finally:
                     if remote:
                         remote.close(control)
+        assert proc.returncode == 0
         assert all(start and process_start(pid) != start for pid, start in running.items()), running
         assert [path_identity(path) for path in references] == before
         record('session shutdown reaps the real terminal and its foreground child and preserves the reference display')
-        assert all(hashlib.sha256((ROOT/name).read_bytes()).hexdigest() == sha for name, sha in sources.items())
+        assert all(hashlib.sha256(path.read_bytes()).hexdigest() == sources[name] for name, path in source_files.items())
+        if bundle:
+            assert Releases(Path(store)).validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
