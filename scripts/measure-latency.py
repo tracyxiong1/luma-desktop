@@ -39,9 +39,11 @@ LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
 SECONDARY_SCALE = 1.25
+DEFAULT_LINKS = ('direct-loopback', 'relay-loopback', 'rtt20-50mbps', 'rtt80-5mbps')
 NETWORK_PROFILES = {
     'direct-loopback': (0, None), 'relay-loopback': (0, None),
     'rtt20-50mbps': (.01, 50_000_000), 'rtt80-5mbps': (.04, 5_000_000),
+    'rtt20-unlimited': (.01, None), 'rtt0-50mbps': (0, 50_000_000),
 }
 
 
@@ -70,7 +72,7 @@ def calibrate(rate, delay):
             received = response.read()
         elapsed = time.monotonic() - started
         assert received == payload
-        ideal = len(payload) * 8 / rate + delay
+        ideal = (len(payload) * 8 / rate if rate is not None else 0) + delay
         # Scheduling may slow the relay, but it must not bypass its bit budget.
         assert elapsed >= ideal * .95, (elapsed, ideal)
         roundtrips = []
@@ -512,7 +514,7 @@ def main():
     parser.add_argument('--samples', type=int, default=100)
     parser.add_argument('--spacing-ms', nargs=2, type=int, metavar=('MIN', 'MAX'), default=[5, 45],
                         help='wait a random number of milliseconds after observing each sample (default: 5 45)')
-    parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(NETWORK_PROFILES),
+    parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(DEFAULT_LINKS),
                         help='run selected network profiles in the specified order')
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
@@ -625,7 +627,11 @@ def main():
     browser_pids, browser_display, browser_profile_port = [], None, None
     link = ''
     try:
-        result['calibration'] = [calibrate(50_000_000, .01), calibrate(5_000_000, .04)]
+        result['calibration'] = []
+        for name in args.links:
+            delay, rate = NETWORK_PROFILES[name]
+            if delay or rate is not None:
+                result['calibration'].append(dict(link=name, **calibrate(rate, delay)))
         print('relay calibration passed', flush=True)
         flags = ['--with-demo', '--with-gtk', '--with-chromium', '--with-x11'] if args.background_load else []
         if args.mixed_dpi_dual_output:
