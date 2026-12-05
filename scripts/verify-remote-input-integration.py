@@ -53,7 +53,24 @@ def identity(pid):
         return None
 
 
-def verification_input_method(pid):
+def verification_directories():
+    directories = {(ROOT/'.local/verification').resolve()}
+    try:
+        worktrees = subprocess.check_output(
+            ['git', '-C', str(ROOT), 'worktree', 'list', '--porcelain', '-z'],
+            stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return directories
+    for field in worktrees.split(b'\0'):
+        if field.startswith(b'worktree '):
+            directory = Path(os.fsdecode(field[len(b'worktree '):]))/'.local/verification'
+            if directory.is_dir():
+                directories.add(directory.resolve())
+    return directories
+
+
+def verification_input_method(pid, directories):
     # The document verifier cannot read sibling /proc environments from its
     # private user namespace. Match the live parent and the session manifest.
     try:
@@ -71,7 +88,7 @@ def verification_input_method(pid):
         if not run.is_absolute():
             return False
         run = run.resolve()
-        if not run.is_relative_to((ROOT/'.local/verification').resolve()):
+        if not any(run.is_relative_to(directory) for directory in directories):
             return False
         session = json.loads((run/'session.json').read_bytes())
         return (isinstance(session, dict) and session.get('session_pid') == parent_pid
@@ -83,11 +100,12 @@ def verification_input_method(pid):
 def reference_processes():
     # Observe existing desktop services, not obsolete numeric PID assumptions.
     result = {}
+    directories = verification_directories()
     rows = subprocess.check_output(['ps', '-u', str(os.getuid()), '-o', 'pid=,comm='], text=True)
     for row in rows.splitlines():
         pid, command = row.strip().split(None, 1)
         if command in ('Xtigervnc', 'xfce4-session', 'fcitx5', 'websockify'):
-            if command == 'fcitx5' and verification_input_method(int(pid)):
+            if command == 'fcitx5' and verification_input_method(int(pid), directories):
                 continue
             current = identity(int(pid))
             if current is not None:
