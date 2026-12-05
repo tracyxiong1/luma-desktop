@@ -3994,13 +3994,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         height = window()['height']
                         assert close['enabled'] and close['height'] > 0
                         assert 0 <= close['y'] and close['y'] + close['height'] <= height - 6, (close, height)
-                        for _ in range(4):
-                            if files()['ui']['focusItem'] == 'history-receipts':
-                                break
-                            ev('key', 'Tab')
-                            time.sleep(.12)
-                        wait(lambda: files()['ui']['focusItem'] == 'history-receipts',
-                             'Tab reaches the receipts even when no visible item has an action')
+                        def focus_history_receipts():
+                            for _ in range(8):
+                                if files()['ui']['focusItem'] == 'history-receipts':
+                                    return
+                                ev('key', 'Tab')
+                                time.sleep(.12)
+                            wait(lambda: files()['ui']['focusItem'] == 'history-receipts',
+                                 'Tab reaches the receipts even when no visible item has an action')
+
+                        focus_history_receipts()
 
                         def history_scroll():
                             return files()['ui']['historyScroll']
@@ -4034,12 +4037,26 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         wait(lambda: history_page(1), 'older receipts can be reopened before review')
                         record('the original interrupted task remains reachable after 102 later History receipts',
                                task_id=interrupted_id, visible_pages=files()['ui']['historyPages'])
-                    review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'real interrupted task review button')
+                    def history_review_button():
+                        return next((item['geometry'] for item in files()['ui'].get('recoveryButtons', [])
+                                     if item['id'] == interrupted_id), None)
+
+                    def click_history_review():
+                        review = wait(history_review_button, 'real interrupted task review button')
+                        if args.task_history_pagination and args.tasks_narrow:
+                            bottom = files()['ui']['historyClose']['y'] - 12
+                            if review['y'] + review['height'] > bottom:
+                                focus_history_receipts()
+                                ev('key', 'Down')
+                                review = wait(lambda: item if (item := history_review_button())
+                                              and item['y'] + item['height'] <= bottom else None,
+                                              'keyboard scroll brings the recovery button into the view')
+                        click_box(review)
+
                     if args.task_review_reader:
                         wait(lambda: not files()['task_busy'], 'History finishes before the first recovery inspection')
                         inspection_reader = reader_view(loaded(fixture))
-                    box=review['geometry'];w=window();scale=state()['outputs'][0]['scale']
-                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                    click_history_review()
                     wait(lambda:files()['ui'].get('recoveryVisible') and files()['ui'].get('recoveryPlan',{}).get('can_apply'),'actual read-only recovery review')
                     if args.task_review_reader:
                         actual_reader = reader_view(loaded(fixture))
@@ -4052,9 +4069,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:not files()['ui'].get('recoveryVisible'),'actual recovery review Cancel')
                     assert (fixture/'interrupted-ui.txt').read_text()=='later edit' and not (fixture/'a.txt').exists()
                     record('real recovery review Cancel leaves actual files unchanged')
-                    review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'actual review button remains after Cancel')
-                    box=review['geometry'];w=window();scale=state()['outputs'][0]['scale']
-                    ev('mousemove',round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale),'click',1)
+                    click_history_review()
                     wait(lambda:files()['ui'].get('recoveryVisible') and files()['ui'].get('recoveryPlan',{}).get('can_apply'),'fresh actual recovery review after Cancel')
                     click('recoveryAccept')
                     wait(lambda:not files().get('task_busy',True) and files().get('task',{}).get('state')=='recovered','actual confirmed recovery completes')
