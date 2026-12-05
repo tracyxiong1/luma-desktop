@@ -6,6 +6,9 @@ Item {
     required property string label
     property bool primary: false
     property int pressedKey: 0
+    property rect pointerBounds: Qt.rect(x, y, width, height)
+    property int pointerChoice: -1
+    property bool pointerArmed: false
     signal activated()
     implicitWidth: caption.implicitWidth + 26
     implicitHeight: 36
@@ -15,6 +18,9 @@ Item {
 
     // A completed keyboard or pointer gesture makes this one-shot decision.
     onActiveFocusChanged: { if (!activeFocus) pressedKey = 0 }
+    onPointerBoundsChanged: pointerArmed = false
+    onPointerChoiceChanged: pointerArmed = false
+    onEnabledChanged: if (!enabled) pointerArmed = false
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
             if (!event.isAutoRepeat) pressedKey = event.key
@@ -32,14 +38,21 @@ Item {
         id: tap
         acceptedButtons: Qt.LeftButton
         gesturePolicy: TapHandler.WithinBounds
-        onTapped: control.activated()
+        onPressedChanged: if (pressed) control.pointerArmed = true
+        onCanceled: control.pointerArmed = false
+        onTapped: {
+            const armed = control.pointerArmed
+            control.pointerArmed = false
+            if (armed) control.activated()
+        }
     }
     Rectangle {
         anchors.fill: parent
         radius: 7
+        readonly property bool pressed: (tap.pressed && control.pointerArmed) || control.pressedKey !== 0
         color: control.primary
-            ? ((tap.pressed || control.pressedKey) ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-            : ((tap.pressed || control.pressedKey) ? theme.tokens.colors.selection : theme.tokens.colors.surface)
+            ? (pressed ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+            : (pressed ? theme.tokens.colors.selection : theme.tokens.colors.surface)
         border.width: control.activeFocus ? 2 : 1
         border.color: control.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
     }

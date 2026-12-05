@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from configparser import ConfigParser
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -349,6 +350,64 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                 assert area[axis] <= window[axis] < window[axis]+window[size] <= area[axis]+area[size], value
             return window
 
+        @contextmanager
+        def held_open(access, window):
+            def pixel(point):
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                return frame.getpixel(point)
+
+            bounds = open_bounds(access, window)
+            x, y, width, height = bounds
+            point = x + width // 4, y + height - 6
+            idle = pixel(point)
+            desk.send('mousemove', *point, 'mousedown', 1)
+            try:
+                pressed = wait(lambda: current if (current := pixel(point)) != idle else None,
+                               'the original Open button shows its pressed color')
+                yield dict(before=bounds, point=point, idle=idle, pressed=pressed)
+            finally:
+                desk.send('mouseup', 1)
+
+        def open_bounds(access, window):
+            dialog_x, dialog_y, _, _ = access.node('Open Link With')['rect']
+            x, y, width, height = access.node('Open', 'push button')['rect']
+            return (x - dialog_x + window['x'] - window['geometry_offset']['x'],
+                    y - dialog_y + window['y'] - window['geometry_offset']['y'], width, height)
+
+        guarded_uri = 'https://example.invalid/moved-open'
+        handle = await open_uri(guarded_uri, ask=True)
+        initial = inspect('held-open-initial', resize(440, 490))
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            access.request('retarget', pid=chooser_pid(handle))
+            with held_open(access, initial) as gesture:
+                moved = inspect('held-open-moved', resize(420, 490),
+                                resized=lambda item: item['width'] < initial['width'])
+                moved_bounds = open_bounds(access, moved)
+                nx, ny, nw, nh = moved_bounds
+                compact_geometry['held-open-moved']['open'] = dict(gesture, after=moved_bounds)
+                px, py = gesture['point']
+                assert moved['id'] == initial['id'] and moved_bounds != gesture['before']
+                assert nx <= px < nx + nw and ny <= py < ny + nh
+            # Wait through the release and the portal's queued launch decision.
+            await asyncio.sleep(.35)
+            remaining = desk.window(CHOOSER)
+            if not remaining or opened():
+                unexpected = await response(handle)
+                compact_geometry['held-open-moved']['unexpected_response'] = unexpected
+                if unexpected == [0, {}]:
+                    recipient(APP_A, guarded_uri)
+                raise AssertionError('the old held press closed the chooser: ' + repr(unexpected))
+            assert remaining['id'] == initial['id']
+            desk.send('mousemove', nx + nw // 2, ny + nh // 2, 'click', 1)
+            assert await response(handle) == [0, {}]
+            recipient(APP_A, guarded_uri)
+            delivered_count = len(opened())
+            assert delivered_count == 1
+            record('moving Open withdraws the held press inside the moved button and a new click confirms the same request')
+        finally:
+            access.close()
+
         small = resize(320, 280)
         uri = 'https://example.invalid/compact/'+('sample%20segment/'*12)+'?one=%26#keep'
         handle = await open_uri(uri, ask=True)
@@ -387,7 +446,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             access.node('URI Handler B', 'list item', focused=True, selected=True)
             desk.send('key', 'Up')
             access.node('URI Handler A', 'list item', focused=True, selected=True)
-            assert not opened()
+            assert len(opened()) == delivered_count
             record('the initially safe Cancel focus leads back to the real application rows for keyboard selection')
 
             wide = resize(640, 490)
@@ -400,7 +459,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             access.node('URI Handler B', 'list item', focused=True, selected=True)
             desk.send('key', 'Return')
             access.node('URI Handler B', 'list item', focused=True, selected=True)
-            assert not opened()
+            assert len(opened()) == delivered_count
             record('typing a matching name selects the original row and Return on that row does not open the URI')
 
             small = resize(320, 280)
@@ -414,16 +473,25 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             access.node('URI Handler A', 'list item', focused=True, selected=True)
             access.press('URI Handler B', 'list item')
             access.node('URI Handler B', 'list item', focused=True, selected=True)
-            assert not opened()
+            assert len(opened()) == delivered_count
             record('AT-SPI Press selects the original application row without confirming Open')
+            with held_open(access, window):
+                desk.send('key', 'Up')
+                access.node('URI Handler A', 'list item', focused=True, selected=True)
+            await asyncio.sleep(.35)
+            current = desk.window(CHOOSER)
+            assert current and current['id'] == window['id'] and len(opened()) == delivered_count
+            desk.send('key', 'Down')
+            access.node('URI Handler B', 'list item', focused=True, selected=True)
+            record('changing the choice while Open is held withdraws the press and preserves the new selection')
             open_button = control(window, 'restored', 'Open')
             capture(desk.session['display'], desk.session['xauthority'], base/'compact-open-link.png',
                     desk.session['host_window'])
-            assert not opened()
+            assert len(opened()) == delivered_count
             desk.click(window, open_button)
             assert await response(handle) == [0, {}]
             recipient(APP_B, uri)
-            assert len(opened()) == 1
+            assert len(opened()) == delivered_count + 1
             record('shrinking retains the selected handler and clicking Open delivers the exact original long URI')
         finally:
             access.close()
@@ -431,7 +499,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         handle = await open_uri('https://example.invalid/compact-cancel', ask=True)
         inspect('cancel', small)
         desk.send('key', 'space')
-        assert await response(handle) == [1, {}] and len(opened()) == 1
+        assert await response(handle) == [1, {}] and len(opened()) == delivered_count + 1
         record('Space on the initially focused Cancel button closes the compact chooser without opening the link')
 
     try:
@@ -579,7 +647,8 @@ def main():
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
              'scripts/mime_associations.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
              'scripts/output_observer.py',
-             'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal', 'portal/OpenLink.qml',
+             'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal',
+             'portal/ConsentButton.qml', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py',

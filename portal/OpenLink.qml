@@ -26,6 +26,12 @@ ApplicationWindow {
     Component.onCompleted: cancelButton.forceActiveFocus()
     Shortcut { sequence: "Escape"; onActivated: review.finish(-1) }
 
+    function buttonBounds(button) {
+        return Qt.rect(x + contentItem.x + body.x + footer.x + button.x,
+                       y + contentItem.y + body.y + footer.y + button.y,
+                       button.width, button.height)
+    }
+
     GridLayout {
         id: body
         anchors.fill: parent
@@ -139,6 +145,7 @@ ApplicationWindow {
             ScrollBar.vertical: ScrollBar {}
         }
         RowLayout {
+            id: footer
             Layout.row: root.shortWindow ? 1 : 2
             Layout.column: 0
             Layout.columnSpan: root.shortWindow ? 2 : 1
@@ -147,13 +154,17 @@ ApplicationWindow {
                 id: cancelButton
                 Layout.preferredHeight: root.shortWindow ? 30 : implicitHeight
                 label: qsTr("Cancel")
+                pointerBounds: root.buttonBounds(cancelButton)
                 onActivated: review.finish(-1)
             }
             ConsentButton {
+                id: openButton
                 Layout.preferredHeight: root.shortWindow ? 30 : implicitHeight
                 label: qsTr("Open")
                 primary: true
                 enabled: choices.currentIndex >= 0
+                pointerBounds: root.buttonBounds(openButton)
+                pointerChoice: choices.currentIndex
                 onActivated: review.finish(choices.currentIndex)
             }
         }
