@@ -1211,7 +1211,9 @@ def main():
         parser.error('--expect-switcher-blur requires --native-switcher-focus')
     if args.encoding_preferences_reload and args.native_switcher_focus:
         parser.error('--encoding-preferences-reload requires the viewer exercise')
-    base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
+    verification = ROOT / '.local/verification'
+    verification.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(dir=verification, prefix='remote-firefox-'))
     print(base,flush=True)
     home, browser_home, chrome_home, run = (base/name for name in
         ('desktop-home','firefox-home','chromium-home','session'))
