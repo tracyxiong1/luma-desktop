@@ -605,7 +605,8 @@ impl Luma {
                 && state.clipboard_history.enabled
                 && state.clipboard_history_available()
             {
-                if let Ok(read) = state.request_clipboard_capture(&mime, limit) {
+                if let Ok(mut read) = state.request_clipboard_capture(&mime, limit) {
+                    read.wake_on_readable(&state.loop_handle);
                     let pending_formats = formats
                         .into_iter()
                         .filter_map(|(format, source)| {
