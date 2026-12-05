@@ -235,8 +235,8 @@
     },
     {
       "file": "patches/0009-wake-on-established-client-input.patch",
-      "sha256": "cda5e9ba8dfb406ef790f390572ac26d956108485a651f95d5da5e61562d66b1",
-      "size": 1568
+      "sha256": "cd2689b0c4fcd05fb040c4bb15d5e7124ede2b54dd564910fcd00c4ba9eab2d4",
+      "size": 1633
     }
   ],
   "source_packages": [

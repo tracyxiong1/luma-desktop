@@ -1,6 +1,6 @@
 --- a/src/screen.c
 +++ b/src/screen.c
-@@ -4366,9 +4366,41 @@
+@@ -4366,9 +4366,42 @@
  }
  
  /*
@@ -9,20 +9,21 @@
 + */
 +static int wait_for_client_input(int wait) {
 +	static double last_wakeup;
++	rfbClientPtr client = screen ? screen->clientHead : NULL;
 +	struct timeval timeout;
 +	fd_set readable;
 +	int ready;
 +
-+	if (wait <= 0 || !screen || screen->maxFd < 0 || screen->maxFd >= FD_SETSIZE ||
-+	    client_count != 1 || client_normal_count != 1 || !all_clients_initialized() ||
-+	    dnow() - last_wakeup < 0.008) {
++	if (wait <= 0 || !client || client->next || client->state != RFB_NORMAL || client->onHold ||
++	    client->sock < 0 || client->sock >= FD_SETSIZE || dnow() - last_wakeup < 0.008) {
 +		return 0;
 +	}
 +
-+	readable = screen->allFds;
++	FD_ZERO(&readable);
++	FD_SET(client->sock, &readable);
 +	timeout.tv_sec = wait / 1000;
 +	timeout.tv_usec = (wait % 1000) * 1000;
-+	ready = select(screen->maxFd + 1, &readable, NULL, NULL, &timeout);
++	ready = select(client->sock + 1, &readable, NULL, NULL, &timeout);
 +	if (ready > 0) {
 +		if (!last_wakeup) {
 +			rfbLog("LUMA_RFB_INPUT_WAKE observed client readiness\n");
@@ -42,7 +43,7 @@
  	int cnt = 0, tile_diffs = 0, skip_pe = 0, wait;
  	double tm, dtr, dt = 0.0;
  	time_t start = time(NULL);
-@@ -4728,6 +4760,11 @@
+@@ -4728,6 +4761,11 @@
  				}
  			}
  
