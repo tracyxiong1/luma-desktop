@@ -58,6 +58,31 @@ fn json_bytes(value: &Value) -> usize {
         .len()
 }
 
+fn update_field(model: &mut Value, key: &str, value: Value) -> bool {
+    if let Some(previous) = model.get_mut(key) {
+        if *previous == value {
+            return false;
+        }
+        *previous = value;
+    } else {
+        model[key] = value;
+    }
+    true
+}
+
+fn update_optional_field(model: &mut Value, key: &str, value: Option<Value>) -> bool {
+    match value {
+        Some(value) => update_field(model, key, value),
+        None => model.as_object_mut().unwrap().remove(key).is_some(),
+    }
+}
+
+macro_rules! update_window_fields {
+    ($window:ident, $changed:ident, {$($key:literal: $value:expr),* $(,)?}) => {
+        $($changed |= update_field(&mut $window, $key, json!($value));)*
+    };
+}
+
 struct SnapshotWire {
     header: Vec<u8>,
     body: Vec<u8>,
@@ -268,6 +293,17 @@ impl Peer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reused_window_fields_report_changes_and_clear_optional_metadata() {
+        let mut window = json!({"id": 5, "gtk_menu": {"path": "/menu"}, "buffer": null});
+        assert!(!update_field(&mut window, "buffer", Value::Null));
+        assert!(!update_optional_field(&mut window, "explicit_srgb", None));
+        assert!(update_field(&mut window, "id", json!(6)));
+        assert!(update_optional_field(&mut window, "gtk_menu", None));
+        assert!(update_optional_field(&mut window, "explicit_srgb", Some(json!(true))));
+        assert_eq!(window, json!({"id": 6, "explicit_srgb": true, "buffer": null}));
+    }
+
     fn local_peer() -> (Peer, UnixStream) {
         let (stream, reader) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
@@ -450,10 +486,8 @@ impl Control {
     }
 
     fn refresh(&mut self, state: &mut Luma) -> bool {
-        let model = state.control_model();
-        let changed = model != self.model;
+        let changed = state.update_control_model(&mut self.model);
         if changed {
-            self.model = model;
             self.revision += 1;
             self.snapshot.take();
         }
@@ -1678,7 +1712,21 @@ impl Luma {
     }
 
     pub(crate) fn control_model(&mut self) -> Value {
+        let mut model = Value::Null;
+        self.update_control_model(&mut model);
+        model
+    }
+
+    fn update_control_model(&mut self, previous: &mut Value) -> bool {
         self.refresh_overview();
+        // Reuse the fields at each list position. A reordered or replaced
+        // window updates the same fields, including its identity.
+        let mut old_windows = match previous.get_mut("windows").map(Value::take) {
+            Some(Value::Array(windows)) => windows,
+            _ => Vec::new(),
+        }
+        .into_iter();
+        let mut windows_changed = false;
         let mut windows: Vec<_> = self
             .space
             .elements()
@@ -1742,7 +1790,9 @@ impl Luma {
                     .into_iter()
                     .map(|tile| (tile.name().to_owned(), json!(self.tile_refusal(window, tile))))
                     .collect();
-                let mut value = json!({"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
+                let mut value = old_windows.next().unwrap_or_else(|| json!({}));
+                let modal_target = self.modal_target(window);
+                update_window_fields!(value, windows_changed, {"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
@@ -1750,9 +1800,8 @@ impl Luma {
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
-                "blocked_by": (self.modal_target(window) != *window).then(|| self.window_ids.get(&self.modal_target(window))).flatten(),
+                "blocked_by": (modal_target != *window).then(|| self.window_ids.get(&modal_target)).flatten(),
                 "x":location.x, "y":location.y, "width":geometry.size.w, "height":geometry.size.h,
-                "geometry_offset":{"x":geometry.loc.x,"y":geometry.loc.y},
                 "popup_count":surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface)).count(),
                 "x11_id":window.x11_surface().map(|x| x.window_id()),
                 "client_generation":self.launch_window_client_generation(window).map(|g|g.to_string()),
@@ -1776,44 +1825,42 @@ impl Luma {
                 "tile_right_refusal": tile_refusals["right"],
                 "layout_pending":pending_layout.is_some(),
                 "active":self.active_window.as_ref() == Some(window)});
-                if let Some(requested_mode) = requested_mode {
-                    value["requested_mode"] = requested_mode;
-                }
-                value["x11_owner"] = self.window_owners.window_snapshot(window);
-                value["input_popups"] = Value::Array(input_popups);
-                value["buffer"] = buffer.unwrap_or(Value::Null);
-                value["tile_refusals"] = Value::Object(tile_refusals);
-                if window.x11_surface().is_some() {
-                    value["x11_document_root"] = json!(self.x11_document_window_key(window).is_some());
-                }
-                if surface.as_deref().is_some_and(crate::color_management::explicit_srgb) {
-                    value["explicit_srgb"] = json!(true);
-                }
+                windows_changed |= update_field(&mut value, "geometry_offset",
+                    json!({"x":geometry.loc.x,"y":geometry.loc.y}));
+                windows_changed |= update_optional_field(&mut value, "requested_mode", requested_mode);
+                let x11_owner = self.window_owners.window_snapshot(window);
+                let has_x11_owner = x11_owner.is_object();
+                windows_changed |= update_field(&mut value, "x11_owner", x11_owner);
+                windows_changed |= update_field(&mut value, "input_popups", Value::Array(input_popups));
+                windows_changed |= update_field(&mut value, "buffer", buffer.unwrap_or(Value::Null));
+                windows_changed |= update_field(&mut value, "tile_refusals", Value::Object(tile_refusals));
+                windows_changed |= update_optional_field(&mut value, "x11_document_root",
+                    window.x11_surface().map(|_| json!(self.x11_document_window_key(window).is_some())));
+                windows_changed |= update_optional_field(&mut value, "explicit_srgb",
+                    surface.as_deref().is_some_and(crate::color_management::explicit_srgb).then(|| json!(true)));
                 let menu = match window.x11_surface() {
-                    Some(x11) if value["x11_owner"].is_object() => crate::gtk_shell::x11_menu_export(x11),
+                    Some(x11) if has_x11_owner => crate::gtk_shell::x11_menu_export(x11),
                     Some(_) => None,
                     None => surface.as_deref().and_then(crate::gtk_shell::menu_export),
                 };
-                if let Some(menu) = menu {
-                    value["gtk_menu"] = json!(menu);
-                }
+                windows_changed |= update_optional_field(&mut value, "gtk_menu", menu.map(|menu| json!(menu)));
                 let qt_menu = match window.x11_surface() {
-                    Some(x11) if value["x11_owner"].is_object() => crate::qt_appmenu::x11_menu_export(x11),
+                    Some(x11) if has_x11_owner => crate::qt_appmenu::x11_menu_export(x11),
                     Some(_) => None,
                     None => surface.as_deref().and_then(crate::qt_appmenu::menu_export),
                 };
-                if let Some(menu) = qt_menu {
-                    value["dbus_menu"] = json!(menu);
-                }
+                windows_changed |= update_optional_field(&mut value, "dbus_menu", qt_menu.map(|menu| json!(menu)));
                 Some(value)
             })
             .collect();
+        windows_changed |= old_windows.len() != 0;
         self.applications.refresh(&windows);
         self.prune_grouped_work();
         for window in &mut windows {
-            window["application"] = json!(window["id"]
+            let application = json!(window["id"]
                 .as_u64()
                 .and_then(|id| self.applications.application_for(id)));
+            windows_changed |= update_field(window, "application", application);
         }
         self.refresh_switcher(&windows);
         let outputs: Vec<_> = self
@@ -1950,6 +1997,12 @@ impl Luma {
                 }
             }
         }
-        model
+        // Both values have a null window slot during the outer comparison.
+        // The window list was compared field by field while updating it.
+        let windows = model["windows"].take();
+        let changed = windows_changed || *previous != model;
+        model["windows"] = windows;
+        *previous = model;
+        changed
     }
 }
