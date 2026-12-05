@@ -1263,7 +1263,7 @@ pub fn init_winit(
         && std::env::var_os("LUMA_REMOTE_KEY_REDRAW").as_deref() != Some(std::ffi::OsStr::new("0"));
     let pointer_redraw_enabled = remote_redraw_available
         && std::env::var_os("LUMA_REMOTE_POINTER_REDRAW").as_deref()
-            != Some(std::ffi::OsStr::new("0"));
+            == Some(std::ffi::OsStr::new("1"));
     let input_redraw_enabled = key_redraw_enabled || pointer_redraw_enabled;
     let mut canvas = render::Canvas::new(retain_host, presenter);
 
