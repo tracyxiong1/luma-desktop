@@ -1422,6 +1422,7 @@ ApplicationWindow {
                 id: historyViewport
                 objectName: "history-receipts"
                 accessibleLabel: qsTr("File task receipts")
+                readingContext: historyDialog.visible ? "history:" + historyDialog.currentPage : ""
                 model: historyDialog.visible ? historyDialog.view.items : []
                 delegate: ColumnLayout {
                     id: historyRow
@@ -1503,6 +1504,7 @@ ApplicationWindow {
                 id: queueViewport
                 objectName: "file-task-queue"
                 accessibleLabel: qsTr("File task queue entries")
+                readingContext: queueDialog.visible ? "queue:" + queueDialog.page : ""
                 view.spacing: 10
                 model: queueDialog.visible ? queueDialog.view.batches : []
                 delegate: ColumnLayout {
@@ -1546,7 +1548,8 @@ ApplicationWindow {
         readonly property var scrollState: ({
             y: results.contentY - results.originY,
             atBeginning: results.atYBeginning,
-            atEnd: results.atYEnd
+            atEnd: results.atYEnd,
+            focused: viewport.activeFocus
         })
 
         Layout.fillWidth: true
@@ -1593,7 +1596,7 @@ ApplicationWindow {
                 if (index < 0) index = indexAt(x, y + spacing)
                 const item = itemAtIndex(index)
                 if (!item || !item.height) return null
-                return { index: index, position: item.modelData.position, height: item.height,
+                return { index: index, id: item.modelData.id, position: item.modelData.position, height: item.height,
                          inset: Math.max(0, y - item.y), atEnd: atYEnd && !atYBeginning }
             }
             function rememberReadingAnchor() {
@@ -1610,14 +1613,15 @@ ApplicationWindow {
             function restoreReadingAnchor() {
                 if (!reflowing) return
                 const anchor = readingAnchor
-                if (anchor && anchor.index < count) {
+                const index = anchor ? model.findIndex(row => row.id === anchor.id) : -1
+                if (index >= 0) {
                     forceLayout()
                     if (anchor.atEnd) {
                         positionViewAtEnd()
                     } else {
-                        positionViewAtIndex(anchor.index, ListView.Beginning)
+                        positionViewAtIndex(index, ListView.Beginning)
                         forceLayout()
-                        const item = itemAtIndex(anchor.index)
+                        const item = itemAtIndex(index)
                         if (item) scrollBy(item.height * anchor.inset / anchor.height)
                     }
                 }
@@ -3436,6 +3440,7 @@ ApplicationWindow {
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             queueScroll: queueDialog.visible ? queueViewport.scrollState : null,
+            queueReadingPosition: queueDialog.visible ? queueViewport.view.readingPosition() : null,
             queueNavigation: queueDialog.visible ? {
                 page: queueDialog.page, pages: queueDialog.view.pages, loading: queueDialog.view.loading,
                 ids: queueDialog.view.batches.map(row => row.id), newer: box(queueNewer), older: box(queueOlder)
@@ -3476,6 +3481,7 @@ ApplicationWindow {
             historyNewer: box(historyNewer), historyOlder: box(historyOlder),
             historyClose: box(historyDialog.standardButton(Dialog.Close)),
             historyScroll: historyDialog.visible ? historyViewport.scrollState : null,
+            historyReadingPosition: historyDialog.visible ? historyViewport.view.readingPosition() : null,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,

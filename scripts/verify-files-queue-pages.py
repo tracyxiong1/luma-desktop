@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the live Queue Details window over the full 4096-item batch limit."""
+"""Verify Files task list reflow and Queue Details over the 4096-item batch limit."""
 
 import argparse
 import hashlib
@@ -28,7 +28,7 @@ ITEMS = 4096
 PAGE = 64
 
 
-def fixture(profile, home):
+def fixture(profile, home, task_list_reflow=False):
     environment = dict(os.environ, HOME=str(home), **profile.environment())
     with REOPEN['request'](environment, 'queue_history') as worker:
         events = [json.loads(line) for line in worker.stdout]
@@ -37,9 +37,10 @@ def fixture(profile, home):
     batch_id = str(uuid.uuid4())
     old_source = home.joinpath(*('source-segment-'+'x'*120 for _ in range(11)))
     old_destination = home.joinpath(*('destination-segment-'+'y'*120 for _ in range(11)))
+    created = time.time_ns()
     with sqlite3.connect(database) as db:
         db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
-                   (batch_id, time.time_ns(), 'copy', 'cancelled'))
+                   (batch_id, created, 'copy', 'cancelled'))
         # Write historical metadata with realistic long path lengths. Paging
         # neither performs file I/O on these paths nor modifies the old batch.
         rows = (
@@ -49,6 +50,21 @@ def fixture(profile, home):
             for index in range(ITEMS)
         )
         db.executemany('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)', rows)
+        if task_list_reflow:
+            for index in range(12):
+                batch, item = str(uuid.uuid4()), str(uuid.uuid4())
+                message = f'Copy stopped while reading {old_source / f"report-{index:02d}.txt"}.'
+                db.execute('INSERT INTO batches(id,created,operation,state,message) VALUES(?,?,?,?,?)',
+                           (batch, created-index-1, 'copy', 'failed', message))
+                db.execute('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)',
+                           (item, batch, 0, '{}', 'failed'))
+    if task_list_reflow:
+        journals = profile.path/'state/luma/file-tasks'
+        journals.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for index in range(12):
+            receipt = str(uuid.uuid4())
+            (journals/f'{receipt}.json').write_text(json.dumps(dict(id=receipt, operation='copy', state='failed',
+                source=str(old_source/f'report-{index:02d}.txt'), destination=str(old_destination/f'report-{index:02d}.txt'))))
     return batch_id, database
 
 
@@ -90,6 +106,75 @@ def fit_compact_primary(desk, original, result):
             return window
 
     return wait(fitted, 'the original Files exactly fits the currently presented 320-pixel work area')
+
+
+def verify_task_list_reflow(desk, original, result, pane, label):
+    def ui():
+        return STATE(desk.run)['ui']
+
+    def reading_position():
+        return ui()[pane+'ReadingPosition']
+
+    def focused():
+        value = ui()
+        return value['rootActive'] and value[pane+'Scroll']['focused']
+
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessibility(desk.session, desk.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=original['pid']), 'the original Files registers with AT-SPI')
+        node = actor.node(label, 'list')
+        assert actor.request('focus', path=node['path'])
+        wait(focused, f'AT-SPI focuses the {pane} list')
+    finally:
+        actor.close()
+    anchor = wait(reading_position, f'the {pane} list shows its first entry')
+    for _ in range(6):
+        if anchor['index'] > 0:
+            break
+        desk.send('key', 'Page_Down')
+        anchor = wait(lambda: point if (point := reading_position()) and point != anchor else None,
+                      f'Page Down advances the {pane} viewport')
+    assert anchor['index'] > 0, anchor
+    for _ in range(36):
+        if .35 <= anchor['inset'] / anchor['height'] <= .7:
+            break
+        desk.send('key', 'Down')
+        anchor = wait(lambda: point if (point := reading_position()) and point != anchor else None,
+                      f'Down advances within the {pane} list')
+    assert .35 <= anchor['inset'] / anchor['height'] <= .7, anchor
+    result['before'] = anchor
+    fit_compact_primary(desk, original, result)
+    wait(lambda: ui()['compactWidth'] and focused(), f'the compact {pane} list keeps keyboard focus')
+    result['narrow'] = wait(reading_position, f'the compact {pane} list has a readable entry')
+    resize_primary(desk, 640, 800)
+    wait(lambda: not ui()['compactWidth'] and focused(), f'the widened {pane} list keeps keyboard focus')
+    result['wide_again'] = wait(reading_position, f'the widened {pane} list has a readable entry')
+
+
+def exercise_task_lists(desk, record, result):
+    resize_primary(desk, 640, 800)
+    original = desk.open_app('Files', FILES)
+    desk.control_click('files-state.json', FILES, 'queueButton')
+    wait(lambda: (ui := STATE(desk.run)['ui'])['queueVisible'] and len(ui['queueNavigation']['ids']) == 13,
+         'the Queue shows the original batch and 12 settled batches')
+    verify_task_list_reflow(desk, original, result.setdefault('queue_reading', {}),
+                            'queue', 'File task queue entries')
+    desk.send('key', 'Escape')
+    wait(lambda: not STATE(desk.run)['ui']['queueVisible'], 'the Queue closes')
+    desk.control_click('files-state.json', FILES, 'taskHistory')
+    wait(lambda: (ui := STATE(desk.run)['ui'])['historyVisible'] and ui['historyCount'] == 12,
+         'History shows its settled receipts')
+    verify_task_list_reflow(desk, original, result.setdefault('history_reading', {}),
+                            'history', 'File task receipts')
+    for pane in ('queue', 'history'):
+        trace = result[pane+'_reading']
+        before = trace['before']
+        for layout in ('narrow', 'wide_again'):
+            after = trace[layout]
+            assert after['id'] == before['id'], (pane, trace)
+            assert abs(after['inset'] / after['height'] - before['inset'] / before['height']) < .015, (pane, trace)
+        record(f'{pane.capitalize()} preserves its entry, reading position and focus through both width changes')
 
 
 def exercise(desk, batch_id, database, record, result, compact):
@@ -328,8 +413,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--task-list-reflow', action='store_true',
+                        help='exercise Queue and History reflow on a compact primary output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.task_list_reflow and not args.compact_primary:
+        parser.error('--task-list-reflow requires --compact-primary')
     base = ROOT/'.local/verification'/f'files-queue-pages-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(mode=0o700, parents=True)
@@ -339,6 +428,7 @@ def main():
                'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
     result = dict(passed=False, remote_input=args.remote_input, compact_primary=args.compact_primary,
+                  task_list_reflow=args.task_list_reflow,
                   checks=[], item_count=ITEMS,
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
 
@@ -358,7 +448,7 @@ def main():
                 result['source_sha256'][source] = hashlib.sha256((product/source).read_bytes()).hexdigest()
         profile = SessionProfile(base/'profile')
         try:
-            batch_id, database = fixture(profile, home)
+            batch_id, database = fixture(profile, home, args.task_list_reflow)
         finally:
             profile.close()
         reply_sizes = []
@@ -388,7 +478,10 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = HELPERS.Desktop(run, session, control, remote)
-                    exercise(desk, batch_id, database, record, result, args.compact_primary)
+                    if args.task_list_reflow:
+                        exercise_task_lists(desk, record, result)
+                    else:
+                        exercise(desk, batch_id, database, record, result, args.compact_primary)
                     if bundle:
                         release_checks['verify_qt'](desk.window(FILES)['pid'], product, 'files/main.py')
                 finally:
