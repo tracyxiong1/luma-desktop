@@ -11,7 +11,8 @@ import time
 from unittest.mock import patch
 
 from control_client import ControlClient
-from file_search_worker import Index, LIMIT_RESULTS
+from file_search_worker import Index, LIMIT_RESULTS, LIMIT_ROWS
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -104,18 +105,23 @@ def verify_name_budget(base, record):
             os.close(index.fd)
 
 
-def prepare(home):
+def prepare_names(home, count):
     documents = home/'Documents'
     for site in ('Desktop', 'Documents', 'Downloads'):
         (home/site).mkdir(parents=True)
     fd = os.open(documents, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        for number in range(FILE_COUNT):
+        for number in range(count):
             file_fd = os.open(f'Archive ledger {number:05d}.txt', os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                               0o600, dir_fd=fd)
             os.close(file_fd)
     finally:
         os.close(fd)
+    return documents
+
+
+def prepare(home):
+    documents = prepare_names(home, FILE_COUNT)
     with os.scandir(documents) as entries:
         for ordinal, entry in enumerate(entries, start=1):
             if ordinal == FILE_COUNT - 500:
@@ -133,7 +139,7 @@ def process_status(pid):
     return fields
 
 
-def exercise(desk, home, source, ordinal, record):
+def exercise(desk, home, source, ordinal, record, product):
     def snapshot():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -147,6 +153,7 @@ def exercise(desk, home, source, ordinal, record):
     LOCATIONS['query'](desk, '? archive ledger')
     state, rows = wait(broad, 'ranked result window in the real Launcher')
     pid = state['worker_pid']
+    LOCATIONS['verify_worker'](pid, product)
     assert state['limited'] and 'Search limits reached' in state['message']
     assert [row['name'] for row in rows] == [f'Archive ledger {i:05d}.txt' for i in range(LIMIT_RESULTS)]
     record('a broad search shows the ranked result window with a truthful truncation indication',
@@ -182,9 +189,39 @@ def exercise(desk, home, source, ordinal, record):
     record('deleting a result revokes a held selection and Escape reaps the large-tree worker')
 
 
+def exercise_capacity(desk, home, record, product):
+    measure = LOCATIONS['worker_measurement']
+    view = LOCATIONS['search_view']
+    marker = 'Late capacity witness.txt'
+    (home/'Downloads'/marker).touch(mode=0o600)
+    started = time.monotonic()
+    LOCATIONS['query'](desk, '? late capacity witness')
+    state = view(desk, ALL, [], message='Search limits reached')
+    original = measure(state['worker_pid'], product)
+    assert state['limited']
+    record('the shipped row cap omits a match in a later enabled location and explains the incomplete search',
+           files=LIMIT_ROWS + 1, row_limit=LIMIT_ROWS, worker=original,
+           wall_ms=round((time.monotonic()-started)*1000))
+
+    started = time.monotonic()
+    (home/'Documents'/'Archive ledger 00000.txt').unlink()
+    state = view(desk, ALL, [marker])
+    sample = measure(state['worker_pid'], product)
+    assert not state['limited']
+    assert (sample['pid'], sample['start_ticks']) == (original['pid'], original['start_ticks'])
+    record('removing an indexed file admits the omitted match in the same Launcher worker',
+           files=LIMIT_ROWS, worker=sample, wall_ms=round((time.monotonic()-started)*1000))
+
+    desk.send('key', 'Escape')
+    wait(lambda: not Path(f"/proc/{original['pid']}").exists(), 'capped filename worker retired')
+    record('closing the Launcher reaps the capped filename worker')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--capacity', action='store_true', help='exercise the shipped row cap and in-place recovery')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='large-file-search-', dir=ROOT/'.local/verification'))
     run = base/'session'
@@ -193,7 +230,7 @@ def main():
     sources = ('scripts/verify-large-file-search.py', 'scripts/file_search_worker.py',
                'scripts/application_catalog_watch.py', 'scripts/verify-search-locations.py',
                'scripts/verify-session-profile.py', 'shell/main.py', 'shell/file_search.py', 'shell/Shell.qml')
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, capacity=args.capacity, checks=[], source_sha256={
         name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
 
     def record(name, **data):
@@ -201,30 +238,51 @@ def main():
         print(name, data, flush=True)
 
     try:
-        with tempfile.TemporaryDirectory(prefix='scan-fixture-', dir=base) as directory:
-            verify_scan_batches(Path(directory), record)
-        with tempfile.TemporaryDirectory(prefix='name-fixture-', dir=base) as directory:
-            verify_name_budget(Path(directory), record)
+        product, manifest, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+            result['installed_bundle'] = manifest
+            path = 'scripts/file_search_worker.py'
+            assert hashlib.sha256((product/path).read_bytes()).hexdigest() == result['source_sha256'][path]
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        if not args.capacity:
+            with tempfile.TemporaryDirectory(prefix='scan-fixture-', dir=base) as directory:
+                verify_scan_batches(Path(directory), record)
+            with tempfile.TemporaryDirectory(prefix='name-fixture-', dir=base) as directory:
+                verify_name_budget(Path(directory), record)
         with tempfile.TemporaryDirectory(prefix='bulk-fixture-', dir=base) as directory:
             fixture = Path(directory)
             home, profile = fixture/'home', fixture/'profile'
-            source, ordinal = prepare(home)
+            if args.capacity:
+                prepare_names(home, LIMIT_ROWS)
+            else:
+                source, ordinal = prepare(home)
             lease = SessionProfile(profile)
             try:
                 (profile/'config/user-dirs.dirs').write_text(
                     'XDG_DESKTOP_DIR="$HOME/Desktop"\nXDG_DOCUMENTS_DIR="$HOME/Documents"\nXDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
             finally:
                 lease.close()
-            with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
+            with launch(run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
                 result['compositor_sha256'] = session['compositor_build']['sha256']
+                if manifest:
+                    proof['verify_compositor'](session, product, manifest)
+                    proof['verify_qt'](session['shell_pid'], product, 'shell/main.py')
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
-                        exercise(SESSION['Desktop'](run, session, control, remote), home, source, ordinal, record)
+                        desk = SESSION['Desktop'](run, session, control, remote)
+                        if args.capacity:
+                            exercise_capacity(desk, home, record, product)
+                        else:
+                            exercise(desk, home, source, ordinal, record, product)
                     finally:
                         if remote:
                             remote.close(control)
             assert proc.returncode == 0 and [path_identity(path) for path in refs] == before
+        if manifest:
+            result['sealed_after_run'] = Releases(Path(args.installed_bundle[0])).validate(manifest['name']) == (product, manifest)
+            assert result['sealed_after_run']
         record('the isolated session and fixture were removed with the existing display untouched')
         result['passed'] = True
     except Exception as error:

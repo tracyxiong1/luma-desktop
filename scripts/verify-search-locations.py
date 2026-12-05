@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import resource
 import runpy
 import time
 
@@ -66,6 +67,27 @@ def search_view(desk, locations, expected, *, worker=True, message=''):
                 and all(row.get('file_result') for row in rows) and message in state['message']):
             return state
     return wait(ready, f'settled search with {locations} and {expected}')
+
+
+def verify_worker(pid, product):
+    worker = Path(f'/proc/{pid}')
+    argv = (worker/'cmdline').read_bytes().split(b'\0')
+    path = Path(os.fsdecode(argv[1]))
+    assert path.resolve(strict=True) == product/'scripts/file_search_worker.py'
+    return worker
+
+
+def worker_measurement(pid, product):
+    worker = verify_worker(pid, product)
+    pss = next(int(line.split()[1]) for line in (worker/'smaps_rollup').read_text().splitlines()
+               if line.startswith('Pss:'))
+    peak = next(int(line.split()[1]) for line in (worker/'status').read_text().splitlines()
+                if line.startswith('VmHWM:'))
+    fields = (worker/'stat').read_bytes().rsplit(b') ', 1)[1].split()
+    ticks = int(fields[11]) + int(fields[12])
+    return dict(pid=pid, start_ticks=int(fields[19]), cpu_ticks=ticks, pss_kib=pss, peak_rss_kib=peak,
+                cpu_seconds=round(ticks / os.sysconf('SC_CLK_TCK'), 3),
+                address_space_limit_bytes=resource.prlimit(pid, resource.RLIMIT_AS)[0])
 
 
 def location_page(desk):
