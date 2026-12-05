@@ -59,6 +59,7 @@ Window {
                 if (item.objectName && item.objectName.indexOf("content-handler-") === 0) {
                     const point = item.mapToItem(root.contentItem, 0, 0)
                     handlers.push({index: item.index, x: point.x, y: point.y, width: item.width, height: item.height,
+                        focused: item.activeFocus,
                         in_view: item.y >= applications.contentY && item.y + item.height <= applications.contentY + applications.height})
                 }
             }
@@ -159,7 +160,7 @@ Window {
                 return true
             }
             onActiveFocusChanged: if (!activeFocus) confirmationKey = 0
-            Keys.onPressed: function(event) {
+            function handlePress(event) {
                 if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))
                         && navigate(event.key)) {
                     handlerJump.clear()
@@ -178,7 +179,7 @@ Window {
                 handlerJump.clear()
                 if (!event.isAutoRepeat && openButton.enabled) confirmationKey = event.key
             }
-            Keys.onReleased: function(event) {
+            function handleRelease(event) {
                 if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
                 event.accepted = true
                 if (event.isAutoRepeat) return
@@ -186,6 +187,8 @@ Window {
                 confirmationKey = 0
                 if (ready) openButton.forceActiveFocus()
             }
+            Keys.onPressed: event => applications.handlePress(event)
+            Keys.onReleased: event => applications.handleRelease(event)
             delegate: ItemDelegate {
                 required property var modelData
                 required property int index
@@ -193,19 +196,23 @@ Window {
                 width: ListView.view.width
                 text: modelData.name + (modelData.default && !root.controller.folder ? " (Default)" : "")
                 highlighted: root.controller.selected === index
-                enabled: !root.controller.busy
+                focus: ListView.isCurrentItem
+                activeFocusOnTab: false
                 Accessible.role: Accessible.ListItem
                 Accessible.name: text
                 Accessible.focusable: true
                 Accessible.selectable: true
                 Accessible.selected: highlighted
                 function selectHandler() {
+                    if (root.controller.busy) return
                     handlerJump.clear()
                     applications.confirmationKey = 0
                     root.controller.choose(index)
                 }
                 Accessible.onPressAction: if (enabled) selectHandler()
                 onClicked: selectHandler()
+                Keys.onPressed: event => applications.handlePress(event)
+                Keys.onReleased: event => applications.handleRelease(event)
                 id: handlerRow
                 contentItem: RowLayout {
                     spacing: theme.tokens.space.sm

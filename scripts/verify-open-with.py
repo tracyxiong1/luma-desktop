@@ -582,7 +582,9 @@ builtins.__import__=importing
 
             def selection_ready(index):
                 view = chooser_ready()
-                return view and view['ui']['list_focused'] and view['selected'] == index
+                return (view and view['ui']['list_focused'] and view['selected'] == index
+                        and (not args.remote_input or any(row['index'] == index and row.get('focused')
+                                                         for row in view['ui']['handlers'])))
 
             wait(lambda: selection_ready(primary), 'the full chooser starts on the default row')
             launch_count = len(read(desktop/'application-service-state.json')['launches'])
@@ -601,6 +603,31 @@ builtins.__import__=importing
             ev('key', 'a')
             wait(lambda: selection_ready(alternative), 'repeating the initial cycles to the next matching application')
             check('repeating an initial cycles through matching applications after ordinary navigation clears the prefix')
+
+            if not args.remote_input:
+                focus_report = run/'atspi-handler-focus'
+                focus_report.mkdir()
+                access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = access(session, focus_report)
+                events_path = focus_report/'atspi-events.jsonl'
+                try:
+                    actor.node('Alternate Probe', 'list item', focused=True, selected=True)
+                    before = len(events_path.read_text().splitlines()) if events_path.exists() else 0
+                    ev('key', 'Home')
+                    wait(lambda: selection_ready(primary), 'the default handler receives real focus')
+                    default = actor.node('Document Probe (Default)', 'list item', focused=True, selected=True)
+                    ev('key', 'End')
+                    wait(lambda: selection_ready(alternative), 'the alternate handler receives real focus again')
+                    selected = actor.node('Alternate Probe', 'list item', focused=True, selected=True)
+                finally:
+                    actor.close()
+                events = [json.loads(line) for line in events_path.read_text().splitlines()[before:]]
+                gains = [event['path'] for event in events if event['member'] == 'StateChanged'
+                         and event['args'][:2] == ['focused', 1]]
+                assert gains.count(default['path']) == gains.count(selected['path']) == 1, (
+                    'a handler received repeat focus while checking the selection', gains, default['path'], selected['path'])
+                check('AT-SPI gets one focus gain per selected handler without repeating the row during lookup',
+                      alternate=selected, default=default, focus_gains=gains)
         else:
             d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
