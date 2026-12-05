@@ -419,13 +419,17 @@ export class RemoteFiles {
       const response = await json('/files/list');
       const {files, directories = [], truncated} = await response.json();
       if (!current()) return;
+      const previousSelection = this.partial?.archive ?? Array.from(this.selected.values());
+      const filesByName = new Map(files.map(file => [file.name, file]));
       this.selected.clear();
+      for (const previous of previousSelection) {
+        const file = filesByName.get(previous.name);
+        if (file && sameEntry(file, previous)) this.selected.set(file.name, file);
+      }
+      const removed = previousSelection.length - this.selected.size;
       let archiveChanged = false;
       if (this.partial?.archive) {
-        const available = this.partial.archive.map(previous => files.find(file => sameEntry(file, previous)));
-        if (available.every(Boolean)) {
-          for (const file of available) this.selected.set(file.name, file);
-        } else {
+        if (removed) {
           this.partial = null;
           archiveChanged = true;
         }
@@ -476,8 +480,10 @@ export class RemoteFiles {
       this.list.replaceChildren(...folderRows, ...fileRows);
       const listing = truncated ? '仅显示部分文件，请整理远端发件箱。' :
         files.length || directories.length ? '' : '远端发件箱没有可下载的文件。';
-      this.status.textContent = [listing, archiveChanged ? messages.archive_changed : this.resumeMessage()]
-        .filter(Boolean).join(' ');
+      const selectionNotice = removed ? `已取消选择 ${removed} 项（文件已变更或不再可用）。` : '';
+      this.status.textContent = [
+        listing, archiveChanged ? messages.archive_changed : this.resumeMessage(), selectionNotice,
+      ].filter(Boolean).join(' ');
     });
   }
 

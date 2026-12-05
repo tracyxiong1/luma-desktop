@@ -24,7 +24,8 @@ from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import (
-    BrowserFixture, apply_short_preview_size, dialog_action_layout, file_transfer_keyboard_focus,
+    BrowserFixture, apply_short_preview_size, dialog_action_layout, file_archive_selection_on_refresh,
+    file_transfer_keyboard_focus,
     focus_window_menu_action, return_from_window_menu, scroll_toolbar_with_wheel, upload_long_folder_in_short_preview,
 )
 from capture import capture
@@ -718,6 +719,9 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     file_transfer_keyboard_focus(page, root/'Inbox', root/'Outbox')
     assert desk.leases[-1] == active_lease
     record('Firefox restores file action focus after a real reply and preserves a later focus choice')
+    file_archive_selection_on_refresh(page, root/'Outbox')
+    assert desk.leases[-1] == active_lease
+    record('Firefox refresh retains unchanged selections and saves a ZIP with those exact files')
 
     old_lease = desk.leases[-1]
     page.set_viewport_size({'width':900, 'height':700})
@@ -1227,6 +1231,7 @@ def main():
         launch = partial(launch, session_root=product_root, launcher=launcher)
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
     result['viewer_sha256'] = hashlib.sha256((product_root/'remote/viewer.js').read_bytes()).hexdigest()
+    result['files_js_sha256'] = hashlib.sha256((product_root/'remote/files.js').read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     result['browser_fixture_sha256'] = hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest()
 

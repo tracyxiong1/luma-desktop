@@ -538,7 +538,9 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 远程单文件下载中断后，在原页面重新连接，打开“文件”，再点同一个文件名即可续传。浏览器保留最近一次未完成下载的进度。发件箱中的原版本发生变化时，从头下载新版本。[单文件续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#单文件下载续传)
 
-ZIP 下载中断后，在原页面重新连接并打开“文件”。成员版本保持一致时，原勾选项会恢复，再点“下载 ZIP”继续。成员发生变化时，请重新勾选。[ZIP 续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#zip-下载续传)
+刷新 **Remote Outbox** 时，版本一致的文件会保留勾选。已变更或消失的文件会被取消勾选，面板会提示数量。[刷新勾选验证](docs/verification/2026-12-06-m4-outbox-selection-refresh.md)
+
+ZIP 下载中断后，在原页面重新连接并打开“文件”。成员版本保持一致时，原勾选项会恢复，再点“下载 ZIP”继续。成员发生变化时，旧进度清零，未变更的成员保留勾选。可重新勾选变更的文件并从头下载。[ZIP 续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#zip-下载续传)
 
 上传中断后，在原页面重新连接并打开“文件”，点“重试剩余文件”即可补传。网关更换或桌面经过锁屏后，未完成文件会从头上传。[上传续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#文件上传续传)
 

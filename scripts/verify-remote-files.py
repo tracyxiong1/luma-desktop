@@ -19,7 +19,9 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, file_transfer_keyboard_focus, upload_long_folder_in_short_preview
+from browser_fixture import (
+    BrowserFixture, file_archive_selection_on_refresh, file_transfer_keyboard_focus, upload_long_folder_in_short_preview,
+)
 from control_client import ControlClient
 from remote_files import (CAPABILITY, MAX_BATCH_FILES, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES,
                           MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS)
@@ -528,14 +530,14 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
         assert desk.post('/files/archive', dict(resume, offset=second_offset)) == (409, {'error':'file_changed'})
         page.locator('#files-refresh').click()
         expect(desk.status).to_contain_text('归档内容已变化')
-        for choice in choices:
-            expect(choice).not_to_be_checked()
+        expect(choices[0]).not_to_be_checked()
+        expect(choices[1]).to_be_checked()
         expect(button).to_be_disabled()
         select()
         save()
         wait(saved.is_file,'changed members are downloaded from zero')
         latest = page.evaluate('() => window.downloadProbe.requests.at(-1)')
-        assert latest == dict(lease=new_lease, files=offers(), offset=0)
+        assert latest == dict(lease=new_lease, files=list(reversed(offers())), offset=0)
         with ZipFile(saved) as archive:
             assert archive.testzip() is None
             assert archive.read(first.name)==replacement and archive.read(second.name)==b'other member'
@@ -1041,6 +1043,10 @@ def exercise(desk, commands, downloads, playwright, record):
     desk.close_panel()
     assert external.read_bytes()==b'private outside marker'
     record('a single-file download preserves UTF-8 bytes, and Outbox exposes the folder separately while omitting links, FIFOs and oversized files')
+    active_lease = desk.leases[-1]
+    file_archive_selection_on_refresh(page, outbox, download_dir=downloads)
+    assert desk.leases[-1] == active_lease
+    record('refresh keeps unchanged Outbox selections and the real ZIP excludes changed or missing files')
     exercise_folder_download(desk,outbox,downloads,record)
     exercise_resumable_archive(desk,outbox,downloads,record)
     exercise_batch(desk,inbox,outbox,downloads,record)
@@ -1250,6 +1256,7 @@ def main():
         profile = manifest['profile']
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     result['files_js_sha256'] = hashlib.sha256((product/'remote/files.js').read_bytes()).hexdigest()
+    result['browser_fixture_sha256'] = hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest()
 
     def record(message):
         result['checks'].append(message)

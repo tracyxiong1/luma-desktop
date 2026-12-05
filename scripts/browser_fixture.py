@@ -6,6 +6,7 @@ import secrets
 import signal
 import subprocess
 import time
+from zipfile import ZipFile
 
 from playwright.sync_api import expect
 
@@ -128,11 +129,78 @@ def upload_long_folder_in_short_preview(page, staging, inbox):
     panel.get_by_role('button', name='关闭').click()
     wait(panel.is_hidden, 'the short file transfer panel closes')
     assert opener.evaluate('element => document.activeElement === element')
-    assert page.locator('body').get_attribute('data-state') == 'connected'
+    expect(page.locator('body')).to_have_attribute('data-state', 'connected')
     page.set_viewport_size(viewport)
     target.unlink()
     target.parent.rmdir()
     return layout
+
+
+def file_archive_selection_on_refresh(page, outbox, *, download_dir=None):
+    names = ('归档甲.txt', '归档乙.bin', '将替换.txt', '将移除.txt', '新到文件.txt')
+    paths = [outbox / name for name in names]
+    contents = (b'alpha', b'beta\x00\xff', b'old version', b'removed version')
+    for path, content in zip(paths, contents):
+        assert not path.exists()
+        path.write_bytes(content)
+    assert not paths[-1].exists()
+    panel = page.locator('#files-panel')
+    refresh = panel.locator('#files-refresh')
+    archive = panel.locator('#files-archive')
+    saved = download_dir / 'Luma Outbox.zip' if download_dir is not None else None
+
+    def choice(path):
+        return panel.get_by_role('checkbox', name=f'选择 {path.name}', exact=True)
+
+    def reload_outbox():
+        with page.expect_response('**/files/list') as response:
+            refresh.click()
+        assert response.value.ok
+        expect(refresh).to_be_enabled()
+
+    try:
+        page.locator('#files-open').click()
+        expect(refresh).to_be_enabled()
+        for path in paths[:-1]:
+            choice(path).check()
+        reload_outbox()
+        for path in paths[:-1]:
+            expect(choice(path)).to_be_checked()
+        expect(archive).to_have_text('下载 ZIP（4）')
+
+        paths[2].write_bytes(b'a new version of the same name')
+        paths[3].unlink()
+        paths[4].write_bytes(b'new entry')
+        reload_outbox()
+        for path in paths[:2]:
+            expect(choice(path)).to_be_checked()
+        expect(choice(paths[2])).not_to_be_checked()
+        expect(choice(paths[3])).to_have_count(0)
+        expect(choice(paths[4])).not_to_be_checked()
+        expect(panel.locator('#files-status')).to_contain_text('已取消选择 2 项')
+        expect(archive).to_have_text('下载 ZIP（2）')
+        if saved is None:
+            with page.expect_download(timeout=12000) as pending:
+                archive.click()
+            assert pending.value.suggested_filename == 'Luma Outbox.zip'
+            archive_path = pending.value.path()
+        else:
+            assert not saved.exists()
+            archive.click()
+            archive_path = wait(lambda: saved if saved.is_file() else None,
+                                'the actual browser saves the refreshed archive')
+        with ZipFile(archive_path) as zipped:
+            assert set(zipped.namelist()) == set(names[:2])
+            assert zipped.testzip() is None
+            for name, content in zip(names, contents[:2]):
+                assert zipped.read(name) == content
+    finally:
+        if panel.is_visible():
+            panel.get_by_role('button', name='关闭').click()
+        if saved is not None:
+            saved.unlink(missing_ok=True)
+        for path in paths:
+            path.unlink(missing_ok=True)
 
 
 def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
