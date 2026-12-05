@@ -16,7 +16,7 @@ from task_worker import latest_undo, valid_entry_name
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
-READ_ONLY_TASK_REQUESTS = ('history', 'inspect_recovery')
+READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
 def operation_name(operation):
     return 'New folder' if operation == 'mkdir' else operation
@@ -34,6 +34,9 @@ class FileTasks(QObject):
         self._drop_hover = None
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
+        self._history_pages = 1
+        self._history_view = None
+        self._history_page_request = None
         self._recovery={};self._request_operation='';self._request_target=''
         self._feedback_batch_id = ''
         self._rename_selection = None
@@ -181,10 +184,21 @@ class FileTasks(QObject):
 
     @Property('QVariantList',notify=changed)
     def history(self):
+        return self.display_history(self._history)
+
+    @Property('QVariantMap', notify=changed)
+    def historyView(self):
+        if self._history_view is None:
+            return dict(page=0, pages=self._history_pages, items=self.history)
+        return dict(page=self._history_view['page'], pages=self._history_pages,
+                    items=self.display_history(self._history_view['tasks']))
+
+    @staticmethod
+    def display_history(tasks):
         return [dict(id=t['id'],operation=operation_name(t['operation']),state=t['state'],source=display(t.get('source') or ''),
                      destination=display(t.get('destination') or ''),undo=t.get('undo_available',False),message=display(t.get('message','')),can_recover=t['state']=='needs_attention',
                      recovery=('\n'.join(display(step['source'])+' → '+display(step['destination']) for step in t.get('mutations',[])+t.get('recovery_mutations',[])) + ('\nStaging: '+display(t['stage']) if t.get('stage') and not t.get('stage_removed') else '')) if t['state']=='needs_attention' else '')
-                for t in self._history]
+                for t in tasks]
 
     @Property(str,notify=changed)
     def draftName(self):
@@ -624,8 +638,26 @@ class FileTasks(QObject):
         if kind=='task':self._task=event['task'];self._message=self._task.get('message','')
         elif kind=='history':
             self._history=event['tasks']
+            self._history_pages = event.get('pages', 1)
+            if self._history_view is not None:
+                if self._history_view['page'] >= self._history_pages:
+                    self._history_view = None
+                else:
+                    # A recovered or undone older receipt can move into the latest page.
+                    latest = {task['id']: task for task in self._history}
+                    self._history_view['tasks'] = [latest.get(task['id'], task)
+                                                   for task in self._history_view['tasks']]
             if not self._message and any(t['state']=='needs_attention' for t in self._history):
                 self._message='Some tasks need attention. Open History to inspect their recorded locations.'
+        elif (kind == 'history_page' and self._history_page_request is not None
+              and event['request_id'] == self._history_page_request):
+            self._history_pages = event['pages']
+            if event['page'] == 0:
+                self._history = event['tasks']
+                self._history_view = None
+            else:
+                self._history_view = event
+            self._history_page_request = None
         elif kind=='recovery_plan':self._recovery=event['plan']
         elif kind=='error':self._message=event['message']
         elif kind=='batches':self._batches=event['batches']
@@ -680,7 +712,24 @@ class FileTasks(QObject):
 
     @Slot()
     def reloadHistory(self):
-        if not self.busy and not self.closing:self.launch(dict(operation='history'))
+        self.dismissHistory()
+        if not self.busy and not self.closing:
+            self.launch(dict(operation='history'))
+
+    @Slot()
+    def dismissHistory(self):
+        self._history_view = None
+        self._history_page_request = None
+        self.changed.emit()
+
+    @Slot(int)
+    def showHistoryPage(self, page):
+        if not self.busy and not self.closing and 0 <= page < self._history_pages:
+            if page == 0:
+                self.reloadHistory()
+            else:
+                self._history_page_request = str(uuid.uuid4())
+                self.launch(dict(operation='history_page', id=self._history_page_request, page=page))
 
     @Slot()
     def undoLatest(self):

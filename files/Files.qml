@@ -1365,25 +1365,53 @@ ApplicationWindow {
         modal: true
         title: "File task history"
         standardButtons: Dialog.Close
-        contentItem: ListView {
-            id: historyList
-            clip: true
-            spacing: 8
-            model: historyDialog.visible ? fileTasks.history : []
-            delegate: ColumnLayout {
-                id: historyRow
-                required property var modelData
-                objectName: "history-row-" + modelData.id
-                width: ListView.view.width
-                Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
-                Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
-                Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
-                Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+        readonly property var view: fileTasks.historyView
+        readonly property int currentPage: view.page
+        onCurrentPageChanged: Qt.callLater(historyList.positionViewAtBeginning)
+        onOpened: historyList.positionViewAtBeginning()
+        onClosed: fileTasks.dismissHistory()
+        contentItem: ColumnLayout {
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                visible: historyDialog.view.pages > 1
+                PageButton {
+                    id: historyNewer
+                    label: "Newer"
+                    symbol: "‹"
+                    enabled: historyDialog.currentPage > 0 && !fileTasks.busy
+                    onClicked: fileTasks.showHistoryPage(historyDialog.currentPage - 1)
+                }
+                Label { text: "Page " + (historyDialog.currentPage + 1) + " of " + historyDialog.view.pages }
+                PageButton {
+                    id: historyOlder
+                    label: "Older"
+                    symbol: "›"
+                    enabled: historyDialog.currentPage + 1 < historyDialog.view.pages && !fileTasks.busy
+                    onClicked: fileTasks.showHistoryPage(historyDialog.currentPage + 1)
+                }
             }
-            ScrollBar.vertical: ScrollBar {}
+            ListView {
+                id: historyList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: historyDialog.visible ? historyDialog.view.items : []
+                delegate: ColumnLayout {
+                    id: historyRow
+                    required property var modelData
+                    objectName: "history-row-" + modelData.id
+                    width: ListView.view.width
+                    Label { Layout.fillWidth: true; text: modelData.operation + " · " + modelData.state; textFormat: Text.PlainText }
+                    Button { objectName: "review-recovery-" + modelData.id; text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                    Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label { Layout.fillWidth: true; visible: !!modelData.recovery; text: modelData.recovery; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                }
+                ScrollBar.vertical: ScrollBar {}
+            }
         }
     }
     Dialog {
@@ -1456,7 +1484,7 @@ ApplicationWindow {
             ScrollBar.vertical: ScrollBar {}
         }
     }
-    component BatchPageButton: Button {
+    component PageButton: Button {
         required property string label
         required property string symbol
         text: root.compactWidth ? symbol : label
@@ -1483,14 +1511,14 @@ ApplicationWindow {
                 Layout.alignment: Qt.AlignHCenter
                 Layout.fillWidth: root.compactWidth
                 visible: batchDetailsDialog.pageCount > 1
-                BatchPageButton {
+                PageButton {
                     id: detailsFirst
                     label: "First"
                     symbol: "«"
                     enabled: detailsPrevious.enabled
                     onClicked: fileTasks.showBatchPage(0)
                 }
-                BatchPageButton {
+                PageButton {
                     id: detailsPrevious
                     label: "Previous"
                     symbol: "‹"
@@ -1503,14 +1531,14 @@ ApplicationWindow {
                     horizontalAlignment: Text.AlignHCenter
                     text: "Page " + (batchDetailsDialog.currentPage + 1) + " of " + batchDetailsDialog.pageCount
                 }
-                BatchPageButton {
+                PageButton {
                     id: detailsNext
                     label: "Next"
                     symbol: "›"
                     enabled: batchDetailsDialog.currentPage + 1 < batchDetailsDialog.pageCount && !fileTasks.batchDetailsLoading
                     onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage + 1)
                 }
-                BatchPageButton {
+                PageButton {
                     id: detailsLast
                     label: "Last"
                     symbol: "»"
@@ -3274,6 +3302,8 @@ ApplicationWindow {
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
             historyVisible: historyDialog.visible, historyCount: historyList.count, recoveryButtons: recoveryButtons,
+            historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
+            historyNewer: box(historyNewer), historyOlder: box(historyOlder),
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,

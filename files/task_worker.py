@@ -894,9 +894,27 @@ class Task:
         return False
 
 
-def history(directory):
-    rows=[]
-    for path in sorted(directory.glob('*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True)[:100]:
+HISTORY_PAGE_SIZE = 100
+
+
+def history_page(directory, page=0):
+    if type(page) is not int or page < 0:
+        raise ValueError('Invalid file task history page.')
+    receipts = []
+    for path in directory.glob('*.json'):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 1024 * 1024:
+            receipts.append((info.st_mtime_ns, path.name))
+    receipts.sort(reverse=True)
+    pages = max(1, (len(receipts) + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
+    page = min(page, pages - 1)
+    start = page * HISTORY_PAGE_SIZE
+    rows = []
+    for _, name in receipts[start:start + HISTORY_PAGE_SIZE]:
+        path = directory/name
         try:
             if path.stat().st_size>1024*1024:continue
             value=json.loads(path.read_text())
@@ -906,7 +924,11 @@ def history(directory):
                     message='The worker stopped before completion. Inspect the recorded locations before recovery.')
             rows.append(value)
         except (OSError,ValueError):continue
-    return rows
+    return dict(page=page, pages=pages, tasks=rows)
+
+
+def history(directory):
+    return history_page(directory)['tasks']
 
 
 def latest_undo(tasks):
@@ -1030,6 +1052,10 @@ def main():
                 raise ValueError('Another file task is running. Wait for it to finish, then refresh History.') from None
             locked = True
         if request['operation']=='history':return 0
+        if request['operation'] == 'history_page':
+            channel.emit(event='history_page', request_id=request['id'],
+                         **history_page(directory, request['page']))
+            return 0
         if request['operation'] in ('inspect_recovery','recover'):
             from recovery import inspect, apply
             if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
@@ -1050,11 +1076,11 @@ def main():
     except BaseException as error:
         channel.emit(event='error',message=task_error_message(error))
     finally:
-        if locked:
+        if locked and request['operation'] != 'history_page':
             import file_queue
             # Assign the same ordering point to both views while the mutation lock is held.
             journal_ns = time.monotonic_ns()
-            channel.emit(event='history', tasks=history(directory), journal_ns=journal_ns)
+            channel.emit(event='history', **history_page(directory), journal_ns=journal_ns)
             channel.emit(event='batches', batches=file_queue.history(directory, idle=True), journal_ns=journal_ns)
         lock.close()
     return 0

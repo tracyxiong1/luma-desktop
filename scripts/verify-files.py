@@ -19,6 +19,7 @@ import termios
 import time
 import traceback
 from urllib.parse import unquote_to_bytes, urlsplit
+from uuid import uuid4
 
 from application_model import install_fixture_entry
 from capture import capture
@@ -75,6 +76,8 @@ def main():
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--task-review-reader', action='store_true',
                         help='verify read-only task dialogs preserve the current directory scan')
+    parser.add_argument('--task-history-pagination', action='store_true',
+                        help='recover an interrupted task after more than 100 later receipts')
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken Files tabs, PDF search or file task feedback')
     parser.add_argument('--standard-task-announcements', action='store_true',
                         help='require the reader to consume the standard AT-SPI Announcement signal')
@@ -110,6 +113,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
+    if args.task_history_pagination and not (args.tasks and args.task_recovery):
+        parser.error('--task-history-pagination requires --tasks and --task-recovery')
     args.preview_find = args.preview_find or args.preview_password
     if args.directory_size < 2 or args.sort_trials < 1:
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
@@ -3963,7 +3968,36 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     finally:os.close(fd)
                     wait(lambda:not files().get('task_busy',True) and any(t['id']==interrupted_id and t['state']=='needs_attention'for t in files().get('task_history',[])),'real task worker death and durable interrupted history')
                     assert window()['pid']==app_pid and (fixture/'interrupted-ui.txt').read_text()=='later edit' and not (fixture/'a.txt').exists()
+                    if args.task_history_pagination:
+                        journals = run/'state/luma/file-tasks'
+                        interrupted = journals/(interrupted_id+'.json')
+                        # Place valid, settled receipts after the real interrupted rename.
+                        stamp = max(time.time_ns(), interrupted.stat().st_mtime_ns) + 1
+                        for position in range(102):
+                            receipt_id = str(uuid4())
+                            path = journals/(receipt_id+'.json')
+                            path.write_text(json.dumps(dict(id=receipt_id, operation='copy', state='completed',
+                                                           source=f'Completed fixture {position}')))
+                            os.utime(path, ns=(stamp+position, stamp+position))
                     click('taskHistory')
+                    if args.task_history_pagination:
+                        def history_page(page, size=None):
+                            value = files()
+                            ui = value['ui']
+                            return (ui['historyVisible'] and ui['historyPage'] == page
+                                    and ui['historyPages'] == 2 and not value['task_busy']
+                                    and (size is None or ui['historyCount'] == size))
+
+                        wait(lambda: history_page(0, 100), 'latest History page shows the bounded recent receipts')
+                        assert all(row['id'] != interrupted_id for row in files()['task_history'])
+                        click('historyOlder')
+                        wait(lambda: history_page(1), 'actual Older control opens earlier receipts')
+                        click('historyNewer')
+                        wait(lambda: history_page(0, 100), 'actual Newer control restores the recent receipts')
+                        click('historyOlder')
+                        wait(lambda: history_page(1), 'older receipts can be reopened before review')
+                        record('the original interrupted task remains reachable after 102 later History receipts',
+                               task_id=interrupted_id, visible_pages=files()['ui']['historyPages'])
                     review=wait(lambda:next((v for v in files()['ui'].get('recoveryButtons',[])if v['id']==interrupted_id),None),'real interrupted task review button')
                     if args.task_review_reader:
                         wait(lambda: not files()['task_busy'], 'History finishes before the first recovery inspection')
