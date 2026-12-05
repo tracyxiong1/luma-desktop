@@ -194,7 +194,7 @@ def recover_missed_releases(page, held, notes, defer_resize, input_frames, recor
     return resized
 
 
-def exercise_firefox(desk, browser, run, browser_home, record):
+def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_preferences_reload=False):
     page, control = desk.page, desk.control
     link = (run/'remote-url').read_text().strip()
     anonymous = page.context.new_page()
@@ -737,9 +737,18 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     assert desk.leases[-1] == old_lease
     page.set_viewport_size({'width':1440, 'height':1040})
     wait(lambda:current_scroll()==[0, 0], 'Firefox is clamped before reloading')
+    offer_count = len(encodings)
+    offset = exporter_log.stat().st_size
     page.reload(wait_until='domcontentloaded')
     desk.ready()
     display_state(desk, 1280, 800, DPR)
+    if encoding_preferences_reload:
+        bandwidth = page.locator('#bandwidth-saving')
+        expect(bandwidth).to_have_attribute('data-mode', 'manual')
+        expect(bandwidth).to_be_checked()
+        verify_frame_encoding(encodings[offer_count:offer_count + 1], exporter_log,
+                              bandwidth_saving=True, offset=offset)
+        record('Firefox offers lossless Tight on its first connection after reloading the manual preference')
     assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
     assert current_scroll() == [0, 0]
     page.set_viewport_size({'width':900, 'height':700})
@@ -1187,6 +1196,8 @@ def main():
                         help='require either immediate cancellation or recovery after a missed blur')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--encoding-preferences-reload', action='store_true',
+                        help='require the manual lossless preference to survive Firefox’s viewer reload')
     args=parser.parse_args()
     if args.recover_missed_focus and not args.native_firefox:
         parser.error('--recover-missed-focus requires --native-firefox')
@@ -1194,6 +1205,8 @@ def main():
         parser.error('--native-switcher-focus requires --native-firefox')
     if args.expect_switcher_blur and not args.native_switcher_focus:
         parser.error('--expect-switcher-blur requires --native-switcher-focus')
+    if args.encoding_preferences_reload and args.native_switcher_focus:
+        parser.error('--encoding-preferences-reload requires the viewer exercise')
     base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
     print(base,flush=True)
     home, browser_home, chrome_home, run = (base/name for name in
@@ -1246,7 +1259,8 @@ def main():
                     try:
                         result['firefox_version']=browser.browser.version
                         desk=VIEWER(browser.page,run,session,control)
-                        original=exercise_firefox(desk,browser,run,browser_home,record)
+                        original = exercise_firefox(desk, browser, run, browser_home, record,
+                                                    encoding_preferences_reload=args.encoding_preferences_reload)
                         second_run = base/'chromium'
                         second_run.mkdir()
                         chrome=BrowserFixture(second_run,p,environment={'HOME':str(chrome_home)})

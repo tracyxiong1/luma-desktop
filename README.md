@@ -572,7 +572,7 @@ python3 scripts/verify-remote-owner.py
 
 该入口使用 noVNC 无损 RFB 导出独立 Xvfb 上的 Luma Wayland 输出，作为 M0 静态清晰度参考。
 
-浏览器根据页面资源下载速度和 RFB 往返耗时选择 Hextile 或无损 Tight。工具栏的 **无损省流量** 显示当前模式，也可手动勾选用 Tight、取消用 Hextile。同一页面重连会继续使用手动选择。[编码与流量验证](docs/verification/2026-11-06-m1-remote-health.md#慢链路自动使用无损-tight)
+浏览器根据页面资源下载速度和 RFB 往返耗时选择 Hextile 或无损 Tight。工具栏的 **无损省流量** 显示当前模式，也可手动勾选用 Tight、取消用 Hextile。当前标签页刷新或重连会保留手动选择，点 **恢复自动** 可重新按链路状况选择。已协商支持的 **连续更新** 开关也会保留选择。[编码与流量验证](docs/verification/2026-11-06-m1-remote-health.md#慢链路自动使用无损-tight) · [刷新与恢复自动验证](docs/verification/2026-12-05-m4-encoding-preferences-reload.md)
 每条浏览器连接的待确认画面数据限制在 256 KiB 内，减少窄带下的探测与画面排队。Chromium 和 Firefox 已在每向 2 Mbit/s 的隔离链路实测 2560×1600 无损画面与键入回显。[高像素密度窄带验证](docs/verification/2026-11-06-m1-remote-health.md#高像素密度窄带传输)
 双向和单向网络黑洞及 80 ms 注入往返延迟已有功能证据。完整网络故障矩阵、端到端延迟和 GPU 仍待验收。
 

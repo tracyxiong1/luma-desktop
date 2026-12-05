@@ -1737,6 +1737,14 @@ try:
             assert leases[-1] != prior_lease and (window()['id'], window()['pid']) == identity
             assert client_state()['text'] == expected
             record('restoring automatic encoding preserves the editor, the current connection and the next reload')
+            # The layout queue check below bounds a held full frame in Tight.
+            if bandwidth.is_checked():
+                bandwidth.uncheck()
+            first_offer = len(encodings)
+            offset = exporter_log.stat().st_size
+            bandwidth.check()
+            observed = wait(lambda: encodings[first_offer:] or None, 'restore Tight for the layout exercise')
+            verify_frame_encoding(observed, exporter_log, bandwidth_saving=True, offset=offset)
 
         if args.display:
             metrics = context.new_cdp_session(page)
