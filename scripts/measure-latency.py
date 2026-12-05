@@ -27,7 +27,7 @@ from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
 from network_fault import FaultProxy
-from releasectl import Releases
+from releasectl import CHROMIUM_RUNTIME, Releases
 from qt_runtime import prepare
 from validation import wait
 from validation_dock import activate_window_menu
@@ -482,6 +482,8 @@ def main():
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--bundled-viewer', action='store_true',
+                        help='open the viewer in the Chromium shipped with the installed bundle')
     parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and samples')
     parser.add_argument('--background-load', action='store_true',
                         help='include eight mapped windows, two with visible continuous updates')
@@ -518,6 +520,8 @@ def main():
         parser.error('--mixed-dpi-dual-output requires --background-load and primary scale 1')
     if args.input_output == 'secondary' and not args.mixed_dpi_dual_output:
         parser.error('--input-output secondary requires --mixed-dpi-dual-output')
+    if args.bundled_viewer and not args.installed_bundle:
+        parser.error('--bundled-viewer requires --installed-bundle')
     product_root, manifest = ROOT, None
     profile = args.profile or 'debug'
     launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', profile]
@@ -535,6 +539,11 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', bundle_name, '--']
         prepare_fixture = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['prepare']
+    viewer_executable = None
+    if args.bundled_viewer:
+        if 'chromium' not in manifest:
+            parser.error('the installed bundle does not include Chromium')
+        viewer_executable = product_root/CHROMIUM_RUNTIME/'chrome'
     client_script = product_root/'tests/clients/render_probe.py'
     if event == 'pointer' and b'--pointer-latency' not in client_script.read_bytes():
         parser.error('the selected release does not include the pointer latency fixture')
@@ -611,13 +620,21 @@ def main():
             assert fixture_qt == session['qt_build']
         probe = [str(product_root/'.local/venv/bin/python'), str(client_script)]
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
-            browser = BrowserFixture(run, playwright)
+            browser = BrowserFixture(run, playwright, chromium_executable=viewer_executable)
             browser_pids = [p.pid for p in browser.children]
             browser_display = browser.display_lease.number
             browser_profile_port = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
             page = browser.page
             cdp = browser.browser.contexts[0].new_cdp_session(page)
             result['browser'] = browser.browser.version
+            viewer_binary = Path('/proc', str(browser.children[-1].pid), 'exe')
+            viewer_path = viewer_binary.resolve(strict=True)
+            if viewer_executable is not None:
+                assert viewer_path == viewer_executable and result['browser'] == manifest['chromium']['version']
+            with viewer_binary.open('rb') as executable:
+                viewer_sha256 = hashlib.file_digest(executable, 'sha256').hexdigest()
+            result['viewer_browser'] = {'executable': str(viewer_path), 'sha256': viewer_sha256,
+                                        'bundled': args.bundled_viewer}
             result['render_backend'] = control.request('metrics')['render_backend']
             sequence = 0
             original_window = None
