@@ -275,12 +275,21 @@ def xwayland(desk, browser, session, root, record, firefox):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--session-root', type=Path, default=ROOT)
-    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--session-root', type=Path, default=ROOT)
+    scope.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--firefox-executable', type=Path)
     args = parser.parse_args()
-    source = args.session_root.resolve(strict=True)
-    root = Path(tempfile.mkdtemp(prefix='remote-clipboard-png-', dir=ROOT/'.local'))
+    source, manifest, launch = args.session_root.resolve(strict=True), None, CLIPBOARD['LAUNCH']
+    if args.installed_bundle:
+        source, manifest, launch = CLIPBOARD['LOCK']['HELPERS']['installed_launch'](*args.installed_bundle)
+        if args.profile and args.profile != manifest['profile']:
+            parser.error('--profile must match the installed bundle')
+    profile = manifest['profile'] if manifest else args.profile or 'debug'
+    verification = ROOT / '.local/verification'
+    verification.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix='remote-clipboard-png-', dir=verification))
     print(root, flush=True)
     paths = ['crates/luma-compositor/src/'+name for name in ('clipboard_history.rs', 'control.rs', 'main.rs',
              'remote_clipboard.rs', 'remote_clipboard_png.rs')]
@@ -288,6 +297,8 @@ def main():
               'index.html', 'style.css', 'viewer.js')]
     result = dict(passed=False, checks=[], source_sha256={
         name: hashlib.sha256((source/name).read_bytes()).hexdigest() for name in paths})
+    if manifest:
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
 
     def record(label):
         result['checks'].append(label)
@@ -297,14 +308,14 @@ def main():
     home.mkdir()
     commands.mkdir()
     locker, _ = CLIPBOARD['LOCK']['build_fixture'](root)
-    launch = root/'locker'
-    launch.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
-    launch.chmod(0o700)
-    flags = ['--profile', args.profile, '--with-remote-clipboard', '--with-x11', '--session-locker', str(launch)]
+    locker_entry = root/'locker'
+    locker_entry.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
+    locker_entry.chmod(0o700)
+    flags = ['--profile', profile, '--with-remote-clipboard', '--with-x11', '--session-locker', str(locker_entry)]
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:
-        with sync_playwright() as playwright, CLIPBOARD['LAUNCH'](
+        with sync_playwright() as playwright, launch(
             run, home, None, remote=True, extra_args=flags, session_root=source
         ) as (_, session), ControlClient(session['runtime']) as control:
             firefox = args.firefox_executable

@@ -117,10 +117,10 @@ class Viewer:
         return self.field.input_value()
 
 
-def default_session(root, playwright, record, *, session_root=ROOT, profile='debug'):
+def default_session(root, playwright, record, *, session_root=ROOT, profile='debug', launch=LAUNCH):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    with LAUNCH(run, home, None, remote=True, extra_args=['--profile', profile],
+    with launch(run, home, None, remote=True, extra_args=['--profile', profile],
                 session_root=session_root) as (_, session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
@@ -518,7 +518,8 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record, *, che
     assert not desk.errors, desk.errors
 
 
-def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug', check_one_shot=False):
+def enabled_session(root, playwright, record, *, session_root=ROOT, profile='debug', check_one_shot=False,
+                    launch=LAUNCH):
     home, run, commands = root/'home', root/'session', root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -528,7 +529,7 @@ def enabled_session(root, playwright, record, *, session_root=ROOT, profile='deb
     launcher.chmod(0o700)
     fixture = build_client(root/'fixture')
     flags = ['--profile', profile, '--with-remote-clipboard', '--session-locker', str(launcher)]
-    with LAUNCH(run, home, None, remote=True, extra_args=flags,
+    with launch(run, home, None, remote=True, extra_args=flags,
                 session_root=session_root) as (_, session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
@@ -679,11 +680,11 @@ def read_xwayland(desk, client, record, *, firefox=False):
     record('XWayland selection survives reconnect locally and requires a fresh copy for the new browser lease')
 
 
-def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='debug', firefox=None):
+def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='debug', firefox=None, launch=LAUNCH):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
     flags = ['--profile', profile, '--with-remote-clipboard', '--with-x11']
-    with LAUNCH(run, home, None, remote=True, demo=False, extra_args=flags, session_root=session_root) as (_, session):
+    with launch(run, home, None, remote=True, demo=False, extra_args=flags, session_root=session_root) as (_, session):
         with ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright, firefox=firefox is not None, firefox_executable=firefox)
             try:
@@ -786,14 +787,24 @@ def verify_close_during_resize(desk, browser, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--session-root', type=Path, default=ROOT)
-    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--session-root', type=Path, default=ROOT)
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--firefox-executable', type=Path, help='run the XWayland checks in Firefox')
     parser.add_argument('--check-one-shot', action='store_true',
                         help='verify exporting a source that finishes and retires before publication')
     args = parser.parse_args()
-    options = dict(session_root=args.session_root.resolve(strict=True), profile=args.profile)
-    base = Path(tempfile.mkdtemp(prefix='remote-clipboard-', dir=ROOT/'.local'))
+    product, manifest, launch = args.session_root.resolve(strict=True), None, LAUNCH
+    if args.installed_bundle:
+        product, manifest, launch = LOCK['HELPERS']['installed_launch'](*args.installed_bundle)
+        if args.profile and args.profile != manifest['profile']:
+            parser.error('--profile must match the installed bundle')
+    profile = manifest['profile'] if manifest else args.profile or 'debug'
+    options = dict(session_root=product, profile=profile, launch=launch)
+    verification = ROOT / '.local/verification'
+    verification.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='remote-clipboard-', dir=verification))
     print(base, flush=True)
     source_paths = (
         'crates/luma-compositor/src/clipboard_history.rs',
@@ -808,9 +819,12 @@ def main():
         'remote/viewer.js',
     )
     result = dict(checks=[], passed=False, source_sha256={
-        name: hashlib.sha256((options['session_root']/name).read_bytes()).hexdigest()
+        name: hashlib.sha256((product/name).read_bytes()).hexdigest()
         for name in source_paths
     })
+    if manifest:
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
+
     def record(message):
         result['checks'].append(message)
         print(message, flush=True)
