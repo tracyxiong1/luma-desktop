@@ -53,6 +53,26 @@ def identity(pid):
         return None
 
 
+def verification_input_method(pid):
+    # A sibling verifier owns its own Fcitx process. Its normal exit does not
+    # change the reference desktop used to check that our test stayed isolated.
+    try:
+        environment = dict(row.split(b'=', 1) for row in
+                           Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in row)
+        theme = environment.get(b'LUMA_THEME_STATE_DIR')
+        runtime = environment.get(b'XDG_RUNTIME_DIR')
+        if not theme or not runtime:
+            return False
+        run = Path(os.fsdecode(theme)).parent.resolve()
+        if not run.is_relative_to((ROOT/'.local/verification').resolve()):
+            return False
+        session = json.loads((run/'session.json').read_bytes())
+        return (isinstance(session, dict) and session.get('ime_pid') == pid
+                and session.get('runtime') == os.fsdecode(runtime))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def reference_processes():
     # Observe existing desktop services, not obsolete numeric PID assumptions.
     result = {}
@@ -60,6 +80,8 @@ def reference_processes():
     for row in rows.splitlines():
         pid, command = row.strip().split(None, 1)
         if command in ('Xtigervnc', 'xfce4-session', 'fcitx5', 'websockify'):
+            if command == 'fcitx5' and verification_input_method(int(pid)):
+                continue
             current = identity(int(pid))
             if current is not None:
                 result[pid] = dict(current, command=command)
