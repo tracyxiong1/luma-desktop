@@ -367,6 +367,10 @@ class Backend:
                     self.bus.send(reply)
                     return True
         if message.path==OBJECT:
+            if (self.open_uri and message.interface == portal_open_uri.LAUNCH
+                    and message.member == portal_open_uri.SCHEME_HANDLERS and message.signature == 's'):
+                self.spawn(self.request(message))
+                return True
             if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
                 extra = (portal_screenshot.XML if self.screenshot else '') + (portal_open_uri.XML if self.open_uri else '')
                 if self.screencast:

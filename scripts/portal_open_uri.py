@@ -12,7 +12,8 @@ import time
 from dbus_next import Message, MessageType, Variant
 
 from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
-from desktop_catalog import normalize_uri, read_entry, resolve_entry_path
+from desktop_catalog import normalize_uri, read_entry, resolve_entry_path, scan_catalog
+from mime_associations import Associations
 from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
@@ -20,6 +21,8 @@ LAUNCH = 'org.luma.impl.portal.OpenURI'
 FILE_IDENTITY = '(ttutxtxt)'
 LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY+'h'
 REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY+'h'
+SCHEME_HANDLERS = 'GetSchemeHandlers'
+MANAGED_SCHEMES = ('http', 'https', 'mailto')
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 XML = f'''<interface name="{INTERFACE}">
 <method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/>
@@ -27,6 +30,8 @@ XML = f'''<interface name="{INTERFACE}">
 <arg type="u" direction="out"/><arg type="a{{sv}}" direction="out"/></method>
 <method name="UpdateChoices"><arg type="o" direction="in"/><arg type="as" direction="in"/></method>
 </interface><interface name="{LAUNCH}">
+<method name="{SCHEME_HANDLERS}"><arg type="s" direction="in"/><arg type="s" direction="out"/>
+<arg type="as" direction="out"/></method>
 <method name="Launch"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="b" direction="in"/><arg type="a{FILE_IDENTITY}" direction="in"/>
 <arg type="h" direction="in"/><arg type="b" direction="out"/></method>
@@ -35,6 +40,17 @@ XML = f'''<interface name="{INTERFACE}">
 <arg type="h" direction="in"/><arg type="b" direction="out"/></method></interface>'''
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
+
+
+def scheme_handlers(scheme, environment):
+    if scheme not in MANAGED_SCHEMES:
+        raise ValueError('Unsupported managed link scheme')
+    entries, _ = scan_catalog(environment, for_handlers=True)
+    # URI schemes have no MIME ancestors. This reads the same ordered
+    # association files as Settings without waiting for a GIO monitor.
+    choices, default = Associations(entries, environment, None).resolve('x-scheme-handler/'+scheme)
+    return [default.removesuffix('.desktop') if default else '',
+            [choice.removesuffix('.desktop') for choice in choices]]
 
 
 def portal_content(uri, identity=None):
@@ -107,6 +123,9 @@ class OpenURI:
 
     async def handle(self, message):
         if message.interface == LAUNCH:
+            if message.member == SCHEME_HANDLERS:
+                result = await asyncio.to_thread(scheme_handlers, message.body[0], self.backend.environment)
+                return Message.new_method_return(message, 'sas', result)
             *arguments, index = message.body
             if index != 0 or len(message.unix_fds) != 1:
                 raise ValueError('Portal launch requires one lifetime descriptor')

@@ -29,6 +29,7 @@ PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
 HELPERS = PORTAL['HELPERS']
 APP_A, APP_B = 'org.luma.PortalUriA', 'org.luma.PortalUriB'
 APP_C = 'org.luma.PortalUriC'
+SCHEME_HANDLER_PATCH = 'dependencies/portal/0010-openuri-resolve-current-scheme-handlers.patch'
 PROBE = ROOT/'tests/clients/portal_uri_probe.py'
 INTERFACE = 'org.freedesktop.portal.OpenURI'
 CHOOSER = 'org.luma.OpenLink'
@@ -259,7 +260,7 @@ def clear_link_defaults(settings, base, opened, record):
     record('Clear Override removes both web defaults together and clears email separately without editing inherited settings')
 
 
-async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None):
+async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *, scheme_lookup=False):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -295,7 +296,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
     def recipient(app_id, uri):
         value = wait(lambda: next((row for row in opened() if row['uri'] == uri), None),
                      'real URI handler argv')
-        assert value['app_id'] == app_id
+        assert value['app_id'] == app_id, (uri, app_id, value['app_id'])
         window = wait(lambda: next((item for item in desk.state()['windows']
             if item['app_id'] == app_id and item['pid'] == value['pid'] and item['mapped']
             and item['visible'] and item['buffer']), None), 'actual Wayland handler window')
@@ -424,6 +425,10 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                           'ossba(ttutxtxt)h', [object_path+'/request/test/forged', APP_A+'.desktop',
                                               'https://example.invalid/', False, [], 0],
                           error='org.freedesktop.DBus.Error.AccessDenied')
+        if scheme_lookup:
+            await caller.call(backend, object_path, 'org.luma.impl.portal.OpenURI', 'GetSchemeHandlers',
+                              's', ['https'], error='org.freedesktop.DBus.Error.AccessDenied')
+            record('an ordinary caller cannot use the frontend-only scheme handler lookup')
         denied = desk.control.request('worker_register_portal_instance', worker_generation='1',
             portal_sequence='1', desktop_id=APP_A+'.desktop', pid=os.getpid(), start_ticks='1',
             process_handle_generation='1')
@@ -507,6 +512,16 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                                          'GetNameOwner', 's', [frontend])
             assert current == original and len(opened()) == 8 and not desk.window(CHOOSER)
             record('the same OpenURI frontend delivers exact HTTP, HTTPS and mailto URIs to the saved defaults')
+
+            manual = 'https://example.invalid/chosen-after-save'
+            handle = await open_uri(manual, ask=True)
+            chooser = wait(lambda: desk.window(CHOOSER), 'the explicit ask still opens the native chooser')
+            choose(handle, chooser, 'URI Handler B')
+            assert await response(handle) == [0, {}]
+            recipient(APP_B, manual)
+            assert len(opened()) == 9
+            record('an explicit chooser selection still overrides the newly saved default for that request')
+
             clear_link_defaults(settings, base, opened, record)
             for handler, uri in (
                 (APP_B, 'http://example.invalid/inherited'),
@@ -517,7 +532,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
                 recipient(handler, uri)
             current, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                          'GetNameOwner', 's', [frontend])
-            assert current == original and len(opened()) == 11 and not desk.window(CHOOSER)
+            assert current == original and len(opened()) == 12 and not desk.window(CHOOSER)
             record('the original OpenURI frontend uses the inherited web and email handlers after the overrides are cleared')
     finally:
         bus.disconnect()
@@ -542,18 +557,19 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
+             'scripts/mime_associations.py',
              'scripts/output_observer.py',
              'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py',
              'dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
-    inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
+    inputs = [Path(__file__), PROBE, ROOT/SCHEME_HANDLER_PATCH, *(ROOT/name for name in names)]
     if args.web_default:
         inputs.extend(ROOT/name for name in (
             'settings/Displays.qml', 'settings/DefaultApplications.qml', 'settings/default_applications.py',
             'scripts/default_applications_model.py', 'scripts/default_applications_worker.py',
-            'scripts/content_handlers.py', 'scripts/mime_preferences.py', 'scripts/mime_associations.py',
+            'scripts/content_handlers.py', 'scripts/mime_preferences.py',
         ))
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
@@ -569,9 +585,12 @@ def main():
             product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = bundle
+            product_names = (PROBE.relative_to(ROOT).as_posix(), *names)
+            if (product/SCHEME_HANDLER_PATCH).is_file():
+                product_names += (SCHEME_HANDLER_PATCH,)
             result['product_source_sha256'] = {
                 name: hashlib.sha256((product/name).read_bytes()).hexdigest()
-                for name in (PROBE.relative_to(ROOT).as_posix(), *names)
+                for name in product_names
             }
         else:
             extra_args.extend(('--profile', args.profile))
@@ -591,7 +610,8 @@ def main():
                             sandbox.check_identities()
                             record('the real filtered caller and its read-only application identity were verified')
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
-                                             args.web_default, compact_geometry))
+                                             args.web_default, compact_geometry,
+                                             scheme_lookup=(product/SCHEME_HANDLER_PATCH).is_file()))
                     finally:
                         if sandbox:
                             sandbox.close()

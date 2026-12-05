@@ -1,0 +1,94 @@
+--- a/src/open-uri.c
++++ b/src/open-uri.c
+@@ -485,7 +485,15 @@
+   return FALSE;
+ }
+ 
+-static void
++static gboolean
++has_managed_scheme (const char *scheme)
++{
++  return g_strcmp0 (scheme, "http") == 0 ||
++         g_strcmp0 (scheme, "https") == 0 ||
++         g_strcmp0 (scheme, "mailto") == 0;
++}
++
++static gboolean
+ find_recommended_choices (const char *scheme,
+                           const char *content_type,
+                           char **default_app,
+@@ -498,6 +506,33 @@
+   GStrv result = NULL;
+   int i;
+ 
++  if (has_managed_scheme (scheme))
++    {
++      g_autoptr(GError) error = NULL;
++      g_autoptr(GVariant) reply = NULL;
++      const char *handler;
++
++      /* Settings has committed its association file, but GIO's monitor in
++       * this long-lived process may not have reloaded it yet. */
++      reply = g_dbus_connection_call_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
++                                           g_dbus_proxy_get_name (G_DBUS_PROXY (impl)),
++                                           DESKTOP_PORTAL_OBJECT_PATH,
++                                           "org.luma.impl.portal.OpenURI", "GetSchemeHandlers",
++                                           g_variant_new ("(s)", scheme), G_VARIANT_TYPE ("(sas)"),
++                                           G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, &error);
++      if (!reply)
++        {
++          g_debug ("Could not read current handlers for %s: %s", scheme, error->message);
++          return FALSE;
++        }
++
++      g_variant_get (reply, "(&s^as)", &handler, choices);
++      *default_app = *handler ? g_strdup (handler) : NULL;
++      *choices_len = g_strv_length (*choices);
++      g_debug ("Current default handler %s for %s", *handler ? handler : "(none)", scheme);
++      return TRUE;
++    }
++
+   info = g_app_info_get_default_for_type (content_type, FALSE);
+ 
+   if (info != NULL)
+@@ -533,6 +568,7 @@
+ 
+   *choices = result;
+   *choices_len = n_choices;
++  return TRUE;
+ }
+ 
+ static void
+@@ -547,7 +583,8 @@
+ 
+   scheme = (const char *)g_object_get_data (G_OBJECT (request), "scheme");
+   content_type = (const char *)g_object_get_data (G_OBJECT (request), "content-type");
+-  find_recommended_choices (scheme, content_type, &default_app, &choices, &n_choices);
++  if (!find_recommended_choices (scheme, content_type, &default_app, &choices, &n_choices))
++    return;
+ 
+   xdp_dbus_impl_app_chooser_call_update_choices (impl,
+                                                  request->id,
+@@ -733,11 +770,19 @@
+   g_object_set_data_full (G_OBJECT (request), "scheme", g_strdup (scheme), g_free);
+   g_object_set_data_full (G_OBJECT (request), "content-type", g_strdup (content_type), g_free);
+ 
+-  /* collect all the information */
+-  find_recommended_choices (scheme, content_type, &default_app, &choices, &n_choices);
++  /* Let Request.Close run while a managed scheme is resolved. */
++  gboolean managed_scheme = has_managed_scheme (scheme);
++  if (managed_scheme)
++    g_mutex_unlock (&request->mutex);
++  gboolean found_handlers = find_recommended_choices (scheme, content_type, &default_app, &choices, &n_choices);
++  if (managed_scheme)
++    g_mutex_lock (&request->mutex);
++  if (!request->exported || !found_handlers)
++    goto complete_file_request;
++
+   /* it's never NULL, but might be empty (only contain the NULL terminator) */
+   g_assert (choices != NULL);
+-  if (default_app != NULL && !app_exists (default_app))
++  if (!managed_scheme && default_app != NULL && !app_exists (default_app))
+     g_clear_pointer (&default_app, g_free);
+   use_default_app = should_use_default_app (scheme, content_type);
+   get_latest_choice_info (app_id, content_type,
