@@ -3,7 +3,7 @@ import QtQuick
 Timer {
     id: jump
     required property bool available
-    required property int modelGeneration
+    required property var modelGeneration
     required property var pick
     property string prefix: ""
 

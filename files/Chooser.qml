@@ -452,7 +452,7 @@ ApplicationWindow {
                             positionViewAtIndex(currentIndex, ListView.Contain);
                         }
                     }
-                    FileNameJump {
+                    Luma.NameJump {
                         id: nameJump
                         available: listing.keyboardReady
                         modelGeneration: browser.generation

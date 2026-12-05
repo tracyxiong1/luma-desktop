@@ -97,7 +97,8 @@ raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(product_root/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
     sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
-                    ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_shell_supervision.py'])
+                    ROOT/'scripts/filename_jump.py', ROOT/'scripts/validation_dock.py',
+                    ROOT/'scripts/validation_shell_supervision.py'])
     if args.context_menu or args.chooser_keyboard:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
@@ -547,6 +548,11 @@ builtins.__import__=importing
         capture(session['display'],session['xauthority'],run/'chooser.png',session['host_window'])
         alternate=install_fixture_entry(desktop/'data','org.luma.AlternateProbe.desktop','Alternate Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
         alternate.write_text('\n'.join(line+' %F'if line.startswith('Exec=')else line for line in alternate.read_text().splitlines())+'\nMimeType=text/plain;\n')
+        if args.chooser_keyboard:
+            almanac = install_fixture_entry(desktop/'data', 'org.luma.AlmanacProbe.desktop', 'Almanac Probe',
+                                            probe_argv, mime_types=['text/plain'])
+            almanac.write_text('\n'.join(line + ' %F' if line.startswith('Exec=') else line
+                                         for line in almanac.read_text().splitlines()) + '\n')
         # Reopen so the actual MIME lookup includes the newly installed handler.
         click_dialog('cancel');wait(lambda:not chooser().get('request'),'original multi selection cancelled')
         c=focus_selection(True)
@@ -571,8 +577,33 @@ builtins.__import__=importing
             frame = wait(painted_icon, 'the desktop entry icon is painted in the live chooser')
             frame.save(run/'chooser-icons.png')
             check('the chooser paints the registered application icon and uses the shared fallback for an entry without an icon')
-        d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
-        ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+
+            almanac_index = next(i for i, row in enumerate(c['handlers']) if row['desktop_id'] == almanac.name)
+
+            def selection_ready(index):
+                view = chooser_ready()
+                return view and view['ui']['list_focused'] and view['selected'] == index
+
+            wait(lambda: selection_ready(primary), 'the full chooser starts on the default row')
+            launch_count = len(read(desktop/'application-service-state.json')['launches'])
+            ev('keydown', 'Return', 'key', 'z', 'keyup', 'Return')
+            ev('key', 'shift+a')
+            wait(lambda: selection_ready(almanac_index), 'typing after a cancelled Return selects the first A row')
+            ev('key', 'l', 't')
+            wait(lambda: selection_ready(alternative), 'the application name prefix selects Alternate')
+            assert len(read(desktop/'application-service-state.json')['launches']) == launch_count
+            check('a typed application prefix selects a matching row without focusing Open or launching the held Return target')
+
+            ev('key', 'Home')
+            wait(lambda: selection_ready(primary), 'Home clears the typed prefix and shows the first row')
+            ev('key', 'a')
+            wait(lambda: selection_ready(almanac_index), 'a new prefix selects the first A row')
+            ev('key', 'a')
+            wait(lambda: selection_ready(alternative), 'repeating the initial cycles to the next matching application')
+            check('repeating an initial cycles through matching applications after ordinary navigation clears the prefix')
+        else:
+            d=dialog();b=wait(lambda:next((row for row in chooser()['ui'].get('handlers',[])if row['index']==alternative),None),'actual alternative row')
+            ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         wait(lambda:chooser().get('selected')==alternative and not chooser().get('busy')and chooser()['handlers'][alternative].get('entry_fingerprint'),'selected alternative frozen')
         if args.default_applications:
             count_before=len(read(desktop/'application-service-state.json')['launches'])

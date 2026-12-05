@@ -2777,7 +2777,7 @@ ApplicationWindow {
                                 positionViewAtIndex(index, ListView.Contain)
                         })
                     }
-                    FileNameJump {
+                    Luma.NameJump {
                         id: nameJump
                         available: root.active && listing.activeFocus && !root.chromeBlocked
                             && !previewDialog.visible && !browser.busy

@@ -19,6 +19,7 @@ from desktop_catalog import normalize_uri, parse_local_uri_list
 from file_clipboard_formats import bind_desktop_item
 from default_applications import DefaultApplications
 from application_icons import icon_url
+from filename_jump import find_name_prefix
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -291,6 +292,15 @@ class ContentOpen(QObject):
         if self.process:self.process.kill();self.publish('Application lookup timed out.')
         elif self.folder_stage:self.refuse_folder_drop('Files did not respond to this folder drop.')
         elif not self.identity:self.cancel()
+
+    @Slot(str, bool, result=bool)
+    def pickNamePrefix(self, prefix, include_current):
+        index = find_name_prefix(self.rows, prefix, self.index, include_current)
+        if index < 0:
+            return False
+        if index != self.index:
+            self.choose(index)
+        return True
 
     @Slot(int)
     def choose(self,index):

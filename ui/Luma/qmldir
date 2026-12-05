@@ -5,6 +5,7 @@ ControlPalette 1.0 ControlPalette.qml
 WallpaperImage 1.0 WallpaperImage.qml
 WindowResizeFrame 1.0 WindowResizeFrame.qml
 MotionValue 1.0 MotionValue.qml
+NameJump 1.0 NameJump.qml
 PlatformIcon 1.0 PlatformIcon.qml
 PowerStatusLabel 1.0 PowerStatusLabel.qml
 internal ChromeButton ChromeButton.qml

@@ -121,8 +121,15 @@ Window {
             activeFocusOnTab: count > 0
             Accessible.role: Accessible.List
             Accessible.name: "Applications that can open the selection"
-            Accessible.description: "Press Enter to focus " + openButton.text + ", then press Enter again to confirm."
+            Accessible.description: "Type an application name to select it. Press Enter to focus "
+                + openButton.text + ", then press Enter again to confirm."
             property int confirmationKey: 0
+            Luma.NameJump {
+                id: handlerJump
+                available: root.visible && root.active && applications.activeFocus && applications.count > 0
+                modelGeneration: root.controller.requestKey
+                pick: (prefix, includeCurrent) => root.controller.pickNamePrefix(prefix, includeCurrent)
+            }
             function revealSelection() {
                 const selected = root.controller.selected
                 if (!visible || selected < 0 || selected >= count) return
@@ -155,11 +162,20 @@ Window {
             Keys.onPressed: function(event) {
                 if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))
                         && navigate(event.key)) {
+                    handlerJump.clear()
+                    confirmationKey = 0
                     event.accepted = true
                     return
                 }
-                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) {
+                    if (handlerJump.handleKey(event)) {
+                        confirmationKey = 0
+                        event.accepted = true
+                    }
+                    return
+                }
                 event.accepted = true
+                handlerJump.clear()
                 if (!event.isAutoRepeat && openButton.enabled) confirmationKey = event.key
             }
             Keys.onReleased: function(event) {
@@ -183,8 +199,13 @@ Window {
                 Accessible.focusable: true
                 Accessible.selectable: true
                 Accessible.selected: highlighted
-                Accessible.onPressAction: if (enabled) root.controller.choose(index)
-                onClicked: root.controller.choose(index)
+                function selectHandler() {
+                    handlerJump.clear()
+                    applications.confirmationKey = 0
+                    root.controller.choose(index)
+                }
+                Accessible.onPressAction: if (enabled) selectHandler()
+                onClicked: selectHandler()
                 id: handlerRow
                 contentItem: RowLayout {
                     spacing: theme.tokens.space.sm
