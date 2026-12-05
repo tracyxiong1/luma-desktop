@@ -29,7 +29,12 @@ def exercise_file_type_actions(desk, actor, record):
         desk.send('type', '--clearmodifiers', '--', mime)
 
     field_name = 'Search default application types'
-    field = actor.node(field_name, 'text', focused=True)
+    # The preceding action leaves one settings result, Web links, in this field.
+    # Let its pending description arrive before observing edits to the new query.
+    one_match = '1 matching type.'
+    field = wait(lambda: search if (search := actor.find(field_name, 'text', focused=True))
+                 and search['description'] == one_match else None,
+                 'the previous MIME filter finishes announcing before the next edit')
     previous_events = actor.request('events')
     checkpoint = previous_events[-1]['sequence'] if previous_events else 0
     type_query('image/jpeg')
@@ -49,7 +54,7 @@ def exercise_file_type_actions(desk, actor, record):
     wait(lambda: state()['ui']['finder']['names'] == ['Default Applications'], 'returning to Default Applications')
     desk.send('key', 'Return')
     wait(lambda: (search := actor.find(field_name, 'text', focused=True))
-         and search['description'] == '1 matching type.',
+         and search['description'] == one_match,
          'the original query is described again after returning to the field')
     record('returning to the file type field restores the description for the current query')
 
