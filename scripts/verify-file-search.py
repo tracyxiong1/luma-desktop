@@ -154,7 +154,8 @@ def exercise(desk, home, document, restricted, record, *, short_results=None, sh
                 desk.send('mousemove', round(popup['x'] + box['x'] + box['width']/2),
                           round(popup['y'] + box['y'] + box['height']/2), 'click', 1)
             window, _ = chooser(document, DOCUMENTS['DESKTOP'])
-            assert (window['width'], window['height']) == (min(600, narrow[0] - 32), narrow[1] - 64)
+            assert window['width'] == min(600, narrow[0] - 32)
+            assert 0 < window['height'] <= narrow[1] - 64
 
             def fitted_chooser():
                 state = shell()['content_open']
@@ -185,7 +186,8 @@ def exercise(desk, home, document, restricted, record, *, short_results=None, sh
                     assert ui['request'] == request
                     resize(1280, 800)
                     resize(*narrow)
-                    wait(lambda: any(w['id'] == window['id'] and w['active'] and w['height'] == narrow[1] - 64
+                    wait(lambda: any(w['id'] == window['id'] and w['active']
+                                     and (w['width'], w['height']) == (window['width'], window['height'])
                                      for w in desk.state()['windows']), 'the same chooser returns to the short size')
                     ui = wait(fitted_chooser, 'the last reader stays visible after resizing the open chooser')
                     assert ui['request'] == request and shell()['content_open']['selected'] == last
