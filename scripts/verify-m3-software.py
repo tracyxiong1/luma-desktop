@@ -44,7 +44,13 @@ def case_lanes():
     for backend in ('wayland', 'x11'):
         recovery.append((f'chromium-{backend}-recovery', 'verify-chromium-document-recovery.py',
                          ('--backend', backend)))
-    return search, applications, documents, recovery
+    clipboard = (
+        ('native-clipboard-keyboard', 'verify-clipboard-history.py', ('--keyboard',)),
+        ('native-clipboard-png', 'verify-clipboard-history.py', ('--images',)),
+        ('native-clipboard-formatting', 'verify-clipboard-history.py', ('--formatting',)),
+        ('rfb-clipboard-isolation', 'verify-clipboard-history.py', ('--remote-input',)),
+    )
+    return search, applications, documents, recovery, clipboard
 
 
 def main():
