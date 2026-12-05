@@ -679,6 +679,24 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "focus_files_content_dialog" => {
+                            use crate::launch_intents::decimal;
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let (Ok(source), Ok(dialog), Ok(choice)) = (
+                                decimal(&request["source"]),
+                                decimal(&request["dialog"]),
+                                decimal(&request["focus_choice_generation"]),
+                            ) {
+                                if state.focus_files_content_dialog(source, dialog, choice) {
+                                    reply["status"] = json!("accepted");
+                                } else {
+                                    reply["reason"] = json!("content_origin_changed");
+                                }
+                            } else {
+                                reply["reason"] = json!("invalid_content_focus");
+                            }
+                        }
                         "stop_screencast" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -1301,6 +1319,34 @@ impl Control {
 }
 
 impl Luma {
+    fn focus_files_content_dialog(&mut self, source: u64, dialog: u64, choice: u64) -> bool {
+        if self.launch_intents.choice != choice
+            || !self.active_window.as_ref().is_some_and(|window| {
+                self.window_ids.get(window) == Some(&source)
+                    && self.trusted_root_desktop(window) == Some("org.luma.Files.desktop")
+            })
+        {
+            return false;
+        }
+        let Some(window) = self
+            .window_ids
+            .iter()
+            .find(|(window, id)| {
+                **id == dialog && self.shell_title_matches(window, "Luma Open With")
+            })
+            .map(|(window, _)| window.clone())
+        else {
+            return false;
+        };
+        if self.activate_with_authority(&window, None) == crate::shell_actions::ActionState::Applied
+        {
+            self.note_focus_choice_without_receipt();
+            true
+        } else {
+            false
+        }
+    }
+
     fn usage_foreground(&self) -> Option<Value> {
         if self.session_locked() || !self.remote_input.allows_input() {
             return None;

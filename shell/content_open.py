@@ -32,6 +32,7 @@ class ContentOpen(QObject):
         self.ui={}
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
         self.revealing_item = False
+        self.files_focus_origin = None
         self.folder_stage = ''
         self.folder_lookup = None
         self.defaults=DefaultApplications(self)
@@ -39,6 +40,7 @@ class ContentOpen(QObject):
         self.server.setMaxPendingConnections(8)
         self.server.newConnection.connect(self.connection)
         desktop.changed.connect(self.ensure_listening)
+        desktop.changed.connect(self.focus_files_chooser)
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(15000);self.timer.timeout.connect(self.timeout)
         desktop.launchActionFinished.connect(self.launch_finished)
         self.observer=QTimer(self);self.observer.setInterval(200);self.observer.timeout.connect(self.observe)
@@ -141,7 +143,27 @@ class ContentOpen(QObject):
                 source=windows[0]
                 self.input_source=ContentInput.parse(dict(window=str(source['id']),instance_generation=source['launch_instance_generation'],pid=self.peer_pid,**activation));self.direct=True
         except(ValueError,UnicodeError)as error:self.cancel(str(error));return
+        state = (self.desktop.last_snapshot or {}).get('state', {})
+        choice = state.get('launch_intents', {}).get('focus_choice_generation')
+        origin = next((window for window in state.get('windows', [])
+                       if window.get('active') and window.get('pid') == self.peer_pid
+                       and window.get('role') == 'application' and window.get('launch_instance_generation')), None)
+        if origin and choice:
+            self.files_focus_origin = str(origin['id']), choice
         self.start_lookup(request)
+
+    def focus_files_chooser(self):
+        if not self.files_focus_origin or not self.opened:
+            return
+        state = (self.desktop.last_snapshot or {}).get('state', {})
+        dialog = next((window for window in state.get('windows', []) if window.get('title') == 'Luma Open With'
+                       and window.get('shell_panel') == 'content_dialog' and window.get('mapped')
+                       and window.get('visible') and window.get('buffer')), None)
+        if dialog:
+            source, choice = self.files_focus_origin
+            self.files_focus_origin = None
+            self.desktop.command('focus_files_content_dialog', source=source, dialog=str(dialog['id']),
+                                 focus_choice_generation=choice)
 
     def open_local_item(self, source, *, origin, reveal=False):
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
@@ -389,6 +411,7 @@ class ContentOpen(QObject):
         self.accepted_bus = False
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
         self.revealing_item = False
+        self.files_focus_origin = None
         self.folder_stage = ''
         self.folder_lookup = None
         if self.process:self.process.kill();self.process=None

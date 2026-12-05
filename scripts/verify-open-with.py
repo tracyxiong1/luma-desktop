@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--context-menu', action='store_true', help='invoke Open With from the real file row menu')
     parser.add_argument('--preview-open-with', action='store_true',
                         help='invoke Open With for only the document displayed in Quick Preview')
+    parser.add_argument('--chooser-keyboard', action='store_true',
+                        help='exercise initial keyboard focus and recover from an empty application list')
     parser.add_argument('--default-applications', action='store_true')
     parser.add_argument('--direct-default', action='store_true')
     parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
@@ -50,6 +52,8 @@ def main():
         parser.error('--context-menu exercises the explicit application chooser')
     if args.preview_open_with and (args.context_menu or args.direct_default):
         parser.error('--preview-open-with exercises a separate entry to the explicit application chooser')
+    if args.chooser_keyboard and args.direct_default:
+        parser.error('--chooser-keyboard requires the explicit application chooser')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     if args.cancel_prepared_default and args.installed_bundle:
@@ -88,7 +92,7 @@ raise SystemExit(app.exec())
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
     sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                     ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_shell_supervision.py'])
-    if args.context_menu:
+    if args.context_menu or args.chooser_keyboard:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
@@ -112,7 +116,14 @@ raise SystemExit(app.exec())
         flags=['--with-remote']if args.remote_input else[]
         result['context_menu']=args.context_menu
         result['preview_open_with'] = args.preview_open_with
+        result['chooser_keyboard'] = args.chooser_keyboard
         launch_env=dict(os.environ,HOME=str(home))
+        if args.chooser_keyboard:
+            data_dir = run/'chooser-data'
+            data_dir.mkdir()
+            (data_dir/'mime').symlink_to('/usr/share/mime', target_is_directory=True)
+            (data_dir/'glib-2.0').symlink_to('/usr/share/glib-2.0', target_is_directory=True)
+            launch_env['XDG_DATA_DIRS'] = str(data_dir)
         if args.preview_open_with:
             from content_handlers import identity
 
@@ -132,7 +143,7 @@ raise SystemExit(app.exec())
             assert refusal['status'] == 'error' and 'previewed file changed' in refusal['message'], refusal
             check('the real application lookup rejects a changed preview target despite the unchanged symlink',
                   refusal=refusal)
-        if args.context_menu:
+        if args.context_menu or args.chooser_keyboard:
             launch_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         if args.cancel_prepared_default:
             hook=run/'cancel-prepared';hook.mkdir();module=hook/'sitecustomize.py'
@@ -354,7 +365,17 @@ builtins.__import__=importing
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
             check(f'real Files {action} resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
-            d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
+            if args.chooser_keyboard:
+                wait(lambda: chooser_ready() and dialog()['active'] and chooser()['ui']['list_focused'],
+                     'opening the application chooser gives its list real keyboard focus')
+                ev('key', 'Return')
+                wait(lambda: chooser()['ui']['open']['focused'], 'the first Return focuses Open')
+                assert not any(v['desktop_id'] == 'org.luma.OpenProbe.desktop'
+                               for v in read(desktop/'application-service-state.json')['launches'])
+                ev('key', 'Return')
+                check('initial application list focus lets the first Return focus Open and the second confirm')
+            else:
+                d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launch():return next((r for r in read(desktop/'application-service-state.json').get('launches',[])if r['desktop_id']=='org.luma.OpenProbe.desktop'and r.get('pid')),None)
         if args.cancel_prepared_default:
             wait(lambda:'content_gesture_plan_mismatch'in files().get('open_message',''),'original unconsumed gesture cannot bind a second plan after real preparation cancellation',15)
@@ -404,6 +425,38 @@ builtins.__import__=importing
             c=chooser();d=dialog();b=c['ui'][name]
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launches():return [row for row in read(desktop/'application-service-state.json').get('launches',[])if row['desktop_id']=='org.luma.OpenProbe.desktop']
+        if args.chooser_keyboard:
+            unhandled = fixture/'00-unhandled.bin'
+            unhandled.write_bytes(bytes(range(256)))
+            wait(lambda: len(files()['rows']) == 2 and not files()['busy']
+                 and files()['rows'][0]['name'] == unhandled.name, 'the unsupported document is listed first')
+            select_files()
+            ev('key', 'ctrl+o')
+            message = 'No installed application can open this selection.'
+
+            def empty_focused():
+                view = chooser()
+                ui = view.get('ui', {})
+                return (view if dialog() and view.get('message') == message and not view.get('busy')
+                        and not view.get('handlers') and ui.get('cancel', {}).get('focused')
+                        and not ui.get('open', {}).get('enabled') else None)
+
+            empty = wait(empty_focused, 'the empty application chooser focuses Cancel')
+            assert empty['files'] == str(unhandled)
+            if not args.remote_input:
+                access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = access(session, run)
+                try:
+                    assert actor.node('Cancel', 'push button', focused=True)['description'] == message
+                finally:
+                    actor.close()
+            ev('key', 'space')
+            wait(lambda: not chooser().get('request') and files()['ui']['nativeFocused'],
+                 'Cancel returns keyboard focus to the original Files window')
+            assert len(launches()) == 1 and files()['rows'][files()['selected']]['name'] == unhandled.name
+            check('an empty chooser focuses Cancel, explains the missing handler and preserves the Files selection')
+            unhandled.unlink()
+            wait(lambda: len(files()['rows']) == 1 and not files()['busy'], 'the unsupported fixture is removed')
         if args.context_menu:
             select_files()
             menu_opening()

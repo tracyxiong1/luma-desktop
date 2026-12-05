@@ -19,6 +19,7 @@ Window {
     readonly property bool compactLayout: width < 360
     readonly property bool shortLayout: !controller.revealingItem && height < 280
     readonly property bool veryShortLayout: shortLayout && height < 200
+    readonly property bool emptyChoice: !controller.revealingItem && !controller.busy && !controller.handlers.length
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
@@ -26,16 +27,25 @@ Window {
         initialRevealFocusPending = false
         if (itemPath.activeFocus) openButton.forceActiveFocus(Qt.OtherFocusReason)
     }
+    function focusEmptyChoice() {
+        if (visible && active && emptyChoice && applications.activeFocus)
+            cancelButton.forceActiveFocus(Qt.OtherFocusReason)
+    }
     Component.onCompleted: controller.bindWindow(root)
     onVisibleChanged: {
         initialRevealFocusPending = visible && controller.revealingItem
         if (initialRevealFocusPending)
             itemPath.forceActiveFocus(Qt.OtherFocusReason)
-        else if (visible && controller.searchResult)
+        else if (visible)
             applications.forceActiveFocus(Qt.OtherFocusReason)
         focusInitialReveal()
+        focusEmptyChoice()
     }
-    onActiveChanged: focusInitialReveal()
+    onActiveChanged: {
+        focusInitialReveal()
+        focusEmptyChoice()
+    }
+    onEmptyChoiceChanged: if (emptyChoice) Qt.callLater(focusEmptyChoice)
     onClosing: function(event) { event.accepted = false; controller.cancel(); }
     Shortcut { sequence: "Escape"; onActivated: controller.cancel() }
     Timer {
@@ -57,7 +67,8 @@ Window {
                 handlers: handlers, list_focused: applications.activeFocus, request: root.controller.requestKey,
                 open: {x: p.x, y: p.y, width: openButton.width, height: openButton.height,
                     enabled: openButton.enabled, focused: openButton.activeFocus},
-                cancel: {x: c.x, y: c.y, width: cancelButton.width, height: cancelButton.height},
+                cancel: {x: c.x, y: c.y, width: cancelButton.width, height: cancelButton.height,
+                    focused: cancelButton.activeFocus},
                 visible: root.visible, filesText: root.controller.files
             })
         }
@@ -107,7 +118,7 @@ Window {
             model: root.controller.handlers
             currentIndex: root.controller.selected
             keyNavigationEnabled: false
-            activeFocusOnTab: true
+            activeFocusOnTab: count > 0
             Accessible.role: Accessible.List
             Accessible.name: "Applications that can open the selection"
             Accessible.description: "Press Enter to focus " + openButton.text + ", then press Enter again to confirm."
@@ -203,7 +214,12 @@ Window {
         RowLayout {
             Layout.alignment: Qt.AlignRight
             Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.revealingItem && !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
-            Button { id: cancelButton; text: "Cancel"; onClicked: root.controller.cancel() }
+            Button {
+                id: cancelButton
+                text: "Cancel"
+                Accessible.description: root.emptyChoice ? root.controller.message : ""
+                onClicked: root.controller.cancel()
+            }
             Button {
                 id: openButton
                 objectName: "content-open-confirm"
