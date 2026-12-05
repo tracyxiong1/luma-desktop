@@ -131,7 +131,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
             elif compact_center or live_center is not None:
-                await exercise_compact_center(desk, a11y, record, notify, event, note, center_height, live_center)
+                await exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center)
             else:
                 async def bus_owner():
                     response = await owner.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
@@ -241,7 +241,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
         await asyncio.gather(owner.wait_for_disconnect(), stranger.wait_for_disconnect())
 
 
-async def exercise_compact_center(desk, a11y, record, notify, event, note, center_height, live_center=None):
+async def exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center=None):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
@@ -374,9 +374,23 @@ async def exercise_compact_center(desk, a11y, record, notify, event, note, cente
             return wait(current, 'the original focused notification action remains fully visible')
 
         grown = anchored(900, 660, 'grown')
-        visible_action(grown, 'grown')
+        pressed_rect = visible_action(grown, 'grown')
+        x, y, w, h = pressed_rect
+        desk.send('mousemove', round(x+w/2), round(y+h/2), 'mousedown', 1)
+        wait(lambda: captured_press(a11y, labels[-1]), 'the original notification action receives a real press')
         wider = anchored(1040, 660, 'width_only')
         assert wider['x'] > grown['x']
+        relocated_rect = visible_action(wider, 'width_only')
+        assert relocated_rect[0] != pressed_rect[0]
+        still_pressed = bool(captured_press(a11y, labels[-1]))
+        x, y, w, h = relocated_rect
+        desk.send('mousemove', round(x+w/2), round(y+h/2), 'mouseup', 1)
+        await asyncio.sleep(.35)
+        live_center['held_action'] = dict(before=pressed_rect, after=relocated_rect, still_pressed=still_pressed,
+                                          signals=[list(signal) for signal in signals if signal[1] == first])
+        assert not still_pressed and not live_center['held_action']['signals'], live_center['held_action']
+        assert a11y.node(labels[-1], 'push button', focused=True)
+        record('a held pointer action is cancelled when the popup moves, keeping the original action focused')
         def painted_to_bottom():
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             if frame.size != (1040, 660):

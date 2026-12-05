@@ -213,33 +213,45 @@ Popup {
         property string key: ""
         property bool revealOnFocus: false
         property bool wrapLabel: false
-        property string opening: ""
         property var pressedIntent: null
+        readonly property rect pointerBounds: {
+            // Include movement of the native popup and the scrolling ancestors.
+            let x = center.parentPosition.x
+            let y = center.parentPosition.y
+            for (let item = button; item && item !== centerContent; item = item.parent) {
+                x += item.x
+                y += item.y
+            }
+            return Qt.rect(x, y, width, height)
+        }
         enabled: center.controller.centerAvailable
         Accessible.pressed: pressedIntent !== null
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => { event.accepted = center.navigateHistory(event) }
         onPressed: {
-            opening = center.bridge.captureInput() ? center.bridge.windowMenuOpening(center) : ""
-            pressedIntent = opening.length ? [operation, ticket, key] : null
+            const capture = center.bridge.capturePopupInput()
+            const pointer = center.bridge.popupCaptureTrigger(capture) === 2 // Primary button pair
+            center.bridge.releasePopupCapture(capture)
+            const opening = capture ? center.bridge.windowMenuOpening(center) : ""
+            pressedIntent = opening ? {opening, pointer, operation, ticket, key} : null
         }
-        onCanceled: { opening = ""; pressedIntent = null }
+        onPointerBoundsChanged: if (pressedIntent?.pointer) pressedIntent = null
+        onCanceled: pressedIntent = null
         onClicked: {
             const intent = pressedIntent
-            const original = opening
-            opening = ""
             pressedIntent = null
-            if (intent && original === center.bridge.windowMenuOpening(center)
-                    && intent[0] === operation && intent[1] === ticket && intent[2] === key)
+            if (intent && intent.opening === center.bridge.windowMenuOpening(center)
+                    && intent.operation === operation && intent.ticket === ticket && intent.key === key)
                 center.controller.centerAction(center, operation, ticket, key, false)
         }
         Accessible.onPressAction: {
             if (enabled) center.controller.centerAction(center, operation, ticket, key, true)
         }
         onActiveFocusChanged: {
-            if (activeFocus && revealOnFocus) Qt.callLater(center.reveal, button)
+            // A pointer has already reached the button. Keep it under that press.
+            if (activeFocus && revealOnFocus && focusReason !== Qt.MouseFocusReason)
+                Qt.callLater(center.reveal, button)
             if (!activeFocus) {
-                opening = ""
                 pressedIntent = null
                 Qt.callLater(center.restoreFocus)
             }
