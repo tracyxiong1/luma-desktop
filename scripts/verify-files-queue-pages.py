@@ -265,6 +265,64 @@ def exercise(desk, batch_id, database, record, result, compact):
         result['expanded_pagination'] = wide
         record('expansion preserves the open Details and restores the full-width actions on page two')
 
+        for _ in range(6):
+            if STATE(run)['ui']['focusItem'] == 'batch-item-results':
+                break
+            desk.send('key', 'Tab')
+            time.sleep(.12)
+        wait(lambda: STATE(run)['ui']['focusItem'] == 'batch-item-results', 'focus is on the wide results list')
+        def reading_position():
+            return STATE(run)['ui']['batchDetailsReadingPosition']
+
+        for _ in range(8):
+            desk.send('key', 'Page_Down')
+            time.sleep(.12)
+            if reading_position()['position'] >= PAGE + 3:
+                break
+        anchor = reading_position()
+        for _ in range(28):
+            if .42 <= anchor['inset'] / anchor['height'] <= .65:
+                break
+            desk.send('key', 'Down')
+            anchor = wait(lambda: point if (point := reading_position()) != anchor else None,
+                          'the view advances within a result')
+        assert PAGE + 3 <= anchor['position'] < 2*PAGE, anchor
+        assert .42 <= anchor['inset'] / anchor['height'] <= .65, anchor
+        reflow = result['reading_position'] = dict(before=anchor)
+
+        def retained_position(label):
+            point = reading_position()
+            reflow[label] = point
+            if not point or point['position'] != anchor['position']:
+                return None
+            if abs(point['inset'] / point['height'] - anchor['inset'] / anchor['height']) < .08:
+                return point
+
+        fit_compact_primary(desk, original, reflow)
+        wait(lambda: (ui := STATE(run)['ui'])['compactWidth'] and ui['focusItem'] == 'batch-item-results',
+             'the same results list keeps keyboard focus in the compact layout')
+        positions(page(1), PAGE)
+        wait(lambda: retained_position('narrow'), 'narrow results keep the relative reading position inside the item')
+        resize_primary(desk, 640, 800)
+        wait(lambda: (ui := STATE(run)['ui'])['focusItem'] == 'batch-item-results' and not ui['compactWidth'],
+             'the results list retains focus after expanding again')
+        positions(page(1), PAGE)
+        wait(lambda: retained_position('expanded'), 'expansion keeps the relative reading position inside the item')
+        record('both directions of reflow keep the same item, approximate reading offset and keyboard focus')
+
+        desk.send('key', 'End')
+        wait(lambda: scroll()['atEnd'], 'the wide results list scrolls to the end of page two')
+        fit_compact_primary(desk, original, result.setdefault('reading_end', {}))
+        wait(lambda: (ui := STATE(run)['ui'])['compactWidth']
+             and ui['focusItem'] == 'batch-item-results' and ui['batchDetailsScroll']['atEnd'],
+             'shrinking keeps the end anchor of the same results list')
+        positions(page(1), PAGE)
+        record('resizing while at the end follows the last item without moving focus')
+        desk.click(desk.window(FILES), page(1)['next'])
+        positions(page(2), 2*PAGE)
+        wait(lambda: scroll()['atBeginning'], 'a fresh page opens from its start after the resize')
+        record('a deliberate page change discards the previous reading position')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

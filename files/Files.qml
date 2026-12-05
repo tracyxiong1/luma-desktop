@@ -1538,9 +1538,11 @@ ApplicationWindow {
     component TaskResultsView: Frame {
         id: viewport
         required property string accessibleLabel
+        property string readingContext: ""
         property alias model: results.model
         property alias delegate: results.delegate
         readonly property alias view: results
+        onReadingContextChanged: results.resetReadingAnchor()
         readonly property var scrollState: ({
             y: results.contentY - results.originY,
             atBeginning: results.atYBeginning,
@@ -1578,6 +1580,59 @@ ApplicationWindow {
             clip: true
             spacing: 8
             keyNavigationEnabled: false
+
+            property real readingWidth: 0
+            property var readingAnchor: null
+            property bool reflowing: false
+
+            function readingPosition() {
+                if (!count || width <= 0 || height <= 0) return null
+                const x = contentX + Math.min(1, width / 2)
+                const y = Math.max(contentY, originY)
+                let index = indexAt(x, y)
+                if (index < 0) index = indexAt(x, y + spacing)
+                const item = itemAtIndex(index)
+                if (!item || !item.height) return null
+                return { index: index, position: item.modelData.position, height: item.height,
+                         inset: Math.max(0, y - item.y), atEnd: atYEnd && !atYBeginning }
+            }
+            function rememberReadingAnchor() {
+                if (!viewport.readingContext || reflowing || width !== readingWidth) return
+                const current = readingPosition()
+                if (current) readingAnchor = current
+            }
+            function resetReadingAnchor() {
+                readingAnchor = null
+                readingWidth = width
+                reflowing = false
+                Qt.callLater(rememberReadingAnchor)
+            }
+            function restoreReadingAnchor() {
+                if (!reflowing) return
+                const anchor = readingAnchor
+                if (anchor && anchor.index < count) {
+                    forceLayout()
+                    if (anchor.atEnd) {
+                        positionViewAtEnd()
+                    } else {
+                        positionViewAtIndex(anchor.index, ListView.Beginning)
+                        forceLayout()
+                        const item = itemAtIndex(anchor.index)
+                        if (item) scrollBy(item.height * anchor.inset / anchor.height)
+                    }
+                }
+                readingWidth = width
+                reflowing = false
+                rememberReadingAnchor()
+            }
+            onWidthChanged: {
+                if (!viewport.readingContext) return
+                reflowing = true
+                cancelFlick()
+                Qt.callLater(restoreReadingAnchor)
+            }
+            onContentYChanged: rememberReadingAnchor()
+            onMovementEnded: rememberReadingAnchor()
 
             function scrollBy(amount) {
                 cancelFlick()
@@ -1653,6 +1708,8 @@ ApplicationWindow {
                 id: batchDetailsViewport
                 objectName: "batch-item-results"
                 accessibleLabel: qsTr("Batch item results")
+                readingContext: batchDetailsDialog.visible && fileTasks.batchDetails.id
+                    ? fileTasks.batchDetails.id + ":" + batchDetailsDialog.currentPage : ""
                 model: fileTasks.batchDetails.items || []
                 delegate: ColumnLayout {
                     required property var modelData
@@ -3344,7 +3401,8 @@ ApplicationWindow {
                 }
             }
             let retryButtons = [];
-            for (let row of batchDetailsViewport.view.contentItem.children) {
+            const batchView = batchDetailsViewport.view;
+            for (let row of batchView.contentItem.children) {
                 if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
                 for (let container of row.children) {
                     for (let item of container.children) {
@@ -3384,6 +3442,7 @@ ApplicationWindow {
             } : {},
             batchDetailsFrame: batchDetailsDialog.visible ? box(batchDetailsDialog.background) : ({}),
             batchDetailsScroll: batchDetailsDialog.visible ? batchDetailsViewport.scrollState : null,
+            batchDetailsReadingPosition: batchDetailsDialog.visible ? batchView.readingPosition() : null,
             batchDetailsClose: batchDetailsDialog.visible ? box(batchDetailsDialog.standardButton(Dialog.Close)) : ({}),
             batchDetailsNavigation: batchDetailsDialog.visible && batchDetailsViewport.view.count ? {
                 page: batchDetailsDialog.currentPage, pages: batchDetailsDialog.pageCount,
