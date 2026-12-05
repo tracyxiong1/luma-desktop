@@ -370,7 +370,7 @@ def clock_anchors(page, count=12):
 
 
 def clock_bounds(anchors):
-    # Bracket each browser timestamp by the local CDP round trip. Pad for
+    # Bracket each browser timestamp by the local automation round trip. Pad for
     # browser clock coarsening rather than assuming its exact timer resolution.
     lower = max(anchor['before_ns'] - anchor['browser_ns'] - CLOCK_GUARD_NS for anchor in anchors)
     upper = min(anchor['after_ns'] - anchor['browser_ns'] + CLOCK_GUARD_NS for anchor in anchors)
@@ -510,7 +510,7 @@ def browser_window_marker(browser, canvas, marker, view):
                 bounds.append(match)
             return bounds
 
-        bounds = wait(visible_marks, 'CSS calibration marks visible in the Chromium X11 window', 5)
+        bounds = wait(visible_marks, 'CSS calibration marks visible in the browser X11 window', 5)
     finally:
         marks.evaluate('marks => marks.forEach(mark => mark.remove())')
         marks.dispose()
@@ -536,6 +536,14 @@ def browser_window_marker(browser, canvas, marker, view):
     return window, dict(left=left, top=top, width=columns[-1] + 1, columns=columns), calibration
 
 
+def firefox_window_pid(browser):
+    title = 'Luma Latency Fixture'
+    browser.page.set_content(f'<title>{title}</title>')
+    browser.focus(title)
+    window = subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser.env, timeout=5).strip()
+    return int(subprocess.check_output(['xdotool', 'getwindowpid', window], env=browser.env, timeout=5))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
@@ -546,8 +554,11 @@ def main():
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--bundled-viewer', action='store_true',
-                        help='open the viewer in the Chromium shipped with the installed bundle')
+    browsers = parser.add_mutually_exclusive_group()
+    browsers.add_argument('--bundled-viewer', action='store_true',
+                          help='open the viewer in the Chromium shipped with the installed bundle')
+    browsers.add_argument('--firefox-executable', type=Path,
+                          help='open the viewer in the selected Playwright-compatible Firefox binary')
     parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and samples')
     parser.add_argument('--background-load', action='store_true',
                         help='include eight mapped windows, two with visible continuous updates')
@@ -568,9 +579,9 @@ def main():
     parser.add_argument('--host-timing', action='store_true',
                         help='also observe numbered pixels on the private Xvfb window after XDamage')
     parser.add_argument('--browser-window-timing', action='store_true',
-                        help='also observe numbered pixels on the Chromium window in its private Xvfb')
+                        help='also observe numbered pixels on the browser window in its private Xvfb')
     parser.add_argument('--window-pixels-only', action='store_true',
-                        help='measure the Chromium window without reading the browser canvas or instrumenting RFB')
+                        help='measure the browser window without reading the browser canvas or instrumenting RFB')
     args = parser.parse_args()
     args.rfb_timing = args.rfb_timing or args.rfb_rectangles
     if args.window_pixels_only and args.rfb_timing:
@@ -597,6 +608,11 @@ def main():
         parser.error('--input-output secondary requires --mixed-dpi-dual-output')
     if args.bundled_viewer and not args.installed_bundle:
         parser.error('--bundled-viewer requires --installed-bundle')
+    firefox = args.firefox_executable
+    if firefox is not None:
+        firefox = firefox.resolve()
+        if not firefox.is_file() or not os.access(firefox, os.X_OK):
+            parser.error('--firefox-executable must identify an executable browser file')
     product_root, manifest = ROOT, None
     profile = args.profile or 'debug'
     launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', profile]
@@ -639,7 +655,8 @@ def main():
     elif args.bounding_canvas:
         parser.error('--bounding-canvas requires a viewer with the regional copy module')
     observation = 'browser X11 window pixels' if args.window_pixels_only else 'canvas pixel observation'
-    result = {'scope': f'trusted CDP browser input through RFB/native Qt to {observation}',
+    automation = 'Playwright Firefox' if firefox else 'CDP'
+    result = {'scope': f'trusted {automation} browser input through RFB/native Qt to {observation}',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'input_kind': args.input_kind,
               'background_load': args.background_load,
@@ -708,26 +725,40 @@ def main():
             assert fixture_qt == session['qt_build']
         probe = [str(product_root/'.local/venv/bin/python'), str(client_script)]
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
-            browser = BrowserFixture(run, playwright, chromium_executable=viewer_executable)
+            viewport = {'width': 1440, 'height': 1040}
+            current_scale = args.scales[0]
+            browser = BrowserFixture(run, playwright, chromium_executable=viewer_executable,
+                                     firefox=firefox is not None, firefox_executable=firefox,
+                                     device_scale_factor=current_scale if firefox else 1)
             browser_pids = [p.pid for p in browser.children]
             browser_display = browser.display_lease.number
-            browser_profile_port = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
             page = browser.page
             overrides = 0
-            if args.bounding_canvas:
-                def use_bounding_canvas(route):
-                    nonlocal overrides
-                    overrides += 1
-                    route.fulfill(content_type='text/javascript', body='export function installCanvasDamage() {}')
-                page.route('**/canvas-damage.js', use_bounding_canvas)
-            cdp = browser.browser.contexts[0].new_cdp_session(page)
+
+            def use_bounding_canvas(route):
+                nonlocal overrides
+                overrides += 1
+                route.fulfill(content_type='text/javascript', body='export function installCanvasDamage() {}')
+
+            if firefox:
+                browser_pid = firefox_window_pid(browser)
+                browser_pids.append(browser_pid)
+                cdp = None
+            else:
+                browser_profile_port = int((run / 'browser-profile/DevToolsActivePort').read_text().splitlines()[0])
+                browser_pid = browser.children[-1].pid
+                cdp = browser.browser.contexts[0].new_cdp_session(page)
             result['browser'] = browser.browser.version
-            viewer_binary = Path('/proc', str(browser.children[-1].pid), 'exe')
+            viewer_binary = Path('/proc', str(browser_pid), 'exe')
             viewer_path = viewer_binary.resolve(strict=True)
             if viewer_executable is not None:
                 assert viewer_path == viewer_executable and result['browser'] == manifest['chromium']['version']
             with viewer_binary.open('rb') as executable:
                 viewer_sha256 = hashlib.file_digest(executable, 'sha256').hexdigest()
+            if firefox and viewer_path != firefox:
+                with firefox.open('rb') as requested:
+                    assert viewer_path == firefox.with_name('firefox-bin')
+                    assert viewer_sha256 == hashlib.file_digest(requested, 'sha256').hexdigest()
             result['viewer_browser'] = {'executable': str(viewer_path), 'sha256': viewer_sha256,
                                         'bundled': args.bundled_viewer}
             result['render_backend'] = control.request('metrics')['render_backend']
@@ -739,14 +770,22 @@ def main():
             for scale, name in product(args.scales, args.links):
                 delay, rate = NETWORK_PROFILES[name]
                 print('measure', scale, name, flush=True)
-                cdp.send('Emulation.setDeviceMetricsOverride',
-                         dict(width=1440, height=1040, deviceScaleFactor=scale, mobile=False))
+                if cdp is not None:
+                    cdp.send('Emulation.setDeviceMetricsOverride',
+                             dict(**viewport, deviceScaleFactor=scale, mobile=False))
+                elif scale != current_scale:
+                    page.context.close()
+                    page = browser.browser.new_context(viewport=viewport, device_scale_factor=scale).new_page()
+                    browser.page = page
+                    current_scale = scale
                 link = (run / 'remote-url').read_text().strip()
                 if name != 'direct-loopback':
                     proxy = FaultProxy(session['remote']['port'], delay=delay, bits_per_second=rate)
                     link = proxy.url(link)
                 export_offset = exporter_log.stat().st_size
                 previous_overrides = overrides
+                if args.bounding_canvas:
+                    page.route('**/canvas-damage.js', use_bounding_canvas)
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
                 if args.bounding_canvas:
@@ -1011,6 +1050,8 @@ def main():
                     proxy.close()
                     proxy = None
                 page.goto('about:blank')
+                if args.bounding_canvas:
+                    page.unroute('**/canvas-damage.js', use_bounding_canvas)
             browser.close()
             browser = None
         result['passed'] = True
@@ -1040,14 +1081,15 @@ def main():
                      *[session[k] for k in ('demo_pid', 'gtk_pid', 'chromium_pid', 'x11_pid') if session.get(k)]]
             with socket.socket() as probe:
                 port_closed = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
-            with socket.socket() as probe:
-                devtools_closed = browser_profile_port is not None and probe.connect_ex(('127.0.0.1', browser_profile_port)) != 0
             result['cleanup_details'] = {'runtime_removed': not Path(session['runtime']).exists(),
                 'credentials_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
                 'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned),
                 'browser_display_removed': browser_display is not None and not Path(f'/tmp/.X11-unix/X{browser_display}').exists()
-                    and not Path(f'/tmp/.X{browser_display}-lock').exists(),
-                'browser_devtools_closed': devtools_closed}
+                    and not Path(f'/tmp/.X{browser_display}-lock').exists()}
+            if not firefox:
+                with socket.socket() as probe:
+                    result['cleanup_details']['browser_devtools_closed'] = (
+                        browser_profile_port is not None and probe.connect_ex(('127.0.0.1', browser_profile_port)) != 0)
             result['cleanup'] = all(result['cleanup_details'].values())
             result['passed'] = result.get('passed', False) and result['cleanup']
         result['sources_unchanged'] = all(hashlib.sha256(source_files[name].read_bytes()).hexdigest() == sha
