@@ -1311,7 +1311,14 @@ asyncio.run(probe())
 
             filters=[['Text',[[0,'*.txt']]]]
             request(filters=[*filters,['Images',[[1,'image/png']]]],choices=[['flag','Read-only choice',[],'true'],['encoding','Encoding',[['utf8','UTF-8'],['latin1','Latin-1']],'utf8']]);value=navigate(folder)
-            click('choice:flag');click('choice:encoding');ev('key','End');ev('key','Return');wait(lambda:ui()['choices']=={'flag':'false','encoding':'latin1'},'actual chooser extra options changed')
+            click('choice:flag')
+            wait(lambda: ui()['choices']['flag'] == 'false', 'the chooser commits the checkbox change')
+            click('choice:encoding')
+            wait(lambda: ui()['ui']['choiceControls']['encoding']['focused'],
+                 'the encoding control receives focus before keyboard input')
+            ev('key', 'End', 'Return')
+            wait(lambda: ui()['choices'] == {'flag': 'false', 'encoding': 'latin1'},
+                 'the chooser commits the encoding change')
             assert'03-image.png'not in [r['name']for r in value['rows']]
             # Switch the real filter control through MIME and back to glob.
             def pick_filter(key, index):
