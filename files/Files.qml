@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-    readonly property bool needsDialogHeight: conflictDialog.visible || closeTask.visible || previewDialog.visible
+    readonly property bool needsDialogHeight: previewDialog.visible
     readonly property bool chromeBlocked: taskDialogOpen || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
@@ -1255,7 +1255,8 @@ ApplicationWindow {
         readonly property alias shortPager: shortPagerSlot
 
         parent: shortPanel ? Overlay.overlay : root.contentItem
-        anchors.centerIn: parent
+        x: parent ? (parent.width - width) / 2 : 0
+        y: parent ? (parent.height - height) / 2 : 0
         width: shortPanel ? parent.width - 4 : regularWidth
         height: shortPanel ? parent.height - 4 : regularHeight
         modal: true
@@ -1282,6 +1283,51 @@ ApplicationWindow {
                 Layout.rightMargin: 4
             }
         }
+    }
+    component TaskDialogScroll: Flickable {
+        id: taskScroll
+        required property Item body
+        implicitWidth: body.implicitWidth
+        implicitHeight: body.height
+        contentWidth: width
+        contentHeight: body.height
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        activeFocusOnTab: interactive
+
+        function scrollTo(offset) {
+            contentY = Math.max(originY, Math.min(offset, originY + Math.max(0, contentHeight - height)))
+        }
+        function revealFocus() {
+            const focus = root.activeFocusItem
+            let ancestor = focus
+            while (ancestor && ancestor !== body) ancestor = ancestor.parent
+            if (!ancestor || !interactive) return
+            const top = focus.mapToItem(taskScroll, 0, 0).y
+            if (top < 0) scrollTo(contentY + top)
+            else if (top + focus.height > height) scrollTo(contentY + top + focus.height - height)
+        }
+        onHeightChanged: Qt.callLater(revealFocus)
+        onContentHeightChanged: Qt.callLater(revealFocus)
+        Connections {
+            target: root
+            enabled: taskScroll.visible
+            function onActiveFocusItemChanged() { Qt.callLater(taskScroll.revealFocus) }
+        }
+        Keys.onPressed: event => {
+            if (root.activeFocusItem !== taskScroll || !interactive) return
+            switch (event.key) {
+            case Qt.Key_PageDown: scrollTo(contentY + height); break
+            case Qt.Key_PageUp: scrollTo(contentY - height); break
+            case Qt.Key_Down: scrollTo(contentY + 24); break
+            case Qt.Key_Up: scrollTo(contentY - 24); break
+            default: return
+            }
+            event.accepted = true
+        }
+        ScrollBar.vertical: ScrollBar {}
     }
 
     function taskDialog(operation) {
@@ -1370,62 +1416,76 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    FileTaskDialog {
         id: conflictDialog
-        anchors.centerIn: parent
-        width: Math.min(500, root.width - 24)
-        modal: true
+        regularWidth: Math.min(500, root.width - 24)
+        regularHeight: Math.min(240, root.contentItem.height - 8)
         closePolicy: Popup.NoAutoClose
         title: "Destination already exists"
-        contentItem: ColumnLayout {
-            ScrollView {
-                id: conflictNameScroll
-                Layout.fillWidth: true
-                Layout.preferredHeight: root.compactWidth ? Math.min(64, conflictName.implicitHeight) : conflictName.implicitHeight
-                contentWidth: width
-                clip: true
+        onOpened: if (shortPanel) conflictScroll.forceActiveFocus(Qt.OtherFocusReason)
+        contentItem: TaskDialogScroll {
+            id: conflictScroll
+            body: ColumnLayout {
+                parent: conflictScroll.contentItem
+                width: conflictScroll.width
+                height: implicitHeight
+                ScrollView {
+                    id: conflictNameScroll
+                    visible: !conflictDialog.shortPanel
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.compactWidth ? Math.min(64, conflictName.implicitHeight) : conflictName.implicitHeight
+                    contentWidth: width
+                    clip: true
+                    Label {
+                        id: conflictName
+                        width: conflictNameScroll.width
+                        text: fileTasks.conflictName
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                }
                 Label {
-                    id: conflictName
-                    width: conflictNameScroll.width
+                    Layout.fillWidth: true
+                    visible: conflictDialog.shortPanel
                     text: fileTasks.conflictName
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                 }
-            }
-            Label {
-                Layout.fillWidth: true
-                text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
-                    : fileTasks.conflictReplaceError
-                wrapMode: Text.WordWrap
-            }
-            CheckBox {
-                id: applyRemaining
-                Layout.fillWidth: true
-                text: "Apply to remaining conflicts of this kind"
-                visible: fileTasks.conflictCanApplyRemaining
-                contentItem: Label {
-                    text: applyRemaining.text
-                    font: applyRemaining.font
-                    color: applyRemaining.palette.windowText
-                    verticalAlignment: Text.AlignVCenter
-                    readonly property real inset: applyRemaining.indicator ? applyRemaining.indicator.width + applyRemaining.spacing : 0
-                    leftPadding: applyRemaining.mirrored ? 0 : inset
-                    rightPadding: applyRemaining.mirrored ? inset : 0
+                Label {
+                    Layout.fillWidth: true
+                    text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
+                        : fileTasks.conflictReplaceError
                     wrapMode: Text.WordWrap
                 }
-            }
-            GridLayout {
-                columns: root.compactWidth ? 2 : 5
-                Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
-                Button {
-                    id: replaceTask
-                    text: "Replace"
-                    enabled: fileTasks.conflictCanReplace
-                    onClicked: fileTasks.choose("replace", applyRemaining.checked)
+                CheckBox {
+                    id: applyRemaining
+                    Layout.fillWidth: true
+                    text: "Apply to remaining conflicts of this kind"
+                    visible: fileTasks.conflictCanApplyRemaining
+                    contentItem: Label {
+                        text: applyRemaining.text
+                        font: applyRemaining.font
+                        color: applyRemaining.palette.windowText
+                        verticalAlignment: Text.AlignVCenter
+                        readonly property real inset: applyRemaining.indicator ? applyRemaining.indicator.width + applyRemaining.spacing : 0
+                        leftPadding: applyRemaining.mirrored ? 0 : inset
+                        rightPadding: applyRemaining.mirrored ? inset : 0
+                        wrapMode: Text.WordWrap
+                    }
                 }
-                Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip", applyRemaining.checked) }
-                Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel", false) }
-                Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }
+                GridLayout {
+                    columns: root.compactWidth ? 2 : 5
+                    Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
+                    Button {
+                        id: replaceTask
+                        text: "Replace"
+                        enabled: fileTasks.conflictCanReplace
+                        onClicked: fileTasks.choose("replace", applyRemaining.checked)
+                    }
+                    Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip", applyRemaining.checked) }
+                    Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel", false) }
+                    Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }
+                }
             }
         }
     }
@@ -1440,14 +1500,21 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    FileTaskDialog {
         id: closeTask
-        anchors.centerIn: parent
-        width: Math.min(450, root.width - 24)
-        modal: true
+        regularWidth: Math.min(450, root.width - 24)
+        regularHeight: Math.min(124, root.contentItem.height - 8)
         title: "Cancel the file task and close?"
         standardButtons: Dialog.Yes | Dialog.No
-        contentItem: Label { text: "Files will wait for the worker to stop safely. A task already being committed may finish."; wrapMode: Text.WordWrap }
+        contentItem: TaskDialogScroll {
+            id: closeTaskScroll
+            body: Label {
+                parent: closeTaskScroll.contentItem
+                width: closeTaskScroll.width
+                text: "Files will wait for the worker to stop safely. A task already being committed may finish."
+                wrapMode: Text.WordWrap
+            }
+        }
         onAccepted: browser.shutdown()
     }
     FileTaskDialog {
@@ -3597,6 +3664,7 @@ ApplicationWindow {
             historyScroll: historyDialog.visible ? historyViewport.scrollState : null,
             historyReadingPosition: historyDialog.visible ? historyViewport.view.readingPosition() : null,
             closeTaskVisible: closeTask.visible, closeTaskYes: box(closeTask.standardButton(Dialog.Yes)), closeTaskNo: box(closeTask.standardButton(Dialog.No)),
+            closeTaskFrame: closeTask.visible ? box(closeTask.background) : ({}),
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
@@ -3606,6 +3674,9 @@ ApplicationWindow {
             destinationSelection: destination.selectedText,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             conflictOpened: conflictDialog.opened,
+            conflictFrame: conflictDialog.visible ? box(conflictDialog.background) : ({}),
+            conflictViewport: conflictDialog.visible ? box(conflictScroll) : ({}),
+            conflictScrollOffset: conflictDialog.visible ? conflictScroll.contentY - conflictScroll.originY : 0,
             conflictItemId: conflictDialog.opened ? fileTasks.conflictItemId : "",
             conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
             conflictApplyRemainingChecked: applyRemaining.checked,

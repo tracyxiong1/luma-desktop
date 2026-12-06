@@ -197,9 +197,58 @@ def exercise(desk, home, result, record):
     desk.send('key', 'Return')
     wait(lambda: ui().get('operationVisible') and ui().get('operationKind') == 'copy',
          'the Copy dialog opens after traversing the short-only menu rows')
-    desk.send('key', 'Escape')
-    wait(lambda: not ui().get('operationVisible'), 'Escape cancels the actual Copy dialog')
     record('short Actions traversal reaches Copy and both ends of the menu without getting stuck on Queue')
+
+    target = home/'A-target/Existing Folder'
+    wait(lambda: ui().get('destination', {}).get('focused'), 'the actual Copy destination is focused')
+    desk.send('type', '--clearmodifiers', '--', str(target))
+    wait(lambda: ui().get('destinationText') == str(target), 'Copy has a real existing destination')
+    click('operationAccept')
+    wait(lambda: ui().get('conflictOpened') and ui().get('conflictViewport', {}).get('focused'),
+         'the short conflict opens with its details ready to scroll')
+    resize(320, 240, compact=True)
+    assert contained(ui()['conflictFrame'], client)
+    desk.send('key', 'Page_Down')
+    wait(lambda: ui().get('conflictScrollOffset', 0) > 0, 'the real keyboard scrolls the conflict details')
+
+    actions = ('conflictViewport', 'keepBoth', 'replaceTask', 'skipTask', 'cancelConflict', 'closeConflict')
+
+    def focus_conflict_action(key):
+        def focus_state():
+            view = ui()
+            return tuple(view.get(action, {}).get('focused') for action in actions)
+
+        for _ in actions:
+            if ui()[key]['focused']:
+                break
+            before = focus_state()
+            desk.send('key', 'Tab')
+            wait(lambda: focus_state() != before, 'Tab changes focus inside the short conflict')
+        wait(lambda: (view := ui())[key]['focused'] and contained(view[key], view['conflictViewport']),
+             f'{key} is focused and completely visible in the short conflict')
+
+    focus_conflict_action('closeConflict')
+    resize(960, 720, compact=False)
+    assert ui()['conflictOpened'] and ui()['closeConflict']['focused']
+    resize(320, 240, compact=True)
+    wait(lambda: ui()['conflictOpened'] and ui()['closeConflict']['focused']
+         and contained(ui()['closeConflict'], ui()['conflictViewport']),
+         'the focused conflict action is still visible after shrinking the original window again')
+    shot('short-conflict.png')
+    click('closeConflict')
+    wait(lambda: (view := ui()).get('closeTaskVisible') and contained(view['closeTaskFrame'], client)
+         and all(contained(view[key], view['closeTaskFrame']) for key in ('closeTaskYes', 'closeTaskNo')),
+         'both close confirmation buttons fit within the original unscaled client')
+    click('closeTaskNo')
+    wait(lambda: not ui().get('closeTaskVisible') and ui().get('conflictOpened'),
+         'declining Close Files returns to the original conflict')
+    focus_conflict_action('cancelConflict')
+    click('cancelConflict')
+    wait(lambda: not ui().get('conflictVisible') and not state().get('task_busy'),
+         'the visible Cancel button stops the task')
+    assert (target/'marker.txt').read_text() == 'keep this destination'
+    assert (home/'B-second/Renamed Folder').is_dir()
+    record('short conflict actions scroll into view, and declining Close Files then cancelling preserves both folders')
 
     resize(960, 720, compact=False)
     go(home/'B-second')
@@ -216,6 +265,9 @@ def main():
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     for name in ('A-first/Inside', 'B-second'):
         (home/name).mkdir(parents=True, mode=0o700)
+    target = home/'A-target/Existing Folder'
+    target.mkdir(parents=True, mode=0o700)
+    (target/'marker.txt').write_text('keep this destination')
     SessionProfile(profile).close()
     product, bundle, launch = ROOT, None, SESSION['launch']
     if args.installed_bundle:
