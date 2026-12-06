@@ -36,10 +36,14 @@ def resolve_dock_drop(request):
     uris = request['uris']
     if not isinstance(uris, list) or not 1 <= len(uris) <= 64:
         raise EntryError('Drop between one and 64 files')
-    desktop_source = request.get('desktop_source')
-    if desktop_source is not None and (len(uris) != 1 or normalize_uri(uris[0])[1] != desktop_source['source']):
+    desktop_sources = request.get('desktop_sources')
+    if desktop_sources is None:
+        desktop_sources = [None] * len(uris)
+    elif not isinstance(desktop_sources, list) or len(desktop_sources) != len(uris):
         raise EntryError('The desktop drag source changed.')
-    for uri in uris:
+    for uri, desktop_source in zip(uris, desktop_sources, strict=True):
+        if desktop_source is not None and normalize_uri(uri)[1] != desktop_source['source']:
+            raise EntryError('The desktop drag source changed.')
         expected = desktop_source['source_identity'] if desktop_source is not None else None
         uri, mime, meta = inspect_uri(uri, gio, expected)
         if not meta:

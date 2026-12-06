@@ -194,10 +194,10 @@ class ContentOpen(QObject):
             if not self.dock_target_is_current():
                 raise ValueError('This Dock application does not have a launchable file handler.')
             paths = parse_local_uri_list(bytes(payload), 'drop', max_bytes=12000, max_items=64)
-            source = None
+            sources = None
             if desktop_copy:
-                source, = bind_desktop_item(bytes(binding), 'copy', [dict(source=path) for path in paths], source='drop')
-                if 'target_identity' not in source:
+                sources = bind_desktop_item(bytes(binding), 'copy', [dict(source=path) for path in paths], source='drop')
+                if any('target_identity' not in item for item in sources):
                     raise ValueError('The desktop drag item is invalid. Drag it again.')
         except ValueError as error:
             self.publish(str(error), failure=True)
@@ -205,8 +205,8 @@ class ContentOpen(QObject):
             self.timer.start()
             lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
                                          uris=list(paths.values())))
-            if source is not None:
-                lookup['dock_drop']['desktop_source'] = source
+            if sources is not None:
+                lookup['dock_drop']['desktop_sources'] = sources
             if desktop_id == FOLDER_HANDLER and application:
                 self.folder_stage, self.folder_lookup = 'reserve', lookup
                 self.desktop.command('dock_folder_reserve', action_id=self.identity, application=application)

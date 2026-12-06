@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
 from desktop_catalog import normalize_uri
 from desktop_preferences import DesktopVisibilityPreference
-from file_clipboard_formats import DESKTOP_COPY, URI_LIST, desktop_copy_binding, set_desktop_item, uri_payload
+from file_clipboard_formats import DESKTOP_COPY, URI_LIST, desktop_binding, set_desktop_items, uri_payload
 from file_locations import location_text
 from filename_jump import find_name_prefix
 
@@ -189,49 +189,67 @@ class DesktopItems(QObject):
                                      lambda: QTimer.singleShot(0, self, open_selection),
                                      Qt.SingleShotConnection))
 
-    @Slot(str, QObject, str, str, result=str)
-    def copyItem(self, uri, window, kind, receipt):
+    @Slot('QVariantList', QObject, str, str, result=str)
+    def copyItems(self, uris, window, kind, receipt):
         if not receipt or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window):
             return ''
-        return self.copy_value(uri, kind)
+        return self.copy_value(uris, kind)
 
-    @Slot(str, QObject, QObject, str, str, result=str)
-    def copyMenuItem(self, uri, popup, item, kind, receipt):
+    @Slot('QVariantList', QObject, QObject, str, str, result=str)
+    def copyMenuItems(self, uris, popup, item, kind, receipt):
         if not self.desktop.menu_input_current(popup, item, receipt):
             return ''
-        return self.copy_value(uri, kind)
+        return self.copy_value(uris, kind)
 
-    def copy_value(self, uri, kind):
-        entry = self.items.get(uri)
-        if not self.preference.shown or entry is None or kind not in ('file', 'cut', 'path', 'url'):
-            return ''
-        try:
+    def transfer_items(self, uris, *, include_target=False):
+        if not self.preference.shown or not uris or len(set(uris)) != len(uris):
+            return []
+        result = []
+        for uri in uris:
+            entry = self.items.get(uri)
+            if entry is None:
+                return []
             _, path = normalize_uri(uri)
             if path is None:
+                return []
+            item = dict(source=path, source_identity=entry['identity'])
+            if include_target:
+                item['target_identity'] = entry['target_identity']
+            result.append(item)
+        return result
+
+    def copy_value(self, uris, kind):
+        if kind not in ('file', 'cut', 'path', 'url'):
+            return ''
+        try:
+            items = self.transfer_items(uris)
+            if not items:
                 return ''
             clipboard = QGuiApplication.clipboard()
             if kind in ('file', 'cut'):
                 offer = QMimeData()
                 cut = kind == 'cut'
-                set_desktop_item(offer, path, entry['identity'], cut=cut)
+                set_desktop_items(offer, items, cut=cut)
                 clipboard.setMimeData(offer)
-                return 'Cut 1 item.' if cut else 'Copied 1 item.'
-            clipboard.setText(location_text([path], kind == 'url'))
+                verb = 'Cut' if cut else 'Copied'
+                count = len(items)
+                return f"{verb} {count} {'item' if count == 1 else 'items'}."
+            clipboard.setText(location_text([item['source'] for item in items], kind == 'url'))
         except ValueError as error:
             return str(error)
-        return 'Copied URL.' if kind == 'url' else 'Copied path.'
+        noun = 'URL' if kind == 'url' else 'path'
+        return f'Copied {noun}.' if len(items) == 1 else f'Copied {len(items)} {noun}s.'
 
-    @Slot(str, str, result='QVariantMap')
-    def dragPayload(self, uri, revision):
-        entry = self.items.get(uri)
-        if not self.preference.shown or entry is None or revision != self.revision:
+    @Slot('QVariantList', str, result='QVariantMap')
+    def dragPayload(self, uris, revision):
+        if revision != self.revision:
             return {}
         try:
-            _, path = normalize_uri(uri)
-            if path is None:
+            items = self.transfer_items(uris, include_target=True)
+            if not items:
                 return {}
-            return {URI_LIST: uri_payload([dict(source=path)]).decode('ascii'),
-                    DESKTOP_COPY: desktop_copy_binding(path, entry['identity'], entry['target_identity']).decode('ascii')}
+            return {URI_LIST: uri_payload(items).decode('ascii'),
+                    DESKTOP_COPY: desktop_binding(items).decode('ascii')}
         except ValueError:
             return {}
 

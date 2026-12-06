@@ -197,10 +197,162 @@ def exercise(base, home, desk, fixture, actor, record, *, cut):
     record('Files rejects a same-name replacement from an older desktop clipboard selection', batch=failed['id'])
 
 
+def exercise_selection(base, home, desk, fixture, actor, record, *, cut):
+    desktop, destination = home/'Desktop', home/'Destination'
+    folder = desktop/'Album'
+    folder.mkdir()
+    (folder/'nested.txt').write_bytes(b'the original nested contents')
+    alias = desktop/'Link to album'
+    alias.symlink_to(folder.name, target_is_directory=True)
+    raw = desktop/os.fsdecode(b'raw-\xff.txt')
+    raw.write_bytes(b'original raw filename\x00')
+    last = desktop/'Z-other.txt'
+    last.write_text('outside the selection', encoding='utf-8')
+    entries = [folder, alias, raw]
+    before = {path: path.lstat().st_ino for path in entries}
+    uris = [path.as_uri() for path in entries]
+    raw_label = os.fsencode(raw.name).decode('utf-8', 'replace')
+    operation, marker = ('move', 'cut') if cut else ('copy', 'copy')
+    private_format = DESKTOP_CUT if cut else DESKTOP_COPY
+
+    def selected():
+        return ICONS['grid'](desk).get('selection')
+
+    def files_state():
+        return APPLICATION['files_state'](desk.run)
+
+    def generation():
+        return desk.control.request('metrics')['clipboard_generation']
+
+    def click_icon(path, modifier=None):
+        name = os.fsencode(path.name).decode('utf-8', 'replace')
+        surface = wait(lambda: ICONS['desktop_items'].panel(desk, 'desktop_items'), 'the desktop icon surface')
+        box = wait(lambda: ICONS['desktop_items'].row(desk, name), 'the actual icon is visible: '+name)
+        if modifier:
+            desk.send('keydown', modifier)
+        try:
+            desk.click(surface, box)
+        finally:
+            if modifier:
+                desk.send('keyup', modifier)
+
+    files = desk.open_app('Files', FILES)
+    APPLICATION['expect_tabs'](desk.run, [home], 0)
+    APPLICATION['navigate'](desk, destination)
+    APPLICATION['expect_tabs'](desk.run, [destination], 0)
+
+    def enter_grid():
+        desk.send('key', 'Super_L+F3')
+        wait(lambda: PANE(desk)['panel'] == 'desktop_items' and PANE(desk)['return_window'] == files['id'],
+             'the Files window lends focus to the desktop icons')
+
+    def paste(expected):
+        window = wait(lambda: (window := desk.window(FILES)) and window['active'] and window, 'Files receives focus')
+        desk.click(window, files_state()['ui']['listing'])
+        wait(lambda: files_state()['ui']['listingFocused'], 'the Files destination list has focus')
+        previous = {batch['id'] for batch in files_state()['batches']}
+        desk.send('key', 'ctrl+v')
+        return wait(lambda: next((batch for batch in files_state()['batches']
+                                  if batch['id'] not in previous and batch['operation'] == operation
+                                  and batch['counts'] == expected), None), 'the actual group paste settles')
+
+    enter_grid()
+    desk.send('key', 'Home')
+    wait(lambda: FOCUSED(desk, folder.name), 'Home selects the first desktop icon')
+    desk.send('key', 'ctrl+End')
+    wait(lambda: FOCUSED(desk, last.name) and selected() == [folder.as_uri()],
+         'Control navigation moves focus without replacing the selection')
+    desk.send('key', 'ctrl+space')
+    wait(lambda: selected() == [folder.as_uri(), last.as_uri()], 'Control+Space adds the focused icon')
+    desk.send('key', 'ctrl+a')
+    wait(lambda: selected() == [*uris, last.as_uri()], 'Control+A selects the displayed icons')
+    desk.send('key', 'ctrl+space')
+    wait(lambda: selected() == uris, 'Control+Space can also remove the focused icon')
+    click_icon(last, 'Control_L')
+    wait(lambda: selected() == [*uris, last.as_uri()], 'Control-click adds the last icon')
+    click_icon(last, 'Control_L')
+    wait(lambda: selected() == uris, 'Control-click removes the last icon')
+    click_icon(folder)
+    wait(lambda: selected() == [folder.as_uri()], 'an ordinary click starts a fresh selection')
+    click_icon(raw, 'Shift_L')
+    wait(lambda: selected() == uris and FOCUSED(desk, raw_label), 'Shift-click selects the range in visual order')
+    wait(lambda: actor.request('retarget', pid=desk.session['shell_pid']), 'the actual desktop accessibility tree')
+    actor.node(raw_label, 'push button', selected=True)
+    actor.node(folder.name, 'push button', selected=True)
+    record('keyboard and pointer build one real multi-selection and expose it to the accessibility tree')
+
+    previous_generation = generation()
+    if cut:
+        desk.send('key', 'ctrl+x')
+    else:
+        desk.send('key', 'shift+F10')
+        actor.node('Copy Items', 'menu item', focused=True)
+        desk.send('key', 'Return')
+    wait(lambda: generation() != previous_generation, 'the full desktop selection is published')
+    actor.node('Cut 3 items.' if cut else 'Copied 3 items.', 'label')
+    desk.send('key', 'Escape')
+    wait(lambda: not PANE(desk)['active'] and desk.window(FILES)['active'], 'desktop selection returns focus to Files')
+
+    probe = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'an independent Wayland client')
+    activate_window_menu(desk.control, desk.run, probe['id'], desk.send)
+    required = {URI_LIST, GNOME_FILES, KDE_CUT_SELECTION, private_format}
+    fixture.wait(lambda current: required <= set(current.get('mimes', ())), 'the complete clipboard formats are available')
+    for kind, expected in (
+        (URI_LIST, ('\r\n'.join(uris)+'\r\n').encode('ascii')),
+        (GNOME_FILES, ('\n'.join([marker, *uris])).encode('ascii')),
+        (KDE_CUT_SELECTION, b'1' if cut else b'0'),
+        (private_format, None),
+    ):
+        receipt = base/f'multi-payload-{kind.split("/")[-1]}.bin'
+        fixture.command('receive', kind, receipt, 0)
+        fixture.wait(lambda value: value['receive']['eof'], 'read the entire group clipboard payload')
+        data = receipt.read_bytes()
+        if expected is None:
+            binding = json.loads(data)
+            assert binding['version'] == 2 and [entry['uri'] for entry in binding['entries']] == uris
+            assert [entry['identity']['ino'] for entry in binding['entries']] == [before[path] for path in entries]
+        else:
+            assert data == expected
+    record('an independent client reads every selected file URI, action marker and captured inode in order')
+
+    activate_window_menu(desk.control, desk.run, files['id'], desk.send)
+    batch = paste({'completed': 3})
+    assert (destination/folder.name/'nested.txt').read_bytes() == b'the original nested contents'
+    assert (destination/alias.name).is_symlink() and (destination/alias.name).readlink() == Path(folder.name)
+    assert (destination/raw.name).read_bytes() == b'original raw filename\x00'
+    assert last.read_text() == 'outside the selection' and not (destination/last.name).exists()
+    if cut:
+        assert all(not os.path.lexists(path) and (destination/path.name).lstat().st_ino == before[path] for path in entries)
+    else:
+        assert all(path.lstat().st_ino == before[path] and (destination/path.name).lstat().st_ino != before[path]
+                   for path in entries)
+    record('one file task batch transfers the selected folder, link and raw-byte file name', batch=batch['id'])
+
+    first, stale = (desktop/name for name in ('Fresh item.txt', 'Stale item.txt'))
+    first.write_bytes(b'original fresh file')
+    stale.write_bytes(b'original stale file')
+    enter_grid()
+    click_icon(first)
+    click_icon(stale, 'Control_L')
+    wait(lambda: selected() == [first.as_uri(), stale.as_uri()], 'both pending items are selected')
+    previous_generation = generation()
+    desk.send('key', 'ctrl+x' if cut else 'ctrl+c')
+    wait(lambda: generation() != previous_generation, 'the original two fresh identities are offered')
+    desk.send('key', 'Escape')
+    replacement = desktop/'unselected replacement'
+    replacement.write_bytes(b'unselected replacement file')
+    replacement.replace(stale)
+    partial = paste({'completed': 1, 'failed': 1})
+    assert (destination/first.name).read_bytes() == b'original fresh file'
+    assert stale.read_bytes() == b'unselected replacement file' and not (destination/stale.name).exists()
+    record('a same-name substitution rejects only that member of the original desktop group', batch=partial['id'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--cut', action='store_true')
+    parser.add_argument('--multi', action='store_true', help='exercise desktop group selection and transfer')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, HELPERS.launch
@@ -219,7 +371,7 @@ def main():
     sources = ('files/Files.qml', 'files/file_clipboard.py', 'files/tasks.py', 'scripts/file_clipboard_formats.py',
                'scripts/verify-desktop-file-copy.py', 'shell/content_open.py', 'shell/desktop_items.py',
                'shell/DesktopItemsWindow.qml', 'files/file_queue.py', 'files/task_worker.py')
-    result = dict(passed=False, remote_input=args.remote_input, operation=label, checks=[],
+    result = dict(passed=False, remote_input=args.remote_input, operation=label, multi=args.multi, checks=[],
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
     result['product_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
                                 for name in ('files/file_clipboard.py', 'scripts/file_clipboard_formats.py')}
@@ -248,8 +400,8 @@ def main():
                 actor = ICONS['accessibility'].Accessibility(session, run)
                 wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
                 with SelectionFixture(binary, session, run) as fixture:
-                    exercise(base, home, HELPERS.Desktop(run, session, control, client), fixture, actor, record,
-                             cut=args.cut)
+                    test = exercise_selection if args.multi else exercise
+                    test(base, home, HELPERS.Desktop(run, session, control, client), fixture, actor, record, cut=args.cut)
             finally:
                 if actor:
                     actor.close()

@@ -17,6 +17,9 @@ Window {
     property string selectedIdentity: ""
     property bool selectedIdentityUnique: false
     property int selectedIndex: 0
+    property var selectionRows: []
+    property var selectionAnchor: null
+    readonly property var selectionKeys: new Set(selectionRows.map(root.itemKey))
     property int activationKey: 0
     property string activationOperation: ""
     property string activationItem: ""
@@ -43,7 +46,9 @@ Window {
     }
     function startItemDrag(item, uri, revision) {
         if (items.Drag.active || itemMenu.visible || uri !== item.modelData.uri) return
-        const payload = desktopItems.dragPayload(uri, revision)
+        if (revision !== desktopItems.revision) return
+        if (!isSelected(item.modelData)) chooseRow(item.modelData, item.index, Qt.NoModifier)
+        const payload = desktopItems.dragPayload(selectedUris(), revision)
         if (!payload["text/uri-list"]) return
         clearNamePrefix()
         rememberItem(item.modelData, item.index)
@@ -63,9 +68,11 @@ Window {
             return
         }
         if (!bridge.beginPopupInput(itemMenu, trigger, press, release)) return
-        rememberItem(item.modelData, item.index)
+        if (isSelected(item.modelData)) rememberItem(item.modelData, item.index)
+        else chooseRow(item.modelData, item.index, Qt.NoModifier)
         clearNamePrefix()
         itemMenu.uri = item.modelData.uri
+        itemMenu.uris = selectedUris()
         itemMenu.revision = revision
         itemMenu.parentPosition = Qt.point(Math.max(0, Math.min(root.width - itemMenu.width, position.x)),
                                           Math.max(0, Math.min(root.height - itemMenu.height, position.y)))
@@ -98,9 +105,10 @@ Window {
             const point = child.mapToItem(root.contentItem, 0, 0)
             if (point.y < items.y || point.y + child.height > items.y + items.height) continue
             rows.push({name: child.text, x: point.x, y: point.y, width: child.width, height: child.height,
-                focused: focused && child.activeFocus})
+                selected: isSelected(child.modelData), focused: focused && child.activeFocus})
         }
         bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected,
+                                     selection: selectedUris(),
                                      native_focused: focused, drag_active: items.Drag.active})
     }
     function gridResized() {
@@ -118,29 +126,78 @@ Window {
         selectedIndex = index
         items.currentIndex = index
     }
-    function selectIndex(index) {
+    function itemKey(row) {
+        return row.uri + " " + row.identity
+    }
+    function isSelected(row) {
+        return selectionKeys.has(itemKey(row))
+    }
+    function selectedUris() {
+        return items.model.filter(row => isSelected(row)).map(row => row.uri)
+    }
+    function replaceSelection(rows) {
+        if (rows.length === selectionRows.length
+                && rows.every((row, index) => itemKey(row) === itemKey(selectionRows[index]))) return
+        activationKey = 0
+        selectionRows = rows
+    }
+    function matchingIndex(row) {
+        if (!row) return -1
+        const index = items.model.findIndex(item => itemKey(item) === itemKey(row))
+        if (index >= 0 || !row.unique_identity) return index
+        // A rename follows the inode only when both listings identify one name.
+        return items.model.findIndex(item => item.identity === row.identity && item.unique_identity)
+    }
+    function chooseRow(row, index, modifiers) {
+        if (modifiers & Qt.ShiftModifier) {
+            const anchor = matchingIndex(selectionAnchor)
+            const start = anchor >= 0 ? anchor : Math.max(0, items.currentIndex)
+            const range = items.model.slice(Math.min(start, index), Math.max(start, index) + 1)
+            replaceSelection(modifiers & Qt.ControlModifier
+                ? selectionRows.concat(range.filter(item => !isSelected(item))) : range)
+        } else {
+            selectionAnchor = row
+            replaceSelection(modifiers & Qt.ControlModifier
+                ? (isSelected(row) ? selectionRows.filter(item => itemKey(item) !== itemKey(row))
+                                   : selectionRows.concat([row]))
+                : [row])
+        }
+        rememberItem(row, index)
+    }
+    function selectIndex(index, modifiers = Qt.NoModifier, preserveSelection = false) {
         if (index < 0 || index >= items.count) return
         const row = items.model[index]
         if (!row) return
-        rememberItem(row, index)
+        if (preserveSelection) rememberItem(row, index)
+        else chooseRow(row, index, modifiers)
         items.positionViewAtIndex(index, GridView.Contain)
         items.forceActiveFocus(Qt.TabFocusReason)
         Qt.callLater(root.record)
     }
     function focusSelected() {
         const focused = bridge.panelRootFocused(root)
-        if (!items.count || (!focused && !selected)) return
-        let index = items.model.findIndex(row => row.uri === selected && row.identity === selectedIdentity)
-        // Follow a rename only when the same entry was unambiguous in both listings.
-        if (index < 0 && selectedIdentityUnique)
-            index = items.model.findIndex(row => row.identity === selectedIdentity && row.unique_identity)
+        if (!items.count) {
+            replaceSelection([])
+            selected = ""
+            selectionAnchor = null
+            return
+        }
+        if (!focused && !selected) return
+        let index = matchingIndex({uri: selected, identity: selectedIdentity, unique_identity: selectedIdentityUnique})
         if (index < 0) index = Math.min(selectedIndex, items.count - 1)
-        if (focused) selectIndex(index)
+        const retained = selectionRows.map(row => matchingIndex(row)).filter(value => value >= 0)
+        if (!selected || (selectionRows.length === 1 && !retained.length)) {
+            selectionAnchor = items.model[index]
+            replaceSelection([selectionAnchor])
+        } else {
+            replaceSelection(Array.from(new Set(retained), value => items.model[value]))
+        }
+        if (focused) selectIndex(index, Qt.NoModifier, true)
         else rememberItem(items.model[index], index)
     }
     function navigate(event) {
         if (!bridge.panelRootFocused(root) || items.count === 0
-                || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return
+                || (event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) return
         const index = items.currentIndex
         const column = index % Math.max(1, items.columns)
         let next = index
@@ -160,16 +217,19 @@ Window {
         case Qt.Key_End: next = items.count - 1; break
         case Qt.Key_Tab:
         case Qt.Key_Backtab:
+            if (event.modifiers & Qt.ControlModifier) return
             const step = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1
             next = (index + step + items.count) % items.count
             break
         default:
-            event.accepted = jumpToName(event)
+            if (!(event.modifiers & Qt.ControlModifier)) event.accepted = jumpToName(event)
             return
         }
         clearNamePrefix()
         event.accepted = true
-        selectIndex(next)
+        const tab = event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab
+        const modifiers = tab ? Qt.NoModifier : event.modifiers
+        selectIndex(next, modifiers, (modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) === Qt.ControlModifier)
     }
     onVisibleChanged: {
         if (visible) Qt.callLater(record)
@@ -180,6 +240,7 @@ Window {
         copyNotice = ""
     }
     onSelectedChanged: Qt.callLater(record)
+    onSelectionRowsChanged: Qt.callLater(record)
     Connections {
         target: bridge
         function onPanelRootEntered(window) {
@@ -242,9 +303,11 @@ Window {
             property bool doubleActivation: false
             property string dragRevision: ""
             property string dragUri: ""
+            property int pressModifiers: Qt.NoModifier
             text: modelData.name
             Accessible.name: text
             Accessible.role: Accessible.Button
+            Accessible.selected: root.isSelected(modelData)
             Accessible.onPressAction: desktopItems.openAccessible(modelData.uri, root)
             ToolTip.visible: hovered && label.truncated
             ToolTip.text: text
@@ -254,14 +317,23 @@ Window {
             }
             onClicked: {
                 root.clearNamePrefix()
-                root.rememberItem(modelData, index)
+                root.chooseRow(modelData, index, pressModifiers)
             }
             onDoubleClicked: doubleActivation = true
             onReleased: {
-                if (doubleActivation) desktopItems.open(modelData.uri, root.bridge.captureInput())
+                if (doubleActivation) {
+                    if (pressModifiers === Qt.NoModifier)
+                        desktopItems.open(modelData.uri, root.bridge.captureInput())
+                    else
+                        root.chooseRow(modelData, index, pressModifiers)
+                }
                 doubleActivation = false
             }
             onCanceled: doubleActivation = false
+            PointHandler {
+                acceptedButtons: Qt.LeftButton
+                onActiveChanged: if (active) item.pressModifiers = point.modifiers
+            }
             DragHandler {
                 target: null
                 acceptedButtons: Qt.LeftButton
@@ -320,8 +392,18 @@ Window {
                     item.openKeyboardMenu(event)
                     return
                 }
+                if (event.modifiers === Qt.ControlModifier
+                        && (event.key === Qt.Key_Space || event.key === Qt.Key_A)) {
+                    event.accepted = true
+                    if (event.isAutoRepeat || !root.bridge.panelRootFocused(root)) return
+                    root.clearNamePrefix()
+                    if (event.key === Qt.Key_Space) root.chooseRow(modelData, index, Qt.ControlModifier)
+                    else root.replaceSelection(items.model.slice())
+                    return
+                }
                 let operation = ""
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                if (event.modifiers === Qt.NoModifier
+                        && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space))
                     operation = "open"
                 else if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier)
                     operation = "file"
@@ -350,10 +432,12 @@ Window {
                 if (root.activationItem === modelData.uri && root.activationRevision === desktopItems.revision
                         && root.bridge.panelRootFocused(root)) {
                     const receipt = root.bridge.captureInput()
-                    if (root.activationOperation === "open")
-                        desktopItems.open(modelData.uri, receipt)
-                    else
-                        root.showCopyNotice(desktopItems.copyItem(modelData.uri, root, root.activationOperation, receipt))
+                    const uris = root.selectedUris()
+                    if (root.activationOperation === "open") {
+                        if (uris.length === 1 && uris[0] === modelData.uri) desktopItems.open(modelData.uri, receipt)
+                    } else {
+                        root.showCopyNotice(desktopItems.copyItems(uris, root, root.activationOperation, receipt))
+                    }
                 }
             }
             onTextChanged: Qt.callLater(root.record)
@@ -361,7 +445,7 @@ Window {
             background: Rectangle {
                 anchors.margins: 3
                 radius: theme.tokens.radius.medium
-                color: root.selected === item.modelData.uri ? theme.tokens.colors.selection
+                color: root.isSelected(item.modelData) ? theme.tokens.colors.selection
                        : item.hovered ? theme.tokens.colors.panel : "transparent"
                 border.width: item.activeFocus ? 2 : 0
                 border.color: theme.tokens.colors.focus
@@ -396,6 +480,7 @@ Window {
         property bool explicitPosition: true
         property point parentPosition: Qt.point(0, 0)
         property string uri: ""
+        property var uris: []
         property string revision: ""
         width: 216
         padding: 6
@@ -404,7 +489,7 @@ Window {
         x: parentPosition.x
         y: parentPosition.y
         function copy(action, kind) {
-            const message = desktopItems.copyMenuItem(uri, itemMenu, action, kind, root.bridge.captureInput())
+            const message = desktopItems.copyMenuItems(uris, itemMenu, action, kind, root.bridge.captureInput())
             if (!message.length) return
             root.showCopyNotice(message)
             close()
@@ -413,7 +498,7 @@ Window {
             if (desktopItems.openMenuItem(uri, itemMenu, action, root.bridge.captureInput(), reveal)) close()
         }
         Component.onCompleted: root.bridge.registerPopup(itemMenu)
-        onOpened: openAction.forceActiveFocus(Qt.PopupFocusReason)
+        onOpened: (openAction.enabled ? openAction : copyAction).forceActiveFocus(Qt.PopupFocusReason)
         background: Rectangle {
             color: theme.tokens.colors.panel
             radius: theme.tokens.radius.medium
@@ -422,27 +507,28 @@ Window {
             ItemMenuAction {
                 id: openAction
                 text: "Open…"
+                enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: cutAction
                 KeyNavigation.down: pathAction
                 onInvoked: itemMenu.openLocation(openAction, false)
             }
             ItemMenuAction {
                 id: pathAction
-                text: "Copy Path"
+                text: itemMenu.uris.length > 1 ? qsTr("Copy Paths") : qsTr("Copy Path")
                 KeyNavigation.up: openAction
                 KeyNavigation.down: urlAction
                 onInvoked: itemMenu.copy(pathAction, "path")
             }
             ItemMenuAction {
                 id: urlAction
-                text: "Copy File URL"
+                text: itemMenu.uris.length > 1 ? qsTr("Copy File URLs") : qsTr("Copy File URL")
                 KeyNavigation.up: pathAction
                 KeyNavigation.down: copyAction
                 onInvoked: itemMenu.copy(urlAction, "url")
             }
             ItemMenuAction {
                 id: copyAction
-                text: "Copy Item"
+                text: itemMenu.uris.length > 1 ? qsTr("Copy Items") : qsTr("Copy Item")
                 KeyNavigation.up: urlAction
                 KeyNavigation.down: revealAction
                 onInvoked: itemMenu.copy(copyAction, "file")
@@ -450,13 +536,14 @@ Window {
             ItemMenuAction {
                 id: revealAction
                 text: "Show in Files…"
+                enabled: itemMenu.uris.length === 1
                 KeyNavigation.up: copyAction
                 KeyNavigation.down: cutAction
                 onInvoked: itemMenu.openLocation(revealAction, true)
             }
             ItemMenuAction {
                 id: cutAction
-                text: "Cut Item"
+                text: itemMenu.uris.length > 1 ? qsTr("Cut Items") : qsTr("Cut Item")
                 KeyNavigation.up: revealAction
                 KeyNavigation.down: openAction
                 onInvoked: itemMenu.copy(cutAction, "cut")

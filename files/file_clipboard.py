@@ -6,7 +6,7 @@ from PySide6.QtGui import QGuiApplication
 
 from desktop_catalog import parse_local_uri_list
 from file_clipboard_formats import (DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, KDE_CUT_SELECTION,
-                                    MAX_BYTES, MAX_FILES, URI_LIST, bind_desktop_item, desktop_copy_binding,
+                                    MAX_BYTES, MAX_FILES, URI_LIST, bind_desktop_item, desktop_binding,
                                     set_file_formats, uri_payload)
 from file_locations import location_text
 
@@ -67,8 +67,7 @@ class FileClipboard(QObject):
             desktop_cut = offer.hasFormat(DESKTOP_CUT)
             offer = FileOffer(uri_payload(items), items, 'move')
             if desktop_cut:
-                item, = items
-                offer.setData(DESKTOP_CUT, desktop_copy_binding(item['source'], item['source_identity']))
+                offer.setData(DESKTOP_CUT, desktop_binding(items))
             offer.move_pending = True
             self.clipboard.setMimeData(offer)
         else:

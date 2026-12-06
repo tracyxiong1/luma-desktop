@@ -22,7 +22,7 @@ DESKTOP = ICONS['desktop_items']
 FILES = COPY['FILES']
 
 
-def exercise(home, desktop, desk, record):
+def exercise(home, desktop, desk, record, *, multi=False):
     destination = home/'Destination'
     raw = desktop/os.fsdecode(b'raw-\xff.txt')
     raw.write_bytes(b'native desktop drag\x00\n')
@@ -138,6 +138,27 @@ def exercise(home, desktop, desk, record):
     APPLICATION['navigate'](desk, destination)
     APPLICATION['expect_tabs'](desk.run, [destination], 0)
     record('the Desktop location opens the same custom XDG directory used by the actual desktop icons')
+
+    if multi:
+        DESKTOP.click_item(desk, album.name, repeat=1)
+        wait(lambda: ICONS['grid'](desk).get('selection') == [album.as_uri()], 'the first icon is selected')
+        desk.send('keydown', 'Control_L')
+        try:
+            DESKTOP.click_item(desk, os.fsencode(raw.name).decode('utf-8', 'replace'), repeat=1)
+        finally:
+            desk.send('keyup', 'Control_L')
+        wait(lambda: ICONS['grid'](desk).get('selection') == [album.as_uri(), raw.as_uri()],
+             'both original icons are selected')
+        clipboard = metrics()['clipboard_generation']
+        start_drag(raw, list_point(), copy_highlighted)
+        batch = finish({'completed': 2})
+        assert (destination/album.name/'picture.txt').read_bytes() == (album/'picture.txt').read_bytes()
+        assert (destination/raw.name).read_bytes() == raw.read_bytes()
+        assert not (destination/alias.name).exists() and not (destination/stale.name).exists()
+        assert metrics()['clipboard_generation'] == clipboard
+        record('dragging a selected desktop icon copies the exact group into Files without using the clipboard',
+               batch=batch)
+        return
 
     to_copy = destination/'Copy to Desktop.txt'
     to_move = destination/'Move to Desktop.txt'
@@ -280,6 +301,8 @@ def exercise(home, desktop, desk, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--multi', action='store_true', help='drag the selected group to the actual Files list')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'desktop-file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
@@ -287,7 +310,11 @@ def main():
     desktop = home/'Workspace Desk'
     desktop.mkdir()
     (home/'Destination').mkdir()
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, multi=args.multi, checks=[])
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -306,13 +333,16 @@ def main():
                    'scripts/file_clipboard_formats.py',
                    'scripts/content_open_worker.py', 'scripts/verify-desktop-file-drag.py')
         result['sources'] = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources}
-        with HELPERS.launch(run, home, profile, remote=args.remote_input, demo=False,
-                            extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
             try:
-                exercise(home, desktop, desk, record)
+                exercise(home, desktop, desk, record, multi=args.multi)
             finally:
                 if desk.remote:
                     desk.remote.close(control)
