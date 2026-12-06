@@ -34,10 +34,12 @@ READ_MOTION = """(canvas, [x, y]) => {
 
 
 def downstream(relay):
-    # An audio request can reuse a connection initially opened for an asset.
     with relay.lock:
-        return {kind: sum(row['sent_down'] for row in relay.connections if row['websocket'] == websocket)
-                for kind, websocket in (('rfb', True), ('http', False))}
+        counters = {kind: sum(row['sent_down'] for row in relay.connections if row['websocket'] == websocket)
+                    for kind, websocket in (('rfb', True), ('http', False))}
+        counters['audio'] = sum(row['stream_sent_down'] for row in relay.connections
+                                if row.get('stream_path') == '/audio')
+        return counters
 
 
 def render_fixture(scope, product, session, control, home, log):
@@ -148,6 +150,7 @@ def exercise(base, args, result):
     releases = AUDIO['Releases'](args.bundle_store.resolve(strict=True))
     product, manifest = releases.validate(args.bundle)
     result['commit'] = manifest['commit']
+    result['payload_sha256'] = manifest['payload']['sha256']
     launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                 'launch', '--bundle', args.bundle, '--']
     home, run, tone, pcm = (base/name for name in ('home', 'session', 'tone.pcm', 'browser.pcm'))
@@ -161,10 +164,11 @@ def exercise(base, args, result):
         browser, speaker, log = scope.enter_context(AUDIO['audio_browser'](base, run, playwright, args.firefox_executable))
         source = runpy.run_path(str(product/'scripts/remote_audio.py'))['AudioRuntime'](session['runtime'])
         relay = FaultProxy(urlsplit(session['remote']['url']).port, delay=.075,
-                           bits_per_second=args.link_kbps * 1000, shared_rate=True)
+                           bits_per_second=args.link_kbps * 1000, shared_rate=True, watch_stream='/audio')
         scope.callback(relay.close)
         link = relay.url((run/'remote-url').read_text().strip())
-        desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+        desk = AUDIO['Viewer'](browser.page, run, session, control, link=link,
+                               ready_timeout_ms=AUDIO['SHARED_LINK_READY_TIMEOUT_MS'])
         original_lease = desk.leases[-1]
         browser.focus()
         position = render_fixture(scope, product, session, control, home, log)
@@ -203,6 +207,7 @@ def exercise(base, args, result):
         if result['final_browser']['state'] == 'connected':
             browser.page.screenshot(path=str(base/'motion-and-audio.png'))
     assert releases.validate(args.bundle) == (product, manifest)
+    result['sealed_after_run'] = True
 
 
 def main():

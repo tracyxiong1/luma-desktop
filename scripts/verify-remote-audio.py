@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
 LAUNCH = LOCK['HELPERS']['launch']
 FREQUENCIES = (440, 730)
+SHARED_LINK_READY_TIMEOUT_MS = 45000
 
 
 def audio_call(audio, *args):
@@ -919,7 +920,7 @@ def orca_session(root, playwright, record, result, args):
                 cleanup.callback(proxy.close)
                 link = proxy.url((run/'remote-url').read_text().strip())
             # A full initial framebuffer shares the explicitly limited link with the page.
-            ready_timeout_ms = 45000 if args.shared_link_kbps else 15000
+            ready_timeout_ms = SHARED_LINK_READY_TIMEOUT_MS if args.shared_link_kbps else 15000
             desk = Viewer(browser.page, run, session, control, link=link, ready_timeout_ms=ready_timeout_ms)
             browser.focus()
             if args.shared_link_kbps:
