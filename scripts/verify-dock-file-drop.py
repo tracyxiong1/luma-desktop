@@ -10,10 +10,11 @@ import subprocess
 import sys
 import time
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from application_content import FOLDER_HANDLER
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from releasectl import Releases
@@ -32,7 +33,8 @@ THUMBNAIL_APP = 'org.luma.DockThumbnailProbe'
 
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
-             fullscreen_source=False, scroll_overflow=False, minimized_tail=False, position='bottom'):
+             fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
+             card_file_feedback=False, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -243,11 +245,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             assert dock_button(documents.DESKTOP), 'the original file receiver stays visible'
 
     def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False,
-             scroll=0, scroll_only=False):
+             scroll=0, scroll_only=False, card=None):
         if x11_payload is None:
             if fullscreen:
                 origin = wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
-            elif scroll:
+            elif scroll or card:
                 origin = wait(lambda: next((window for window in desk.state()['windows']
                                              if window['id'] == files_id and window['active']), None),
                               'Files keeps focus without scrolling its Dock entry into view')
@@ -283,7 +285,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 # real Dock wheel before starting the drag, then leave its edge.
                 desk.send('mousemove', sx, sy)
             dock = reveal_dock(fullscreen=fullscreen)
-            if not scroll:
+            if not scroll and not card:
                 button = reveal_drop_target(dock, desktop_id)
         desk.send('mousemove', sx, sy)
         if auto_hide or fullscreen:
@@ -307,7 +309,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 assert not application.files_state(run)['ui']['fileDragActive']
             else:
                 desk.send('sleep', .08, 'mousemove', sx+24, sy)
-                if scroll:
+                if scroll or card:
                     wait(lambda: application.files_state(run)['ui']['fileDragActive'],
                          'the original Files drag is active before reaching the Dock')
         else:
@@ -333,12 +335,14 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             if scroll_only:
                 return previous
             button = wait(lambda: dock_button(desktop_id), 'the original clipped application is now reachable')
-        target = drop_box(button)
+        target = card['geometry'] if card else drop_box(button)
         assert target['visible']
         tx, ty = point(dock, target)
         desk.send('sleep', .10, 'mousemove', tx, ty)
         if previous is None:
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
+        if card:
+            return previous
         try:
             wait(lambda: dock_button(desktop_id, active=True)
                  and (previous is None or x11_state()['file_drag_accepted']), 'the exact Dock target accepts the offered files')
@@ -477,6 +481,60 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             wait(lambda: desk.state()['minimized_dock_previews'],
                  'the compositor still paints the real minimized previews past the file drag limit')
             record('ordinary scrolling still reaches the minimized thumbnails beyond the last drop target')
+
+        if card_file_feedback:
+            def in_view_card():
+                return next((item for item in reversed(shell()['switcher_ui']['dock_controls'])
+                             if item['key'].startswith('minimized:') and item['in_view']), None)
+
+            def guidance():
+                view = shell()['switcher_ui'].get('dock_name_hint', {})
+                return view if view.get('source') == 'file-drop' else None
+
+            def pixels():
+                return capture(desk.session['display'], desk.session['xauthority'],
+                               None, desk.session['host_window'])
+
+            card = wait(in_view_card, 'the original minimized tile is fully visible')
+            target_key = card['key']
+            previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source, card=card)
+            hint = wait(guidance, 'the minimized tile gives guidance for the original held file drag')
+            assert hint['text'] == 'Drop files on an application icon' and not hint['truncated']
+            assert not any(row['drop_active'] for row in shell()['switcher_ui']['dock_buttons'])
+            if previous is not None:
+                assert not x11_state()['file_drag_accepted']
+            scale = desk.state()['outputs'][0]['scale']
+            panel = dock_surface()
+            x, y = panel['x'] + hint['x'], panel['y'] + hint['y']
+            region = tuple(round(edge*scale) for edge in (x, y, x+hint['width'], y+hint['height']))
+
+            tray = shell()['switcher_ui']['buttons']
+            desk.send('mousemove', *point(panel, tray['launcher']))
+            wait(lambda: not guidance(), 'moving to a Dock utility clears the file-drop hint')
+            assert control.request('metrics')['pointer_internal_pressed_count'] == 1
+            before = pixels().crop(region)
+            desk.send('mousemove', *point(panel, card['geometry']))
+            wait(guidance, 'the same held drag shows the hint again over the card')
+
+            def painted():
+                frame = pixels().crop(region)
+                delta = ImageChops.difference(before, frame).getbbox()
+                if delta and delta[2] - delta[0] > frame.width / 2 and delta[3] - delta[1] >= 12:
+                    return delta
+
+            changed = wait(painted, 'the actual Dock hint pixels are presented')
+            if previous is not None:
+                assert not x11_state()['file_drag_accepted']
+            record('the rejected file drag displays and retires painted guidance on the original tile',
+                   target=target_key, hint=hint, crop=region, painted_delta=changed)
+            desk.send('mouseup', 1)
+            wait(lambda: not guidance(), 'releasing on the card retires the hint')
+            check_source(previous, False)
+            original = next(w for w in desk.state()['windows'] if f"minimized:{w['id']}" == target_key)
+            assert original['minimized'] and not original['visible']
+            assert not review().get('request') and launches() == original_count
+            record('releasing on the guided tile leaves the original window minimized and sends no files',
+                   target=target_key)
 
         previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source,
                         scroll=-1, scroll_only=True)
@@ -727,12 +785,16 @@ def main():
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
     parser.add_argument('--scroll-overflow', action='store_true', help='expose a clipped target during an actual file drag')
     parser.add_argument('--minimized-tail', action='store_true', help='add minimized thumbnails beyond the last application')
+    parser.add_argument('--card-file-feedback', action='store_true',
+                        help='check file drag guidance and rejection on an independent minimized tile')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.minimized_tail and not args.scroll_overflow:
         parser.error('--minimized-tail requires --scroll-overflow')
+    if args.card_file_feedback and not args.minimized_tail:
+        parser.error('--card-file-feedback requires --minimized-tail')
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -772,7 +834,7 @@ def main():
     result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
-                  minimized_tail=args.minimized_tail,
+                  minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -784,8 +846,8 @@ def main():
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
 
-    def record(name):
-        result['checks'].append(dict(name=name,passed=True))
+    def record(name, **details):
+        result['checks'].append(dict(name=name,passed=True,**details))
         print(name,flush=True)
 
     references = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
@@ -810,6 +872,7 @@ def main():
                     exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
+                             card_file_feedback=args.card_file_feedback,
                              position=args.dock_position)
                 finally:
                     if desk.remote:

@@ -124,6 +124,18 @@ ApplicationWindow {
     QtObject {
         id: dockHint
         property Item anchorItem: null
+        property point fileOfferPosition: Qt.point(-1, -1)
+        readonly property Item fileDropAnchor: {
+            if (!desktop.dockGeometry.visible || !dockApplications.visible || dockApplications.moving
+                    || dockFileScrollStart.containsDrag || dockFileScrollEnd.containsDrag
+                    || !minimizedRepeater.count) return null
+            const strip = shellWindow.buttonGeometry(dockApplications, true)
+            const x = fileOfferPosition.x - strip.x
+            const y = fileOfferPosition.y - strip.y
+            if (!dockApplications.insideStrip(Qt.point(x, y))) return null
+            const entry = apps.childAt(x + dockApplications.contentX - apps.x, y + dockApplications.contentY - apps.y)
+            return entry?.previewArea && entry.activationButton.enabled ? entry.activationButton : null
+        }
         readonly property Item pointerAnchor: anchorItem?.showNameHint ? anchorItem : null
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
             ? dockApplications.pinDragGrip : null
@@ -145,18 +157,20 @@ ApplicationWindow {
             .map(output => [output.name, output.width, output.height, output.scale].join(":")).join(";")
         function finishOutputReset() { resettingForOutput = false }
         onOutputLayoutChanged: {
-            if (!keyboardAnchor && !pointerAnchor) return
+            if (!keyboardAnchor && !pointerAnchor && !fileDropAnchor) return
             // The compositor retires the old popup role when it relays out the Dock.
             // Present the passive hint again from its current hover or keyboard anchor.
             resettingForOutput = true
             Qt.callLater(finishOutputReset)
         }
-        readonly property Item hintAnchor: dragAnchor || keyboardAnchor || pointerAnchor
-        readonly property string source: dragAnchor ? "drag" : keyboardAnchor ? "keyboard" : "pointer"
+        readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor || pointerAnchor
+        readonly property string source: dragAnchor ? "drag" : fileDropAnchor ? "file-drop"
+            : keyboardAnchor ? "keyboard" : "pointer"
         readonly property bool requested: !resettingForOutput
-            && (dragAnchor !== null || keyboardAnchor !== null || (pointerAnchor !== null && pointerReady))
+            && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
+                || (pointerAnchor !== null && pointerReady))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
-            : hintAnchor ? hintAnchor.text : ""
+            : fileDropAnchor ? qsTr("Drop files on an application icon") : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
             interval: 600
             onTriggered: dockHint.pointerReady = true
@@ -449,6 +463,7 @@ ApplicationWindow {
     }
     Connections {
         target: desktop
+        function onDockFileOfferChanged(position) { dockHint.fileOfferPosition = position }
         function onDockRootEntered() {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
@@ -742,6 +757,7 @@ ApplicationWindow {
             hoverEnabled: true
             readonly property bool allowFeedback: visible && desktop.dockGeometry.visible && !dockApplications.moving
                 && !dockApplications.pinDragActive && !shellWindow.returningDockMenu && !shellWindow.switcherState.active
+                && dockHint.fileDropAnchor !== restoreButton
             readonly property bool nameHintNeeded: !windowLabel.visible || windowLabel.truncated || windowInfo.workspace.length > 0
             readonly property bool showNameHint: hovered && allowFeedback && nameHintNeeded
                 && !(desktop.rootFocused && desktop.dockKeyboard.active)
@@ -784,6 +800,16 @@ ApplicationWindow {
             onVisibleChanged: if (!visible) cancelActivation()
             onEnabledChanged: if (!enabled) cancelActivation()
             Component.onDestruction: cancelActivation()
+
+            Rectangle {
+                anchors.fill: parent
+                visible: dockHint.fileDropAnchor === restoreButton
+                color: "transparent"
+                border.width: 2
+                border.color: theme.tokens.colors.errorStrong
+                radius: theme.tokens.radius.small
+                Accessible.ignored: true
+            }
 
             TapHandler {
                 acceptedButtons: Qt.RightButton

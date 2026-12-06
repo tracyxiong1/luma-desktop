@@ -613,6 +613,7 @@ class Desktop(QObject):
     rootFocusChanged = Signal()
     nativeFocusChanged = Signal()
     dockRootEntered = Signal()
+    dockFileOfferChanged = Signal(QPointF)
     panelRootEntered = Signal(QObject)
     popupPointerReleased = Signal(QObject, float, float, str)
     popupPointerMoved = Signal(QObject, float, float, bool)
@@ -1718,8 +1719,18 @@ class Desktop(QObject):
         return None
 
     def eventFilter(self, window, event):
-        if (self._dock_pin_drag and event.type() == QEvent.Leave and event.spontaneous()
-                and self.is_root_window(window)):
+        kind = event.type()
+        if kind in (QEvent.DragEnter, QEvent.DragMove, QEvent.DragLeave, QEvent.Drop) and self.is_root_window(window):
+            # Observe the offered type and position. Qt still decides which
+            # item accepts the drag, and the hint never requests the payload.
+            point = QPointF(-1, -1)
+            if kind in (QEvent.DragEnter, QEvent.DragMove):
+                offer = event.mimeData()
+                if offer and event.possibleActions() & Qt.CopyAction and 'text/uri-list' in offer.formats():
+                    point = event.position()
+            self.dockFileOfferChanged.emit(point)
+        elif (self._dock_pin_drag and kind == QEvent.Leave and event.spontaneous()
+              and self.is_root_window(window)):
             # Lease retirement removes pointer focus and releases the seat
             # without a matching button-up event for the old Qt grab.
             self.abort_dock_pin_drag()
