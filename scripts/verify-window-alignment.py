@@ -138,20 +138,26 @@ def exercise(desk, client, record):
     dock(desk, identity, 'minimize')
     wait(lambda: window(identity) is None, 'the Wayland window no longer supplies horizontal alignment edges')
 
-    anchor = create('Luma horizontal alignment anchor', (148, 129))
-    mover = create('Luma horizontal alignment mover', (177, 122))
-    if desk.remote:
-        assert side['scale'] == 1.5
-        for w in (anchor, mover):
+    def create_on_side(title, size):
+        w = create(title, size)
+        if desk.remote:
             dock(desk, w['id'], 'move_to_other_display')
             wait(lambda: (row := window(w['id'])) and row['arrange_output'] == side['name']
                  and not row['layout_pending'], 'actual XWayland window transfers to the second output')
+        return w
+
+    if desk.remote:
+        assert side['scale'] == 1.5
+    anchor = create_on_side('Luma horizontal alignment anchor', (148, 129))
     side_x, side_y = frame(side['work_area'])[:2]
     anchor = place(anchor['id'], side_x+(34 if desk.remote else 90), side_y+68)
+    mover = create_on_side('Luma horizontal alignment mover', (177, 122))
     seam = anchor['x'] + anchor['width']
     level = anchor['y']
     offset = begin(mover['id'])
-    aim(seam+5, level+4, offset)
+    # The windows differ in height by seven pixels. Test closer to the top edge
+    # so that their bottom edges are also eligible but farther away.
+    aim(seam+5, level+1, offset)
     attached = at(mover['id'], seam, level)
     release()
     at(mover['id'], seam, level)
@@ -159,7 +165,7 @@ def exercise(desk, client, record):
            anchor=anchor, window=attached, scale=side['scale'])
 
     offset = begin(mover['id'])
-    aim(seam+5, level+3, offset)
+    aim(seam+5, level+1, offset)
     at(mover['id'], seam, level)
     desk.send('mousemove', *pixel(side['x']+side['width']-2, side['y']+side['height']//2))
     preview = wait(lambda: (p := desk.state()['tile_preview']) and p['tile'] == 'right'
@@ -180,7 +186,7 @@ def exercise(desk, client, record):
     desk.send('mousemove', *pixel(*far))
     moved = wait(lambda: (w := restored()) and w['x'] >= seam+20 and w['y'] >= level+20 and w,
                  'the detached pointer anchor is measured away from alignment')
-    aim(seam+4, level+4, (far[0]-moved['x'], far[1]-moved['y']))
+    aim(seam+4, level+1, (far[0]-moved['x'], far[1]-moved['y']))
     attached = at(mover['id'], seam, level)
     assert attached['tile'] is None
     release()
