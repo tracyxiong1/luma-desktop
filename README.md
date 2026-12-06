@@ -26,6 +26,8 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。在这
 
 同一页的 **Drag to side edges to tile** 和 **Drag to top edge to fill** 可独立开关。侧边平铺默认开启，顶部填满默认关闭。顶部填满预览当前显示器的工作区，松手提交，按 Esc 可取消。侧边平铺开启时，上角优先使用四分之一平铺。[拖拽布局验收](docs/verification/2026-12-07-m2-drag-layout-b740206.md)
 
+拖动标题栏时按住左 Alt，靠近边缘或角落即可预览半屏或四分之一平铺。拖动中松开 Alt 会恢复普通拖拽预览。**System Settings → Appearance → Hold Alt while dragging to tile** 默认开启，可单独关闭。[Alt 拖拽平铺验收](docs/verification/2026-12-07-m2-alt-drag-tiling-e59737f.md)
+
 拖动已填满窗口的标题栏可恢复到原来的浮动尺寸，窗口会跟随抓住的位置。拖动中按 Esc 可恢复填满，也可直接拖到侧边平铺。Luma 共享标题栏和 XWayland 服务端标题栏均支持此操作。[拖拽还原验收](docs/verification/2026-12-07-m1-filled-window-drag-b933f30.md)
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
