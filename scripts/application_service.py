@@ -4,6 +4,7 @@ The compositor remains authoritative for windows. This service owns directly
 started processes and observes application owners on the private D-Bus.
 """
 from array import array
+from contextlib import closing
 from dataclasses import dataclass, field
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -17,6 +18,7 @@ import secrets
 import select
 import selectors
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -35,6 +37,7 @@ from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_pa
 from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
+from usage_store import UsageStore, can_limit_launches
 
 MAX_MESSAGE = 16384
 MAX_OUTPUT = 1048576
@@ -217,7 +220,8 @@ class Peer:
 
 class ApplicationService(NativeWindowOwners):
     def __init__(self, model, runtime, run, environment, *, bootstrap_capability=None,
-                 owned_processes=(), recovery=None, document_recovery=None, portal_socket=None):
+                 owned_processes=(), recovery=None, document_recovery=None, portal_socket=None,
+                 usage_state=None):
         self.model = model
         self.runtime, self.run = Path(runtime), Path(run)
         self.environment = dict(environment)
@@ -268,6 +272,19 @@ class ApplicationService(NativeWindowOwners):
         self.previous = None
         self.recovery = recovery
         self.document_recovery = document_recovery
+        self.usage_state = usage_state
+
+    def require_launch_budget(self, desktop_id):
+        if self.usage_state is None or not can_limit_launches(desktop_id):
+            return
+        try:
+            with closing(UsageStore(self.usage_state)) as usage:
+                blocked = usage.launch_blocked(desktop_id)
+        except (OSError, ValueError, sqlite3.Error):
+            # History availability cannot prevent opening applications or Settings.
+            return
+        if blocked:
+            raise EntryError('Daily launch limit reached. Allow launches today in Usage Time.')
 
     def refresh(self):
         directories = set()
@@ -600,6 +617,7 @@ class ApplicationService(NativeWindowOwners):
         fingerprint, argv, cwd = self.entry_plan(entry, content, desktop_action=desktop_action)
         if request.get('expected_entry_fingerprint', fingerprint) != fingerprint:
             raise EntryError('This application entry changed; choose it again')
+        self.require_launch_budget(desktop_id)
         if self.portal_bus_open and self.portal_bus_open.slot.desktop_id == desktop_id:
             raise EntryError('The D-Bus application has another active launch')
         bus_entry_fingerprint = self.entry_plan(entry)[0] if entry.dbus_name else None
@@ -775,6 +793,7 @@ class ApplicationService(NativeWindowOwners):
 
     def start_bus_activation(self, slot, plan, claim):
         try:
+            self.require_launch_budget(slot.desktop_id)
             if self.portal_bus_open and self.portal_bus_open.slot.desktop_id == slot.desktop_id:
                 raise EntryError('The D-Bus application is busy. Choose it again.')
             if len(self.bus_pending) + int(self.portal_bus_open is not None) >= MAX_BUS_ACTIVATIONS or any(
@@ -850,6 +869,7 @@ class ApplicationService(NativeWindowOwners):
             fingerprint, argv, cwd = self.entry_plan(entry, content)
             if expected and fingerprint != expected:
                 raise EntryError('The portal application changed before launch')
+            self.require_launch_budget(desktop_id)
             self.reclaim_slots()
             if entry.dbus_name:
                 self.start_portal_bus_open(request, entry, content, fingerprint, deadline, tuple(readers))
@@ -926,6 +946,7 @@ class ApplicationService(NativeWindowOwners):
         if (entry is None or (pending.content.sources[0].own is not None and entry.isolated)
                 or self.entry_plan(entry, pending.content)[0] != pending.fingerprint):
             raise EntryError('The portal application changed before delivery')
+        self.require_launch_budget(pending.slot.desktop_id)
         self.worker_request('worker_portal_lock_generation', lock_generation=pending.lock_generation)
 
     def register_portal_bus(self, slot, invocation, lock_generation):
@@ -1069,6 +1090,7 @@ class ApplicationService(NativeWindowOwners):
         content_fd=None
         registered = False
         try:
+            self.require_launch_budget(slot.desktop_id)
             self.refresh()
             entry = self.plan_entry(slot.desktop_id, slot.content)
             if (entry is None or (slot.portal_sequence and slot.content.sources[0].own is not None and entry.isolated)
@@ -1158,6 +1180,7 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('Portal launch expired before execution')
             if portal_readers:
                 require_live_request(*portal_readers)
+            self.require_launch_budget(slot.desktop_id)
             os.write(go_write, b'GO\n')
             os.close(go_write); go_write = None
             os.set_blocking(status_read, False)

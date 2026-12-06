@@ -1169,6 +1169,7 @@ ApplicationWindow {
                             return qsTr("The application list changed. Choose from the updated results.")
                         default:
                             return reason.startsWith("D-Bus ") || reason.startsWith("This desktop action")
+                                || reason.startsWith("Daily launch limit reached.")
                                 ? reason : failureMessage()
                         }
                     }

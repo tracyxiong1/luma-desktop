@@ -5,7 +5,7 @@ import sqlite3
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, QTimer, Qt, Signal, Slot
 
-from usage_store import MAX_REMINDER_MINUTES, UsageStore
+from usage_store import MAX_REMINDER_MINUTES, UsageStore, can_limit_launches
 
 
 class UsageRows(QAbstractListModel):
@@ -103,10 +103,17 @@ class UsageTime(QObject):
             enabled, _ = store.mode()
             rows = store.report(self.days)
             reminders = store.reminders()
+            limits = store.launch_limits()
+            shown = {row['id'] for row in rows}
+            for app in sorted((reminders.keys() | limits.keys()) - shown):
+                rule = reminders.get(app) or limits[app]
+                rows.append(dict(id=app, name=rule['name'], milliseconds=0))
             for row in rows:
-                row['reminderMinutes'] = reminders.pop(row['id'], {}).get('minutes', 0)
-            rows.extend(dict(id=app, name=rule['name'], milliseconds=0, reminderMinutes=rule['minutes'])
-                        for app, rule in reminders.items())
+                app = row['id']
+                limit = limits.get(app, {})
+                row.update(reminderMinutes=reminders.get(app, {}).get('minutes', 0),
+                           launchLimitMinutes=limit.get('minutes', 0),
+                           canLimitLaunches=can_limit_launches(app), launchBlocked=limit.get('blocked', False))
             ready = (Path(os.environ['XDG_RUNTIME_DIR'])/'usage-time.ready').exists()
             self.publish(self.view(enabled, rows, ready, True,
                                    '' if ready else 'The usage collector is unavailable.'))
@@ -148,6 +155,14 @@ class UsageTime(QObject):
     @Slot(str, int)
     def setReminder(self, app, minutes):
         self.update(UsageStore.set_reminder, app, minutes)
+
+    @Slot(str, int)
+    def setLaunchLimit(self, app, minutes):
+        self.update(UsageStore.set_launch_limit, app, minutes)
+
+    @Slot(str)
+    def allowLaunchesToday(self, app):
+        self.update(UsageStore.allow_launches_today, app)
 
     def close(self):
         self.timer.stop()

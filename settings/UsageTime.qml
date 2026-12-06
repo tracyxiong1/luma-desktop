@@ -6,12 +6,14 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var usage: usageTime.model
-    readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory, reminderMinutes, saveReminder]
+    readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory,
+                                          reminderMinutes, saveReminder, launchLimitMinutes, saveLaunchLimit, allowLaunchToday]
     property bool confirming: false
     property string selectedApplication: ""
     readonly property int selectedIndex: usage.rows.findIndex(row => row.id === selectedApplication)
     readonly property var selectedUsage: selectedIndex >= 0 ? usage.rows[selectedIndex] : null
     readonly property int savedReminder: selectedUsage ? selectedUsage.reminderMinutes : 0
+    readonly property int savedLaunchLimit: selectedUsage ? selectedUsage.launchLimitMinutes : 0
     contentWidth: availableWidth
     clip: true
 
@@ -41,15 +43,24 @@ ScrollView {
                 selectedRow: row ? controlBox(row) : {},
                 reminderMinutes: controlBox(reminderMinutes), saveReminder: controlBox(saveReminder),
                 savedReminder: savedReminder,
+                launchLimitMinutes: controlBox(launchLimitMinutes), saveLaunchLimit: controlBox(saveLaunchLimit),
+                allowLaunchToday: controlBox(allowLaunchToday), savedLaunchLimit: savedLaunchLimit,
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
                 ready: usage.ready, confirming: confirming}
     }
     onSelectedIndexChanged: Qt.callLater(applications.restoreSelection)
-    onSelectedApplicationChanged: Qt.callLater(resetReminder)
+    onSelectedApplicationChanged: {
+        Qt.callLater(resetReminder)
+        Qt.callLater(resetLaunchLimit)
+    }
     onSavedReminderChanged: Qt.callLater(resetReminder)
+    onSavedLaunchLimitChanged: Qt.callLater(resetLaunchLimit)
     function resetReminder() {
         reminderMinutes.value = savedReminder
+    }
+    function resetLaunchLimit() {
+        launchLimitMinutes.value = savedLaunchLimit
     }
     Connections {
         target: usageTime
@@ -270,6 +281,50 @@ ScrollView {
                     Accessible.name: qsTr("Save usage reminder")
                     enabled: !!root.selectedUsage && reminderMinutes.value !== root.savedReminder
                     onClicked: usageTime.setReminder(root.selectedApplication, reminderMinutes.value)
+                }
+            }
+        }
+        ColumnLayout {
+            visible: root.usage.usable && !!root.selectedUsage && root.selectedUsage.canLimitLaunches
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            Label {
+                Layout.fillWidth: true
+                text: root.selectedUsage ? qsTr("Daily launch limit for %1").arg(root.selectedUsage.name) : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Minutes (0 to disable)")
+                    wrapMode: Text.WordWrap
+                    Accessible.ignored: true
+                }
+                SpinBox {
+                    id: launchLimitMinutes
+                    from: 0
+                    to: usageTime.maximumReminderMinutes
+                    editable: true
+                    Accessible.name: qsTr("Daily launch limit minutes (0 to disable)")
+                }
+                Button {
+                    id: saveLaunchLimit
+                    text: qsTr("Save")
+                    Accessible.name: qsTr("Save launch limit")
+                    enabled: !!root.selectedUsage && launchLimitMinutes.value !== root.savedLaunchLimit
+                    onClicked: usageTime.setLaunchLimit(root.selectedApplication, launchLimitMinutes.value)
+                }
+            }
+            Button {
+                id: allowLaunchToday
+                visible: !!root.selectedUsage && root.selectedUsage.launchBlocked
+                text: qsTr("Allow launches today")
+                onClicked: {
+                    launchLimitMinutes.forceActiveFocus()
+                    usageTime.allowLaunchesToday(root.selectedApplication)
                 }
             }
         }

@@ -11,6 +11,11 @@ from session_profile import DIRECTORY_FLAGS, check_directory
 UNIDENTIFIED = 'unidentified'
 RETENTION_DAYS = 30
 MAX_REMINDER_MINUTES = 24 * 60
+SETTINGS = 'org.luma.Settings.desktop'
+
+
+def can_limit_launches(app):
+    return app != SETTINGS and app.endswith('.desktop')
 
 
 class UsageStore:
@@ -48,6 +53,15 @@ class UsageStore:
                         name TEXT NOT NULL,
                         minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
                         notified_on TEXT NOT NULL DEFAULT ''
+                    ) WITHOUT ROWID
+                """)
+            if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'usage_launch_limits'").fetchone() is None:
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS usage_launch_limits (
+                        app TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+                        allowed_on TEXT NOT NULL DEFAULT ''
                     ) WITHOUT ROWID
                 """)
         except BaseException:
@@ -154,3 +168,43 @@ class UsageStore:
                 )
                 RETURNING app, name, minutes
             """, dict(day=today.isoformat(), generation=generation)).fetchone()
+
+    def launch_limits(self, today=None, *, only_app=None):
+        today = (today or date.today()).isoformat()
+        return {app: dict(name=name, minutes=minutes, blocked=bool(blocked))
+                for app, name, minutes, blocked in self.db.execute("""
+                    SELECT rule.app, rule.name, rule.minutes,
+                           rule.allowed_on < :day AND COALESCE(usage.milliseconds, 0) >= rule.minutes * 60000
+                               AND (SELECT enabled FROM consent WHERE id = 1)
+                    FROM usage_launch_limits AS rule
+                    LEFT JOIN durations AS usage ON usage.app = rule.app AND usage.day = :day
+                    WHERE :app IS NULL OR rule.app = :app
+                    ORDER BY rule.app
+                """, dict(day=today, app=only_app))}
+
+    def set_launch_limit(self, app, minutes):
+        if not can_limit_launches(app) or type(minutes) is not int or not 0 <= minutes <= MAX_REMINDER_MINUTES:
+            raise ValueError('Invalid application launch limit')
+        with self.db:
+            if not minutes:
+                self.db.execute('DELETE FROM usage_launch_limits WHERE app = ?', (app,))
+                return
+            row = self.db.execute('SELECT name FROM durations WHERE app = ? ORDER BY day DESC LIMIT 1',
+                                  (app,)).fetchone()
+            if row is None:
+                row = self.db.execute('SELECT name FROM usage_launch_limits WHERE app = ?', (app,)).fetchone()
+            if row is None:
+                raise ValueError('Unknown application')
+            self.db.execute("""
+                INSERT INTO usage_launch_limits (app, name, minutes) VALUES (?, ?, ?)
+                ON CONFLICT(app) DO UPDATE SET name = excluded.name, minutes = excluded.minutes
+            """, (app, row[0], minutes))
+
+    def allow_launches_today(self, app, today=None):
+        day = (today or date.today()).isoformat()
+        with self.db:
+            self.db.execute('UPDATE usage_launch_limits SET allowed_on = ? WHERE app = ? AND allowed_on < ?',
+                            (day, app, day))
+
+    def launch_blocked(self, app, today=None):
+        return self.launch_limits(today, only_app=app).get(app, {}).get('blocked', False)

@@ -1338,6 +1338,7 @@ def launch_generation(parser, args, core_recovery=None):
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
             document_recovery=documents, portal_socket=portal_worker,
+            usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
             owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])
         worker_capability = None
         application_model_worker = threading.Thread(target=application_service.serve,

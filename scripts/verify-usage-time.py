@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the usage collector and profile controls in a real desktop."""
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import date, datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -31,7 +31,7 @@ SETTINGS = 'org.luma.Settings.desktop'
 FILES = 'org.luma.Files.desktop'
 
 
-def store_cases(base, record, *, reminders=False):
+def store_cases(base, record, *, reminders=False, launch_limits=False):
     state = base/'storage-check'
     reader = UsageStore(state)
     collector_store = UsageStore(state)
@@ -95,6 +95,36 @@ def store_cases(base, record, *, reminders=False):
             assert reader.claim_reminder(reader.mode()[1], tomorrow) == (FILES, 'Files', 1)
             assert collector_store.claim_reminder(reader.mode()[1], today) is None
             record('a reminder is claimed once across connections and respects date rollover, clock rollback and consent')
+        if launch_limits:
+            today = date.today()
+            tomorrow = today + timedelta(days=1)
+            reader.clear()
+            generation = reader.mode()[1]
+            collector_store.record(generation, [(today.isoformat(), FILES, 'Files', 59999),
+                                                (today.isoformat(), SETTINGS, 'System Settings', 60000)])
+            reader.set_launch_limit(FILES, 1)
+            assert not collector_store.launch_blocked(FILES, today)
+            collector_store.record(generation, [(today.isoformat(), FILES, 'Files', 1)])
+            assert reader.launch_blocked(FILES, today)
+            assert not reader.launch_blocked(FILES, tomorrow)
+            reader.enable(False)
+            assert not collector_store.launch_blocked(FILES, today)
+            reader.enable(True)
+            assert collector_store.launch_blocked(FILES, today)
+            reader.allow_launches_today(FILES, today)
+            collector_store.record(reader.mode()[1], [(tomorrow.isoformat(), FILES, 'Files', 60000)])
+            with closing(UsageStore(state)) as reopened:
+                assert not reopened.launch_blocked(FILES, today)
+                assert reopened.launch_blocked(FILES, tomorrow)
+            try:
+                reader.set_launch_limit(SETTINGS, 1)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Settings must remain available for recovery')
+            reader.set_launch_limit(FILES, 0)
+            assert not collector_store.launch_limits()
+            record('a daily launch limit respects the exact threshold, consent, date rollover, and the Settings recovery path')
     finally:
         collector_store.close()
         reader.close()
@@ -269,7 +299,7 @@ def usage_list_navigation(desk, store, record, accessibility, atspi_result):
     record('keyboard navigation exposes all usage rows and keeps the same app selected across an actual ranking change')
 
 
-def usage_reminder(desk, store, record):
+def select_usage_application(desk, identity):
     settings_click(desk, 'period')
     wait(lambda: current_usage(desk)['periodOpen'], 'period menu opens')
     desk.send('key', 'Escape')
@@ -279,12 +309,16 @@ def usage_reminder(desk, store, record):
     wait(lambda: current_usage(desk)['applications']['focused'] and current_usage(desk)['selectedIndex'] == 0,
          'the application list is focused at its first row')
     for _ in range(3):
-        if current_usage(desk)['selectedApplication'] == FILES:
+        if current_usage(desk)['selectedApplication'] == identity:
             break
         index = current_usage(desk)['selectedIndex']
         desk.send('key', 'Down')
         wait(lambda: current_usage(desk)['selectedIndex'] != index, 'the next application is selected')
-    assert current_usage(desk)['selectedApplication'] == FILES
+    assert current_usage(desk)['selectedApplication'] == identity
+
+
+def usage_reminder(desk, store, record):
+    select_usage_application(desk, FILES)
     desk.send('key', 'Tab')
     wait(lambda: current_usage(desk)['clear']['focused'], 'Clear follows the list')
     desk.send('key', 'Tab')
@@ -320,7 +354,53 @@ def usage_reminder(desk, store, record):
     settings_page(desk)
 
 
-def second_session(desk, store, before, record, *, atspi_result=None, reminders=False):
+def usage_launch_limit(desk, store, record):
+    def tab_to(key, steps):
+        for _ in range(steps):
+            desk.send('key', 'Tab')
+            if current_usage(desk)[key]['focused']:
+                break
+            time.sleep(.15)
+            if current_usage(desk)[key]['focused']:
+                break
+        assert current_usage(desk)[key]['focused'], f'Tab did not reach {key}'
+
+    select_usage_application(desk, FILES)
+    tab_to('launchLimitMinutes', 4)
+    desk.send('key', 'Up', 'Tab')
+    wait(lambda: current_usage(desk)['saveLaunchLimit']['focused'], 'daily launch limit Save is focused')
+    desk.send('key', 'space')
+    wait(lambda: current_usage(desk)['savedLaunchLimit'] == 1 and
+         store.launch_limits().get(FILES, {}).get('minutes') == 1, 'one-minute launch limit persists')
+    record('the actual Settings control saves a daily launch limit for Files')
+
+    today = date.today().isoformat()
+    total = next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES)
+    assert not store.launch_blocked(FILES) and not desk.window('org.luma.Files')
+    store.record(store.mode()[1], [(today, FILES, 'Files', 60000 - total)])
+    wait(lambda: store.launch_blocked(FILES) and current_usage(desk)['allowLaunchToday']['visible'],
+         'the same profile reaches the saved limit')
+    desk.request_app(FILES)
+    wait(lambda: HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('catalog_actions', {})
+         .get('error', '').startswith('Daily launch limit reached.'), 'the real Launcher explains the denied launch')
+    assert not desk.window('org.luma.Files')
+    record('a real Launcher activation at the limit is denied with the Usage Time recovery message')
+
+    desk.send('key', 'Escape')
+    observed_app(desk, SETTINGS)
+    select_usage_application(desk, FILES)
+    tab_to('allowLaunchToday', 5)
+    desk.send('key', 'space')
+    wait(lambda: not store.launch_blocked(FILES) and not current_usage(desk)['allowLaunchToday']['visible']
+         and current_usage(desk)['launchLimitMinutes']['focused'], 'today’s exception keeps keyboard focus in Settings')
+    desk.open_app('Files', 'org.luma.Files')
+    observed_app(desk, FILES)
+    record('a real same-day exception restores Files launch without reducing the stored usage total')
+    assert next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES) >= 60000
+    settings_page(desk)
+
+
+def second_session(desk, store, before, record, *, atspi_result=None, reminders=False, launch_limits=False):
     settings_page(desk)
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
     assert current_usage(desk)['total'] >= sum(before.values())
@@ -344,6 +424,8 @@ def second_session(desk, store, before, record, *, atspi_result=None, reminders=
         usage_list_navigation(desk, store, record, accessibility, atspi_result)
     if reminders:
         usage_reminder(desk, store, record)
+    if launch_limits:
+        usage_launch_limit(desk, store, record)
 
     settings_click(desk, 'track')
     wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')
@@ -361,6 +443,9 @@ def second_session(desk, store, before, record, *, atspi_result=None, reminders=
     if reminders:
         assert store.reminders()[FILES]['minutes'] == 1
         record('clearing the measured history preserves the separate daily reminder rule')
+    if launch_limits:
+        assert store.launch_limits()[FILES]['minutes'] == 1 and not store.launch_blocked(FILES)
+        record('clearing the measured history preserves the separate daily launch limit')
 
 
 def fresh_session(desk, profile, original, record):
@@ -392,7 +477,9 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--atspi-list', action='store_true', help='check the real accessible usage list')
-    parser.add_argument('--reminders', action='store_true', help='verify a daily usage reminder in the real desktop')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--reminders', action='store_true', help='verify a daily usage reminder in the real desktop')
+    scenario.add_argument('--launch-limits', action='store_true', help='verify a daily launch limit in the real desktop')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
     home, profile, locker = base/'home', base/'profile', base/'lock-commands'
@@ -427,6 +514,9 @@ def main():
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             flags.extend(['--profile', bundle['profile']])
         result['source_sha256'].update({name: sha256((product/name).read_bytes()).hexdigest() for name in sources})
+        if args.launch_limits:
+            for name in ('scripts/application_service.py', 'shell/Shell.qml'):
+                result['source_sha256'][name] = sha256((product/name).read_bytes()).hexdigest()
         if args.atspi_list or args.reminders:
             if args.atspi_list:
                 result['atspi'] = {}
@@ -435,7 +525,7 @@ def main():
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.atspi_list or args.reminders else None
         open_desktop = partial(desktop, remote=args.remote_input, options=flags,
                                launch=launch, product=product, bundle=bundle, environment=environment)
-        store_cases(base, record, reminders=args.reminders)
+        store_cases(base, record, reminders=args.reminders, launch_limits=args.launch_limits)
         with open_desktop(base/'live', home, profile) as desk:
             result['compositor_sha256'] = desk.session['compositor_build']['sha256']
             store = UsageStore(profile/'state')
@@ -448,7 +538,8 @@ def main():
             fresh_session(desk, independent, store, record)
         with open_desktop(base/'reopen', home, profile) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
-            second_session(desk, store, before, record, atspi_result=result.get('atspi'), reminders=args.reminders)
+            second_session(desk, store, before, record, atspi_result=result.get('atspi'),
+                           reminders=args.reminders, launch_limits=args.launch_limits)
         assert [path_identity(path) for path in refs] == reference
         record('all three actual isolated sessions retire with the reference display untouched')
         result['passed'] = True
