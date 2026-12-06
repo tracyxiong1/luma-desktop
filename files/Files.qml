@@ -22,6 +22,7 @@ ApplicationWindow {
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
+        || batchRenameDialog.visible
     readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
@@ -281,10 +282,10 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) fileTasks.pasteIntoFolder(fileMenu.row, fileMenu.directoryGeneration)
         }
         ContextAction {
-            text: "Rename…"
+            text: renameAction.text
             included: !fileMenu.backgroundMenu
-            enabled: fileMenu.actions.rename === true && browser.canCreateFolder
-            onTriggered: if (fileMenu.current()) root.taskDialog("rename")
+            enabled: fileMenu.actions.transfer === true && renameAction.enabled
+            onTriggered: if (fileMenu.current()) renameAction.trigger()
         }
         ContextAction {
             text: "Move to Trash…"
@@ -1534,11 +1535,109 @@ ApplicationWindow {
             else destination.selectAll();
         });
     }
-    Shortcut { sequence: "F2"; onActivated: root.taskDialog("rename") }
+    Shortcut {
+        sequence: "F2"
+        enabled: renameAction.enabled && !root.chromeBlocked && !previewDialog.visible
+        autoRepeat: false
+        onActivated: renameAction.trigger()
+    }
     Shortcut {
         sequence: "Ctrl+Shift+N"
         enabled: browser.canCreateFolder && !root.chromeBlocked && !previewDialog.visible
         onActivated: root.taskDialog("mkdir")
+    }
+    FileTaskDialog {
+        id: batchRenameDialog
+        objectName: "batch-rename"
+        title: qsTr("Batch Rename")
+        regularWidth: Math.min(570, root.width - 24)
+        regularHeight: Math.min(410, root.contentItem.height - 12)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        readonly property var preview: fileTasks.batchRenamePreview(renameSearch.text, renameReplacement.text)
+        readonly property bool ready: preview.items.length > 0
+
+        function showSelection() {
+            if (!fileTasks.prepareBatchRename()) return
+            renameSearch.clear()
+            renameReplacement.clear()
+            open()
+        }
+        onOpened: {
+            const button = standardButton(Dialog.Ok)
+            button.text = qsTr("Rename")
+            button.enabled = Qt.binding(() => batchRenameDialog.ready)
+            renameSearch.forceActiveFocus(Qt.OtherFocusReason)
+        }
+        onAccepted: fileTasks.submitBatchRename(renameSearch.text, renameReplacement.text)
+        onClosed: {
+            fileTasks.dismissBatchRename()
+            Qt.callLater(() => {
+                if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+            })
+        }
+        contentItem: ColumnLayout {
+            spacing: batchRenameDialog.shortPanel ? 3 : theme.tokens.space.xs
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                Label { text: qsTr("Find") }
+                TextField {
+                    id: renameSearch
+                    objectName: "batch-rename-find"
+                    Accessible.name: qsTr("Find in file names")
+                    Layout.fillWidth: true
+                    onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
+                }
+                Label { text: qsTr("Replace with") }
+                TextField {
+                    id: renameReplacement
+                    objectName: "batch-rename-replacement"
+                    Accessible.name: qsTr("Replacement text")
+                    Layout.fillWidth: true
+                    onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: batchRenameDialog.preview.error || (batchRenameDialog.ready
+                    ? qsTr("%1 to rename · %2 unchanged").arg(batchRenameDialog.preview.items.length)
+                        .arg(batchRenameDialog.preview.unchanged)
+                    : qsTr("Enter text to find in the selected names."))
+                color: batchRenameDialog.preview.error ? theme.tokens.colors.errorStrong : palette.windowText
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: batchRenameDialog.preview.items
+                activeFocusOnTab: count > 0
+                Accessible.role: Accessible.List
+                Accessible.name: qsTr("Proposed names")
+                ScrollBar.vertical: ScrollBar {}
+                delegate: RowLayout {
+                    id: proposedName
+                    required property var modelData
+                    width: ListView.view.width - 12
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: proposedName.modelData.before
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                    }
+                    Label { text: "→"; Accessible.ignored: true }
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: proposedName.modelData.after
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                    }
+                }
+            }
+        }
     }
     FileTaskDialog {
         id: operationDialog
@@ -2054,7 +2153,15 @@ ApplicationWindow {
     Connections { target: fileTasks; function onChanged() { if (fileTasks.batchDetails.id) batchDetailsDialog.open(); else batchDetailsDialog.close(); } }
     Action { id: copyAction; text: "Copy…"; enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
     Action { id: moveAction; text: "Move…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
-    Action { id: renameAction; text: "Rename…"; enabled: browser.selectedCount === 1; onTriggered: root.taskDialog("rename") }
+    Action {
+        id: renameAction
+        text: browser.selectedCount > 1 ? qsTr("Batch Rename…") : qsTr("Rename…")
+        enabled: browser.selectedCount > 0 && browser.canCreateFolder && !browser.busy
+        onTriggered: {
+            if (browser.selectedCount > 1) batchRenameDialog.showSelection()
+            else root.taskDialog("rename")
+        }
+    }
     Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
     Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
     Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
@@ -3894,6 +4001,11 @@ ApplicationWindow {
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            batchRenameVisible: batchRenameDialog.visible,
+            batchRenameFind: batchRenameDialog.visible ? box(renameSearch) : ({}),
+            batchRenameReplacement: batchRenameDialog.visible ? box(renameReplacement) : ({}),
+            batchRenameAccept: batchRenameDialog.visible ? box(batchRenameDialog.standardButton(Dialog.Ok)) : ({}),
+            batchRenamePreview: batchRenameDialog.visible ? batchRenameDialog.preview : ({}),
             operationFrame: operationDialog.visible ? box(operationDialog.background) : ({}),
             operationCancel: operationDialog.visible ? box(operationDialog.standardButton(Dialog.Cancel)) : ({}),
             operationHeading: operationDialog.shortPanel ? operationDialog.shortHeading : operationDialog.title,

@@ -64,6 +64,7 @@ def main():
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
     parser.add_argument('--duplicate', action='store_true', help='duplicate selected files and folders through real input')
     parser.add_argument('--properties', action='store_true', help='inspect live file properties with keyboard and pointer')
+    parser.add_argument('--batch-rename', action='store_true', help='preview, rename and undo real selected items')
     parser.add_argument('--folder-new-tab', action='store_true', help='open a directory from its real row menu in a new tab')
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
@@ -181,6 +182,7 @@ def main():
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,
         copy_location=args.copy_location, duplicate=args.duplicate, properties=args.properties,
+        batch_rename=args.batch_rename,
         gpu_validation=False,
         checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
@@ -2056,7 +2058,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('mixed selection previews only its file and a live insert updates its navigation')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-            if args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate or args.properties:
+            if (args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate
+                    or args.properties or args.batch_rename):
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -2123,6 +2126,114 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('type', '--clearmodifiers', str(path))
                     ev('key', 'Return')
                     loaded(path)
+
+            if args.batch_rename:
+                source = fixture/'Batch rename'
+                source.mkdir()
+                names = ('Draft a.txt', 'Draft b.txt', 'Draft folder')
+                (source/names[0]).write_bytes(b'shared content')
+                os.link(source/names[0], source/names[1])
+                (source/names[2]).mkdir()
+                (source/names[2]/'note').write_bytes(b'nested file')
+                (source/'Occupied a.txt').write_bytes(b'keep this file')
+                (source/'.hidden a.txt').write_bytes(b'keep hidden file')
+                before_paths = {name: (source/name).stat().st_ino for name in names}
+                show_folder(source)
+
+                def select_all_files():
+                    wait(lambda: files()['ui']['listingFocused'] and not files()['busy'],
+                         'the real listing is ready for selection')
+                    ev('key', 'ctrl+a')
+                    wait(lambda: selected_names() == {*names, 'Occupied a.txt'}, 'the complete visible selection')
+
+                def rename_input(element, value):
+                    click_box(files()['ui'][element])
+                    ev('key', 'ctrl+a')
+                    if value:
+                        ev('type', '--clearmodifiers', value)
+                    else:
+                        ev('key', 'BackSpace')
+
+                def preview():
+                    ui = files()['ui']
+                    return ui['batchRenamePreview'] if ui.get('batchRenameVisible') else {}
+
+                def confirm():
+                    click_box(wait(lambda: (button := files()['ui']['batchRenameAccept']).get('enabled') and button,
+                                   'the preview can be submitted'))
+
+                select_all_files()
+                show_row_menu(names[0])
+                choose_menu_item('Batch Rename…')
+                wait(lambda: files()['ui']['batchRenameVisible'], 'the row menu opens the batch preview')
+                assert not files()['ui']['batchRenameAccept']['enabled']
+                rename_input('batchRenameFind', 'Draft')
+                rename_input('batchRenameReplacement', 'Occupied')
+                wait(lambda: 'would conflict' in preview().get('error', ''), 'the visible collision disables Rename')
+                assert not files()['ui']['batchRenameAccept']['enabled']
+                assert all((source/name).exists() for name in names)
+
+                rename_input('batchRenameReplacement', 'Final')
+                expected = {name: name.replace('Draft', 'Final') for name in names}
+                proposal = wait(lambda: value if (value := preview()).get('items')
+                                and {item['before']: item['after'] for item in value['items']} == expected else None,
+                                'the actual preview lists the three planned renames')
+                assert proposal['unchanged'] == 1
+                prior_batches = {entry['id'] for entry in files()['batches']}
+                confirm()
+                batch = wait(lambda: next((entry for entry in files()['batches'] if entry['id'] not in prior_batches
+                                           and entry['state'] in ('completed', 'partial', 'failed')), None),
+                             'the batch rename settles')
+                assert batch['counts'] == {'completed': 3}, batch
+                assert all(not (source/name).exists() and (source/expected[name]).stat().st_ino == inode
+                           for name, inode in before_paths.items())
+                assert (source/'Final folder/note').read_bytes() == b'nested file'
+                assert (source/'Occupied a.txt').read_bytes() == b'keep this file'
+                record('the preview rejects a collision and renames two hard-linked names and a folder in place',
+                       proposed=proposal, counts=batch['counts'])
+
+                wait(lambda: not files()['task_busy'], 'the rename worker retires')
+                click('queueButton')
+                button = wait(lambda: next((item['geometry'] for item in files()['ui']['batchButtons']
+                                            if item['name'] == 'undo-batch-'+batch['id']), None),
+                              'the actual batch Undo button')
+                click_box(button)
+                wait(lambda: not files()['task_busy'] and any(entry['id'] == batch['id'] and entry['counts'] == {'undone': 3}
+                                                              for entry in files()['batches']), 'the whole rename is undone')
+                assert all((source/name).stat().st_ino == inode for name, inode in before_paths.items())
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['queueVisible'], 'the queue closes after Undo')
+                loaded(source)
+                record('one Queue Undo restores all original names and inodes')
+
+                select_all_files()
+                ev('key', 'F2')
+                wait(lambda: files()['ui']['batchRenameVisible'], 'F2 opens the original multi-selection preview')
+                rename_input('batchRenameFind', 'Draft')
+                rename_input('batchRenameReplacement', '.hidden')
+                before = {entry['id'] for entry in files()['batches']}
+                confirm()
+                wait(lambda: 'would conflict' in files()['task_message'] and not files()['task_busy'],
+                     'the worker rejects a hidden filename collision before admitting the batch')
+                assert {entry['id'] for entry in files()['batches']} == before
+                assert all((source/name).stat().st_ino == inode for name, inode in before_paths.items())
+                assert (source/'.hidden a.txt').read_bytes() == b'keep hidden file'
+                record('admission rejects an occupied hidden name without renaming any selected file')
+
+                select_all_files()
+                ev('key', 'F2')
+                wait(lambda: files()['ui']['batchRenameVisible'], 'the next preview binds the original identities')
+                rename_input('batchRenameFind', 'Draft')
+                rename_input('batchRenameReplacement', 'Later')
+                changed = source/names[0]
+                changed.write_bytes(b'external edit after preview')
+                confirm()
+                wait(lambda: 'selected item changed' in files()['task_message'] and not files()['task_busy'],
+                     'admission rejects a changed source after preview')
+                assert all((source/name).exists() and not (source/expected[name]).exists() for name in names)
+                assert changed.read_bytes() == b'external edit after preview'
+                record('changing a selected source after preview rejects the entire batch before any rename')
+                show_folder(fixture)
 
             if args.properties:
                 parent = fixture/'File details'
@@ -2375,7 +2486,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: selected_names() == {'a.txt', 'b.txt'}, 'two actual file rows are selected')
                 show_row_menu('b.txt')
                 assert selected_names() == {'a.txt', 'b.txt'}
-                assert not menu_item('Rename…')['enabled']
+                assert menu_item('Batch Rename…')['enabled']
                 assert menu_item('Open With…')['enabled']
                 compact_menu_items()
                 capture(session['display'], session['xauthority'], run/'context-menu.png', session['host_window'])

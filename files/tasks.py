@@ -41,6 +41,7 @@ class FileTasks(QObject):
         self._recovery={};self._request_operation='';self._request_target=''
         self._feedback_batch_id = ''
         self._rename_selection = None
+        self._batch_rename = None
         self._journal_ns = 0
         self._deferred_journal = None
         self._details_request = None
@@ -302,6 +303,55 @@ class FileTasks(QObject):
         folder = self.paste_target(tab, -1)
         if folder is not None and (items := self.selected_items()):
             self.enqueue('copy', items, duplicate_folder=folder)
+
+    @Slot(result=bool)
+    def prepareBatchRename(self):
+        if self.closing or self.browser.selectedCount < 2:
+            return False
+        tab = self.browser.current
+        folder = self.paste_target(tab, -1)
+        if folder is None or not (items := self.selected_items()):
+            return False
+        self._batch_rename = (folder, items, {row['_name'] for row in tab.rows}, tab.name_max)
+        return True
+
+    @Slot()
+    def dismissBatchRename(self):
+        self._batch_rename = None
+
+    def batch_rename_plan(self, search, replacement):
+        if self._batch_rename is None or not search:
+            return [], '', 0
+        _, items, names, name_max = self._batch_rename
+        proposed = set()
+        plan = []
+        for item in items:
+            source = Path(item['source'])
+            name = source.name.replace(search, replacement)
+            if name == source.name:
+                continue
+            if not valid_entry_name(name) or (name_max >= 0 and len(os.fsencode(name)) > name_max):
+                return [], f'Invalid new name for {display(source.name)}.', len(items)
+            if name in names or name in proposed:
+                return [], f'{display(name)} would conflict with another item.', len(items)
+            proposed.add(name)
+            plan.append(dict(item, destination=str(source.with_name(name))))
+        return plan, '' if plan else 'No names would change.', len(items)-len(plan)
+
+    @Slot(str, str, result='QVariantMap')
+    def batchRenamePreview(self, search, replacement):
+        items, error, unchanged = self.batch_rename_plan(search, replacement)
+        return dict(items=[dict(before=display(Path(item['source']).name),
+                                after=display(Path(item['destination']).name)) for item in items],
+                    error=error, unchanged=unchanged)
+
+    @Slot(str, str)
+    def submitBatchRename(self, search, replacement):
+        if self.closing or self._batch_rename is None:
+            return
+        items, _, _ = self.batch_rename_plan(search, replacement)
+        if items:
+            self.enqueue('rename', items, batch_rename_folder=self._batch_rename[0])
 
     @Slot()
     def cutFiles(self):
@@ -570,7 +620,7 @@ class FileTasks(QObject):
         request['id'] = batch_id
         request['schedule'] = True
         self._pending.append(batch_id)
-        if request.get('file_operation') == 'rename':
+        if request.get('file_operation') == 'rename' and 'batch_rename_folder' not in request:
             item = request['items'][0]
             source = Path(item['source'])
             tab = self.browser.current

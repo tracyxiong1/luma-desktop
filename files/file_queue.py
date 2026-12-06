@@ -274,19 +274,23 @@ def enqueue(request,channel,directory):
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
     if operation not in ('copy','move','rename','trash','mkdir'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
-    if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
+    batch_rename = request.get('batch_rename_folder')
+    if operation == 'rename' and len(items) != 1 and batch_rename is None:
+        raise ValueError('Rename one item at a time')
     if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
     duplicate = request.get('duplicate_folder')
     clipboard = request.get('clipboard_destination')
-    if duplicate is not None:
-        if operation != 'copy' or clipboard is not None:
-            raise ValueError('Duplicate requires a copy in the original folder')
-        duplicate_parent = Path(duplicate['path']).resolve(strict=True)
-        duplicate_identity = duplicate['identity']
-        current = w.identity(duplicate_parent)
-        if not stat.S_ISDIR(current['mode']) or any(current[key] != duplicate_identity[key] for key in ('dev', 'ino')):
+    in_place = duplicate if batch_rename is None else batch_rename
+    if in_place is not None:
+        expected_operation = 'copy' if batch_rename is None else 'rename'
+        if operation != expected_operation or clipboard is not None or (duplicate is not None and batch_rename is not None):
+            raise ValueError('This operation requires the original folder')
+        original_parent = Path(in_place['path']).resolve(strict=True)
+        original_identity = in_place['identity']
+        current = w.identity(original_parent)
+        if not stat.S_ISDIR(current['mode']) or any(current[key] != original_identity[key] for key in ('dev', 'ino')):
             raise ValueError('The original folder changed. Reopen it and try again.')
-        duplicate_name_max = os.pathconf(duplicate_parent, 'PC_NAME_MAX')
+        original_name_max = os.pathconf(original_parent, 'PC_NAME_MAX')
     if clipboard is not None:
         if operation not in ('copy', 'move'):
             raise ValueError('Clipboard files can only be copied or moved')
@@ -319,6 +323,7 @@ def enqueue(request,channel,directory):
             raise ValueError('The paste destination folder changed; reopen it and try again')
     name_max = os.pathconf(folder, 'PC_NAME_MAX') if clipboard is not None and operation == 'copy' else None
     rows=[];seen=set();already_there=0
+    rename_targets = set()
     for index,item in enumerate(items):
         channel.poll()
         if operation == 'mkdir':
@@ -336,13 +341,26 @@ def enqueue(request,channel,directory):
         # replacement of the selected item permission to run.
         if not Path(source).name or '\0' in source:raise ValueError('Invalid source path')
         child=dict(id=str(uuid.uuid4()),operation=operation,source=source,source_identity=expected)
-        if duplicate is not None:
+        if in_place is not None:
             original = Path(w.absolute_item(source))
-            if original.parent != duplicate_parent:
+            if original.parent != original_parent:
                 raise ValueError('The selected item is no longer in the original folder')
-            target = copy_path(original, duplicate_name_max)
-            child.update(destination=str(target), target_parent_identity=duplicate_identity,
-                         target_parent_exact=True, duplicate=True)
+            if batch_rename is None:
+                target = copy_path(original, original_name_max)
+                child['duplicate'] = True
+            else:
+                target = Path(w.absolute_item(item['destination']))
+                if target.parent != original_parent or not w.valid_entry_name(target.name):
+                    raise ValueError('Choose a valid name in the original folder')
+                if original_name_max >= 0 and len(os.fsencode(target.name)) > original_name_max:
+                    raise ValueError('A new name is too long for the original folder')
+                if w.identity(original) != expected:
+                    raise ValueError('A selected item changed. Select the files again.')
+                if target in rename_targets or w.exists(target):
+                    raise ValueError(f'{target.name} would conflict with another item.')
+                rename_targets.add(target)
+                child['batch_rename'] = True
+            child.update(destination=str(target), target_parent_identity=original_identity, target_parent_exact=True)
         elif clipboard is not None:
             target = folder / Path(source).name
             child.update(destination=str(target), target_parent_identity=folder_identity)
@@ -516,6 +534,16 @@ def run(request,channel,directory):
         remaining = value['remaining']
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
+        renamed_sources = {}
+        if value['operation'] == 'rename' and value['total'] > 1:
+            for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
+                                  (batch_id,)):
+                child = json.loads(row['request'])
+                receipt = item_receipt(directory, row['id'])
+                if child.get('batch_rename') and receipt.get('state') == 'completed':
+                    source_identity = child['source_identity']
+                    key = source_identity['dev'], source_identity['ino']
+                    renamed_sources[key] = (source_identity, receipt['output_identity'])
         batch_dirty = False
         latest_task = None
         next_report = 0.0
@@ -591,11 +619,19 @@ def run(request,channel,directory):
                 item_changed()
                 remaining -= 1
                 child=json.loads(row['request'])
+                if child.get('batch_rename'):
+                    source_identity = child['source_identity']
+                    key = source_identity['dev'], source_identity['ino']
+                    # Renaming another selected hard link legitimately updates ctime.
+                    if key in renamed_sources and renamed_sources[key][0] == source_identity:
+                        child['source_identity'] = renamed_sources[key][1]
                 try:
                     task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0,
                                 batch_uses_source=batch_uses_source if protect_batch_sources else None)
                     task.execute(child)
                     state=task.value['state']
+                    if state == 'completed' and child.get('batch_rename'):
+                        renamed_sources[key] = (source_identity, task.value['output_identity'])
                 except BaseException as error:
                     # The receipt could not be created or finalized. Stop this batch
                     # so the filesystem and stored locations can be reviewed first.

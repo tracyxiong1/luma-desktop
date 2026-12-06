@@ -830,6 +830,10 @@ class Task:
 
             destination = str(copy_path(Path(source), os.pathconf(parent, 'PC_NAME_MAX'), occupied=occupied))
             replacement = None
+        elif request.get('batch_rename'):
+            if exists(destination):
+                raise ValueError('The new name is already in use')
+            replacement = None
         else:
             destination, replacement = self.resolve(source, destination)
         if destination is None:self.update('skipped');return
