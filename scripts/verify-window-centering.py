@@ -88,9 +88,12 @@ def exercise(desk, client, record):
 
         def settled():
             row = window(identity)
-            return (ready(row) and not row['fullscreen'] and not row['maximized'] and row['tile'] is None
-                    and frame(row) == expected
-                    and (row['buffer']['width'], row['buffer']['height']) == size and row)
+            if not (ready(row) and not row['fullscreen'] and not row['maximized']
+                    and row['tile'] is None and frame(row) == expected):
+                return None
+            scale = output['scale'] if row['backend'] == 'wayland' else 1
+            return row if all(abs(row['buffer'][axis] - logical * scale) <= 1
+                              for axis, logical in zip(FRAME[2:], size)) else None
 
         try:
             return wait(settled, f'window {identity} and buffer centered at {expected}')
