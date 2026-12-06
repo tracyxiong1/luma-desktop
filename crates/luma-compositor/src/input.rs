@@ -6,6 +6,7 @@ use smithay::{
     },
     input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
     utils::{Transform, SERIAL_COUNTER},
+    wayland::selection::data_device::DnDGrab,
 };
 
 use crate::scrolling::Scrolling;
@@ -132,7 +133,9 @@ impl Luma {
                 let pressed = event.state() == KeyState::Pressed;
                 if code == 1 && pressed {
                     self.cancel_xwayland_file_drag();
-                    if self.cancel_client_drag(Event::time_msec(&event)) {
+                    let cancelled = self.cancel_client_drag(Event::time_msec(&event));
+                    self.discard_inactive_fullscreen_dock_reveal();
+                    if cancelled {
                         self.cancel_pending_protected_paste();
                         return;
                     }
@@ -582,16 +585,18 @@ impl Luma {
 }
 
 impl Luma {
-    pub(crate) fn cancel_client_drag(&mut self, time: u32) -> bool {
-        use smithay::wayland::selection::data_device::DnDGrab;
+    pub(crate) fn client_pointer_drag_active(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer.with_grab(|_, grab| grab.downcast_ref::<DnDGrab<Self>>().is_some())
+                == Some(true)
+        })
+    }
 
-        let Some(pointer) = self.seat.get_pointer() else {
-            return false;
-        };
-        if pointer.with_grab(|_, grab| grab.downcast_ref::<DnDGrab<Self>>().is_some()) != Some(true)
-        {
+    pub(crate) fn cancel_client_drag(&mut self, time: u32) -> bool {
+        if !self.client_pointer_drag_active() {
             return false;
         }
+        let pointer = self.seat.get_pointer().unwrap();
         pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         true
     }

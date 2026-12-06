@@ -1300,6 +1300,7 @@ pub fn init_winit(
                 xwm.expire_outgoing_selections(&data.loop_handle);
             }
             data.expire_xwayland_file_drag();
+            data.discard_finished_fullscreen_dock_drag();
             if let Some(request) = data.pending_output {
                 let backend = frame_backend.borrow();
                 if !request.submitted

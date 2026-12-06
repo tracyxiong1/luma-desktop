@@ -225,7 +225,7 @@ impl Luma {
             .map(|x11| (x11.clone(), grab, pointer.current_location()))
     }
 
-    fn xwayland_file_drag_has_grab(&self) -> bool {
+    pub(crate) fn xwayland_file_drag_has_grab(&self) -> bool {
         self.xwm
             .as_ref()
             .and_then(X11Wm::xdnd_import_held)
@@ -517,6 +517,7 @@ impl XwmHandler for Luma {
                         SERIAL_COUNTER.next_serial(),
                         self.start_time.elapsed().as_millis() as u32,
                     );
+                    self.arm_fullscreen_dock_for_file_drag();
                 }
             }
             XdndImportEvent::Enter { id, target } => {

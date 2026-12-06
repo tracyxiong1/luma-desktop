@@ -29,7 +29,8 @@ spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
 
 
-def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False):
+def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
+             fullscreen_source=False):
     run, control = desk.run, desk.control
 
     def shell():
@@ -49,16 +50,19 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     def dock_surface():
         return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['buffer']), {})
 
-    def reveal_dock():
-        if auto_hide and not dock_surface().get('visible'):
-            output = desk.state()['outputs'][0]
-            scale = output['scale']
-            desk.send('mousemove', round((output['x'] + output['width']/2)*scale),
-                      round((output['y'] + output['height'])*scale) - 2)
+    def move_to_edge():
+        output = desk.state()['outputs'][0]
+        scale = output['scale']
+        desk.send('mousemove', round((output['x'] + output['width']/2)*scale),
+                  round((output['y'] + output['height'])*scale) - 2)
+
+    def reveal_dock(*, fullscreen=False):
+        if (auto_hide or fullscreen) and not dock_surface().get('visible'):
+            move_to_edge()
         return wait(lambda: dock if (dock := dock_surface()).get('visible') else None, 'presented Dock surface')
 
     def window_menu(window_id, **options):
-        if auto_hide:
+        if auto_hide and not fullscreen_source:
             reveal_dock()
         return activate_window_menu(control, run, window_id, desk.send, **options)
 
@@ -128,6 +132,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         return (round((window['x']-offset['x']+box['x']+box['width']/2)*scale),
                 round((window['y']-offset['y']+box['y']+box['height']/2)*scale))
 
+    def drop_box(row):
+        if pinned and row['desktop_id'] == documents.DESKTOP:
+            return row['pin_grip']
+        return row['geometry']
+
     def dock_button(desktop_id, *, active=False):
         ui = shell().get('switcher_ui', {})
         area = ui.get('dock_area', {})
@@ -136,9 +145,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 continue
             if active and not row['drop_active']:
                 continue
-            box = row['geometry']
+            box = drop_box(row)
             center = box['x']+box['width']/2
-            if area['x'] <= center < area['x']+area['width']:
+            if box['visible'] and area['x'] <= center < area['x']+area['width']:
                 return row
 
     def reveal_drop_target(dock, desktop_id):
@@ -152,7 +161,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 return button
             ui, row = wait(current, 'the original Dock entry appears')
             area = ui['dock_area']
-            box = row['geometry']
+            box = drop_box(row)
             center = box['x'] + box['width']/2
             if area['x'] <= center < area['x'] + area['width']:
                 return wait(lambda: dock_button(desktop_id), 'the original Dock entry becomes visible')
@@ -163,9 +172,10 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                  'a real wheel step moves the requested Dock entry toward the viewport')
         raise AssertionError('Could not reveal the original Dock entry: '+desktop_id)
 
-    def drag(paths, desktop_id):
+    def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False):
         if x11_payload is None:
-            origin = activate_source()
+            origin = (wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
+                      if fullscreen else activate_source())
             row = wait(lambda: next((x for x in application.files_state(run)['ui']['visibleRows']
                                      if x['name'] == paths[0].name), None), 'visible source file row')
             source_box = row['geometry']
@@ -173,16 +183,35 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         else:
             x11_payload.write_text(''.join(path.as_uri()+'\r\n' for path in paths), encoding='ascii', newline='')
             origin = next(w for w in desk.state()['windows'] if w['id'] == x11_id)
-            source_box = dict(zip(('x','y','width','height'), x11_box))
+            if fullscreen_source:
+                def source_geometry():
+                    value = helpers.read(run/'x11-geometry.json') or {}
+                    # The probe publishes only after GTK lays out its drag widget.
+                    # Before fullscreen, CSD and the compositor can report different sizes.
+                    if fullscreen and value.get('window_size') != [origin['width'], origin['height']]:
+                        return None
+                    return value.get('file_drag_source')
+                box = wait(source_geometry, 'GTK publishes the original source widget in its current layout')
+            else:
+                box = x11_box
+            source_box = dict(zip(('x','y','width','height'), box))
             previous = x11_state()
-        dock = reveal_dock()
-        button = reveal_drop_target(dock, desktop_id)
         sx, sy = point(origin, source_box)
-        target = button['pin_grip'] if pinned and desktop_id == documents.DESKTOP else button['geometry']
+        button = dock_button(desktop_id) if fullscreen else None
+        if button is not None:
+            dock = dock_surface()
+        else:
+            if fullscreen:
+                # The window menu can scroll the target out of view. Use the
+                # real Dock wheel before starting the drag, then leave its edge.
+                desk.send('mousemove', sx, sy)
+            dock = reveal_dock(fullscreen=fullscreen)
+            button = reveal_drop_target(dock, desktop_id)
+        target = drop_box(button)
         assert target['visible']
         tx, ty = point(dock, target)
         desk.send('mousemove', sx, sy)
-        if auto_hide:
+        if auto_hide or fullscreen:
             wait(lambda: dock_surface().get('visible') is False, 'moving to the drag source hides the Dock')
         if previous is not None:
             # A newly connected RFB pointer can have an older motion queued.
@@ -197,7 +226,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 raise
         desk.send('mousedown', 1)
         if previous is None:
-            desk.send('sleep', .08, 'mousemove', sx+24, sy)
+            if start_at_edge:
+                wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
+                     'the source has the press before the only drag motion')
+                assert not application.files_state(run)['ui']['fileDragActive']
+            else:
+                desk.send('sleep', .08, 'mousemove', sx+24, sy)
         else:
             wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
                  'the compositor has routed the physical press')
@@ -207,7 +241,14 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                     break
             wait(lambda: x11_state()['file_drags_started'] > previous['file_drags_started'],
                  'the XWayland source starts before crossing to the Dock')
-        if auto_hide:
+        if fullscreen:
+            move_to_edge()
+            if edge_only:
+                return previous
+            started = time.monotonic()
+            wait(lambda: dock_surface().get('visible') is True, 'the file drag reveals the fullscreen Dock')
+            assert time.monotonic() - started >= .30
+        elif auto_hide:
             assert reveal_dock()['id'] == dock['id']
         desk.send('sleep', .10, 'mousemove', tx, ty)
         if previous is None:
@@ -296,6 +337,53 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source files selected')
+    fullscreen_id = x11_id if x11_payload is not None else files_id
+
+    def fullscreen_window(window_id, desired=True):
+        return next((w for w in desk.state()['windows'] if w['id'] == window_id
+                     and w['fullscreen'] is desired and not w['layout_pending'] and w['active']), None)
+
+    def set_fullscreen(desired):
+        window_menu(fullscreen_id)
+        window_menu(fullscreen_id, operation='fullscreen' if desired else 'unfullscreen')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+        wait(lambda: fullscreen_window(fullscreen_id, desired), 'the original drag source commits its layout')
+        if desired:
+            wait(lambda: dock_surface().get('visible') is False, 'fullscreen starts with the Dock hidden')
+
+    if fullscreen_source:
+        set_fullscreen(True)
+        previous = drag([first, second], documents.DESKTOP, fullscreen=True, edge_only=True)
+        desk.send('key', 'Escape', 'mouseup', 1)
+        check_source(previous, False)
+        time.sleep(.55)
+        assert dock_surface().get('visible') is False and not review().get('request')
+        record('canceling a drag in the fullscreen edge strip prevents the delayed reveal')
+
+        previous = drag([first, second], documents.DESKTOP, fullscreen=True,
+                        start_at_edge=x11_payload is None)
+        assert fullscreen_window(fullscreen_id) and not desk.state()['dock_keyboard']['active']
+        desk.send('key', 'Escape', 'mouseup', 1)
+        check_source(previous, False)
+        wait(lambda: dock_surface().get('visible') is False, 'Escape dismisses the drag-revealed Dock')
+        assert not review().get('request') and launches() == original_count
+        record('Escape withdraws the accepted fullscreen drag and keeps the original window')
+        if x11_payload is None:
+            record('a single motion starts the file drag at the edge and reveals the Dock')
+
+        if desk.remote:
+            previous = drag([first, second], documents.DESKTOP, fullscreen=True)
+            desk.remote.close(control)
+            check_source(previous, False)
+            wait(lambda: dock_surface().get('visible') is False, 'retiring RFB hides the fullscreen Dock')
+            assert not review().get('request') and launches() == original_count
+            desk.remote = RemoteInput(desk.session, run, control)
+            window_menu(fullscreen_id)
+            wait(lambda: fullscreen_window(fullscreen_id), 'the original fullscreen source is usable after reconnect')
+            record('disconnect in the fullscreen Dock withdraws the offer without delivery')
+        set_fullscreen(False)
+
     previous = drag([first, second], documents.DESKTOP)
     assert not review().get('request') and launches() == original_count
     desk.send('key', 'Escape')
@@ -316,7 +404,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         reconnect_pointer()
         record('disconnect while held withdraws the Dock offer without a review or launch')
 
-    previous = drag([first, second], documents.DESKTOP)
+    if fullscreen_source:
+        set_fullscreen(True)
+    previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
     check_source(previous, True)
@@ -327,6 +417,11 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     close_review(window, value)
     assert launches() == original_count and copied_doc() is None
     record('multi-file drop selects only the targeted application and Cancel opens nothing')
+    if fullscreen_source:
+        wait(lambda: fullscreen_window(fullscreen_id), 'Cancel returns to the exact fullscreen drag source')
+        assert dock_surface().get('visible') is False
+        record('canceling the full-screen drop review restores the full-screen source and hides the Dock')
+        set_fullscreen(False)
 
     navigate(home/'Pictures')
     previous = drag([home/'Pictures/example.png'], documents.DESKTOP)
@@ -365,7 +460,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source items selected again')
-    previous = drag([first, second], documents.DESKTOP)
+    if fullscreen_source:
+        set_fullscreen(True)
+    previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source)
     desk.send('mouseup', 1)
     window, value = visible_review(documents.DESKTOP, True)
     check_source(previous, True)
@@ -375,6 +472,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     wait(lambda: not review().get('request'), 'Dock content review settles when reader maps')
     assert first.read_text() == 'Dropped text one' and second.read_text() == 'Dropped text two'
     record('actual Open sends both files to the bound managed reader which reads their contents')
+    if fullscreen_source:
+        record('the fullscreen drag opens both actual files in the selected application')
+        set_fullscreen(False)
     if auto_hide:
         record('dragging to the bottom edge reveals the original hidden Dock and delivers the offered files')
     if pinned:
@@ -477,6 +577,7 @@ def main():
     parser.add_argument('--xwayland-source', action='store_true')
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
+    parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -506,7 +607,7 @@ def main():
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
     result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
-                  auto_hide=args.auto_hide,
+                  auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -541,7 +642,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned, auto_hide=args.auto_hide)
+                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
+                             auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

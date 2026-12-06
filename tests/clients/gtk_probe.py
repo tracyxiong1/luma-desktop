@@ -106,6 +106,7 @@ class Probe(Gtk.Application):
             self.window.connect('key-press-event', self.image_clipboard_key)
         if os.environ.get('LUMA_GTK_FILE_DRAG') or os.environ.get('LUMA_GTK_FILE_DRAG_PATH'):
             self.setup_file_drag(box)
+            self.window.connect('size-allocate', lambda *_: GLib.idle_add(self.record_geometry))
         self.window.show_all()
         GLib.timeout_add(100, self.record_geometry)
         if os.environ.get('GDK_BACKEND') == 'x11' and (directory := os.environ.get('LUMA_X11_WINDOW_CONTROL')):
@@ -260,6 +261,8 @@ class Probe(Gtk.Application):
 
     def record_geometry(self):
         data = {}
+        if hasattr(self, 'file_drag_source'):
+            data['window_size'] = list(self.window.get_size())
         widgets = [("entry", self.entry), ("dialog_button", self.dialog_button), ("combo", self.combo)]
         if hasattr(self, 'second_entry'):
             widgets.append(('second_entry', self.second_entry))
@@ -269,7 +272,10 @@ class Probe(Gtk.Application):
             point = widget.translate_coordinates(self.window, 0, 0)
             allocation = widget.get_allocation()
             data[name] = [point[0], point[1], allocation.width, allocation.height]
-        Path(os.environ["LUMA_GTK_GEOMETRY_LOG"]).write_text(json.dumps(data))
+        destination = Path(os.environ["LUMA_GTK_GEOMETRY_LOG"])
+        temporary = destination.with_suffix('.tmp')
+        temporary.write_text(json.dumps(data))
+        temporary.replace(destination)
         self.record()
         return False
 

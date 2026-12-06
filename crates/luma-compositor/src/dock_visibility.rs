@@ -7,12 +7,15 @@ use smithay::{
     desktop::Window,
     input::pointer::ClickGrab,
     output::Output,
-    reexports::calloop::{
-        timer::{TimeoutAction, Timer},
-        RegistrationToken,
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
+        wayland_server::{protocol::wl_data_source::WlDataSource, Weak},
     },
     utils::{Logical, Point, Rectangle, Transform},
-    wayland::compositor::get_parent,
+    wayland::{compositor::get_parent, selection::data_device::with_source_metadata},
 };
 use std::time::Duration;
 
@@ -21,6 +24,7 @@ const FULLSCREEN_DOCK_DWELL: Duration = Duration::from_millis(400);
 pub(crate) struct FullscreenDockReveal {
     window: Window,
     timer: Option<RegistrationToken>,
+    file_drag: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -231,13 +235,63 @@ impl Luma {
     }
 
     pub(crate) fn discard_inactive_fullscreen_dock_reveal(&mut self) {
+        if self.fullscreen_dock_reveal.as_ref().is_some_and(|reveal| {
+            self.primary_fullscreen_window().as_ref() != Some(&reveal.window)
+                || (reveal.file_drag && !self.pointer_file_drag_active())
+        }) {
+            self.reset_fullscreen_dock_reveal();
+        }
+    }
+
+    pub(crate) fn discard_finished_fullscreen_dock_drag(&mut self) {
         if self
             .fullscreen_dock_reveal
             .as_ref()
-            .is_some_and(|reveal| self.primary_fullscreen_window().as_ref() != Some(&reveal.window))
+            .is_some_and(|reveal| reveal.file_drag)
+            && !self.pointer_file_drag_active()
         {
             self.reset_fullscreen_dock_reveal();
         }
+    }
+
+    pub(crate) fn set_dock_file_drag_source(&mut self, source: Option<WlDataSource>) {
+        use smithay::reexports::wayland_server::Resource;
+
+        self.dock_file_drag_source = source
+            .filter(|source| {
+                with_source_metadata(source, |data| {
+                    data.mime_types.iter().any(|mime| mime == "text/uri-list")
+                })
+                .unwrap_or(false)
+            })
+            .map(|source| source.downgrade());
+        if self.dock_file_drag_source.is_some() {
+            // Smithay installs the drag grab after its start callback.
+            self.loop_handle
+                .insert_idle(|state| state.arm_fullscreen_dock_for_file_drag());
+        }
+    }
+
+    pub(crate) fn arm_fullscreen_dock_for_file_drag(&mut self) {
+        if self.cursor.inside
+            && self.pointer_file_drag_active()
+            && self.primary_fullscreen_window().is_some()
+        {
+            let position = self
+                .seat
+                .get_pointer()
+                .map(|pointer| pointer.current_location());
+            self.update_dock_reveal(position);
+        }
+    }
+
+    fn pointer_file_drag_active(&self) -> bool {
+        self.xwayland_file_drag_has_grab()
+            || (self
+                .dock_file_drag_source
+                .as_ref()
+                .is_some_and(Weak::is_alive)
+                && self.client_pointer_drag_active())
     }
 
     fn dock_reveal_strip(
@@ -275,7 +329,7 @@ impl Luma {
         strip
     }
 
-    fn fullscreen_dock_can_dwell(&self) -> bool {
+    fn fullscreen_dock_can_dwell(&self, file_drag: bool) -> bool {
         !self.session_locked()
             && self.remote_input.allows_input()
             && !self.switcher.active
@@ -283,11 +337,12 @@ impl Luma {
             && !self.screen_keyboard_visible()
             && self.host_pointer_gesture.is_none()
             && !self.has_deferred_pointer_motion()
-            && self.pressed_pointer_buttons.is_empty()
-            && self
-                .seat
-                .get_pointer()
-                .is_some_and(|pointer| !pointer.is_grabbed())
+            && (file_drag
+                || (self.pressed_pointer_buttons.is_empty()
+                    && self
+                        .seat
+                        .get_pointer()
+                        .is_some_and(|pointer| !pointer.is_grabbed())))
     }
 
     fn update_fullscreen_dock_reveal(
@@ -297,21 +352,26 @@ impl Luma {
         primary: Rectangle<i32, Logical>,
         at_edge: bool,
     ) {
+        let file_drag = self.pointer_file_drag_active();
         if let Some(reveal) = &self.fullscreen_dock_reveal {
             let remains = if reveal.timer.is_some() {
-                at_edge && self.fullscreen_dock_can_dwell()
+                reveal.file_drag == file_drag
+                    && at_edge
+                    && self.fullscreen_dock_can_dwell(file_drag)
             } else {
-                self.dock_reveal_strip(primary, true)
-                    .to_f64()
-                    .contains(point)
-                    || self.held_dock_press().is_some()
+                (!reveal.file_drag || file_drag)
+                    && (self
+                        .dock_reveal_strip(primary, true)
+                        .to_f64()
+                        .contains(point)
+                        || self.held_dock_press().is_some())
             };
             if reveal.window == fullscreen && remains {
                 return;
             }
         }
         self.reset_fullscreen_dock_reveal();
-        if !at_edge || !self.fullscreen_dock_can_dwell() {
+        if !at_edge || !self.fullscreen_dock_can_dwell(file_drag) {
             return;
         }
         if let Ok(timer) = self.loop_handle.insert_source(
@@ -324,6 +384,7 @@ impl Luma {
             self.fullscreen_dock_reveal = Some(FullscreenDockReveal {
                 window: fullscreen,
                 timer: Some(timer),
+                file_drag,
             });
         }
     }
@@ -333,7 +394,8 @@ impl Luma {
             return;
         };
         if self.cursor.inside
-            && self.fullscreen_dock_can_dwell()
+            && reveal.file_drag == self.pointer_file_drag_active()
+            && self.fullscreen_dock_can_dwell(reveal.file_drag)
             && self.primary_fullscreen_window().as_ref() == Some(&reveal.window)
             && self
                 .output_rect()
