@@ -19,6 +19,7 @@ ColumnLayout {
     readonly property alias list: results
     property string pressedEntry: ""
     property int pressedKey: 0
+    property bool pendingRowFocus: false
     required property real listHeightLimit
     spacing: theme.tokens.space.sm
 
@@ -34,6 +35,12 @@ ColumnLayout {
     function cancelCopy() {
         pressedEntry = ""
         pressedKey = 0
+    }
+
+    function focusPendingRow() {
+        if (!pendingRowFocus || history.search_pending) return
+        pendingRowFocus = false
+        if (visible && search.activeFocus && results.count) focusRow(0)
     }
 
     function removeSelected(target) {
@@ -62,7 +69,11 @@ ColumnLayout {
         if (visible && original && entry === original) controller.copy(original)
     }
 
-    onVisibleChanged: if (!visible) cancelCopy()
+    onVisibleChanged: if (!visible) {
+        pendingRowFocus = false
+        cancelCopy()
+    }
+    onHistoryChanged: if (pendingRowFocus && !history.search_pending) Qt.callLater(focusPendingRow)
     onActivationPendingChanged: diagnosticsChanged()
 
     RowLayout {
@@ -147,22 +158,29 @@ ColumnLayout {
         maximumLength: 256
         selectByMouse: true
         onTextChanged: {
+            page.pendingRowFocus = false
             page.cancelCopy()
             page.controller.search(text)
         }
-        onActiveFocusChanged: if (!activeFocus) page.cancelCopy()
+        onActiveFocusChanged: if (!activeFocus) {
+            page.pendingRowFocus = false
+            page.cancelCopy()
+        }
         Keys.onPressed: event => {
-            if (event.key === Qt.Key_Down && event.modifiers === Qt.NoModifier && results.count) {
+            if (event.key === Qt.Key_Down && event.modifiers === Qt.NoModifier
+                    && (page.history.search_pending || results.count)) {
                 event.accepted = true
-                page.focusRow(0)
+                if (page.history.search_pending) page.pendingRowFocus = true
+                else page.focusRow(0)
             } else {
+                page.pendingRowFocus = false
                 page.copyKeyPress(event, page.history.rows[0]?.id ?? "")
             }
         }
         Keys.onReleased: event => page.copyKeyRelease(event, page.history.rows[0]?.id ?? "")
     }
     Label {
-        visible: search.visible && !results.count
+        visible: search.visible && !page.history.search_pending && !results.count
         text: page.history.images_enabled
               ? (page.history.count ? qsTr("No matching items") : qsTr("No copied items"))
               : (page.history.count ? qsTr("No matching text") : qsTr("No copied text"))

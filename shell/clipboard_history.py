@@ -17,6 +17,7 @@ class ClipboardHistory(QObject):
         self._history = _EMPTY
         self._loaded = False
         self._failed = False
+        self._search_pending = False
         self._requests = {}
         self._last_reply = 0
         self.timer = QTimer(self, interval=450)
@@ -25,15 +26,16 @@ class ClipboardHistory(QObject):
 
     @Property('QVariantMap', notify=changed)
     def view(self):
-        return dict(self._history, loaded=self._loaded, failed=self._failed)
+        return dict(self._history, loaded=self._loaded, failed=self._failed, search_pending=self._search_pending)
 
     @Property(QObject, constant=True)
     def entries(self):
         return self._entries
 
-    def publish(self, value, loaded, failed):
-        if (value, loaded, failed) != (self._history, self._loaded, self._failed):
+    def publish(self, value, loaded, failed, *, search_pending=False):
+        if (value, loaded, failed, search_pending) != (self._history, self._loaded, self._failed, self._search_pending):
             self._history, self._loaded, self._failed = value, loaded, failed
+            self._search_pending = search_pending
             self._entries.update(value['rows'])
             self.changed.emit()
 
@@ -63,7 +65,7 @@ class ClipboardHistory(QObject):
         if not self._watching or query == self._query:
             return
         self._query = query
-        self.publish(dict(self._history, rows=[]), self._loaded, self._failed)
+        self.publish(dict(self._history, rows=[]), self._loaded, self._failed, search_pending=True)
         self.refresh()
 
     def refresh(self):
@@ -110,8 +112,14 @@ class ClipboardHistory(QObject):
             return
         self._last_reply = request
         operation, query = original
+        if operation == 'list' and query != self._query:
+            self.refresh()
+            return
         if message.get('status') != 'accepted':
-            self.publish(self._history, self._loaded, True)
+            pending = self._search_pending and operation != 'list'
+            self.publish(self._history, self._loaded, True, search_pending=pending)
+            if pending:
+                self.refresh()
         elif operation == 'copy':
             self.copied.emit()
         elif query == self._query:
