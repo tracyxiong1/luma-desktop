@@ -996,6 +996,8 @@ Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` �
 
 同一工作区和屏幕有两扇可平铺的窗口时，可从 **Window** 菜单或 Dock 选择 **Arrange Left & Right**、**Arrange Top & Bottom** 或反向布局。选中的窗口占第一格，菜单会标明参与排列的另一扇窗口。[双窗口排列验收](docs/verification/2026-12-07-m2-window-arrangements-555e473.md)
 
+按 **Ctrl+Super+方向键** 平铺活动窗口，加按 **Shift** 可排列同屏两窗。**Ctrl+Super+C** 居中，**Ctrl+Super+F** 填满工作区，**Ctrl+Super+R** 恢复浮动位置。列表也可在 **System Settings → Keyboard** 查看。[窗口快捷键验收](docs/verification/2026-12-07-m2-window-layout-shortcuts-e450584.md)
+
 窗口动作使用 Dock、窗口菜单和应用标题栏控件；诊断 CLI 只保留 snapshot、metrics 和输出比例操作。普通 control 的激活、最小化、填满/全屏及旧切换器命令现返回 shell_action_required，不能从无原输入的旧请求改变窗口。原生客户端自己的标准 Wayland/X11 请求继续受各自窗口策略处理。
 
 当前原生切换器和恢复检查已改用真实 Dock/F11、客户端最小化请求，入口为 scripts/verify-switcher-shell.py、scripts/verify-switcher-recovery.py。其他历史验证器中仍有旧 control 准备步骤，迁移前不计为当前构建通过；历史原结果保持。范围见[旧窗口命令退役验证](docs/verification/2026-11-16-m1-legacy-window-control.md)。
