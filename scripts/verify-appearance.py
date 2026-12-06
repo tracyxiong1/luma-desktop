@@ -182,8 +182,18 @@ def main():
                 result['settings_registration']=wait(lambda:actor.request('retarget',pid=app_pid),'original Settings actual AT-SPI registration')
             fixed_controls = ('close', 'appearance', 'sections_button', 'keep_display')
 
+            def advance_tab(ui, visited, target):
+                previous = ui['focus_item']
+                if previous in visited:
+                    raise AssertionError(f'Settings tab order cycled without reaching {target}')
+                visited.add(previous)
+                ev('key', 'Tab')
+                wait(lambda: settings()['ui']['focus_item'] != previous,
+                     'each real Tab commits its new Settings focus before the next key')
+
             def tab_to(name):
-                for _ in range(28):
+                visited = set()
+                for _ in range(96):
                     ui=settings()['ui']
                     result.setdefault('tab_steps',[]).append(dict(target=name,ui=ui))
                     if ui['native_focused']and ui[name]['focused']:
@@ -201,9 +211,7 @@ def main():
                             assert actual==expected
                             record('actual Tab focus on Appearance has a visible token-colored native focus border')
                         return
-                    previous = ui['focus_item']
-                    ev('key', 'Tab')
-                    wait(lambda: settings()['ui']['focus_item'] != previous, 'real Tab changes Settings focus')
+                    advance_tab(ui, visited, name)
                 raise AssertionError('actual keyboard cannot reach '+name)
             def click(name):
                 if name == 'appearance' and settings()['ui']['compact_width'] and not settings()['ui']['sections_open']:
@@ -222,14 +230,12 @@ def main():
                 if args.interaction=='keyboard':
                     radios = ('light', 'dark', 'automatic')
                     if name in radios:
-                        for _ in range(28):
+                        visited = set()
+                        for _ in range(96):
                             ui=settings()['ui']
                             focused = next((radio for radio in radios if ui[radio]['focused']), None)
                             if ui['native_focused'] and focused:break
-                            previous = ui['focus_item']
-                            ev('key', 'Tab')
-                            wait(lambda: settings()['ui']['focus_item'] != previous,
-                                 'each real Tab commits its new Settings focus before the next key')
+                            advance_tab(ui, visited, 'the appearance radio group')
                         else:raise AssertionError('actual keyboard cannot enter the appearance radio group')
                         while focused != name:
                             step = 1 if radios.index(name) > radios.index(focused) else -1

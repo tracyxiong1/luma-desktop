@@ -22,6 +22,8 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。在这
 
 在 **System Settings → Appearance → Double-click title bar** 可选择填满工作区、最小化或无操作。默认在填满与原尺寸之间切换。设置作用于支持相应动作的 Luma 标题栏，以及合成器绘制标题栏的 XWayland 窗口。[标题栏双击验收](docs/verification/2026-12-07-m1-titlebar-double-click-5f45292.md)
 
+在 **System Settings → Appearance** 开启 **Tiled window margins** 后，平铺窗口四周预留 8 个逻辑像素，相邻窗口之间通常留 16 个逻辑像素。开关会更新已平铺窗口和后续拖拽预览。应用的尺寸限制需要更多空间时，窗口会使用可容纳它的无边距平铺位置。默认沿用无边距布局。[平铺边距验收](docs/verification/2026-12-07-m2-tile-margins-710f448.md)
+
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
 
 在 Files 列表中选中文件后按 Space，可快速预览文本、栅格图片、自包含的 SVG 或 SVGZ，以及 PDF。图片预览可缩放和复制为 PNG，PDF 可翻页。运行时准备与格式限制见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。
