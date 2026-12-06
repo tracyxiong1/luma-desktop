@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -85,8 +86,12 @@ def store_cases(base, record):
 
 
 @contextmanager
-def desktop(run, home, profile, *, remote, options):
-    with HELPERS['launch'](run, home, profile, demo=False, remote=remote, extra_args=options) as (proc, session):
+def desktop(run, home, profile, *, remote, options, launch, product, bundle):
+    with launch(run, home, profile, demo=False, remote=remote, extra_args=options) as (proc, session):
+        if bundle is not None:
+            assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product / 'target' / bundle['profile'] / 'luma-compositor')
         with ControlClient(session['runtime']) as control:
             input_device = RemoteInput(session, run, control) if remote else None
             try:
@@ -283,6 +288,7 @@ def fresh_session(desk, profile, original, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
     home, profile, locker = base/'home', base/'profile', base/'lock-commands'
@@ -293,14 +299,14 @@ def main():
     wrapper = base/'locker'
     wrapper.write_text('#!/bin/sh\nexec ' + shlex.join([str(binary), str(locker)]) + '\n')
     wrapper.chmod(0o700)
-    sources = [Path(__file__), *(ROOT/name for name in (
+    sources = (
         'scripts/usage_time.py', 'scripts/usage_store.py', 'scripts/run-session.py',
         'settings/UsageTime.qml', 'settings/usage_settings.py', 'settings/main.py', 'settings/Displays.qml',
         'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/input.rs',
         'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/session_lock.rs',
-        'crates/luma-compositor/src/remote_text_input.rs', 'tests/clients/session-lock.c'))]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
-        str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
+        'crates/luma-compositor/src/remote_text_input.rs', 'tests/clients/session-lock.c')
+    result = dict(passed=False, remote=args.remote_input, checks=[],
+                  source_sha256={str(Path(__file__).relative_to(ROOT)): sha256(Path(__file__).read_bytes()).hexdigest()})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference = [path_identity(path) for path in refs]
 
@@ -310,19 +316,27 @@ def main():
 
     store = None
     try:
-        store_cases(base, record)
+        product, bundle, launch = ROOT, None, HELPERS['launch']
         flags = ['--with-usage-time', '--session-locker', wrapper]
-        with desktop(base/'live', home, profile, remote=args.remote_input, options=flags) as desk:
+        if args.installed_bundle:
+            product, bundle, launch = HELPERS['installed_launch'](*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            flags.extend(['--profile', bundle['profile']])
+        result['source_sha256'].update({name: sha256((product/name).read_bytes()).hexdigest() for name in sources})
+        open_desktop = partial(desktop, remote=args.remote_input, options=flags,
+                               launch=launch, product=product, bundle=bundle)
+        store_cases(base, record)
+        with open_desktop(base/'live', home, profile) as desk:
             result['compositor_sha256'] = desk.session['compositor_build']['sha256']
             store = UsageStore(profile/'state')
             first_session(desk, store, locker, record)
         before = durations(store)
         independent = base/'independent-profile'
         SessionProfile(independent).close()
-        with desktop(base/'independent', home, independent, remote=args.remote_input, options=flags) as desk:
+        with open_desktop(base/'independent', home, independent) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
             fresh_session(desk, independent, store, record)
-        with desktop(base/'reopen', home, profile, remote=args.remote_input, options=flags) as desk:
+        with open_desktop(base/'reopen', home, profile) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
             second_session(desk, store, before, record)
         assert [path_identity(path) for path in refs] == reference
