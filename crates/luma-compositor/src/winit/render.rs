@@ -636,6 +636,20 @@ fn output_elements(
                 append_thumbnail(state, renderer, target, pixels, clip, elements);
             }
         };
+        let paint_dock_previews = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
+            // A request to omit an application also omits its retained
+            // presentation in the Dock, including detached XWayland buffers.
+            if !window_scene.omitted_clients.is_empty() {
+                return;
+            }
+            for (target, viewport, strip) in state.minimized_dock_preview_regions(window) {
+                let destination = output_pixels(strip, logical.loc, clip.loc, scale);
+                let viewport = output_pixels(viewport, logical.loc, clip.loc, scale);
+                if let Some(clipped) = destination.intersection(clip) {
+                    append_thumbnail(state, renderer, target, viewport, clipped, elements);
+                }
+            }
+        };
         let start;
         if desktop_popup.is_some_and(|(root, _)| root == window) {
             start = elements.len();
@@ -689,6 +703,7 @@ fn output_elements(
                 }
             }
             start = elements.len();
+            paint_dock_previews(renderer, elements);
             let location = window_position - window.geometry().loc - logical.loc;
             let surfaces = render_elements_from_surface_tree(
                 renderer,
@@ -702,6 +717,7 @@ fn output_elements(
         } else {
             start = elements.len();
             paint_thumbnail(renderer, elements);
+            paint_dock_previews(renderer, elements);
             append_window(state, window, logical, scale, clip, renderer, elements);
         }
         let material = if state.menu_bar_material && state.is_menu_bar(window) {

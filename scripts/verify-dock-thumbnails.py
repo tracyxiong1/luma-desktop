@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell, send_owned
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +38,7 @@ def has_buffer(window):
     return bool((window['buffer'] or {}).get('width'))
 
 
-def exercise(base, run, desk, record, backend, dual_output=False):
+def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -158,6 +160,127 @@ def exercise(base, run, desk, record, backend, dual_output=False):
                                                                      sequence=sequence, **values)))
         wait(lambda: (process_directory/'processed').is_file()
              and (process_directory/'processed').read_text() == str(sequence), 'paint fixture acts: '+operation)
+
+    if minimized_strip:
+        def configure(width, height, scale):
+            reply = desk.remote.configure_output(width, height, scale)
+            return wait(lambda: (output := state()['outputs'][0])['presented_configuration_id']
+                        == reply['configuration_id'] and output['scale'] == scale and output,
+                        'the remote Dock receives the requested output scale')
+
+        def minimize(w):
+            activate_window_menu(desk.control, run, w['id'], desk.send, operation='minimize')
+            wait(lambda: (row := windows().get(w['title'])) and row['minimized'] and not row['visible']
+                 and (backend != 'x11' or not has_buffer(row)), 'the actual client is minimized')
+
+        def focus(w):
+            key = 'minimized:' + str(w['id'])
+            desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+
+            def entered():
+                info = helpers.read(run / 'shell-state.json')
+                keyboard = state()['dock_keyboard']
+                entry = info['dock_entry']['last'] or {}
+                return (info['shell_root_focused'] and keyboard['active']
+                        and entry.get('entry_generation') == keyboard['generation'])
+
+            wait(entered, 'the real Dock keyboard entry is active')
+            desk.send('key', 'End')
+            for _ in range(4):
+                active = wait(lambda: next((c for c in ui()['dock_controls'] if c['focused']
+                                            and c['key'].startswith('minimized:')), None),
+                              'a minimized Dock item is active')
+                if active['key'] == key:
+                    wait(lambda: any(c['key'] == key and c['focused'] and c['in_view'] for c in ui()['dock_controls']),
+                         'the real minimized entry is inside the strip')
+                    return
+                desk.send('key', 'Up' if state()['dock_position'] != 'bottom' else 'Left')
+                wait(lambda: not any(c['key'] == active['key'] and c['focused'] for c in ui()['dock_controls']),
+                     'the vertical or horizontal navigation advances')
+            raise AssertionError(f'Minimized window {key} could not be reached')
+
+        def preview(w):
+            return next((row for row in state()['minimized_dock_previews'] if row['window'] == str(w['id'])), None)
+
+        def pixels_in_strip(w, palette, label):
+            def painted():
+                row = preview(w)
+                if not row:
+                    return None
+                scale = state()['outputs'][0]['scale']
+                x, y, width, height = row['viewport']
+                clip_x, clip_y, clip_w, clip_h = row['clip']
+                ratio = min(width / w['width'], height / w['height'])
+                center_y = y + height/2
+                center_x = x + width/2
+                positions = [(center_x + fraction*w['width']*ratio, center_y) for fraction in (-.25, .25)]
+                if not all(clip_x <= x < clip_x+clip_w and clip_y <= y < clip_y+clip_h for x, y in positions):
+                    return None
+                points = [(round(x*scale), round(y*scale)) for x, y in positions]
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                colors = [image.getpixel(point)[:3] for point in points]
+                if colors != list(PALETTES[palette]):
+                    return None
+                return dict(preview=row, points=points, colors=colors, scale=scale)
+
+            return wait(painted, label)
+
+        if desk.remote:
+            configure(800, 600, 1.5)
+        minimize(first)
+        minimize(second)
+        focus(second)
+        frame = pixels_in_strip(second, 1, 'the second minimized window supplies its own colored pixels')
+        record('the second minimized card paints the same original client', **frame)
+        focus(first)
+        frame = pixels_in_strip(first, 0, 'the first minimized window supplies different pixels')
+        record('scrolling to the first card paints a different client from the same application', **frame)
+        desk.send('key', 'space')
+        wait(lambda: (live := windows()[first['title']])['active'] and not live['minimized'] and not preview(first),
+             'the original window is restored and its thumbnail disappears')
+        record('keyboard restoration removes only the activated thumbnail')
+
+        command('paint', 0, palette=2)
+        def new_window_pixels():
+            w = windows()[first['title']]
+            scale = state()['outputs'][0]['scale']
+            point = (round((w['x'] + w['width']/4)*scale), round((w['y'] + w['height']/2)*scale))
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return image.getpixel(point)[:3] == PALETTES[2][0]
+        wait(new_window_pixels, 'the restored window paints the next distinct buffer')
+        minimize(first)
+        focus(first)
+        frame = pixels_in_strip(first, 2, 'minimizing again paints the newer frame')
+        record('minimizing again displays the updated original window pixels', **frame)
+
+        old, _, _, old_generation = wait(lambda: presented_shell(desk.control, run), 'the original Dock is presented')
+        send_owned(old['shell_pid'], signal.SIGKILL)
+        replacement, _, _, generation = wait(
+            lambda: presented_shell(desk.control, run, previous=old['shell_pid']),
+            'the replacement Dock is presented', 20)
+        assert int(generation) > int(old_generation) and replacement['compositor_pid'] == old['compositor_pid']
+        focus(first)
+        frame = pixels_in_strip(first, 2, 'the replacement Dock paints the same minimized surface')
+        record('a replacement Shell recomputes the card geometry and reuses the original window pixels', **frame)
+
+        if desk.remote:
+            configure(720, 560, 1.25)
+            # Changing the scale retires the original Dock entry context.
+            focus(first)
+            frame = pixels_in_strip(first, 2, 'the updated thumbnail is clipped in the resized right Dock')
+            record('changing scale recomputes the placement for the same XWayland client', **frame)
+            desk.remote.close(desk.control)
+            wait(lambda: not state()['minimized_dock_previews'], 'the inactive remote lease hides the previews')
+            desk.remote = RemoteInput(desk.session, run, desk.control)
+            focus(first)
+            frame = pixels_in_strip(first, 2, 'a new remote lease displays the current thumbnail')
+            record('remote lease retirement hides previews and a fresh lease displays the same current image', **frame)
+        command('close', 0)
+        wait(lambda: first['title'] not in windows() and not preview(first)
+             and all(c['key'] != 'minimized:' + str(first['id']) for c in ui()['dock_controls']),
+             'withdrawing the minimized window removes its thumbnail and card')
+        record('the withdrawn window leaves no thumbnail or restore target')
+        return
 
     activate_window_menu(desk.control, run, second['id'], desk.send, operation='minimize')
     wait(lambda: (w := windows().get(second['title'])) and w['minimized'] and not w['visible']
@@ -726,10 +849,13 @@ def main():
     parser.add_argument('--with-material', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-menu', action='store_true', help='exercise a large Wayland window menu on a compact dual output')
+    parser.add_argument('--minimized-strip', action='store_true', help='verify visible thumbnails of separate minimized Dock entries')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.compact_menu and (args.xwayland or args.dual_output):
         parser.error('--compact-menu supplies its own Wayland dual-output fixture')
+    if args.minimized_strip and (args.compact_menu or args.dual_output):
+        parser.error('--minimized-strip uses a single output')
     product, launcher, manifest = ROOT, None, None
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -751,7 +877,8 @@ def main():
     },
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
         window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
-        with_material=args.with_material, compact_menu=args.compact_menu, compact_bounds={})
+        with_material=args.with_material, compact_menu=args.compact_menu,
+        minimized_strip=args.minimized_strip, compact_bounds={})
     if manifest:
         result['bundle'] = manifest
 
@@ -769,12 +896,16 @@ def main():
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25' if args.compact_menu else '1.5']
             if not args.remote_input:
                 flags += ['--max-output-size', '3200x2400']
-        if args.with_material:
+        if args.with_material or args.minimized_strip:
             with closing(SessionProfile(base/'profile')) as profile:
                 config = profile.path/'config/luma'
                 config.mkdir(mode=0o700)
-                (config/'appearance.json').write_text(
-                    '{"version":1,"scheme":"light","translucent_dock":true,"translucent_popups":true}\n')
+                appearance = dict(version=1, scheme='light', translucent_dock=args.with_material,
+                                  translucent_popups=args.with_material)
+                if args.minimized_strip:
+                    appearance.update(dock_separate_minimized=True, reduce_motion=True,
+                                      dock_position='right' if args.remote_input else 'bottom')
+                (config/'appearance.json').write_text(json.dumps(appearance) + '\n')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             session_root=product, launcher=launcher, extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
@@ -804,7 +935,8 @@ def main():
                     if args.compact_menu:
                         exercise_compact(base, desk, record, result)
                     else:
-                        exercise(base, run, desk, record, result['window_backend'], args.dual_output)
+                        exercise(base, run, desk, record, result['window_backend'],
+                                 args.dual_output, minimized_strip=args.minimized_strip)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

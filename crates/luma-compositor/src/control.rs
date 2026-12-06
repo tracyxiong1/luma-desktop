@@ -957,6 +957,13 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
+                        "minimized_dock_previews" => {
+                            match state.minimized_dock_preview_command(peer.id, peer.pid, &request)
+                            {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "dock_window_menu" | "dock_launcher" | "dock_workspace_menu" => {
                             match state.dock_popup_resize_command(
                                 peer.id,
@@ -1331,6 +1338,7 @@ impl Control {
                     state.shell_pid = None;
                     state.menu_bar_material = false;
                     state.dock_material_radius = None;
+                    state.minimized_dock_previews = None;
                     state.popup_material_radius = None;
                     state.background_effects.set_enabled(false);
                     state.shell_popup_focus = None;
@@ -2076,6 +2084,7 @@ impl Luma {
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),
+            "minimized_dock_previews":self.minimized_dock_preview_model(),
             "dock_folder_drop":self.dock_folder_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,

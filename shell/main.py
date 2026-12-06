@@ -684,6 +684,8 @@ class Desktop(QObject):
         self._switcher_ui = {}
         self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
         self._thumbnail_request = None
+        self._minimized_preview_request = dict(tiles=[])
+        self._minimized_preview_sequence = None
         self._dock_popup_layout_context = ''
         self._dock_popup_layout_request = None
         self._menu_window = None
@@ -1186,6 +1188,9 @@ class Desktop(QObject):
                 return
             if message.get("event") == "reply":
                 command = self.pending.pop(message.get("id"), None)
+                if (command == 'minimized_dock_previews' and message.get('id') == self._minimized_preview_sequence
+                        and message.get('status') != 'accepted'):
+                    self._minimized_preview_request = None
                 if command == "hello" and message.get("status") == "accepted":
                     if self._pinned_epoch is not None and message["epoch"] != self._pinned_epoch:
                         self._retiring = True
@@ -1464,6 +1469,8 @@ class Desktop(QObject):
         self.control_frames.clear()
         self._switcher_ui.clear()
         self._thumbnail_request = None
+        self._minimized_preview_request = dict(tiles=[])
+        self._minimized_preview_sequence = None
         self._dock_popup_layout_context = ''
         self._dock_popup_layout_request = None
         if self._content_open.folder_stage:
@@ -1848,6 +1855,30 @@ class Desktop(QObject):
     def dockThumbnailWindow(self):
         state = self.last_snapshot['state'] if self.last_snapshot else {}
         return str((state.get('dock_thumbnail') or {}).get('window', ''))
+
+    @Property('QVariantList', notify=changed)
+    def minimizedDockPreviewWindows(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        return [preview['window'] for preview in state.get('minimized_dock_previews', [])]
+
+    @Slot(int, int, 'QVariantList', 'QVariantList')
+    def syncMinimizedDockPreviews(self, width, height, strip, tiles):
+        if not self.ready or not self.last_snapshot:
+            return
+        if not self._separate_minimized:
+            tiles = []
+        request = dict(tiles=tiles)
+        if tiles:
+            dock = next((w for w in self.last_snapshot['state']['windows']
+                         if w.get('shell_panel') == 'dock' and w['pid'] == os.getpid()
+                         and w['mapped'] and w['visible']), None)
+            if not dock or (dock['width'], dock['height']) != (width, height):
+                return
+            request.update(dock=identity_string(dock['id']), strip=strip,
+                           bounds=[dock[key] for key in ('x', 'y', 'width', 'height')])
+        if request != self._minimized_preview_request:
+            self._minimized_preview_request = request
+            self._minimized_preview_sequence = self.command('minimized_dock_previews', **request)
 
     @Slot(QObject)
     def identifyDockWindowMenu(self, popup):

@@ -477,7 +477,33 @@ ApplicationWindow {
         return {x: point.x, y: point.y, width: button.width, height: button.height,
                 visible: shown && button.visible, enabled: button.enabled}
     }
+    function previewBounds(item) {
+        const geometry = buttonGeometry(item, true)
+        const x = Math.round(geometry.x)
+        const y = Math.round(geometry.y)
+        return [x, y, Math.round(geometry.x + geometry.width) - x,
+            Math.round(geometry.y + geometry.height) - y]
+    }
+    function publishMinimizedDockPreviews() {
+        const tiles = []
+        const strip = previewBounds(dockApplications)
+        if (theme.dockSeparateMinimized && dockApplications.visible && desktop.dockGeometry.visible
+                && !dockApplications.moving && strip[2] > 0 && strip[3] > 0) {
+            for (let i = 0; i < minimizedRepeater.count && tiles.length < 32; ++i) {
+                const entry = minimizedRepeater.itemAt(i)
+                if (!entry?.previewArea.visible) continue
+                const viewport = previewBounds(entry.previewArea)
+                if (viewport[2] > 0 && viewport[3] > 0
+                        && viewport[0] + viewport[2] > strip[0] && viewport[0] < strip[0] + strip[2]
+                        && viewport[1] + viewport[3] > strip[1] && viewport[1] < strip[1] + strip[3]) {
+                    tiles.push({window: entry.windowTarget, viewport: viewport})
+                }
+            }
+        }
+        desktop.syncMinimizedDockPreviews(width, height, strip, tiles)
+    }
     function recordSwitcherUi() {
+        publishMinimizedDockPreviews()
         const preview = switcherLoader.item
         const dockButtons = []
         const windowMenus = []
@@ -684,6 +710,7 @@ ApplicationWindow {
         required property var windowInfo
         required property string windowTarget
         readonly property alias activationButton: restoreButton
+        readonly property alias previewArea: thumbnailViewport
         readonly property Item chooserButton: null
         readonly property int normalHeight: shellWindow.dockMetric(54)
         width: Math.min(shellWindow.dockMetric(shellWindow.verticalDock ? 120 : 104), dockApplications.width)
@@ -743,18 +770,24 @@ ApplicationWindow {
                     spacing: theme.tokens.space.xxs
                     Rectangle {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, height * 1.4)
-                        height: Math.max(0, Math.min(shellWindow.dockMetric(23),
+                        width: Math.min(parent.width, height * 1.6)
+                        height: Math.max(0, Math.min(shellWindow.dockMetric(26),
                             restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
                         radius: theme.tokens.radius.small
                         color: "transparent"
                         border.color: theme.tokens.colors.muted
                         Accessible.ignored: true
+                        Item {
+                            id: thumbnailViewport
+                            anchors.fill: parent
+                            anchors.margins: 2
+                        }
                         Luma.PlatformIcon {
                             anchors.centerIn: parent
                             width: Math.max(0, Math.min(parent.width, parent.height) - 6)
                             height: width
                             source: windowInfo.icon_url
+                            visible: !desktop.minimizedDockPreviewWindows.includes(minimizedEntry.windowTarget)
                         }
                     }
                     Label {
