@@ -331,6 +331,7 @@ impl Luma {
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
+        self.reset_fullscreen_dock_reveal();
         self.cancel_host_pointer_gesture();
         self.interrupt_finger_scroll();
     }

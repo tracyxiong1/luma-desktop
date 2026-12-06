@@ -240,6 +240,7 @@ impl Luma {
     }
 
     pub fn refresh_modal_pointer(&mut self) {
+        self.discard_inactive_fullscreen_dock_reveal();
         if !self.remote_input.allows_input() {
             return;
         }

@@ -1645,9 +1645,11 @@ impl Luma {
                 && self.window_has_buffer(window);
         }
         let fit = self.presentation_fit(window);
+        let fullscreen_dock = self.is_dock(window)
+            && fullscreen.is_some_and(|full| self.fullscreen_dock_admitted(window, output, full));
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
-            && (!self.dock_auto_hide || !self.is_dock(window) || self.dock_admitted(window))
+            && (!self.dock_auto_hide || !self.is_dock(window) || fullscreen_dock || self.dock_admitted(window))
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
             // A client can attach a wider buffer than the fullscreen configure.
             // Use the assigned output for both scene composition and hit testing.
@@ -1674,6 +1676,7 @@ impl Luma {
                     }))
             && fullscreen.is_none_or(|full| {
                 self.is_window_descendant(window, full)
+                    || fullscreen_dock
                     || self.is_content_dialog(window)
                     || self.is_trusted_portal_window(window)
                     || ((self.switcher.active || self.dock_keyboard_active())

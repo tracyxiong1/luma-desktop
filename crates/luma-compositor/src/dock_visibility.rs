@@ -7,9 +7,21 @@ use smithay::{
     desktop::Window,
     input::pointer::ClickGrab,
     output::Output,
+    reexports::calloop::{
+        timer::{TimeoutAction, Timer},
+        RegistrationToken,
+    },
     utils::{Logical, Point, Rectangle, Transform},
     wayland::compositor::get_parent,
 };
+use std::time::Duration;
+
+const FULLSCREEN_DOCK_DWELL: Duration = Duration::from_millis(400);
+
+pub(crate) struct FullscreenDockReveal {
+    window: Window,
+    timer: Option<RegistrationToken>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum DockSize {
@@ -170,50 +182,199 @@ impl Luma {
             self.dock_size = size;
             self.dock_edge = edge;
             self.dock_pointer_revealed = false;
+            self.reset_fullscreen_dock_reveal();
             self.refresh_output_surfaces();
             self.refresh_modal_pointer();
         }
     }
 
     pub(crate) fn update_dock_reveal(&mut self, position: Option<Point<f64, Logical>>) {
-        if !self.dock_auto_hide {
-            return;
-        }
-        let revealed = position
+        let Some((point, output)) = position
             .zip(self.output_rect())
-            .is_some_and(|(point, output)| {
-                let mut strip = self.dock_bounds(output);
-                // A revealed Dock stays open while crossing the margin back
-                // to its edge. A hidden Dock uses only the outer four pixels.
-                let right = output.loc.x + output.size.w;
-                let bottom = output.loc.y + output.size.h;
-                match self.dock_edge {
-                    DockEdge::Bottom => {
-                        if !self.dock_pointer_revealed {
-                            strip.loc.y = bottom - 4;
-                        }
-                        strip.size.h = bottom - strip.loc.y;
-                    }
-                    DockEdge::Left => {
-                        strip.size.w = if self.dock_pointer_revealed {
-                            strip.loc.x + strip.size.w - output.loc.x
-                        } else {
-                            4
-                        };
-                        strip.loc.x = output.loc.x;
-                    }
-                    DockEdge::Right => {
-                        if !self.dock_pointer_revealed {
-                            strip.loc.x = right - 4;
-                        }
-                        strip.size.w = right - strip.loc.x;
-                    }
-                }
-                !self.session_locked()
-                    && (strip.to_f64().contains(point) || self.held_dock_press().is_some())
-            });
+            .filter(|_| !self.session_locked())
+        else {
+            self.reset_fullscreen_dock_reveal();
+            self.set_dock_pointer_revealed(false);
+            return;
+        };
+        let at_edge = self
+            .dock_reveal_strip(output, false)
+            .to_f64()
+            .contains(point);
+        if at_edge || self.fullscreen_dock_reveal.is_some() {
+            if let Some(fullscreen) = self.primary_fullscreen_window() {
+                self.set_dock_pointer_revealed(false);
+                self.update_fullscreen_dock_reveal(fullscreen, point, output, at_edge);
+                return;
+            }
+        }
+        self.reset_fullscreen_dock_reveal();
+        let revealed = self.dock_auto_hide
+            && (self
+                .dock_reveal_strip(output, self.dock_pointer_revealed)
+                .to_f64()
+                .contains(point)
+                || self.held_dock_press().is_some());
+        self.set_dock_pointer_revealed(revealed);
+    }
+
+    fn set_dock_pointer_revealed(&mut self, revealed: bool) {
         self.needs_redraw |= self.dock_pointer_revealed != revealed;
         self.dock_pointer_revealed = revealed;
+    }
+
+    fn primary_fullscreen_window(&self) -> Option<Window> {
+        self.space
+            .outputs()
+            .next()
+            .and_then(|primary| self.foreground_fullscreen_on(primary))
+    }
+
+    pub(crate) fn discard_inactive_fullscreen_dock_reveal(&mut self) {
+        if self
+            .fullscreen_dock_reveal
+            .as_ref()
+            .is_some_and(|reveal| self.primary_fullscreen_window().as_ref() != Some(&reveal.window))
+        {
+            self.reset_fullscreen_dock_reveal();
+        }
+    }
+
+    fn dock_reveal_strip(
+        &self,
+        output: Rectangle<i32, Logical>,
+        revealed: bool,
+    ) -> Rectangle<i32, Logical> {
+        let mut strip = self.dock_bounds(output);
+        // A revealed Dock spans the margin back to its edge. A hidden Dock
+        // listens only in the outer four logical pixels.
+        let right = output.loc.x + output.size.w;
+        let bottom = output.loc.y + output.size.h;
+        match self.dock_edge {
+            DockEdge::Bottom => {
+                if !revealed {
+                    strip.loc.y = bottom - 4;
+                }
+                strip.size.h = bottom - strip.loc.y;
+            }
+            DockEdge::Left => {
+                strip.size.w = if revealed {
+                    strip.loc.x + strip.size.w - output.loc.x
+                } else {
+                    4
+                };
+                strip.loc.x = output.loc.x;
+            }
+            DockEdge::Right => {
+                if !revealed {
+                    strip.loc.x = right - 4;
+                }
+                strip.size.w = right - strip.loc.x;
+            }
+        }
+        strip
+    }
+
+    fn fullscreen_dock_can_dwell(&self) -> bool {
+        !self.session_locked()
+            && self.remote_input.allows_input()
+            && !self.switcher.active
+            && self.overview.scene.is_none()
+            && !self.screen_keyboard_visible()
+            && self.host_pointer_gesture.is_none()
+            && !self.has_deferred_pointer_motion()
+            && self.pressed_pointer_buttons.is_empty()
+            && self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| !pointer.is_grabbed())
+    }
+
+    fn update_fullscreen_dock_reveal(
+        &mut self,
+        fullscreen: Window,
+        point: Point<f64, Logical>,
+        primary: Rectangle<i32, Logical>,
+        at_edge: bool,
+    ) {
+        if let Some(reveal) = &self.fullscreen_dock_reveal {
+            let remains = if reveal.timer.is_some() {
+                at_edge && self.fullscreen_dock_can_dwell()
+            } else {
+                self.dock_reveal_strip(primary, true)
+                    .to_f64()
+                    .contains(point)
+                    || self.held_dock_press().is_some()
+            };
+            if reveal.window == fullscreen && remains {
+                return;
+            }
+        }
+        self.reset_fullscreen_dock_reveal();
+        if !at_edge || !self.fullscreen_dock_can_dwell() {
+            return;
+        }
+        if let Ok(timer) = self.loop_handle.insert_source(
+            Timer::from_duration(FULLSCREEN_DOCK_DWELL),
+            |_, _, state| {
+                state.finish_fullscreen_dock_dwell();
+                TimeoutAction::Drop
+            },
+        ) {
+            self.fullscreen_dock_reveal = Some(FullscreenDockReveal {
+                window: fullscreen,
+                timer: Some(timer),
+            });
+        }
+    }
+
+    fn finish_fullscreen_dock_dwell(&mut self) {
+        let Some(mut reveal) = self.fullscreen_dock_reveal.take() else {
+            return;
+        };
+        if self.cursor.inside
+            && self.fullscreen_dock_can_dwell()
+            && self.primary_fullscreen_window().as_ref() == Some(&reveal.window)
+            && self
+                .output_rect()
+                .zip(self.seat.get_pointer())
+                .is_some_and(|(primary, pointer)| {
+                    self.dock_reveal_strip(primary, false)
+                        .to_f64()
+                        .contains(pointer.current_location())
+                })
+        {
+            reveal.timer = None;
+            self.fullscreen_dock_reveal = Some(reveal);
+            self.needs_redraw = true;
+            self.refresh_modal_pointer();
+        }
+    }
+
+    pub(crate) fn reset_fullscreen_dock_reveal(&mut self) {
+        if let Some(reveal) = self.fullscreen_dock_reveal.take() {
+            if let Some(timer) = reveal.timer {
+                self.loop_handle.remove(timer);
+            } else {
+                self.needs_redraw = true;
+            }
+        }
+    }
+
+    pub(crate) fn cancel_fullscreen_dock_dwell(&mut self) {
+        if self
+            .fullscreen_dock_reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.timer.is_some())
+        {
+            self.reset_fullscreen_dock_reveal();
+        }
+    }
+
+    pub(crate) fn fullscreen_dock_shown(&self) -> bool {
+        self.fullscreen_dock_reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.timer.is_none())
     }
 
     pub(crate) fn held_dock_press(&self) -> Option<Window> {
@@ -263,10 +424,28 @@ impl Luma {
         self.dock_pointer_revealed
             || self.switcher.active
             || self.dock_keyboard_active()
-            || self.active_shell_popup().is_some_and(|(root, _)| {
-                window
-                    .toplevel()
-                    .is_some_and(|top| top.wl_surface() == root)
-            })
+            || self.dock_popup_open(window)
+    }
+
+    pub(crate) fn fullscreen_dock_admitted(
+        &self,
+        dock: &Window,
+        output: &Output,
+        fullscreen: &Window,
+    ) -> bool {
+        self.space.outputs().next() == Some(output)
+            && (self
+                .fullscreen_dock_reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.timer.is_none() && &reveal.window == fullscreen)
+                || self.dock_popup_open(dock))
+    }
+
+    fn dock_popup_open(&self, window: &Window) -> bool {
+        self.active_shell_popup().is_some_and(|(root, _)| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == root)
+        })
     }
 }

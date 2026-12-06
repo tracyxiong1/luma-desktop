@@ -361,6 +361,7 @@ impl Luma {
     ) {
         let pressed = button_state == ButtonState::Pressed;
         if pressed {
+            self.cancel_fullscreen_dock_dwell();
             self.clipboard_reads.end_menu_replay();
             self.cancel_host_pointer_gesture();
         }
@@ -374,8 +375,10 @@ impl Luma {
             self.x11_title_clicks = Default::default();
             return;
         }
-        let release_held_dock =
-            !pressed && button == 0x110 && self.dock_auto_hide && self.held_dock_press().is_some();
+        let release_held_dock = !pressed
+            && button == 0x110
+            && (self.dock_auto_hide || self.fullscreen_dock_shown())
+            && self.held_dock_press().is_some();
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }

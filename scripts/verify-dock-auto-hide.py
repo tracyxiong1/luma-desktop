@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import time
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
@@ -168,6 +169,81 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         assert configuration.get('dock_auto_hide', False) is desired
         assert configuration.get('dock_position', 'bottom') == position
 
+    def fullscreen_reveal(window_id, verify_drag=True):
+        activate_window_menu(desk.control, desk.run, window_id, desk.send)
+        to_content()
+        desk.send('key', 'F11')
+        wait(lambda: application().get('fullscreen') and not application()['layout_pending'],
+             'the app is actually fullscreen')
+        wait_dock(False)
+
+        to_edge()
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window_id,
+             'the fullscreen app receives the pointer at its edge before the dwell')
+        assert not dock().get('visible')
+        to_content()
+        time.sleep(.55)
+        assert not dock().get('visible')
+        if verify_drag:
+            desk.send('mousedown', 1)
+            try:
+                to_edge()
+                time.sleep(.55)
+                assert not dock().get('visible')
+                assert desk.control.request('metrics')['pointer_window'] == window_id
+            finally:
+                desk.send('mouseup', 1)
+            to_content()
+            record('fullscreen edge transit and a held application drag leave the Dock hidden')
+
+        enter = time.monotonic()
+        to_edge()
+        revealed = wait_dock(True)
+        assert time.monotonic() - enter >= .35
+        assert application()['id'] == window_id and application()['fullscreen'] and application()['active']
+        assert not state()['dock_keyboard']['active']
+        launcher = wait(lambda: shell_ui()['buttons'].get('launcher') or None,
+                        'the revealed fullscreen Dock exposes its Launcher button')
+        offset = revealed['geometry_offset']
+        move(revealed['x'] - offset['x'] + launcher['x'] + launcher['width']/2,
+             revealed['y'] - offset['y'] + launcher['y'] + launcher['height']/2)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == revealed['id'],
+             'the real pointer hits the revealed fullscreen Dock')
+        desk.send('click', 1)
+        wait(lambda: shell_ui().get('catalog_popup_native_focused'), 'the fullscreen Dock Launcher opens by pointer')
+        to_content()
+        wait_dock(True)
+        desk.send('key', 'Escape')
+        wait_dock(False)
+        wait(lambda: application()['fullscreen'] and application()['active'],
+             'dismissing the pointer-opened Launcher returns the original fullscreen focus')
+        record('the fullscreen edge dwell reveals an interactive Dock without changing the original fullscreen window')
+
+        to_edge()
+        wait_dock(True)
+        desk.send('key', 'F11')
+        wait(lambda: not application()['fullscreen'] and not application()['layout_pending'],
+             'the fullscreen scene exits without moving the pointer')
+        desk.send('key', 'F11')
+        wait(lambda: application()['fullscreen'] and not application()['layout_pending'],
+             'the same application re-enters fullscreen without pointer motion')
+        assert not dock().get('visible'), 're-entering fullscreen inherited the previous pointer reveal'
+        to_content()
+        record('re-entering fullscreen with a stationary pointer requires a new edge gesture')
+
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: shell_ui().get('dock_focus') == 'launcher', 'keyboard opens the Dock over fullscreen')
+        wait_dock(True)
+        desk.send('key', 'Escape')
+        wait(lambda: application().get('fullscreen') and application()['active'],
+             'the same fullscreen app gets focus back')
+        wait_dock(False)
+        to_content()
+        desk.send('key', 'F11')
+        wait(lambda: not application().get('fullscreen', True) and not application()['layout_pending'],
+             'the same app exits fullscreen')
+        record('the keyboard Dock still opens and restores the same fullscreen application')
+
     wait(lambda: state().get('dock_position', 'bottom') == position, 'the saved Dock edge is applied')
     if phase == 'reopen':
         wait(lambda: state()['dock_auto_hide'], 'the saved setting is read by the new Shell')
@@ -181,6 +257,7 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         wait_dock(True)
         work_area(False, window_id)
         record('turning auto-hide off restores the persistent Dock reservation')
+        fullscreen_reveal(window_id, verify_drag=False)
         return
 
     work_area(False, window_id)
@@ -224,26 +301,7 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
     wait_dock(False)
     record('the Dock stays visible while its Launcher popup is open and hides after dismissal')
 
-    to_edge()
-    wait_dock(True)
-    activate_window_menu(desk.control, desk.run, window_id, desk.send)
-    to_content()
-    wait_dock(False)
-    desk.send('key', 'F11')
-    wait(lambda: application().get('fullscreen') and not application()['layout_pending'], 'the app is actually fullscreen')
-    to_edge()
-    wait_dock(False)
-    desk.send('key', 'Super_L+F6')
-    wait(lambda: shell_ui().get('dock_focus') == 'launcher', 'keyboard opens the Dock over fullscreen')
-    wait_dock(True)
-    desk.send('key', 'Escape')
-    wait(lambda: application().get('fullscreen') and application()['active'], 'the same fullscreen app gets focus back')
-    wait_dock(False)
-    to_content()
-    desk.send('key', 'F11')
-    wait(lambda: not application().get('fullscreen', True) and not application()['layout_pending'],
-         'the same app exits fullscreen')
-    record('fullscreen leaves the edge to the application while the keyboard Dock still works')
+    fullscreen_reveal(window_id)
 
     if dual_output:
         primary, secondary = state()['outputs']
