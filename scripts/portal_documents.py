@@ -77,9 +77,10 @@ def unmount(runtime,prefix,original,*,detach=False):
     helper=Path(prefix)/'bin/fusermount3'
     options = ['-u', '-z'] if detach else ['-u']
     result=subprocess.run([str(helper),*options,str(path)],capture_output=True,text=True,timeout=5)
-    if result.returncode or mount_at(path)is not None:
+    # The portal can remove its mount after the identity check but before the helper runs.
+    if mount_at(path) is not None:
         raise RuntimeError('The original document mount could not be removed: '+result.stderr[:256])
-    return dict(unmounted=True,already_removed=False,original=current)
+    return dict(unmounted=True, already_removed=False, original=current, helper_exit=result.returncode)
 
 
 class DocumentMount:
