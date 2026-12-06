@@ -4,7 +4,8 @@ import test from 'node:test';
 
 const source = readFileSync(new URL('../remote/connection-health.js', import.meta.url));
 const { ConnectionHealth } = await import(`data:text/javascript;base64,${source.toString('base64')}`);
-const limits = { connect_timeout_s: 8, send_bytes: 64 * 1024, send_age_s: 1 };
+const limits = { connect_timeout_s: 8, send_bytes: 64 * 1024, send_age_s: 1,
+  probe_timeout_s: 3, graphics_timeout_s: 3, graphics_progress_limit_s: 12 };
 
 function withSocket(run) {
   const realPerformance = globalThis.performance;
@@ -21,22 +22,25 @@ function withSocket(run) {
   let clock = 0;
   globalThis.performance = { now: () => clock };
   globalThis.WebSocket = { OPEN: 1 };
+  const handlers = new Map();
   const socket = {
     readyState: WebSocket.OPEN,
     bufferedAmount: 0,
-    addEventListener() {},
+    addEventListener(name, handler) { handlers.set(name, handler); },
+    receive(data) { handlers.get('message')({ data, stopImmediatePropagation() {} }); },
     send(data) {
       this.bufferedAmount += typeof data === 'string' ? new TextEncoder().encode(data).length : data.byteLength;
     },
   };
   const lost = [];
   const details = [];
+  const roundTrips = [];
   const health = new ConnectionHealth(socket, limits, (reason, snapshot) => {
     lost.push(reason);
     details.push(snapshot);
-  });
+  }, roundTrip => roundTrips.push(roundTrip));
   try {
-    run({ socket, health, lost, details, rechecks, at: milliseconds => { clock = milliseconds; },
+    run({ socket, health, lost, details, roundTrips, rechecks, at: milliseconds => { clock = milliseconds; },
       nextTask: () => {
         const [id, callback] = rechecks.entries().next().value;
         rechecks.delete(id);
@@ -143,4 +147,79 @@ test('pending bytes and a new write still share the same size limit', () => {
     assert.equal(socket.bufferedAmount, limits.send_bytes - 4);
     assert.deepEqual(lost, ['send_limit']);
   });
+});
+
+test('a delayed browser task can consume its pending probe and frame before expiring', () => {
+  withSocket(({ socket, health, lost, roundTrips, rechecks, at, nextTask }) => {
+    health.pending = { nonce: 'luma-health:original', started: 0 };
+    health.framePending = 0;
+    at(3050);
+    health.tick();
+    assert.deepEqual(lost, []);
+    assert.equal(rechecks.size, 1);
+
+    socket.receive('luma-health:unrelated');
+    assert.equal(health.pending.nonce, 'luma-health:original');
+    health.frameDecoded();
+    socket.receive('luma-health:original');
+    assert.equal(health.pending, null);
+    assert.equal(health.framePending, null);
+    assert.deepEqual(roundTrips, []);
+    nextTask();
+    assert.equal(health.check(), true);
+    assert.deepEqual(lost, []);
+  });
+});
+
+test('a missing response still expires on confirmation after a delayed browser task', () => {
+  withSocket(({ health, lost, rechecks, at, nextTask }) => {
+    health.pending = { nonce: 'luma-health:missing', started: 0 };
+    at(3050);
+    health.tick();
+    assert.deepEqual(lost, []);
+    nextTask();
+    assert.deepEqual(lost, ['probe_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('input writes still expire a timed-out response before any bytes are sent', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    health.pending = { nonce: 'luma-health:missing', started: 0 };
+    at(3050);
+    health.tick();
+    assert.deepEqual(lost, []);
+    socket.send(new Uint8Array(8));
+    assert.equal(socket.bufferedAmount, 0);
+    assert.deepEqual(lost, ['probe_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('a delayed timer does not extend the hard graphics progress limit', () => {
+  withSocket(({ health, lost, rechecks, at }) => {
+    health.requestFrame = () => {};
+    health.framePending = 0;
+    at(12000);
+    health.tick();
+    assert.deepEqual(lost, ['graphics_timeout']);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('regular checks still enforce the ordinary probe and graphics deadlines', () => {
+  for (const [pending, value, reason] of [
+    ['pending', { nonce: 'luma-health:missing', started: 0 }, 'probe_timeout'],
+    ['framePending', 0, 'graphics_timeout'],
+  ]) {
+    withSocket(({ health, lost, rechecks, at }) => {
+      health[pending] = value;
+      at(2900);
+      assert.equal(health.check(), true);
+      at(3000);
+      assert.equal(health.check(), false);
+      assert.deepEqual(lost, [reason]);
+      assert.equal(rechecks.size, 0);
+    });
+  }
 });

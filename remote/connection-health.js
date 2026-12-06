@@ -19,6 +19,7 @@ export class ConnectionHealth {
     this.sentBytes = 0;
     this.sendQueue = [];
     this.sendAgeRecheck = null;
+    this.responseRecheck = null;
     this.nextProbe = 0;
     this.connectStarted = performance.now();
     this.lastCheck = this.connectStarted;
@@ -55,12 +56,12 @@ export class ConnectionHealth {
       }
       // noVNC only sees its binary RFB stream.
       event.stopImmediatePropagation();
-      if (!this.check()) return;
-      if (this.pending && event.data === this.pending.nonce) {
-        const roundTripMs = performance.now() - this.pending.started;
-        this.pending = null;
-        measuredRoundTrip(roundTripMs);
-      }
+      const pending = this.pending;
+      if (event.data !== pending?.nonce || !this.check(null, 'response')) return;
+      const roundTripMs = performance.now() - pending.started;
+      this.pending = null;
+      // The browser can dispatch a queued echo late after a local long task.
+      if (roundTripMs < limits.probe_timeout_s * 1000) measuredRoundTrip(roundTripMs);
     });
   }
 
@@ -77,7 +78,7 @@ export class ConnectionHealth {
   }
 
   frameDecoded(fullFrame = false) {
-    if (!this.check()) return;
+    if (!this.check(null, 'response')) return;
     this.framePending = null;
     this.frameProgressAt = null;
     if (fullFrame) this.layoutFrameDeadline = null;
@@ -91,13 +92,14 @@ export class ConnectionHealth {
   }
 
   acknowledgeReceived() {
-    if (this.stopped || !this.limits.receipt_window_bytes || this.receivedBytes === this.acknowledgedBytes ||
+    if (this.stopped || this.responseRecheck !== null || !this.limits.receipt_window_bytes ||
+        this.receivedBytes === this.acknowledgedBytes ||
         this.socket.readyState !== WebSocket.OPEN) return;
     this.acknowledgedBytes = this.receivedBytes;
     this.socket.send(`luma-received:${this.receivedBytes.toString(16).padStart(16, '0')}`);
   }
 
-  check(recheckGap = null) {
+  check(recheckGap = null, responseCheck = null) {
     if (this.stopped) return false;
     const now = performance.now();
     const sinceLastCheck = now - this.lastCheck;
@@ -144,28 +146,38 @@ export class ConnectionHealth {
       this.sentBytes = 0;
       this.sendQueue.length = 0;
     }
-    if (this.pending && now - this.pending.started >= this.limits.probe_timeout_s * 1000) {
-      this.fail('probe_timeout');
-      return false;
-    }
-    if (this.framePending !== null) {
-      const frameAge = now - this.framePending;
-      const timeout = this.limits.graphics_timeout_s * 1000;
-      const lastProgressAge = this.frameProgressAt === null ? null : now - this.frameProgressAt;
-      const deadline = this.layoutFrameDeadline ?? this.framePending + this.limits.graphics_progress_limit_s * 1000;
-      const progressing = this.limits.receipt_window_bytes && lastProgressAge !== null &&
-        lastProgressAge < timeout && now < deadline;
-      if (frameAge >= timeout && !progressing) {
-        this.fail('graphics_timeout', {pendingFrameAgeMs: Math.round(frameAge),
-          lastFrameProgressAgeMs: lastProgressAge === null ? null : Math.round(lastProgressAge)});
-        return false;
+    const probeTimeout = this.limits.probe_timeout_s * 1000;
+    const frameTimeout = this.limits.graphics_timeout_s * 1000;
+    const probeExpired = this.pending && now - this.pending.started >= probeTimeout;
+    const frameAge = now - this.framePending;
+    const lastProgressAge = this.frameProgressAt === null ? null : now - this.frameProgressAt;
+    const frameDeadline = this.layoutFrameDeadline ?? this.framePending + this.limits.graphics_progress_limit_s * 1000;
+    const progressing = this.limits.receipt_window_bytes && lastProgressAge !== null &&
+      lastProgressAge < frameTimeout && now < frameDeadline;
+    const graphicsExpired = this.framePending !== null && frameAge >= frameTimeout && !progressing;
+    if (!probeExpired && !graphicsExpired) return true;
+
+    // A paused browser can wake with both a watchdog timer and real socket
+    // responses already queued. Confirm once, keeping input checks strict.
+    const withinFrameBudget = !graphicsExpired || now < frameDeadline;
+    if (responseCheck !== null && withinFrameBudget) {
+      if (this.responseRecheck === null && recheckGap === null &&
+          sinceLastCheck >= (probeExpired ? probeTimeout : frameTimeout)) {
+        this.responseRecheck = setTimeout(() => {
+          this.responseRecheck = null;
+          this.check(sinceLastCheck);
+        }, CHECK_INTERVAL_MS);
       }
+      if (this.responseRecheck !== null) return responseCheck === 'response';
     }
-    return true;
+    if (probeExpired) this.fail('probe_timeout');
+    else this.fail('graphics_timeout', {pendingFrameAgeMs: Math.round(frameAge),
+      lastFrameProgressAgeMs: lastProgressAge === null ? null : Math.round(lastProgressAge)});
+    return false;
   }
 
   tick() {
-    if (!this.check()) return;
+    if (!this.check(null, 'timer')) return;
     this.acknowledgeReceived();
     if (!this.requestFrame) return;
     const now = performance.now();
@@ -191,5 +203,7 @@ export class ConnectionHealth {
     clearInterval(this.timer);
     clearTimeout(this.sendAgeRecheck);
     this.sendAgeRecheck = null;
+    clearTimeout(this.responseRecheck);
+    this.responseRecheck = null;
   }
 }
