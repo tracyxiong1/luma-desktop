@@ -1725,7 +1725,8 @@ impl Luma {
                 self.dock_bounds(geometry).size.into()
             };
             if let Some(top) = window.toplevel() {
-                top.with_pending_state(|s| s.size = Some(size.into()));
+                // The content dialog fits its rows and available output in Qt.
+                top.with_pending_state(|s| s.size = (!content).then_some(size.into()));
                 crate::gtk_shell::send_pending_configure(top);
             }
             self.space.map_element(
