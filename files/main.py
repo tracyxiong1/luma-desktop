@@ -3,10 +3,12 @@ import argparse
 from bisect import bisect_left, insort
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from difflib import SequenceMatcher
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +26,7 @@ from application_content import FIELDS
 from appearance import Appearance
 from filename_jump import find_name_prefix
 from output_observer import OutputObserver
-from scan import display
+from scan import display, size_label
 from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
     bounded_history, read_selected_entry, valid_path,
@@ -513,6 +515,28 @@ class Browser(QAbstractListModel):
 
     @Property('QVariantList', notify=changed)
     def selectedRows(self): return [i for i,row in enumerate(self.current.rows)if row['_name'] in self.current.selection]
+
+    @Slot(result='QVariantMap')
+    def selectedProperties(self):
+        tab = self.current
+        if tab.loading or len(tab.selection) != 1:
+            return {}
+        selected = next(iter(tab.selection))
+        row = next((item for item in tab.rows if item['_name'] == selected), None)
+        if not row or not (identity := row.get('_identity')):
+            return {}
+        mode = identity['mode']
+        try:
+            modified = datetime.fromtimestamp(identity['mtime'] // 1_000_000_000).strftime('%Y-%m-%d %H:%M:%S')
+        except (OverflowError, OSError, ValueError):
+            modified = row['modified_label']
+        return dict(
+            key=f"{tab.identity}:{identity['dev']}:{identity['ino']}", name=row['name'],
+            location=display(tab.path), kind=row['kind'], modified=modified, permissions=stat.filemode(mode),
+            size=size_label(identity['size']) if stat.S_ISREG(mode) else '',
+            link=row['link'], available=not row['unavailable'],
+            readable=row['readable'], writable=not row['read_only'],
+        )
 
     @Property(str, notify=changed)
     def status(self):

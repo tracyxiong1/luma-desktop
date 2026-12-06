@@ -63,6 +63,7 @@ def main():
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
     parser.add_argument('--duplicate', action='store_true', help='duplicate selected files and folders through real input')
+    parser.add_argument('--properties', action='store_true', help='inspect live file properties with keyboard and pointer')
     parser.add_argument('--folder-new-tab', action='store_true', help='open a directory from its real row menu in a new tab')
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
@@ -179,7 +180,7 @@ def main():
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,
-        copy_location=args.copy_location, duplicate=args.duplicate,
+        copy_location=args.copy_location, duplicate=args.duplicate, properties=args.properties,
         gpu_validation=False,
         checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
@@ -206,7 +207,7 @@ def main():
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
                        or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
-                       or args.tab_accessibility or args.folder_new_tab or args.favorites else None)
+                       or args.tab_accessibility or args.folder_new_tab or args.favorites or args.properties else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -2055,7 +2056,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('mixed selection previews only its file and a live insert updates its navigation')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-            if args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate:
+            if args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate or args.properties:
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -2122,6 +2123,71 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('type', '--clearmodifiers', str(path))
                     ev('key', 'Return')
                     loaded(path)
+
+            if args.properties:
+                parent = fixture/'File details'
+                parent.mkdir()
+                inspected = parent/'<report & notes>.txt'
+                inspected.write_bytes(b'read this report\n')
+                inspected.chmod(0o444)
+                dangling = parent/'Unavailable link'
+                dangling.symlink_to('missing file')
+                show_folder(parent)
+
+                def properties():
+                    ui = files()['ui']
+                    return ui.get('properties') if ui.get('propertiesVisible') else None
+
+                show_row_menu(inspected.name)
+                choose_menu_item('Properties')
+                original_properties = wait(properties, 'the actual context item opens Properties')
+                assert original_properties['name'] == inspected.name
+                assert original_properties['kind'] == 'File' and original_properties['location'] == str(parent)
+                assert original_properties['size'] == '17 B' and original_properties['permissions'] == '-r--r--r--'
+                assert original_properties['readable'] and not original_properties['writable']
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
+                actor.node('17 B', 'label')
+                actor.node('Read only', 'label')
+                record('Properties shows the original file metadata and exposes size and access to AT-SPI')
+
+                inspected.chmod(0o644)
+                inspected.write_bytes(b'x'*43)
+                updated = wait(lambda: value if (value := properties()) and value['size'] == '43 B'
+                               and value['writable'] else None, 'the scanner refreshes the open panel')
+                assert updated['key'] == original_properties['key'] and updated['permissions'] == '-rw-r--r--'
+                actor.node('43 B', 'label')
+                record('writing and changing permissions refreshes Properties for the same selected inode')
+                actor.close()
+                actor = None
+
+                replacement = parent/'new contents'
+                replacement.write_bytes(b'different file')
+                replacement.replace(inspected)
+                wait(lambda: not properties() and files()['ui']['listingFocused'],
+                     'a replacement inode dismisses the panel and restores file list focus')
+                record('a same-name replacement cannot take over another file’s Properties panel')
+
+                choose(dangling.name, False)
+                ev('key', 'alt+Return')
+                link = wait(properties, 'Alt+Return opens the selected link Properties')
+                assert link['kind'] == 'Broken link' and link['link'] and not link['available'] and not link['size']
+                record('the keyboard shortcut reports an unavailable symlink target without opening it')
+
+                if remote:
+                    remote.configure_output(480, 260, 1.5)
+                    wait(lambda: files()['ui']['compactWidth'] and state()['outputs'][0]['scale'] == 1.5
+                         and properties(), 'the panel remains open at compact RFB size')
+                    wait(lambda: files()['ui']['propertiesClose']['height'] > 0
+                         and files()['ui']['propertiesClose']['y'] < window()['height'],
+                         'Close remains on screen at the smaller size')
+                    capture(session['display'], session['xauthority'], run/'properties-compact.png', session['host_window'])
+                    record('the compact remote panel keeps the same item and its Close control at 1.5 scale')
+                ev('key', 'Escape')
+                wait(lambda: not properties() and files()['ui']['listingFocused'], 'Escape returns focus to the same file selection')
+                assert selected_names() == {dangling.name}
+                show_folder(fixture)
 
             if args.duplicate:
                 source = fixture/'Duplicate inputs'

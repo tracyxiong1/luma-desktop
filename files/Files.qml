@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-    readonly property bool chromeBlocked: taskDialogOpen || fileMenu.visible || tabMenu.visible
+    readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
@@ -318,6 +318,12 @@ ApplicationWindow {
             text: fileMenu.backgroundMenu ? "Copy Folder URL" : "Copy File URL"
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, true)
+        }
+        ContextAction {
+            text: propertiesAction.text
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.rename === true && propertiesAction.enabled
+            onTriggered: if (fileMenu.current()) propertiesAction.trigger()
         }
     }
     component FileDropArea: DropArea {
@@ -1435,6 +1441,85 @@ ApplicationWindow {
         ScrollBar.vertical: ScrollBar {}
     }
 
+    FileTaskDialog {
+        id: propertiesDialog
+        objectName: "file-properties"
+        title: qsTr("Properties")
+        regularWidth: Math.min(450, root.width - 24)
+        regularHeight: Math.min(325, root.contentItem.height - 16)
+        standardButtons: Dialog.Close
+        property var snapshot: ({})
+
+        function showSelection() {
+            const details = browser.selectedProperties()
+            if (!details.key) return
+            snapshot = details
+            open()
+        }
+
+        Connections {
+            target: browser
+            enabled: propertiesDialog.visible
+            function onChanged() {
+                if (browser.busy) return
+                const details = browser.selectedProperties()
+                if (details.key !== propertiesDialog.snapshot.key) propertiesDialog.close()
+                else propertiesDialog.snapshot = details
+            }
+            function onPathChanged() { propertiesDialog.close() }
+        }
+
+        onOpened: {
+            if (propertiesScroll.interactive) propertiesScroll.forceActiveFocus(Qt.OtherFocusReason)
+            else standardButton(Dialog.Close).forceActiveFocus(Qt.OtherFocusReason)
+        }
+        onClosed: Qt.callLater(() => {
+            if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+        })
+
+        contentItem: TaskDialogScroll {
+            id: propertiesScroll
+            objectName: "file-properties-scroll"
+            body: propertiesFields
+            GridLayout {
+                id: propertiesFields
+                width: propertiesScroll.width - 12
+                columns: 2
+                columnSpacing: theme.tokens.space.sm
+                rowSpacing: theme.tokens.space.xs
+                Repeater {
+                    model: {
+                        const detail = propertiesDialog.snapshot
+                        if (!detail.key) return []
+                        const access = !detail.available ? qsTr("Unavailable")
+                            : detail.readable ? (detail.writable ? qsTr("Read and write") : qsTr("Read only"))
+                            : detail.writable ? qsTr("Write only") : qsTr("No access")
+                        const rows = [
+                            [qsTr("Name"), detail.name],
+                            [qsTr("Kind"), detail.kind],
+                            [qsTr("Location"), detail.location],
+                            [qsTr("Modified"), detail.modified],
+                            [qsTr("Permissions"), detail.permissions],
+                            [detail.link ? qsTr("Target access") : qsTr("Access"), access]
+                        ]
+                        if (detail.size) rows.splice(3, 0, [qsTr("Size"), detail.size])
+                        return [].concat(...rows)
+                    }
+                    Label {
+                        required property int index
+                        required property string modelData
+                        Layout.fillWidth: index % 2 === 1
+                        Layout.alignment: Qt.AlignTop
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        font.bold: index % 2 === 0
+                        text: modelData
+                    }
+                }
+            }
+        }
+    }
+
     function taskDialog(operation) {
         if (operationDialog.visible || !fileTasks.prepare(operation)) return;
         operationOpening += 1;
@@ -1984,6 +2069,18 @@ ApplicationWindow {
     Action { id: newFolderAction; text: "New Folder…"; enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
     Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
     Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
+    Action {
+        id: propertiesAction
+        text: qsTr("Properties")
+        enabled: browser.selectedCount === 1 && !browser.busy
+        onTriggered: propertiesDialog.showSelection()
+    }
+    Shortcut {
+        sequences: ["Alt+Return", "Alt+Enter"]
+        enabled: propertiesAction.enabled && root.listShortcutEnabled
+        autoRepeat: false
+        onActivated: propertiesAction.trigger()
+    }
     Action {
         id: duplicateAction
         text: "Duplicate"
@@ -2584,6 +2681,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
                     CompactActionItem { objectName: "pasteFiles"; command: pasteFilesAction }
                     CompactActionItem { objectName: "duplicateFiles"; command: duplicateAction }
+                    CompactActionItem { objectName: "fileProperties"; command: propertiesAction }
                     CompactActionItem { objectName: "copyTask"; command: copyAction }
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
@@ -3720,6 +3818,10 @@ ApplicationWindow {
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
+            propertiesVisible: propertiesDialog.visible,
+            properties: propertiesDialog.visible ? propertiesDialog.snapshot : ({}),
+            propertiesClose: propertiesDialog.visible ? box(propertiesDialog.standardButton(Dialog.Close)) : ({}),
+            propertiesScroll: propertiesDialog.visible ? propertiesScroll.contentY : 0,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
