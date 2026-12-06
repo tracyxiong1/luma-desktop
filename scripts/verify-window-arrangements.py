@@ -11,7 +11,7 @@ import tempfile
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_top_window_menu, open_window_menu
+from validation_dock import activate_top_window_menu, activate_window_menu, open_window_menu
 from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,12 +68,19 @@ def exercise(desk, client, record):
         except AssertionError as error:
             raise AssertionError((rect, window(window_id))) from error
 
-    def pair(first_slot, second_slot, output=primary, *, companion_id=first_id, panel=False):
+    def pair(first_slot, second_slot, output=primary, *, companion_id=first_id, panel=False, pointer=False):
         operation = f'arrange_{first_slot}_{second_slot}'
         if panel:
             dock(desk, identity, 'activate')
             label = f'Arrange {first_slot.title()} & {second_slot.title()}'
             reply = activate_top_window_menu(desk, identity, operation, label)
+        elif pointer:
+            response = activate_window_menu(desk.control, desk.run, identity, desk.send,
+                                            operation=operation, pointer=True)
+            reply = response['window_action']
+            if desk.state()['dock_keyboard']['active']:
+                desk.send('key', 'Escape')
+                wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock releases keyboard focus')
         else:
             reply = dock(desk, identity, operation)
         assert reply['companion'] == str(companion_id) and reply['action_state'] == 'submitted', reply
@@ -82,7 +89,8 @@ def exercise(desk, client, record):
 
     record('Window menu tiles the active Wayland and topmost XWayland windows side by side',
            **pair('left', 'right', panel=True))
-    record('Dock swaps the side-by-side positions with the same two windows', **pair('right', 'left'))
+    record('clicking the Dock action swaps the same two side-by-side windows',
+           **pair('right', 'left', pointer=True))
     record('Dock stacks the windows into complementary halves', **pair('top', 'bottom'))
     record('Dock swaps the order of the same stacked windows', **pair('bottom', 'top'))
 
@@ -141,10 +149,24 @@ def exercise(desk, client, record):
     if desk.remote:
         secondary = desk.state()['outputs'][1]
         assert secondary['scale'] == 1.5
-        for window_id in (identity, remaining['id']):
+        def transfer(window_id):
             dock(desk, window_id, 'move_to_other_display')
             wait(lambda: (w := window(window_id)) and not w['layout_pending']
                  and w['arrange_output'] == secondary['name'], 'the original window transfers to the second output')
+        transfer(identity)
+        menu, _, _ = open_window_menu(desk.control, desk.run, identity, desk.send)
+        try:
+            desk.send('key', 'Right')
+            controls = wait(lambda: (m := menu()) and any(c['focused'] for c in m['state_controls'])
+                            and m['state_controls'], 'window controls are visible on the selected Dock entry')
+            assert all(not c['visible'] for c in controls if c['operation'].startswith('arrange_'))
+        finally:
+            desk.send('key', 'Escape')
+            wait(lambda: menu() is None, 'Dock closes')
+            if desk.state()['dock_keyboard']['active']:
+                desk.send('key', 'Escape')
+        record('a window on another output is excluded from the arrangement choices')
+        transfer(remaining['id'])
         record('a pair on the 1.5× display is arranged in that display’s work area',
                **pair('top', 'bottom', secondary, companion_id=remaining['id']))
 
