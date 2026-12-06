@@ -13,6 +13,7 @@ import select
 import shlex
 from statistics import median
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -22,6 +23,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from network_fault import FaultProxy
+from releasectl import Releases
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from validation import path_identity, wait
 from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
@@ -327,6 +329,9 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
             record('the delayed RFB handshake selects lossless Tight before the first framebuffer request')
     pcm_peak = record_level(destination, log, True)
     channel = proxy.latest()
+    assert channel['channel'] == '/microphone'
+    original_lease = desk.leases[-1]
+    original_requests = page.evaluate('micRequests')
     before = channel['sent_up']
     previous = page.evaluate('micMeasure()')
     begin = time.monotonic()
@@ -348,6 +353,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     window = page.request.get(desk.base+'/session').json()['microphone'].get('window_frames', 1)
     result['impaired_link'] = dict(one_way_delay_ms=round(proxy.delay*1000),
                                    bits_per_second=proxy.bits_per_second,
+                                   shared=proxy.shared_clock is not None,
                                    span_s=round(duration, 3), wire_bytes=wire_bytes,
                                    frame_rate=round(frames_per_second, 2), tone_peak=pcm_peak,
                                    captured=captured, browser_sent=sent, window=window,
@@ -370,6 +376,8 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
     wait(lambda: page.evaluate('micAckRounds.length') > acknowledgements, 'media ACK after the brief upstream pause')
     expect(button).to_have_attribute('aria-pressed', 'true')
     record_level(destination, log, True)
+    assert proxy.latest() is channel and page.evaluate('micRequests') == original_requests
+    assert desk.leases[-1] == original_lease and desk.owner()['browser_lease'] == original_lease
     record('a brief microphone-only upstream pause recovers on the same capture and lease')
 
     channel['blocked'] = {'up'}
@@ -378,6 +386,7 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
          'browser microphone stops after upstream loss')
     expect(page.locator('body')).to_have_attribute('data-state', 'connected')
     assert record_level(destination, log, False) == 0
+    assert desk.leases[-1] == original_lease and desk.owner()['phase'] == 'active'
     record('a microphone-only upstream stall releases the real capture while the desktop remains connected')
     if expect_bandwidth:
         wait(lambda: page.evaluate('performance.now()') >= 18000, 'startup assets are older than the original connection')
@@ -396,12 +405,16 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
+    product = parser.add_mutually_exclusive_group()
+    product.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
+    product.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                         help='launch and verify an installed sealed bundle')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
     parser.add_argument('--one-way-delay-ms', type=int, default=0)
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
+    parser.add_argument('--shared-link', action='store_true', help='share the configured bit rate across all connections')
     parser.add_argument('--bandwidth-saving', action='store_true', help='select lossless compression before connecting')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--expect-automatic', action='store_true', help='require Tight on a delayed RFB handshake')
@@ -411,7 +424,22 @@ def main():
     args = parser.parse_args()
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
+    if args.shared_link and (not args.shape_desktop or args.bits_per_second is None):
+        parser.error('--shared-link requires --shape-desktop and --bits-per-second')
+    if args.shared_link and args.degrade_desktop:
+        parser.error('--shared-link starts with the impairment, while --degrade-desktop starts unshaped')
     session_root = args.session_root.resolve(strict=True)
+    launcher = None
+    check_release = None
+    profile = args.profile
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store).resolve(strict=True))
+        session_root, manifest = releases.validate(bundle_name)
+        profile = manifest['profile']
+        check_release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))['check_release']
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
     root = Path(tempfile.mkdtemp(prefix='remote-microphone-', dir=ROOT/'.local'))
     print(root, flush=True)
     paths = ['scripts/run-session.py', 'scripts/remote_audio.py', 'remote/gateway.py', 'remote/connection-health.js',
@@ -431,7 +459,7 @@ def main():
     locker = root/'locker'
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
     locker.chmod(0o700)
-    flags = ['--profile', args.profile, '--with-remote-audio', '--with-remote-microphone',
+    flags = ['--profile', profile, '--with-remote-audio', '--with-remote-microphone',
              '--session-locker', str(locker)]
     if supports_remote_fixed_size(session_root):
         flags.append('--remote-fixed-size')
@@ -439,9 +467,17 @@ def main():
     before = [path_identity(path) for path in refs]
     try:
         with sync_playwright() as playwright, AUDIO['LAUNCH'](
-            run, home, None, remote=True, extra_args=flags, session_root=session_root
+            run, home, None, remote=True, extra_args=flags, session_root=session_root, launcher=launcher
         ) as (_, session), ControlClient(session['runtime']) as control, browser_input(root) as source, ExitStack() as cleanup:
-            destination = AudioRuntime(session['runtime'])
+            if check_release:
+                runtime = runpy.run_path(str(session_root/'scripts/remote_audio.py'))['AudioRuntime']
+                destination = runtime(session['runtime'])
+                result['release_runtime'] = check_release(session, session_root, manifest)
+                assert destination.daemon.is_relative_to(session_root)
+                AUDIO['verified_daemon'](destination)
+                record('the sealed release provides the running desktop, exporter and microphone audio server')
+            else:
+                destination = AudioRuntime(session['runtime'])
             assert source.socket != destination.socket
             info = AUDIO['audio_call'](destination, 'info')
             assert info['default_sink_name'] == SINK and info['default_source_name'] == MICROPHONE_SOURCE
@@ -451,7 +487,7 @@ def main():
             if args.one_way_delay_ms or args.bits_per_second:
                 port = urlsplit(session['remote']['url']).port
                 proxy = FaultProxy(port, delay=args.one_way_delay_ms/1000, bits_per_second=args.bits_per_second,
-                                   path=None if args.shape_desktop else '/microphone')
+                                   path=None if args.shape_desktop else '/microphone', shared_rate=args.shared_link)
                 cleanup.callback(proxy.close)
                 link = proxy.url((run/'remote-url').read_text().strip())
                 result['relay_sha256'] = hashlib.sha256((ROOT/'scripts/network_fault.py').read_bytes()).hexdigest()
@@ -460,6 +496,7 @@ def main():
                 firefox_prefs={'media.navigator.permission.disabled': True} if firefox else None,
                 device_scale_factor=args.dpr,
                 environment=dict(source.client_environment(), HOME=str(browser_home), PULSE_SOURCE=MICROPHONE_SOURCE))
+            desk = None
             try:
                 if not firefox and args.dpr != 1:
                     cdp = browser.page.context.new_cdp_session(browser.page)
@@ -560,7 +597,9 @@ def main():
                         observer.observe(document, {childList:true, subtree:true});
                     })()''')
                 try:
-                    desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+                    ready_timeout_ms = AUDIO['SHARED_LINK_READY_TIMEOUT_MS'] if args.shared_link else 15000
+                    desk = AUDIO['Viewer'](browser.page, run, session, control, link=link,
+                                           ready_timeout_ms=ready_timeout_ms)
                 except Exception:
                     result['startup_failure'] = browser.page.evaluate('''() => ({
                         state: document.body.dataset.state,
@@ -611,6 +650,8 @@ def main():
                     else:
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox)
             finally:
+                if desk is not None:
+                    result['browser_connection_events'] = list(desk.connection_events)
                 browser.close()
         if proxy and args.shape_desktop:
             last = json.loads((run/'remote-transport.json').read_text())
@@ -619,6 +660,10 @@ def main():
             assert result['transport']['browser_receipt_count'] > 0
             assert 0 < result['transport']['peak_unconfirmed_bytes'] <= 256 * 1024
         assert [path_identity(path) for path in refs] == before
+        if check_release:
+            assert releases.validate(bundle_name) == (session_root, manifest)
+            result['installed_bundle'] = dict(name=bundle_name, commit=manifest['commit'],
+                                              payload_sha256=manifest['payload']['sha256'], sealed_after_run=True)
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error) or repr(error)
