@@ -59,6 +59,7 @@ impl Luma {
         position: Option<Point<f64, Logical>>,
         time: u32,
     ) {
+        self.cancel_wallpaper_click();
         self.cancel_hot_corner_dwell();
         self.validate_touch_target();
         let first = self.touch_sequence.slots.is_empty();

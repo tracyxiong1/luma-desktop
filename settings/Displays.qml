@@ -622,6 +622,8 @@ ApplicationWindow {
                     keywords: "restore startup reopen applications documents 恢复 会话"},
                 {title: "Wallpaper", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.chooseImage,
                     keywords: "desktop background picture image 壁纸 桌面背景"},
+                {title: qsTr("Click wallpaper to show desktop"), section: "wallpaper", navigation: wallpaperNavigation,
+                    destination: wallpaperPage.wallpaperClickControl, keywords: "reveal hide restore windows grouped work 点击壁纸 显示桌面"},
                 {title: "Desktop items", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.desktopItems,
                     keywords: "icons folders files 桌面图标"},
                 {title: "Calendar widget", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.calendar,

@@ -739,6 +739,16 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_auto_hide");
                             }
                         }
+                        "set_wallpaper_click" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Ok(mode) = serde_json::from_value(request["mode"].clone()) {
+                                state.set_wallpaper_click_mode(mode);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_wallpaper_click_mode");
+                            }
+                        }
                         "set_hot_corners" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -2017,6 +2027,7 @@ impl Luma {
             "dock_auto_hide":self.dock_auto_hide,
             "menu_bar_auto_hide":self.menu_bar_auto_hide.name(),
             "hot_corners":self.hot_corners.bindings,
+            "wallpaper_click":self.wallpaper_click.mode,
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),

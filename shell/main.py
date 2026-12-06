@@ -630,6 +630,7 @@ class Desktop(QObject):
         self._menu_bar_material = None
         self._menu_bar_auto_hide = None
         self._hot_corners = None
+        self._wallpaper_click = None
         self._dock_material = None
         self._dock_layout = None
         self._popup_material = None
@@ -1110,6 +1111,10 @@ class Desktop(QObject):
         if bindings != self._hot_corners:
             self._hot_corners = bindings
             self.command("set_hot_corners", bindings=bindings)
+        wallpaper_click = self._appearance.wallpaperClick
+        if wallpaper_click != self._wallpaper_click:
+            self._wallpaper_click = wallpaper_click
+            self.command("set_wallpaper_click", mode=wallpaper_click)
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1171,6 +1176,7 @@ class Desktop(QObject):
                     self._menu_bar_material = None
                     self._menu_bar_auto_hide = None
                     self._hot_corners = None
+                    self._wallpaper_click = None
                     self._dock_material = None
                     self._dock_layout = None
                     self._popup_material = None

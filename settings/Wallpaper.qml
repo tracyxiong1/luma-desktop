@@ -7,10 +7,11 @@ import "../ui/Luma" as Luma
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, showItems, showCalendar]
+    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, wallpaperClick, showItems, showCalendar]
     property alias chooseImage: chooseButton
     property alias desktopItems: showItems
     property alias calendar: showCalendar
+    property alias wallpaperClickControl: wallpaperClick
     readonly property var wallpaper: {
         const displays = wallpapers.displays
         return displays.length > 0 && outputChoice.currentIndex >= 0
@@ -27,6 +28,8 @@ ScrollView {
                 selected_output: outputChoice.currentValue || "", output_popup: outputChoice.popup.visible,
                 fit_choice: settingsWindow.box(fitChoice), image_fit: wallpaper ? wallpaper.imageFit : "",
                 visible_fit: fitChoice.currentValue, fit_popup_opened: fitChoice.popup.opened,
+                wallpaper_click: theme.wallpaperClick, wallpaper_click_control: settingsWindow.box(wallpaperClick),
+                wallpaper_click_popup: wallpaperClick.popup.visible, wallpaper_click_highlighted: wallpaperClick.highlightedIndex,
                 preview: settingsWindow.box(previewFrame),
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
                 items_shown: desktopItemsPreference.shown, desktop_calendar: settingsWindow.box(showCalendar),
@@ -142,6 +145,53 @@ ScrollView {
             textFormat: Text.PlainText
             wrapMode: Text.WordWrap
             color: root.wallpaper && root.wallpaper.busy ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
+            Accessible.role: Accessible.AlertMessage
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            columns: width >= wallpaperClickLabel.implicitWidth + wallpaperClick.implicitWidth + columnSpacing ? 2 : 1
+            columnSpacing: theme.tokens.space.md
+            Label {
+                id: wallpaperClickLabel
+                text: qsTr("Click wallpaper to show desktop")
+            }
+            ComboBox {
+                id: wallpaperClick
+                model: [{text: qsTr("Off"), value: "off"},
+                        {text: qsTr("Always"), value: "always"},
+                        {text: qsTr("Only in Grouped Work"), value: "grouped_work"}]
+                textRole: "text"
+                valueRole: "value"
+                currentIndex: indexOfValue(theme.wallpaperClick)
+                Accessible.name: wallpaperClickLabel.text
+                Accessible.description: qsTr("Click an empty part of the desktop again to restore the hidden windows.")
+                Accessible.onPressAction: popup.open()
+                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
+                onActivated: index => {
+                    if (!theme.chooseWallpaperClick(valueAt(index)))
+                        currentIndex = Qt.binding(() => indexOfValue(theme.wallpaperClick))
+                }
+                Connections {
+                    target: wallpaperClick.popup
+                    function onOpened() { root.settingsWindow.record() }
+                    function onClosed() { root.settingsWindow.record() }
+                }
+                Connections {
+                    target: theme
+                    function onChanged() { Qt.callLater(root.settingsWindow.record) }
+                }
+            }
+        }
+        Label {
+            visible: theme.error.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            text: theme.error
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }
         CheckBox {

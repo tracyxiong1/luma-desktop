@@ -129,6 +129,7 @@ impl Luma {
         );
         match event {
             InputEvent::Keyboard { event, .. } => {
+                self.cancel_wallpaper_click();
                 self.cancel_hot_corner_dwell();
                 let code = event.key_code().raw().saturating_sub(8);
                 let pressed = event.state() == KeyState::Pressed;
@@ -179,6 +180,7 @@ impl Luma {
                 self.overview_motion(position);
                 self.update_dock_reveal(position);
                 self.update_menu_bar_reveal(position);
+                self.wallpaper_click_motion(position);
                 let Some(pos) = position else {
                     self.reset_hot_corner_visit();
                     return;
@@ -225,6 +227,7 @@ impl Luma {
                 );
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.cancel_wallpaper_click();
                 self.cancel_hot_corner_dwell();
                 self.finish_deferred_pointer_motion();
                 let source = event.source();
@@ -405,7 +408,9 @@ impl Luma {
             self.pressed_pointer_buttons.remove(&button);
         }
 
-        if self.grouped_work_pointer(button, button_state, pointer.current_location()) {
+        if self.wallpaper_click_button(button, button_state, pointer.current_location(), origin)
+            || self.grouped_work_pointer(button, button_state, pointer.current_location())
+        {
             self.x11_title_clicks = Default::default();
             self.refresh_modal_pointer();
             return;
