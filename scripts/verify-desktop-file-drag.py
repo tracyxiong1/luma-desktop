@@ -231,9 +231,9 @@ def exercise(home, desktop, desk, record, *, multi=False):
     assert not (destination/stale.name).exists()
     record('Files refuses a same-name replacement after the desktop drag starts', batch=batch)
 
+    wait(lambda: {stale.name, original_stale.name} <= {row['name'] for row in ICONS['grid'](desk)['rows']},
+         'the refreshed desktop listing contains both the renamed item and its replacement')
     if desk.remote:
-        wait(lambda: {stale.name, original_stale.name} <= {row['name'] for row in ICONS['grid'](desk)['rows']},
-             'the refreshed desktop listing contains both the renamed item and its replacement')
         before = batches()
         start_drag(stale, list_point(), copy_highlighted)
         terminal = desk.remote.close(desk.control)
