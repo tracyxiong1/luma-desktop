@@ -666,6 +666,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "calloop 0.14.5",
+ "indexmap",
  "rustix 1.1.6",
  "serde",
  "serde_json",

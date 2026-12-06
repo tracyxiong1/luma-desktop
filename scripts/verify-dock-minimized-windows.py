@@ -26,7 +26,7 @@ SETTING = 'Show minimized windows separately'
 SETTINGS = 'org.luma.Settings'
 
 
-def exercise(desk, preference, record, card_menu=False, cross_workspace=False):
+def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False):
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
 
@@ -81,7 +81,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False):
                    'workspace', 'x', 'y', 'width', 'height', 'buffer', 'x11_id')), (w, restored)
         return reply
 
-    def focus_dock(w):
+    def focus_dock(w, *, at_end=False):
         desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
 
         def entered():
@@ -100,6 +100,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False):
             if focused['key'] == key(w):
                 return wait(lambda: (row := entries().get(key(w))) and row['focused'] and row['in_view'] and row,
                             'the exact Dock item scrolls into the viewport')
+            assert not at_end, (focused['key'], key(w))
             desk.send('key', 'Up' if desk.state()['dock_position'] != 'bottom' else 'Left')
             wait(lambda: not entries().get(focused['key'], {}).get('focused'), 'the Dock focus moves one item')
         raise AssertionError('the requested minimized item is unreachable')
@@ -229,6 +230,34 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False):
         switch_workspace('Left', origin)
         second = minimize(second)
 
+    if minimize_order:
+        focus_dock(first)
+        restore(first, lambda: desk.send('key', 'space'))
+        first = minimize(first)
+        ordered = [key(second), key(first)]
+        wait(lambda: list(entries()) == ordered,
+             'minimizing the older Notes window again appends it after the still-minimized window')
+        focus_dock(first, at_end=True)
+        record('re-minimizing an older window appends its card and End reaches it', order=ordered)
+
+        probe = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                                   and w['visible'] and w['buffer']), None), 'the actual XWayland probe')
+        probe = minimize(probe)
+        ordered = [*ordered, key(probe)]
+        wait(lambda: list(entries()) == ordered, 'a different application appends its newly minimized window last')
+        old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'the original Dock is ready')
+        send_owned(old['shell_pid'], signal.SIGKILL)
+        replaced, _, _, new_generation = wait(
+            lambda: presented_shell(desk.control, desk.run, previous=old['shell_pid']),
+            'the replacement Dock is presented', 20)
+        assert int(new_generation) > int(generation) and replaced['compositor_pid'] == old['compositor_pid']
+        wait(lambda: list(entries()) == ordered, 'the replacement Dock keeps the compositor order across applications')
+        focus_dock(probe, at_end=True)
+        restore(probe, lambda: desk.send('key', 'space'))
+        wait(lambda: list(entries()) == ordered[:-1], 'restoring the tail removes only that item')
+        record('Shell replacement keeps the mixed-application order and restores the same XWayland window',
+               order=ordered, old_generation=generation, new_generation=new_generation)
+
     if card_menu:
         control = focus_dock(second)
         keyboard = open_card_menu(second, lambda: desk.send('key', 'Shift_L+F10'))
@@ -326,13 +355,14 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--card-menu', action='store_true')
     parser.add_argument('--cross-workspace', action='store_true')
+    parser.add_argument('--minimize-order', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
     result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu,
-                  cross_workspace=args.cross_workspace, checks=[],
+                  cross_workspace=args.cross_workspace, minimize_order=args.minimize_order, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
     def record(name, **details):
@@ -358,7 +388,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION.Desktop(run, session, control, remote), preference, record,
-                             args.card_menu, args.cross_workspace)
+                             args.card_menu, args.cross_workspace, args.minimize_order)
                 finally:
                     if remote:
                         remote.close(control)

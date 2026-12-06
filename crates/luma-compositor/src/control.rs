@@ -2093,6 +2093,11 @@ impl Luma {
         // Transfer the existing JSON trees into the snapshot. Passing them
         // through json! would serialize each window and output a second time.
         model["windows"] = Value::Array(windows);
+        model["minimized_window_order"] = json!(self
+            .minimized_windows
+            .keys()
+            .filter_map(|window| self.window_ids.get(window))
+            .collect::<Vec<_>>());
         model["outputs"] = Value::Array(outputs);
         model["workspaces"] = workspace_model;
         model["output_canvas"] = output_canvas.unwrap_or(Value::Null);

@@ -662,7 +662,7 @@ impl Luma {
         let group_return = self.retire_group_modal_return(window);
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
-        self.minimized_windows.remove(window);
+        self.minimized_windows.shift_remove(window);
         if let Some(cache) = self.dock_thumbnail_cache.as_mut() {
             cache.forget(window);
         }

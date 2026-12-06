@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use indexmap::IndexMap;
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
@@ -108,7 +109,8 @@ pub struct Luma {
     pub(crate) tile_by_dragging: bool,
     pub(crate) fill_by_dragging: bool,
     pub(crate) tile_with_alt: bool,
-    pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
+    // Keep the order of minimization across Shell replacements and relayouts.
+    pub minimized_windows: IndexMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
     pub pending_activation: Option<crate::shell_actions::PendingActivation>,
@@ -300,7 +302,7 @@ impl Luma {
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
             startup_fits: HashMap::new(),
-            minimized_windows: HashMap::new(),
+            minimized_windows: IndexMap::new(),
             window_layouts: HashMap::new(),
             resize_outputs: HashMap::new(),
             floating_position_offsets: HashMap::new(),

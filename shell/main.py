@@ -154,6 +154,10 @@ class WindowModel(QAbstractListModel):
                 self.dataChanged.emit(self.index(row), self.index(row), roles)
 
 
+class MinimizedDockModel(WindowModel):
+    sort_by_identity = False
+
+
 class WorkspaceModel(WindowModel):
     def roleNames(self):
         return {self.WindowRole: b"workspaceInfo", self.TargetRole: b"workspaceTarget"}
@@ -649,7 +653,7 @@ class Desktop(QObject):
         self._state_log_timer.setSingleShot(True)
         self._state_log_timer.timeout.connect(self.write_state_log)
         self._applications = ApplicationModel(self)
-        self._minimized_dock_windows = WindowModel(self)
+        self._minimized_dock_windows = MinimizedDockModel(self)
         self._separate_minimized = appearance.dockSeparateMinimized
         self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
         self._dock_pin_drag = None
@@ -2556,6 +2560,9 @@ class Desktop(QObject):
                                  dock_id=identity_string(app['id']), icon_url=app['icon_url'],
                                  workspace=w.get('workspace_label', ''))
                             for w in app['windowsModel'].rows if w['minimized'])
+            state = (self.last_snapshot or {}).get('state', {})
+            order = {identity: index for index, identity in enumerate(state.get('minimized_window_order', []))}
+            rows.sort(key=lambda row: (order.get(row['id'], len(order)), row['id']))
         self._minimized_dock_windows.update(rows)
 
     @Property(QObject, constant=True)

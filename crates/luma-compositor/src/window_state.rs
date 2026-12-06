@@ -200,13 +200,13 @@ impl Luma {
                     ),
                     None => self.clamp_window_location(&window, location),
                 };
-                self.minimized_windows.remove(&window);
                 if let Some(x11) = window.x11_surface() {
                     if let Err(error) = self.xwm.as_mut().unwrap().set_minimized(x11, false) {
                         tracing::warn!(%error, "X11 restore failed");
                         self.minimized_windows.insert(window.clone(), location);
                         continue;
                     }
+                    self.minimized_windows.shift_remove(&window);
                     self.restoring_windows.insert(window.clone(), location);
                     if !self.reflow_floating_window(&window) {
                         if self.window_layouts.contains_key(&window) {
@@ -217,6 +217,7 @@ impl Luma {
                     }
                     continue;
                 }
+                self.minimized_windows.shift_remove(&window);
                 self.space.map_element(window.clone(), location, false);
                 if let Some(surface) = window.wl_surface() {
                     self.send_scale(&surface);
