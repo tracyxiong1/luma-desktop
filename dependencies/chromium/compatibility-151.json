@@ -1,0 +1,10 @@
+{
+  "version": "151.0.7922.108",
+  "source_commit": "4744b886309d987d292e43232776d2206cccb13d",
+  "patch": "0002-chromium-151-preserve-selection-on-empty-plain-paste.patch",
+  "patch_sha256": "a1b7b3dec2c6ed0b1640e0f657fa3603d67fd93fac297a282204ceeeddae0b5d",
+  "binaries": {
+    "chrome": "1a15645916c30defdbab9b2673a23b447d3bf2faaa66b99158439cfa53092af9",
+    "libblink_core.so": "6418a8c53d0581e51da96710d37bf0d7ee3412e0b7a0261c42a5172a20eb46de"
+  }
+}

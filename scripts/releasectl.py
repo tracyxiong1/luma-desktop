@@ -620,18 +620,20 @@ def chromium_lock(candidate):
     return lock
 
 
-def prepare_chromium(candidate, build, lock, work):
-    patch = candidate/CHROMIUM_PATCH
+def chromium_build_source(build, revision, patch, work):
     source = Path(work.output(['git', 'rev-parse', '--show-toplevel'], cwd=build, text=True).strip())
-    revision = work.output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
-    if revision != lock['source_commit'] or not build.is_relative_to(source):
+    actual = work.output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
+    if actual != revision or not build.is_relative_to(source):
         raise ValueError('Chromium build must come from the locked source checkout')
     work.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=source, check=True)
+    return source
+
+
+def copy_chromium_runtime(source, build, runtime, work):
     gn = source/'buildtools/linux64/gn'
     dependencies = work.output([str(gn), 'desc', str(build.relative_to(source)), '//chrome:chrome', 'runtime_deps'],
                                cwd=source, text=True)
 
-    runtime = candidate/CHROMIUM_RUNTIME
     runtime.mkdir(mode=0o755)
     runtime.chmod(0o755)
     for relative in sorted({Path(row) for row in dependencies.splitlines() if row}):
@@ -647,6 +649,12 @@ def prepare_chromium(candidate, build, lock, work):
         directory.chmod(0o755)
     shutil.copyfile(source/'LICENSE', runtime/'LICENSE')
     (runtime/'LICENSE').chmod(0o644)
+
+
+def prepare_chromium(candidate, build, lock, work):
+    source = chromium_build_source(build, lock['source_commit'], candidate/CHROMIUM_PATCH, work)
+    runtime = candidate/CHROMIUM_RUNTIME
+    copy_chromium_runtime(source, build, runtime, work)
     if 'elf_strip' in lock:
         strip_lock = lock['elf_strip']
         strip = source/CHROMIUM_STRIP
