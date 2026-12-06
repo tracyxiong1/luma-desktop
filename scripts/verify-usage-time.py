@@ -12,12 +12,13 @@ import shlex
 import signal
 import tempfile
 import time
+from types import SimpleNamespace
 
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
 from usage_store import UsageStore
-from usage_time import Collector, FLUSH_MS, foreground
+from usage_time import Collector, FLUSH_MS, IDLE_LIMIT_MS, foreground
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -65,6 +66,19 @@ def store_cases(base, record):
         reader.prune(date.today())
         assert collector_store.db.execute('SELECT day FROM durations').fetchall() == [(date.today().isoformat(),)]
         record('retention removes old persisted days and leaves the current day')
+
+        reader.clear()
+        assert collector.read_consent()
+        reply = {'status': 'accepted', 'foreground': {'id': FILES, 'name': 'Files'}}
+        control = SimpleNamespace(request=lambda command: reply)
+        assert foreground(control) == app
+        for tick, age in ((10000, None), (10500, IDLE_LIMIT_MS - 1000), (11000, IDLE_LIMIT_MS - 500),
+                          (11500, IDLE_LIMIT_MS), (21500, 0), (22000, 500)):
+            reply['idle_ms'] = age
+            collector.sample(foreground(control), tick, midnight + tick)
+        collector.flush(22000)
+        assert reader.report(1)[0]['milliseconds'] == 1000
+        record('the five-minute boundary drops idle samples and the next real session activity starts a new interval')
     finally:
         collector_store.close()
         reader.close()
@@ -134,6 +148,15 @@ def first_session(desk, store, locker, record):
     assert set(durations(store)) == {SETTINGS, FILES}
     record('the actual Launcher apps accumulate durations under two distinct verified desktop IDs')
 
+    assert desk.control.request('usage_foreground')['idle_ms'] is not None
+    wait(lambda: foreground(desk.control, idle_limit_ms=1200) is None,
+         'the real idle age crosses the validation cutoff while Files stays in front')
+    assert desk.window('org.luma.Files')['active']
+    desk.send('key', 'Shift_L')
+    wait(lambda: foreground(desk.control, idle_limit_ms=1200) == (FILES, 'Files'),
+         'accepted input resumes foreground observation for the same window', 4)
+    record('a real inactive foreground window reaches the idle cutoff and a fresh key resets its activity age')
+
     def launcher_button():
         return HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('buttons', {}).get('launcher')
 
@@ -172,6 +195,7 @@ def second_session(desk, store, before, record):
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
     assert current_usage(desk)['total'] >= sum(before.values())
     settings_click(desk, 'period')
+    wait(lambda: current_usage(desk).get('periodOpen'), 'the real period menu is open before keyboard selection')
     desk.send('key', 'End', 'Return')
     wait(lambda: current_usage(desk).get('days') == 7, 'visible weekly period selection')
     time.sleep(.25)
@@ -234,7 +258,9 @@ def main():
     sources = [Path(__file__), *(ROOT/name for name in (
         'scripts/usage_time.py', 'scripts/usage_store.py', 'scripts/run-session.py',
         'settings/UsageTime.qml', 'settings/usage_settings.py', 'settings/main.py', 'settings/Displays.qml',
-        'crates/luma-compositor/src/control.rs', 'tests/clients/session-lock.c'))]
+        'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/input.rs',
+        'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/session_lock.rs',
+        'crates/luma-compositor/src/remote_text_input.rs', 'tests/clients/session-lock.c'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]

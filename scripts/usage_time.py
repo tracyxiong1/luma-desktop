@@ -15,6 +15,7 @@ from usage_store import UNIDENTIFIED, UsageStore
 
 POLL_SECONDS = 0.5
 FLUSH_MS = 4000
+IDLE_LIMIT_MS = 5 * 60 * 1000
 
 
 def split_days(start, end, duration):
@@ -30,10 +31,17 @@ def split_days(start, end, duration):
             ((first, before), (last, duration - before)) if elapsed > 0]
 
 
-def foreground(client):
+def foreground(client, *, idle_limit_ms=IDLE_LIMIT_MS):
     reply = client.request('usage_foreground')
     if reply['status'] != 'accepted':
         raise RuntimeError('Foreground observation unavailable')
+    idle_ms = reply.get('idle_ms', 0)
+    if idle_ms is None:
+        return None
+    if type(idle_ms) is not int or idle_ms < 0:
+        raise ValueError('Invalid foreground activity age')
+    if idle_ms >= idle_limit_ms:
+        return None
     value = reply['foreground']
     if value is None:
         return None

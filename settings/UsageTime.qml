@@ -27,7 +27,7 @@ ScrollView {
         function controlBox(control) {
             return Object.assign(settingsWindow.box(control), {visible: control.visible})
         }
-        return {track: controlBox(track), period: controlBox(period),
+        return {track: controlBox(track), period: controlBox(period), periodOpen: period.popup.opened,
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
                 ready: usage.ready, confirming: confirming}
@@ -35,6 +35,11 @@ ScrollView {
     Connections {
         target: usageTime
         function onChanged() { settingsWindow.record() }
+    }
+    Connections {
+        target: period.popup
+        function onOpened() { settingsWindow.record() }
+        function onClosed() { settingsWindow.record() }
     }
     ColumnLayout {
         width: root.availableWidth
@@ -61,7 +66,7 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
-            text: "Daily totals stay in this profile and are kept for up to 30 days."
+            text: "Recording pauses after five minutes without input. Daily totals stay in this profile for up to 30 days."
             color: theme.tokens.colors.muted
             wrapMode: Text.WordWrap
         }

@@ -673,6 +673,7 @@ impl SessionLockHandler for Luma {
         self.session_lock.active = false;
         self.session_lock.retry = LockerRetry::Idle;
         self.session_lock.watchdog = None;
+        self.note_user_activity();
         if self.remote_input.allows_input() {
             if let Some(window) = self.session_lock.restore_focus.take() {
                 self.restore_remote_focus(window);

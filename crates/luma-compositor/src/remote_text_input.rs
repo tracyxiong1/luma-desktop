@@ -256,6 +256,7 @@ impl Luma {
                 handle.done(false);
                 self.cancel_pending_protected_paste();
                 self.remote_text_input.last_commit = Some((ticket, source));
+                self.note_user_activity();
                 Ok(json!({}))
             }
             _ => Err("text_input_invalid"),

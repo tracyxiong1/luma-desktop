@@ -13,6 +13,10 @@ use crate::shell_gestures::GestureKind;
 use crate::state::Luma;
 
 impl Luma {
+    pub(crate) fn note_user_activity(&mut self) {
+        self.last_user_activity = Some(std::time::Instant::now());
+    }
+
     pub fn process_input_event<I: InputBackend>(
         &mut self,
         event: InputEvent<I>,
@@ -92,6 +96,28 @@ impl Luma {
                 _ => {}
             }
             return;
+        }
+        if !self.system_keys.remote_input_cleanup && self.remote_input.input_source().is_some() {
+            let activity = match &event {
+                InputEvent::Keyboard { event, .. } => {
+                    event.state() == KeyState::Pressed
+                        && !self.system_keys.is_cancel_marker(event.key_code())
+                }
+                InputEvent::PointerButton { event, .. } => event.state() == ButtonState::Pressed,
+                InputEvent::PointerAxis { event, .. } => {
+                    [Axis::Horizontal, Axis::Vertical].into_iter().any(|axis| {
+                        event.amount(axis).unwrap_or_default() != 0.0
+                            || event.amount_v120(axis).unwrap_or_default() != 0.0
+                    })
+                }
+                InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::TouchDown { .. }
+                | InputEvent::TouchMotion { .. } => true,
+                _ => false,
+            };
+            if activity {
+                self.note_user_activity();
+            }
         }
         // Freeze authority before any focus, prefix or IME side effect. The
         // corresponding queue entries retain this value until actual delivery.

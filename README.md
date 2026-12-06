@@ -46,7 +46,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。选择 **Review plan** 后逐步确认，也可随时取消尚未提交的步骤。 在 320×240 下，输入框内按 Page Up 或 Page Down 可浏览计划，已执行步骤与取消结果留在预览里。[小屏验证](docs/verification/2026-11-20-m5-review-automation.md#在-320240-下审阅并取消计划)[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md)
 
-用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。[使用时间](docs/verification/2026-11-20-m5-usage-time.md)
+用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。连续五分钟无输入时暂停，到下一次有效输入后恢复。[使用时间](docs/verification/2026-11-20-m5-usage-time.md) · [离席验证](docs/verification/2026-12-06-m5-usage-time-idle.md)
 
 用 `--with-continuity --session-profile …` 启动后，从 Launcher 打开 **Luma Transfer**。双方核对公钥指纹后，可交换经签名和加密的文本或文件包。接收端先显示发送设备，再由用户复制文本或保存文件。[跨设备传输](docs/verification/2026-11-20-m5-device-transfer.md)
 

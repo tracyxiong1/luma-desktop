@@ -654,6 +654,9 @@ impl Control {
                         "usage_foreground" => {
                             reply["status"] = json!("accepted");
                             reply["foreground"] = state.usage_foreground().unwrap_or(Value::Null);
+                            reply["idle_ms"] = json!(state
+                                .last_user_activity
+                                .map(|activity| activity.elapsed().as_millis() as u64));
                         }
                         "register_shell" => {
                             let fresh = state.shell_identity.current().is_none();
