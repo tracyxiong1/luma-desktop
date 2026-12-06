@@ -249,8 +249,10 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
       }};
       window.fileFocusProbe = test;
       window.fetch = async (path, init) => {
+        const holdReply = path === test.path;
+        if (holdReply) test.path = null;
         const response = await realFetch(path, init);
-        if (path === test.path) await new Promise(resolve => { test.release = resolve; });
+        if (holdReply) await new Promise(resolve => { test.release = resolve; });
         return response;
       };
     }""")
