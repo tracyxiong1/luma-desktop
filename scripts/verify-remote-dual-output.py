@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import runpy
 import signal
 import subprocess
@@ -959,6 +960,71 @@ def exercise_seam_drag_loss(desk, viewport, secondary_scale, record, proxy):
            configuration=final['configuration_id'], window=landed['id'], landed=dual.rect(landed))
 
 
+def exercise_foreground_rotation(desk, canvas, right, viewport, leases, record, result):
+    page = desk.page
+    rotation = page.locator('#secondary-rotation')
+    original_lease = leases[-1]
+    original_geometry = canvas['width'], canvas['height'], canvas['scale'], right['scale']
+    poll = re.compile(r'/output\?lease=')
+    held = None
+    requests = 0
+
+    def hold_preflight(route):
+        nonlocal held, requests
+        requests += 1
+        if requests == 1:
+            held = route
+        else:
+            route.continue_()
+
+    page.route(poll, hold_preflight)
+    other = None
+    sample = result['foreground_rotation'] = {}
+    try:
+        rotation.select_option('90')
+        wait(lambda: page.evaluate('document.hidden') is False and held is not None,
+             'secondary rotation starts its held capability request')
+        sample['canvas_inert_during_capabilities'] = page.locator('#desktop').evaluate('node => node.inert')
+        other = page.context.new_page()
+        other.bring_to_front()
+        page.wait_for_function('document.hidden', timeout=5000)
+        page.bring_to_front()
+        page.wait_for_function('!document.hidden', timeout=5000)
+        sample['state_before_capabilities'] = page.locator('body').get_attribute('data-state')
+        held.continue_()
+        held = None
+        before = canvas['configuration_id']
+        rotated, _, _ = wait_mode(desk, *original_geometry, 90)
+        assert rotated['presented_configuration_id'] == rotated['configuration_id'] == before + 1
+        assert sample['canvas_inert_during_capabilities'] and sample['state_before_capabilities'] == 'resizing'
+        assert leases[-1] == original_lease
+        sample['rotation_configuration'] = rotated['configuration_id']
+    finally:
+        sample['capability_requests'] = requests
+        sample['rotation'] = desk.state()['outputs'][1]['rotation']
+        if held is not None:
+            held.continue_()
+        page.unroute(poll, hold_preflight)
+        if other is not None:
+            other.close()
+
+    rotation.select_option('0')
+    wait_mode(desk, *original_geometry)
+    resize = page.locator('#resize')
+    desk.browser_checked(resize, True)
+    viewport(1280, 720, 1.25)
+    box = page.locator('#desktop').bounding_box()
+    assert box
+    height = max(480, int(box['height']) // 4 * 4)
+    assert height != canvas['height']
+    wait_mode(desk, original_geometry[0], height, *original_geometry[2:])
+    desk.browser_checked(resize, False)
+    viewport(1520, 1020, 1.25)
+    wait_mode(desk, *original_geometry)
+    assert leases[-1] == original_lease
+    record('background return preserves the original secondary rotation and later viewport updates')
+
+
 def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport=None, proxy=None):
     page = desk.page
     leases = []
@@ -995,6 +1061,9 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     assert topology['canvas']['configuration_id'] == canvas['configuration_id']
     record('authenticated viewer negotiates the complete canvas and two individual output modes',
            canvas=canvas, outputs=[dual.rect(left), dual.rect(right)])
+
+    if result['foreground_rotation_requested']:
+        exercise_foreground_rotation(desk, canvas, right, viewport, leases, record, result)
 
     colors = [list(mixed.LEFT), list(mixed.RIGHT)]
     wait(lambda: desk.pixels((60, 60), (1520, 60)) == colors, 'both wallpaper colors appear in decoded browser pixels')
@@ -1370,6 +1439,8 @@ def main():
                         help='reconnect at the same framebuffer size while the accepted replug is still pending')
     parser.add_argument('--churn-cycles', type=int, default=0,
                         help='add repeated dual-output viewport, rotation and input checks')
+    parser.add_argument('--foreground-rotation', action='store_true',
+                        help='switch tabs during the secondary rotation capability request')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--trace-probe-wayland', action='store_true',
@@ -1390,6 +1461,8 @@ def main():
         parser.error('--reconnect-before-replug-presents requires --interrupt-replug without --delay-replug-encodings')
     if args.churn_cycles < 0:
         parser.error('--churn-cycles must be non-negative')
+    if args.foreground_rotation and args.firefox_executable is not None:
+        parser.error('--foreground-rotation requires the Chromium fixture with actual tab visibility')
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1408,6 +1481,7 @@ def main():
              'dependencies/smithay/source.json', 'scripts/network_fault.py')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
+                  foreground_rotation_requested=args.foreground_rotation,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
                   keep_hotplug_lease=args.keep_hotplug_lease,
                   interrupt_replug=args.interrupt_replug,

@@ -52,7 +52,8 @@ def browser_lane(chromium, firefox, gesture_host):
     return [
         ('browser-launcher', 'verify-chromium-launcher.py', (str(chromium), '--bundled-browser')),
         ('rfb-ime-reconnect', 'verify-ime-focus.py', ('--profile', 'release', '--cycles', '32', '--reconnect-preedit')),
-        ('chromium-dual-output', 'verify-remote-dual-output.py', (*dual, '--chromium-executable', str(chromium))),
+        ('chromium-dual-output', 'verify-remote-dual-output.py',
+         (*dual, '--foreground-rotation', '--chromium-executable', str(chromium))),
         ('firefox-dual-output', 'verify-remote-dual-output.py', (*dual, '--firefox-executable', str(firefox))),
         ('nested-gestures', 'verify-pointer-gestures.py',
          ('--host', str(gesture_host), '--scroll', '--workspace-swipe-overlays', '--scroll-work-rail')),

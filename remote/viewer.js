@@ -1074,12 +1074,6 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
   outputAbort?.abort();
   const controller = new AbortController();
   outputAbort = controller;
-  if (refreshOnForeground) {
-    client.outputFocus = document.activeElement;
-    client.viewOnly = true;
-    state('resizing', '正在恢复桌面画面…');
-    reconnect.disabled = true;
-  }
   const current = () => rfb === client && generation === outputGeneration;
   async function request(path, options = {}) {
     const response = await fetch(path, { ...options,
@@ -1090,6 +1084,18 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     return value;
   }
   try {
+    // A secondary change owns layout settlement from its first capability
+    // request. Returning to the tab must refresh within that transaction.
+    if (refreshOnForeground || secondaryChange) {
+      client.outputFocus = document.activeElement;
+      if (secondaryChange) {
+        client.releaseInput();
+        if (!current()) return;
+      }
+      client.viewOnly = true;
+      state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
+      reconnect.disabled = true;
+    }
     const supersedesResize = document.body.dataset.state === 'resizing';
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
