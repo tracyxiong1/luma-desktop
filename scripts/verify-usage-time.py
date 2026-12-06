@@ -352,18 +352,31 @@ def select_usage_application(desk, identity, *, compact=False):
     assert current_usage(desk)['selectedApplication'] == identity
 
 
+def type_usage_minutes(desk, editor, save):
+    def draft_ready(enabled):
+        view = current_usage(desk)
+        return view[editor]['focused'] and view[save]['enabled'] == enabled
+
+    desk.send('key', 'ctrl+a', '1', '2')
+    wait(lambda: draft_ready(True), 'typing minutes enables Save without leaving the editor')
+    desk.send('key', 'ctrl+a', 'BackSpace')
+    wait(lambda: draft_ready(False), 'empty minutes disable Save while the editor stays focused')
+    desk.send('key', '1')
+    wait(lambda: draft_ready(True), 'the replacement minute is ready to save')
+
+
 def usage_reminder(desk, store, record):
     select_usage_application(desk, FILES)
     desk.send('key', 'Tab')
     wait(lambda: current_usage(desk)['clear']['focused'], 'Clear follows the list')
     desk.send('key', 'Tab')
     wait(lambda: current_usage(desk)['reminderMinutes']['focused'], 'daily reminder input follows Clear')
-    desk.send('key', 'Up', 'Tab')
-    wait(lambda: current_usage(desk)['saveReminder']['focused'], 'the reminder can be saved with the keyboard')
-    desk.send('key', 'space')
+    type_usage_minutes(desk, 'reminderMinutes', 'saveReminder')
+    assert FILES not in store.reminders()
+    settings_click(desk, 'saveReminder')
     wait(lambda: current_usage(desk)['savedReminder'] == 1 and store.reminders().get(FILES, {}).get('minutes') == 1,
          'one minute is persisted for the selected application')
-    record('the actual Settings control saves a daily reminder for the selected Files application')
+    record('typing and clearing reminder minutes update Save before the pointer persists the one-minute reminder')
 
     today = date.today().isoformat()
     total = next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES)
@@ -413,10 +426,12 @@ def usage_launch_limit(desk, store, record, *, compact=False):
     check_contained('selectedRow')
     tab_to_usage_control(desk, 'launchLimitMinutes', 4)
     check_contained('launchLimitMinutes')
-    desk.send('key', 'Up', 'Tab')
-    wait(lambda: current_usage(desk)['saveLaunchLimit']['focused'], 'daily launch limit Save is focused')
-    check_contained('launchLimitMinutes', 'saveLaunchLimit')
+    type_usage_minutes(desk, 'launchLimitMinutes', 'saveLaunchLimit')
+    assert FILES not in store.launch_limits()
     if compact:
+        desk.send('key', 'Tab')
+        wait(lambda: current_usage(desk)['saveLaunchLimit']['focused'], 'daily launch limit Save is focused')
+        check_contained('launchLimitMinutes', 'saveLaunchLimit')
         check_contained('launchLimitFields')
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-limit-narrow.png',
                 desk.session['host_window'])
@@ -427,10 +442,12 @@ def usage_launch_limit(desk, store, record, *, compact=False):
         record('shortening the compact output keeps both the edited limit and its focused Save visible')
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-limit-compact.png',
                 desk.session['host_window'])
-    desk.send('key', 'space')
+        desk.send('key', 'space')
+    else:
+        settings_click(desk, 'saveLaunchLimit')
     wait(lambda: current_usage(desk)['savedLaunchLimit'] == 1 and
          store.launch_limits().get(FILES, {}).get('minutes') == 1, 'one-minute launch limit persists')
-    record('the actual Settings control saves a daily launch limit for Files')
+    record('typing and clearing limit minutes update Save, and explicit activation persists the one-minute limit')
 
     today = date.today().isoformat()
     total = next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES)

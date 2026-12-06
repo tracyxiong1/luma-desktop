@@ -20,6 +20,14 @@ ScrollView {
     contentWidth: availableWidth
     clip: true
 
+    component MinutesInput: SpinBox {
+        from: 0
+        to: usageTime.maximumReminderMinutes
+        editable: true
+        readonly property int draft: contentItem.acceptableInput
+            ? valueFromText(contentItem.text, locale) : -1
+    }
+
     onVisibleChanged: {
         usageTime.show(visible)
         if (!visible) confirming = false
@@ -284,19 +292,17 @@ ScrollView {
                     wrapMode: Text.WordWrap
                     Accessible.ignored: true
                 }
-                SpinBox {
+                MinutesInput {
                     id: reminderMinutes
-                    from: 0
-                    to: usageTime.maximumReminderMinutes
-                    editable: true
                     Accessible.name: qsTr("Daily reminder minutes (0 to disable)")
                 }
                 Button {
                     id: saveReminder
                     text: qsTr("Save")
                     Accessible.name: qsTr("Save usage reminder")
-                    enabled: !!root.selectedUsage && reminderMinutes.value !== root.savedReminder
-                    onClicked: usageTime.setReminder(root.selectedApplication, reminderMinutes.value)
+                    enabled: !!root.selectedUsage && reminderMinutes.draft >= 0
+                        && reminderMinutes.draft !== root.savedReminder
+                    onClicked: usageTime.setReminder(root.selectedApplication, reminderMinutes.draft)
                 }
             }
         }
@@ -322,19 +328,17 @@ ScrollView {
                     wrapMode: Text.WordWrap
                     Accessible.ignored: true
                 }
-                SpinBox {
+                MinutesInput {
                     id: launchLimitMinutes
-                    from: 0
-                    to: usageTime.maximumReminderMinutes
-                    editable: true
                     Accessible.name: qsTr("Daily launch limit minutes (0 to disable)")
                 }
                 Button {
                     id: saveLaunchLimit
                     text: qsTr("Save")
                     Accessible.name: qsTr("Save launch limit")
-                    enabled: !!root.selectedUsage && launchLimitMinutes.value !== root.savedLaunchLimit
-                    onClicked: usageTime.setLaunchLimit(root.selectedApplication, launchLimitMinutes.value)
+                    enabled: !!root.selectedUsage && launchLimitMinutes.draft >= 0
+                        && launchLimitMinutes.draft !== root.savedLaunchLimit
+                    onClicked: usageTime.setLaunchLimit(root.selectedApplication, launchLimitMinutes.draft)
                 }
             }
             Button {
