@@ -43,11 +43,12 @@ def exercise(desk, client, record):
             offset += output['physical_width']
         raise AssertionError((x, y, outputs))
 
-    def at(identity, x=None, y=None):
+    def at(identity, x=None, y=None, *, tolerance=0):
         def settled():
             w = window(identity)
             return (w and not w['layout_pending'] and
-                    (x is None or w['x'] == x) and (y is None or w['y'] == y) and w)
+                    (x is None or abs(w['x'] - x) <= tolerance) and
+                    (y is None or abs(w['y'] - y) <= tolerance) and w)
         try:
             return wait(settled, f'window {identity} draws at {(x, y)}')
         except AssertionError as error:
@@ -87,11 +88,11 @@ def exercise(desk, client, record):
         desk.send('mouseup', 1)
         wait(lambda: not metrics()['pointer_buttons_pressed'], 'the matching pointer release ends the grab')
 
-    def place(identity, x, y):
+    def place(identity, x, y, *, tolerance=0):
         aim(x, y, begin(identity))
-        at(identity, x, y)
+        at(identity, x, y, tolerance=tolerance)
         release()
-        return at(identity, x, y)
+        return at(identity, x, y, tolerance=tolerance)
 
     note = wait(lambda: next((w for w in desk.state()['windows'] if w['pid'] == desk.session['demo_pid']
                              and w['visible'] and w['buffer']), None), 'the real Wayland Notes window maps')
@@ -150,7 +151,10 @@ def exercise(desk, client, record):
         assert side['scale'] == 1.5
     anchor = create_on_side('Luma horizontal alignment anchor', (148, 129))
     side_x, side_y = frame(side['work_area'])[:2]
-    anchor = place(anchor['id'], side_x+(34 if desk.remote else 90), side_y+68)
+    # RFB quantizes the setup motion to physical pixels. Verify subsequent
+    # alignment exactly against the actual position this produced.
+    anchor = place(anchor['id'], side_x+(34 if desk.remote else 90), side_y+68,
+                   tolerance=1 if desk.remote else 0)
     mover = create_on_side('Luma horizontal alignment mover', (177, 122))
     seam = anchor['x'] + anchor['width']
     level = anchor['y']
@@ -177,9 +181,12 @@ def exercise(desk, client, record):
            preview=preview, window=tiled)
 
     offset = begin(mover['id'])
+
     def restored():
         w = window(mover['id'])
-        return w and w['tile'] is None and not w['layout_pending'] and frame(w)[2:] == frame(mover)[2:]
+        return (w and w['tile'] is None and not w['layout_pending']
+                and frame(w)[2:] == frame(mover)[2:] and w)
+
     wait(restored, 'dragging the tiled caption restores the original XWayland buffer')
     raw_dx = offset[0] / tiled['width'] * (mover['width']-1)
     far = (seam+30+raw_dx, level+37+offset[1])
