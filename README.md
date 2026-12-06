@@ -30,6 +30,8 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。在这
 
 拖动已填满窗口的标题栏可恢复到原来的浮动尺寸，窗口会跟随抓住的位置。拖动中按 Esc 可恢复填满，也可直接拖到侧边平铺。Luma 共享标题栏和 XWayland 服务端标题栏均支持此操作。[拖拽还原验收](docs/verification/2026-12-07-m1-filled-window-drag-b933f30.md)
 
+拖动标题栏时，窗口靠近同一显示器、同一工作区的相邻窗口边缘会自动对齐。继续拖远即可脱离，按 Esc 可恢复原位置。拖到显示器边缘触发平铺时，平铺预览优先。[窗口贴边验收](docs/verification/2026-12-07-m2-window-alignment-482dc79.md)
+
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
 
 在 Files 列表中选中文件后按 Space，可快速预览文本、栅格图片、自包含的 SVG 或 SVGZ，以及 PDF。图片预览可缩放和复制为 PNG，PDF 可翻页。运行时准备与格式限制见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。
