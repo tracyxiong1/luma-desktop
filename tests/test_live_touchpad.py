@@ -4,10 +4,34 @@ import unittest
 
 
 verifier = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/verify-live-touchpad.py'))
+diagonal_scroll = verifier['diagonal_scroll']
 reversed_pinch = verifier['reversed_pinch']
 host_pinch_events = verifier['host_pinch_events']
 horizontal_swipe = verifier['horizontal_swipe']
 host_swipe_events = verifier['host_swipe_events']
+
+
+def finger_frames(*frames):
+    return [event for frame in frames for event in ('axis source 1', *frame, 'axis frame')]
+
+
+class TouchpadScrollTests(unittest.TestCase):
+    def test_axes_exchanging_in_one_frame_do_not_overlap(self):
+        self.assertFalse(diagonal_scroll(finger_frames(
+            ('axis value 1 4.25',),
+            ('axis stop 1', 'axis value 0 -7'),
+            ('axis stop 0',),
+        )))
+
+    def test_axes_started_in_separate_frames_overlap_and_both_stop(self):
+        frames = (('axis value 1 4.25',), ('axis value 0 -7',), ('axis stop 1',))
+        self.assertFalse(diagonal_scroll(finger_frames(*frames)))
+        self.assertTrue(diagonal_scroll(finger_frames(*frames, ('axis stop 0',))))
+
+    def test_both_axes_can_move_and_stop_in_the_same_frame(self):
+        self.assertTrue(diagonal_scroll(finger_frames(
+            ('axis value 1 4.25', 'axis value 0 -7', 'axis stop 1', 'axis stop 0'),
+        )))
 
 
 class TouchpadReversalTests(unittest.TestCase):

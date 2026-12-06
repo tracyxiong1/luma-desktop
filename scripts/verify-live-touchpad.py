@@ -52,19 +52,24 @@ def host_socket(path):
 
 
 def diagonal_scroll(lines):
+    axes = {'0', '1'}
     active = set()
     simultaneous = False
     frame = []
     for line in lines:
         if line == 'axis frame':
             if 'axis source 1' in frame:
+                moving = set()
                 for event in frame:
                     if event.startswith('axis value '):
                         _, _, axis, value = event.split()
                         if float(value):
-                            active.add(axis)
-                simultaneous |= active == {'0', '1'}
+                            moving.add(axis)
+                active.update(moving)
                 active.difference_update(event.split()[-1] for event in frame if event.startswith('axis stop '))
+                # A stop and the other axis starting can share one frame
+                # without overlapping. Two real deltas still count in a final frame.
+                simultaneous |= moving == axes or active == axes
                 if simultaneous and not active:
                     return True
             frame.clear()
