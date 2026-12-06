@@ -70,7 +70,9 @@ def exercise(desk, client, record, *, resize):
         dock(desk, identity, 'activate')
         w = window(identity)
         if w['x11_id']:
-            dx, dy = min(w['width']//3, 42), 15
+            caption = 30
+            buttons = min(3, max(0, (w['width']-caption)//caption))
+            dx, dy = min((w['width']-caption*buttons)//2, 42), caption//2
         else:
             drag = wait(lambda: SESSION['read'](desk.run / 'qt-ime.json')
                         .get('chrome', {}).get('chrome', {}).get('drag'), 'rendered Notes title target')
