@@ -270,6 +270,9 @@ def exercise(desk, browser, uri, args, result, record):
             assert not any(p.get('pointer', 0) for p in packets[offset:])
             assert not gtk(WAYLAND)['dialog_open']
             record('a real background tab interrupts a pending long press without generating a click')
+            # The foreground canvas stays inert until its fresh frame is ready.
+            desk.ready()
+            assert desk.owner()['browser_lease'] == lease
 
         if args.case != 'tap':
             tile(WAYLAND, 'left')
