@@ -110,8 +110,9 @@ def check_minimize(control, session, run, command, client, ev, record):
     record('ICCCM client and frame unmap; new Shell Dock restores X11 identity and real input')
 
     for index in range(6):
-        command('minimize'); wait(lambda: hidden(original), 'cycle minimized')
         minimize(parent())
+        wait(lambda: hidden(original), 'cycle minimized from the Dock')
+        command('minimize')
         state(original, True); lists()
         if index % 2:
             command('deiconify')

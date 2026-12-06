@@ -61,11 +61,20 @@ def menu_window_operations(window, tile_restrictions):
     enabled = ['activate']
     if window.get('can_close') and not window.get('restoring'):
         enabled.append('close')
-    if window['minimized']:
+    if window.get('restoring'):
+        # A new minimize cancels the in-flight restore even before a buffer arrives.
+        enabled.append('minimize')
         return enabled
     pending = window['layout_pending']
     mode = window.get('requested_mode') if pending else window
     if mode is None:
+        return enabled
+    if window['minimized']:
+        # Clear the retained layout without bringing the window forward.
+        if mode['fullscreen']:
+            enabled.append('unfullscreen')
+        elif mode.get('maximized_horizontal') or mode.get('maximized_vertical'):
+            enabled.append('unmaximize')
         return enabled
     if not pending:
         enabled.append('minimize')
