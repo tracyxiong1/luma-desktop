@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+from PIL import Image
+
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
@@ -32,13 +34,15 @@ PALETTES = (((213, 44, 74), (232, 125, 56)),
             ((46, 115, 197), (32, 159, 127)),
             ((127, 58, 194), (214, 180, 62)))
 TOP_LEFT = (44, 43, 36)
+APP_ICON_COLOR = (242, 24, 213)
 
 
 def has_buffer(window):
     return bool((window['buffer'] or {}).get('width'))
 
 
-def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False, launch_handoff=None):
+def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False,
+             launch_handoff=None, card_app_icon=False):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -77,8 +81,12 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
         app_id = fixture.name
     if launch_handoff:
         application.append('--defer-map')
+    icon = None
+    if card_app_icon:
+        icon = base/'thumbnail-app.png'
+        Image.new('RGB', (32, 32), APP_ICON_COLOR).save(icon)
     install_fixture_entry(base/'profile/data', APP+'.desktop', 'Thumbnail Probe',
-                          application, visible=True, app_ids=[app_id])
+                          application, visible=True, app_ids=[app_id], icon=str(icon) if icon else None)
     if launch_handoff:
         desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
         wait(lambda: state()['dock_keyboard']['active'], 'the real Dock starts with borrowed keyboard focus')
@@ -279,9 +287,20 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                 colors = [image.getpixel(point)[:3] for point in points]
                 if colors != list(PALETTES[palette]):
                     return None
-                return dict(preview=row, points=points, colors=colors, scale=scale)
+                frame = dict(preview=row, points=points, colors=colors, scale=scale)
+                if card_app_icon:
+                    icon_left = round((x+width)*scale)
+                    icon_right = min(round((x+width+30)*scale), image.width)
+                    center = round(center_y*scale)
+                    icon_points = [(column, center) for column in range(icon_left, icon_right)
+                                   if image.getpixel((column, center))[:3] == APP_ICON_COLOR]
+                    if len(icon_points) < round(8*scale):
+                        return None
+                    frame['app_icon'] = dict(color=APP_ICON_COLOR, point=icon_points[len(icon_points)//2],
+                                             painted_width=len(icon_points))
+                return frame
 
-            return wait(painted, label)
+            return wait(painted, label + (' alongside the app icon' if card_app_icon else ''))
 
         if desk.remote:
             configure(800, 600, 1.5)
@@ -914,6 +933,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-menu', action='store_true', help='exercise a large Wayland window menu on a compact dual output')
     parser.add_argument('--minimized-strip', action='store_true', help='verify visible thumbnails of separate minimized Dock entries')
+    parser.add_argument('--card-app-icon', action='store_true',
+                        help='check the painted app icon alongside a live minimized thumbnail')
     parser.add_argument('--launch-handoff', choices=('dock', 'unsupported'),
                         help='hold Super across the real first map of the XWayland fixture')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -922,6 +943,8 @@ def main():
         parser.error('--compact-menu supplies its own Wayland dual-output fixture')
     if args.minimized_strip and (args.compact_menu or args.dual_output):
         parser.error('--minimized-strip uses a single output')
+    if args.card_app_icon and not args.minimized_strip:
+        parser.error('--card-app-icon requires --minimized-strip')
     if args.launch_handoff and not (args.minimized_strip and args.xwayland):
         parser.error('--launch-handoff requires --minimized-strip and --xwayland')
     product, launcher, manifest = ROOT, None, None
@@ -946,7 +969,8 @@ def main():
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
         window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
         with_material=args.with_material, compact_menu=args.compact_menu,
-        minimized_strip=args.minimized_strip, launch_handoff=args.launch_handoff, compact_bounds={})
+        minimized_strip=args.minimized_strip, launch_handoff=args.launch_handoff,
+        card_app_icon=args.card_app_icon, compact_bounds={})
     if manifest:
         result['bundle'] = manifest
 
@@ -1005,7 +1029,7 @@ def main():
                     else:
                         exercise(base, run, desk, record, result['window_backend'],
                                  args.dual_output, minimized_strip=args.minimized_strip,
-                                 launch_handoff=args.launch_handoff)
+                                 launch_handoff=args.launch_handoff, card_app_icon=args.card_app_icon)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

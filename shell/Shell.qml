@@ -832,29 +832,44 @@ ApplicationWindow {
             }
             contentItem: Item {
                 Column {
+                    id: thumbnailContent
                     anchors.centerIn: parent
                     width: parent.width
                     spacing: theme.tokens.space.xxs
-                    Rectangle {
+                    Item {
+                        id: thumbnailRow
+                        readonly property bool livePreview: desktop.minimizedDockPreviewWindows.includes(minimizedEntry.windowTarget)
+                        readonly property real iconSize: Math.max(0, Math.min(shellWindow.dockMetric(16), height - 6))
+                        readonly property real iconGap: theme.tokens.space.xs
+                        readonly property real iconLane: iconSize >= shellWindow.dockMetric(10)
+                            && thumbnailContent.width >= height + iconSize + iconGap ? iconSize + iconGap : 0
                         anchors.horizontalCenter: parent.horizontalCenter
-                        width: Math.min(parent.width, height * 1.6)
+                        width: Math.min(parent.width, height * 1.6 + iconLane)
                         height: Math.max(0, Math.min(shellWindow.dockMetric(26),
                             restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
-                        radius: theme.tokens.radius.small
-                        color: "transparent"
-                        border.color: theme.tokens.colors.muted
-                        Accessible.ignored: true
-                        Item {
-                            id: thumbnailViewport
-                            anchors.fill: parent
-                            anchors.margins: 2
+                        Rectangle {
+                            id: thumbnailFrame
+                            width: parent.width - parent.iconLane
+                            height: parent.height
+                            radius: theme.tokens.radius.small
+                            color: "transparent"
+                            border.color: theme.tokens.colors.muted
+                            Accessible.ignored: true
+                            Item {
+                                id: thumbnailViewport
+                                anchors.fill: parent
+                                anchors.margins: 2
+                            }
                         }
                         Luma.PlatformIcon {
-                            anchors.centerIn: parent
-                            width: Math.max(0, Math.min(parent.width, parent.height) - 6)
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
+                                : (thumbnailFrame.width - width) / 2
+                            width: thumbnailRow.livePreview ? thumbnailRow.iconSize
+                                : Math.max(0, Math.min(thumbnailFrame.width, thumbnailFrame.height) - 6)
                             height: width
                             source: windowInfo.icon_url
-                            visible: !desktop.minimizedDockPreviewWindows.includes(minimizedEntry.windowTarget)
+                            visible: !thumbnailRow.livePreview || thumbnailRow.iconLane > 0
                         }
                     }
                     Label {
