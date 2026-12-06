@@ -660,7 +660,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 拖动固定、移除或排序时，可在松手前按 **Esc** 撤回操作。
 拖动固定项左侧的六点手柄可以调整顺序。拖到应用条边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left**、**Move Right**，或在侧边 Dock 选择 **Move Up**、**Move Down** 与相邻项交换。更新后的顺序保存在会话配置中。
 
-在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏期间用键盘唤出。设置随会话配置保存。
+在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏时，指针在该边缘中段停留约 0.4 秒可唤出 Dock。设置随会话配置保存。[全屏 Dock 验收](docs/verification/2026-12-06-m1-fullscreen-dock-fae11c0.md)
 从已唤出的 Dock 拖动固定项时，Dock 会保持可见，松手后恢复自动隐藏。
 
 同一页面的 **Dock size** 可选 **Small、Medium、Large**，会调整 Dock 面板、图标和按钮。底部 Dock 的宽度与侧边 Dock 的高度会随可用空间收缩。更改立即生效，并随会话配置保存。
