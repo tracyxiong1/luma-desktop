@@ -596,7 +596,7 @@ def main():
     if not engine.rootObjects():
         return 1
     show_window_with_work_area(engine.rootObjects()[0], displays.changed,
-                               lambda: displays.output.get('work_area', {}))
+                               lambda: displays.output.get('work_area', {}), fallback_size=(320, 300))
     try:
         return app.exec()
     finally:

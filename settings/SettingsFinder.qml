@@ -99,8 +99,8 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.leftMargin: theme.tokens.space.page
         Layout.rightMargin: theme.tokens.space.page
-        Layout.topMargin: theme.tokens.space.sm
-        Layout.bottomMargin: theme.tokens.space.sm
+        Layout.topMargin: settingsWindow.height < 180 ? theme.tokens.space.hairline : theme.tokens.space.sm
+        Layout.bottomMargin: Layout.topMargin
         ToolButton {
             id: sections
             visible: root.sectionsAvailable

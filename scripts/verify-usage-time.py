@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import shlex
 import signal
+import subprocess
 import tempfile
 import time
 from types import SimpleNamespace
@@ -152,8 +153,12 @@ def desktop(run, home, profile, *, remote, options, launch, product, bundle, env
     assert proc.returncode == 0
 
 
+def settings_ui(desk):
+    return HELPERS['read'](desk.run/'display-settings.json').get('ui', {})
+
+
 def current_usage(desk):
-    return HELPERS['read'](desk.run/'display-settings.json').get('ui', {}).get('usage', {})
+    return settings_ui(desk).get('usage', {})
 
 
 def observed_app(desk, identity):
@@ -164,9 +169,10 @@ def observed_app(desk, identity):
 def settings_page(desk):
     desk.open_app('System Settings', 'org.luma.Settings')
     observed_app(desk, SETTINGS)
-    desk.control_click('display-settings.json', 'org.luma.Settings', 'usage_navigation')
+    if settings_ui(desk).get('section') != 'usage':
+        desk.control_click('display-settings.json', 'org.luma.Settings', 'usage_navigation')
     wait(lambda: current_usage(desk).get('ready') and
-         HELPERS['read'](desk.run/'display-settings.json').get('ui', {}).get('section') == 'usage',
+         settings_ui(desk).get('section') == 'usage',
          'actual Usage Time settings page')
 
 
@@ -303,13 +309,38 @@ def usage_list_navigation(desk, store, record, accessibility, atspi_result):
     record('keyboard navigation exposes all usage rows and keeps the same app selected across an actual ranking change')
 
 
-def select_usage_application(desk, identity):
-    settings_click(desk, 'period')
-    wait(lambda: current_usage(desk)['periodOpen'], 'period menu opens')
-    desk.send('key', 'Escape')
-    wait(lambda: not current_usage(desk)['periodOpen'] and current_usage(desk)['period']['focused'],
-         'the period field retains focus when its popup closes')
-    desk.send('key', 'Tab', 'Home')
+def tab_to_usage_control(desk, key, steps):
+    for _ in range(steps):
+        if current_usage(desk)[key]['focused']:
+            return
+        before = settings_ui(desk).get('focus_item')
+        desk.send('key', 'Tab')
+        wait(lambda: settings_ui(desk).get('focus_item') != before, 'real Tab changes Settings focus')
+    assert current_usage(desk)[key]['focused'], f'Tab did not reach {key}'
+
+
+def find_usage_page(desk):
+    desk.send('key', 'ctrl+f')
+    wait(lambda: settings_ui(desk).get('finder', {}).get('field', {}).get('focused'), 'the actual Settings search is focused')
+    desk.send('type', '--clearmodifiers', '--', 'Usage Time')
+    wait(lambda: settings_ui(desk)['finder'].get('names') == ['Usage Time'], 'the actual Usage Time search result')
+    desk.send('key', 'Return')
+    wait(lambda: settings_ui(desk).get('section') == 'usage' and current_usage(desk)['track']['focused'],
+         'the search opens Usage Time and focuses recording consent')
+
+
+def select_usage_application(desk, identity, *, compact=False):
+    if compact:
+        find_usage_page(desk)
+        tab_to_usage_control(desk, 'applications', 8)
+    else:
+        settings_click(desk, 'period')
+        wait(lambda: current_usage(desk)['periodOpen'], 'period menu opens')
+        desk.send('key', 'Escape')
+        wait(lambda: not current_usage(desk)['periodOpen'] and current_usage(desk)['period']['focused'],
+             'the period field retains focus when its popup closes')
+        desk.send('key', 'Tab')
+    desk.send('key', 'Home')
     wait(lambda: current_usage(desk)['applications']['focused'] and current_usage(desk)['selectedIndex'] == 0,
          'the application list is focused at its first row')
     for _ in range(3):
@@ -358,26 +389,44 @@ def usage_reminder(desk, store, record):
     settings_page(desk)
 
 
-def usage_launch_limit(desk, store, record):
-    def tab_to(key, steps):
-        for _ in range(steps):
-            desk.send('key', 'Tab')
-            if current_usage(desk)[key]['focused']:
-                break
-            time.sleep(.15)
-            if current_usage(desk)[key]['focused']:
-                break
-        assert current_usage(desk)[key]['focused'], f'Tab did not reach {key}'
+def usage_launch_limit(desk, store, record, *, compact=False):
+    def check_contained(*keys):
+        if not compact:
+            return
+
+        def ready():
+            view = settings_ui(desk)
+            viewport = view['viewport']
+            return all((box := view['usage'][key])['visible'] and box['width'] > 0 and box['height'] > 0
+                       and viewport['x'] <= box['x'] and box['x']+box['width'] <= viewport['x']+viewport['width']
+                       and viewport['y'] <= box['y'] and box['y']+box['height'] <= viewport['y']+viewport['height']
+                       for key in keys)
+
+        wait(ready, 'the compact viewport contains ' + ', '.join(keys))
 
     def request_blocked_launch():
         desk.request_app(FILES)
         wait(lambda: HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('catalog_actions', {})
              .get('error', '').startswith('Daily launch limit reached.'), 'the real Launcher explains the denied launch')
 
-    select_usage_application(desk, FILES)
-    tab_to('launchLimitMinutes', 4)
+    select_usage_application(desk, FILES, compact=compact)
+    check_contained('selectedRow')
+    tab_to_usage_control(desk, 'launchLimitMinutes', 4)
+    check_contained('launchLimitMinutes')
     desk.send('key', 'Up', 'Tab')
     wait(lambda: current_usage(desk)['saveLaunchLimit']['focused'], 'daily launch limit Save is focused')
+    check_contained('launchLimitMinutes', 'saveLaunchLimit')
+    if compact:
+        check_contained('launchLimitFields')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-limit-narrow.png',
+                desk.session['host_window'])
+        identity = desk.window('org.luma.Settings')['id']
+        resize_usage_window(desk, 320, 240, identity, compact=True)
+        assert current_usage(desk)['saveLaunchLimit']['focused']
+        check_contained('launchLimitMinutes', 'saveLaunchLimit')
+        record('shortening the compact output keeps both the edited limit and its focused Save visible')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-limit-compact.png',
+                desk.session['host_window'])
     desk.send('key', 'space')
     wait(lambda: current_usage(desk)['savedLaunchLimit'] == 1 and
          store.launch_limits().get(FILES, {}).get('minutes') == 1, 'one-minute launch limit persists')
@@ -395,19 +444,24 @@ def usage_launch_limit(desk, store, record):
 
     desk.send('key', 'Escape')
     observed_app(desk, SETTINGS)
-    select_usage_application(desk, FILES)
-    tab_to('allowLaunchToday', 5)
+    select_usage_application(desk, FILES, compact=compact)
+    check_contained('selectedRow')
+    tab_to_usage_control(desk, 'allowLaunchToday', 5)
+    check_contained('allowLaunchToday')
     desk.send('key', 'space')
     wait(lambda: not store.launch_blocked(FILES) and current_usage(desk)['endLaunchException']['focused'],
          'granting today’s exception focuses the real revoke control')
+    check_contained('endLaunchException')
     opened = desk.open_app('Files', 'org.luma.Files')
     observed_app(desk, FILES)
     record('a real same-day exception restores Files launch without reducing the stored usage total')
     assert next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES) >= 60000
     settings_page(desk)
 
-    select_usage_application(desk, FILES)
-    tab_to('endLaunchException', 5)
+    select_usage_application(desk, FILES, compact=compact)
+    check_contained('selectedRow')
+    tab_to_usage_control(desk, 'endLaunchException', 5)
+    check_contained('endLaunchException')
     desk.send('key', 'space')
     wait(lambda: store.launch_blocked(FILES) and current_usage(desk)['allowLaunchToday']['focused'],
          'revoking today’s exception restores the same limit and focuses Allow launches today')
@@ -419,7 +473,26 @@ def usage_launch_limit(desk, store, record):
     record('ending the exception restores denial of managed launch and leaves the existing Files window intact')
 
 
-def second_session(desk, store, before, record, *, atspi_result=None, reminders=False, launch_limits=False):
+def resize_usage_window(desk, width, height, identity, *, compact):
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                   env=desk.env, check=True, timeout=5)
+
+    def ready():
+        output = desk.state()['outputs'][0]
+        window = desk.window('org.luma.Settings')
+        view = settings_ui(desk)
+        area = output['work_area']
+        return ((output['width'], output['height']) == (width, height) and window and window['id'] == identity
+                and view.get('compact_width') is compact and view.get('section') == 'usage'
+                and window['width'] <= area['width'] and window['height'] <= area['height']
+                and view['window_height'] == window['height']
+                and tuple(window['buffer'][axis] for axis in ('width','height')) == (window['width'],window['height']))
+
+    wait(ready, 'the same Settings window presents its new Usage Time layout')
+
+
+def second_session(desk, store, before, record, *, atspi_result=None, reminders=False,
+                   launch_limits=False, compact=False):
     settings_page(desk)
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
     assert current_usage(desk)['total'] >= sum(before.values())
@@ -444,9 +517,20 @@ def second_session(desk, store, before, record, *, atspi_result=None, reminders=
     if reminders:
         usage_reminder(desk, store, record)
     if launch_limits:
-        usage_launch_limit(desk, store, record)
+        if compact:
+            output = desk.state()['outputs'][0]
+            identity = desk.window('org.luma.Settings')['id']
+            resize_usage_window(desk, 320, 360, identity, compact=True)
+        usage_launch_limit(desk, store, record, compact=compact)
+        if compact:
+            resize_usage_window(desk, output['width'], output['height'], identity, compact=False)
+            record('compact Usage Time exposes the full controls and preserves the same window when widened')
 
-    settings_click(desk, 'track')
+    if compact:
+        find_usage_page(desk)
+        desk.send('key', 'space')
+    else:
+        settings_click(desk, 'track')
     wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')
     disabled = durations(store)
     settle()
@@ -499,7 +583,10 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--reminders', action='store_true', help='verify a daily usage reminder in the real desktop')
     scenario.add_argument('--launch-limits', action='store_true', help='verify a daily launch limit in the real desktop')
+    parser.add_argument('--compact', action='store_true', help='verify the launch-limit controls at 320×360 and 320×240')
     args = parser.parse_args()
+    if args.compact and not args.launch_limits:
+        parser.error('--compact requires --launch-limits')
     base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
     home, profile, locker = base/'home', base/'profile', base/'lock-commands'
     home.mkdir(mode=0o700)
@@ -558,7 +645,7 @@ def main():
         with open_desktop(base/'reopen', home, profile) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
             second_session(desk, store, before, record, atspi_result=result.get('atspi'),
-                           reminders=args.reminders, launch_limits=args.launch_limits)
+                           reminders=args.reminders, launch_limits=args.launch_limits, compact=args.compact)
         assert [path_identity(path) for path in refs] == reference
         record('all three actual isolated sessions retire with the reference display untouched')
         result['passed'] = True

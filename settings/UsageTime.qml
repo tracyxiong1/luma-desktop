@@ -6,6 +6,8 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var usage: usageTime.model
+    readonly property alias trackingControl: track
+    readonly property bool narrowRules: availableWidth < 400
     readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory,
                                           reminderMinutes, saveReminder, launchLimitMinutes, saveLaunchLimit,
                                           allowLaunchToday, endLaunchException]
@@ -33,6 +35,14 @@ ScrollView {
     function applicationName(entry) {
         return qsTr("%1, %2").arg(entry.name).arg(duration(entry.milliseconds))
     }
+    function revealTarget(control) {
+        if (!narrowRules) return control
+        if ((control === reminderMinutes || control === saveReminder) && reminderFields.height <= height - 8)
+            return reminderFields
+        if ((control === launchLimitMinutes || control === saveLaunchLimit) && launchLimitFields.height <= height - 8)
+            return launchLimitFields
+        return control
+    }
     function diagnostics() {
         function controlBox(control) {
             return Object.assign(settingsWindow.box(control), {visible: control.visible})
@@ -42,6 +52,7 @@ ScrollView {
                 applications: controlBox(applications), listCount: applications.count,
                 selectedApplication: selectedApplication, selectedIndex: selectedIndex,
                 selectedRow: row ? controlBox(row) : {},
+                launchLimitFields: controlBox(launchLimitFields),
                 reminderMinutes: controlBox(reminderMinutes), saveReminder: controlBox(saveReminder),
                 savedReminder: savedReminder,
                 launchLimitMinutes: controlBox(launchLimitMinutes), saveLaunchLimit: controlBox(saveLaunchLimit),
@@ -262,10 +273,13 @@ ScrollView {
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
-            RowLayout {
+            GridLayout {
+                id: reminderFields
+                columns: root.narrowRules ? 2 : 3
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
+                    Layout.columnSpan: root.narrowRules ? 2 : 1
                     text: qsTr("Minutes (0 to disable)")
                     wrapMode: Text.WordWrap
                     Accessible.ignored: true
@@ -297,10 +311,13 @@ ScrollView {
                 textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
             }
-            RowLayout {
+            GridLayout {
+                id: launchLimitFields
+                columns: root.narrowRules ? 2 : 3
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
+                    Layout.columnSpan: root.narrowRules ? 2 : 1
                     text: qsTr("Minutes (0 to disable)")
                     wrapMode: Text.WordWrap
                     Accessible.ignored: true

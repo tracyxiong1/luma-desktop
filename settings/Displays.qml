@@ -11,7 +11,7 @@ ApplicationWindow {
     width: 740
     height: 600
     minimumWidth: 320
-    minimumHeight: 300
+    minimumHeight: 88
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
@@ -198,10 +198,11 @@ ApplicationWindow {
         const flick = activePage().contentItem
         if (!control || !flick || !flick.contentItem) return
         const point = control.mapToItem(flick.contentItem, 0, 0)
+        const inset = Math.min(8, Math.max(0, (flick.height - control.height) / 2))
         let top = flick.contentY
-        if (point.y < top + 8) top = point.y - 8
-        else if (point.y + control.height > top + flick.height - 8)
-            top = point.y + control.height + 8 - flick.height
+        if (point.y < top + inset) top = point.y - inset
+        else if (point.y + control.height > top + flick.height - inset)
+            top = point.y + control.height + inset - flick.height
         top = Math.max(flick.originY, Math.min(top,
             flick.originY + Math.max(0, flick.contentHeight - flick.height)))
         if (Math.abs(top - flick.contentY) > 0.5) {
@@ -232,7 +233,7 @@ ApplicationWindow {
             while (item && item !== candidate) item = item.parent
             return item === candidate
         })
-        revealControl(control)
+        revealControl(section === "usage" ? usagePage.revealTarget(control) : control)
     }
     function focusedSidebarItem() {
         let item = activeFocusItem
@@ -325,7 +326,13 @@ ApplicationWindow {
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: window; appearance: theme; modalBlocked: sectionsDrawer.visible }
+    header: Luma.WindowTitleBar {
+        id: chrome
+        targetWindow: window
+        appearance: theme
+        modalBlocked: sectionsDrawer.visible
+        implicitHeight: window.height < 180 ? 28 : 40
+    }
     Drawer {
         id: sectionsDrawer
         popupType: Popup.Item
@@ -617,7 +624,7 @@ ApplicationWindow {
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
                     available: widgetSettings.available,
                     keywords: "extension import permissions cards 扩展 小组件"},
-                {title: "Usage Time", section: "usage", navigation: usageNavigation,
+                {title: "Usage Time", section: "usage", navigation: usageNavigation, destination: usagePage.trackingControl,
                     available: usageTime.available,
                     keywords: "screen time foreground app history statistics 使用时间 屏幕时间"}
             ]
