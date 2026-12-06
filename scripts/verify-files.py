@@ -2139,8 +2139,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 (source/'.hidden a.txt').write_bytes(b'keep hidden file')
                 before_paths = {name: (source/name).stat().st_ino for name in names}
                 show_folder(source)
-
+                if files()['hidden']:
+                    click('hidden')
+                    wait(lambda: not files()['hidden']
+                         and all(row['name'] != '.hidden a.txt' for row in files()['rows']),
+                         'the collision fixture is hidden in the original listing')
+                    loaded(source)
                 def select_all_files():
+                    click_box(file_row(names[0])['geometry'])
                     wait(lambda: files()['ui']['listingFocused'] and not files()['busy'],
                          'the real listing is ready for selection')
                     ev('key', 'ctrl+a')
