@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, short_output=None, history_path=None, notification_preference=None, lock_commands=None):
+def exercise(desk, record, short_output=None, history_path=None, notification_preference=None,
+             lock_commands=None, *, desktop_steps=False):
     send = desk.send
 
     def shell():
@@ -100,6 +101,28 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
                     and reply['action'].get('workspace', '') == destination else None)
 
         return wait(accepted, f'actual accepted gesture for {operation}')
+
+    def choose_desktop_action(label):
+        top = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'real Desktops button')
+        desk.click(wait(lambda: panel('menu_bar'), 'native menu bar'), top)
+
+        def positioned_action():
+            menu = shell()['top_panel']['menu']
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            owner = panel('menu_bar')
+            if not (menu['native_focused'] and menu['page'] == 'desktops' and popup and owner):
+                return None
+            for row in menu['actions']:
+                if row['name'] != label or not row['visible'] or not row['enabled']:
+                    continue
+                box = row['geometry']
+                x, y = owner['x'] + box['x'], owner['y'] + box['y']
+                if (popup['x'] <= x < x + box['width'] <= popup['x'] + popup['width']
+                        and popup['y'] <= y < y + box['height'] <= popup['y'] + popup['height']):
+                    return owner, box
+            return None
+
+        desk.click(*wait(positioned_action, f'{label} inside the presented menu bar popup'))
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'existing Notes window')
     if short_output is not None:
@@ -197,6 +220,53 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
         if not desk.remote:
             screenshot('short-canceled-plan')
         record('resizing preserves the next step and cancel leaves the applied workspace switch intact')
+        return
+
+    if desktop_steps:
+        original_ids = [item['id'] for item in state()['entries']]
+        assert state()['limit'] - len(original_ids) == 2
+        edit('create a new desktop then switch to desktop 1')
+        draft('Create Desktop', 'Switch to Desktop 1')
+        review('Next', 'Pending')
+        assert len(state()['entries']) == len(original_ids) and state()['active'] == '1'
+        step('create', click=True)
+        plan('ready', ['Applied', 'Next'], 1)
+        wait(lambda: state()['active'] == '20' and not shell()['catalog_popup_visible'],
+             'actual create action opens the next available desktop')
+        assert [entry['id'] for entry in state()['entries']] == [*original_ids, '20']
+        step('switch', '1')
+        plan('completed', ['Applied', 'Applied'], 2)
+        wait(lambda: state()['active'] == '1' and not shell()['catalog_popup_visible'],
+             'fresh confirmation returns to the original desktop')
+        assert desk.window('org.luma.Probe')['id'] == notes['id']
+        record('creating and leaving a new desktop require independent confirmations and preserve the original window')
+
+        edit('create desktop then create workspace')
+        view = draft('Create Desktop', 'Create Desktop')
+        assert not view['canReview'] and view['summary'] == 'The desktop limit would be exceeded.'
+        previous = shell()['system_actions']['last']
+        send('key', 'Return')
+        assert shell()['system_actions']['last'] == previous and len(state()['entries']) == 15
+        record('review checks the total number of requested creations against the remaining capacity')
+
+        edit('switch to desktop 4 then new workspace then switch to desktop 1')
+        draft('Switch to Desktop 4', 'Create Desktop', 'Switch to Desktop 1')
+        review('Next', 'Pending', 'Pending')
+        step('switch', '4')
+        plan('ready', ['Applied', 'Next', 'Pending'], 1)
+        wait(lambda: state()['active'] == '4' and not shell()['catalog_popup_visible'],
+             'the original plan applies just the workspace switch')
+        choose_desktop_action('New Desktop')
+        wait(lambda: state()['active'] == '21' and len(state()['entries']) == state()['limit'],
+             'an independent menu action takes the final available desktop')
+        view = plan('failed', ['Applied', 'Failed', 'Not run'], 1)
+        assert 'The desktop limit would be exceeded.' in view['summary']
+        open_launcher()
+        previous = shell()['system_actions']['last']
+        send('key', 'Return')
+        assert shell()['system_actions']['last'] == previous and state()['active'] == '21'
+        assert not shell()['filtered_catalog']
+        record('when a separate input fills capacity the planned creation fails and later steps remain unexecuted')
         return
 
     if lock_commands is not None:
@@ -414,28 +484,6 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
     plan('ready', ['Applied', 'Next', 'Pending'], 1)
     wait(lambda: state()['active'] == '4' and not shell()['catalog_popup_visible'], 'first desktop switch applies')
 
-    def choose_desktop_action(label):
-        top = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'real Desktops button')
-        desk.click(wait(lambda: panel('menu_bar'), 'native menu bar'), top)
-
-        def positioned_action():
-            menu = shell()['top_panel']['menu']
-            popup = desk.control.request('metrics')['shell_popup_geometry']
-            owner = panel('menu_bar')
-            if not (menu['native_focused'] and menu['page'] == 'desktops' and popup and owner):
-                return None
-            for row in menu['actions']:
-                if row['name'] != label or not row['visible'] or not row['enabled']:
-                    continue
-                box = row['geometry']
-                x, y = owner['x'] + box['x'], owner['y'] + box['y']
-                if (popup['x'] <= x < x + box['width'] <= popup['x'] + popup['width']
-                        and popup['y'] <= y < y + box['height'] <= popup['y'] + popup['height']):
-                    return owner, box
-            return None
-
-        desk.click(*wait(positioned_action, f'{label} inside the presented menu bar popup'))
-
     choose_desktop_action('Switch to Desktop 7')
     wait(lambda: state()['active'] == '7', 'third workspace becomes active')
     choose_desktop_action('Close current Desktop')
@@ -537,13 +585,18 @@ def main():
     modes.add_argument('--history', action='store_true', help='verify persisted history after replacing the real Shell')
     modes.add_argument('--notification-steps', action='store_true', help='verify plans that set Do Not Disturb')
     modes.add_argument('--lock-steps', action='store_true', help='verify a mixed plan through actual lock and unlock')
+    modes.add_argument('--desktop-steps', action='store_true', help='verify creation and changed workspace capacity')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
     home, run, profile = base/'home', base/'session', base/'profile'
     home.mkdir(mode=0o700)
     storage = SessionProfile(profile)
-    (profile/'state/workspaces.json').write_text(json.dumps({'version': 1, 'ids': [1, 4, 7], 'active': 1, 'next': 8}))
+    ids = [1, 4, 7]
+    if args.desktop_steps:
+        ids.extend(range(8, 19))
+    next_id = 20 if args.desktop_steps else 8
+    (profile/'state/workspaces.json').write_text(json.dumps({'version': 1, 'ids': ids, 'active': 1, 'next': next_id}))
     storage.close()
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
@@ -593,7 +646,8 @@ def main():
                     history = profile/'state/automation-history.json' if args.history else None
                     preference = profile/'config/luma/notification-quiet' if args.notification_steps else None
                     exercise(HELPERS['Desktop'](run, session, control, remote),
-                             record, result['short_output'], history, preference, lock_commands)
+                             record, result['short_output'], history, preference, lock_commands,
+                             desktop_steps=args.desktop_steps)
                 finally:
                     if remote:
                         remote.close(control)

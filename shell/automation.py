@@ -19,7 +19,11 @@ SEPARATORS = re.compile(
     r'|\s*[,;。]+\s*'
 )
 SWITCH = re.compile(r'(?:switch to (?:desktop|workspace)\s+|切换到?\s*(?:桌面|工作区)\s*)([0-9]+)')
+CREATE = Choice('', 'Create Desktop', 'create')
 PHRASES = {
+    'create desktop': CREATE, 'create a new desktop': CREATE, 'new desktop': CREATE,
+    'create workspace': CREATE, 'create a workspace': CREATE, 'new workspace': CREATE,
+    '新建桌面': CREATE, '创建桌面': CREATE, '新建工作区': CREATE, '创建工作区': CREATE,
     'show desktop': SHOW, 'show the desktop': SHOW, '显示桌面': SHOW,
     'restore windows': RESTORE, 'restore the windows': RESTORE, '恢复窗口': RESTORE,
     'lock screen': LOCK, 'lock the screen': LOCK, 'lock session': LOCK,
@@ -177,6 +181,9 @@ class Automation:
                         if step.operation == 'switch' and step.destination not in ids), '')
         if missing:
             return f'Desktop {missing} ' + ('was closed.' if reviewed else 'is unavailable.')
+        new_desktops = sum(step.operation == CREATE.operation for step in steps)
+        if new_desktops and len(ids) + new_desktops > state.get('limit', 0):
+            return 'The desktop limit would be exceeded.'
         if not quiet_revision and any(step.quiet is not None for step in steps):
             return 'Do Not Disturb is unavailable.'
         if not lock_available and any(step.operation == LOCK.operation for step in steps):

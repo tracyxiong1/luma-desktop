@@ -72,11 +72,13 @@ class SystemActions(WorkspaceActions):
             if choice.destination == state['active']:
                 return None
             operation, destination = 'switch', state['active']
-        else:
+        elif choice.operation in (SHOW.operation, RESTORE.operation):
             shows_desktop = choice.operation == SHOW.operation
             if shows_desktop == state['desktop_shown']:
                 return None
             operation, destination = (RESTORE.operation if shows_desktop else SHOW.operation), ''
+        else:
+            return None
         revision = str(int(state['revision']) + 1)
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 

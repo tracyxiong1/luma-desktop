@@ -466,7 +466,8 @@ impl Request {
                 | Action::NotificationQuiet(_)
                 | Action::OpenApplication(_)
                 | Action::Workspace {
-                    operation: crate::workspaces::WorkspaceOperation::ShowDesktop(_)
+                    operation: crate::workspaces::WorkspaceOperation::Create
+                        | crate::workspaces::WorkspaceOperation::ShowDesktop(_)
                         | crate::workspaces::WorkspaceOperation::Switch(_),
                     ..
                 }
@@ -1458,6 +1459,7 @@ mod tests {
 
     #[test]
     fn search_popup_context_accepts_only_declared_workspace_operations() {
+        use crate::workspaces::WorkspaceOperation;
         let mut value = request();
         value["popup_context"] = json!("3");
         value["action"] = json!({"type":"workspace","revision":"1","operation":"show_desktop"});
@@ -1466,6 +1468,17 @@ mod tests {
             json!({"type":"workspace","revision":"1","operation":"switch","workspace":"4"});
         assert!(Request::parse(&value).is_ok());
         value["action"] = json!({"type":"workspace","revision":"1","operation":"create"});
+        assert!(matches!(
+            Request::parse(&value).unwrap().action,
+            Action::Workspace {
+                operation: WorkspaceOperation::Create,
+                ..
+            }
+        ));
+        value["action"] =
+            json!({"type":"workspace","revision":"1","operation":"close","workspace":"4"});
+        assert_eq!(Request::parse(&value), Err("invalid_action_request"));
+        value["action"] = json!({"type":"workspace","revision":"1","operation":"move","workspace":"4","window":"1"});
         assert_eq!(Request::parse(&value), Err("invalid_action_request"));
     }
 
