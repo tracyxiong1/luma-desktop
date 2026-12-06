@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify every menu-bar visibility mode through the live Appearance page."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -30,10 +31,11 @@ def exercise(desk, profile, restart, record):
         return state()['outputs'][0]
 
     def bar():
-        return next(w for w in state()['windows'] if w['shell_panel'] == 'menu_bar' and w['buffer'])
+        return next((w for w in state()['windows'] if w['shell_panel'] == 'menu_bar' and w['buffer']), None)
 
     def shown(desired):
-        wait(lambda: (bar()['id'] in desk.control.request('metrics')['presented_windows']) is desired,
+        wait(lambda: (panel := bar()) and
+             (panel['id'] in desk.control.request('metrics')['presented_windows']) is desired,
              'the menu bar is in the displayed frame' if desired else 'the menu bar leaves the displayed frame')
 
     def move(y):
@@ -131,6 +133,14 @@ def exercise(desk, profile, restart, record):
         wait(settled, 'the live maximized Notes window matches the newly reserved work area')
         check_bar(hide_desktop)
         activate(note)
+        if mode == 'always':
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: state()['dock_keyboard'].get('panel') == 'menu_bar', 'the hidden desktop bar accepts keyboard entry')
+            shown(True)
+            desk.send('key', 'Escape')
+            wait(lambda: original_note()['active'], 'Escape restores the original desktop window')
+            shown(False)
+            record('Super+F2 borrows the hidden desktop bar and Escape restores the app')
         desk.send('key', 'F11')
         wait(lambda: original_note()['fullscreen'] and not original_note()['layout_pending'],
              'the original Notes window commits fullscreen')
@@ -159,7 +169,8 @@ def main():
     product, manifest = release.validate(name)
     launcher = [sys.executable, '-B', str(ROOT / 'scripts/releasectl.py'), '--store', str(release.store),
                 'launch', '--bundle', name, '--']
-    result = dict(passed=False, remote_input=args.remote_input, bundle=manifest, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, bundle=manifest,
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), checks=[])
 
     def record(label):
         result['checks'].append(label)
