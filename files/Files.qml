@@ -26,7 +26,7 @@ ApplicationWindow {
     readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
     readonly property bool canChangeView: active && !chromeBlocked && !previewDialog.visible
-        && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active
+        && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
@@ -3524,6 +3524,7 @@ ApplicationWindow {
                     currentIndex: browser.selectedRow
                     keyNavigationEnabled: false
                     readonly property bool iconView: fileWindows.iconView
+                    readonly property int tileGutter: iconView ? 8 : 0
                     readonly property int columnCount: iconView ? Math.max(1, Math.floor(width / 112)) : 1
                     readonly property int rowHeight: iconView ? (root.shortBrowser ? 68 : 96) : (root.shortBrowser ? 30 : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
@@ -3647,7 +3648,31 @@ ApplicationWindow {
                             background: Rectangle { color: theme.tokens.colors.surface }
                         }
                     }
-                    ScrollBar.vertical: ScrollBar {}
+                    ScrollBar.vertical: ScrollBar { id: gridScrollBar; z: 4 }
+                    FileGridMarquee {
+                        id: marquee
+                        parent: listing
+                        anchors.fill: parent
+                        z: 2
+                        enabled: listing.iconView && root.active && !browser.busy && !root.chromeBlocked
+                            && !previewDialog.visible && !listing.Drag.active && !fileDrop.containsDrag
+                        view: listing
+                        scrollBar: gridScrollBar
+                        columns: listing.columnCount
+                        gutter: listing.tileGutter
+                        generation: browser.generation
+                        selectionRevision: browser.selectionRevision
+                        dragDistance: fileTasks.dragDistance
+                        accent: theme.tokens.colors.focus
+                        onBackgroundPressed: {
+                            listing.keyboardOpen = null
+                            fileOpener.cancelDefault()
+                            nameJump.clear()
+                            listing.forceActiveFocus(Qt.MouseFocusReason)
+                        }
+                        onCommitted: (generation, revision, indices, lead, modifiers) =>
+                            browser.selectGridRegion(generation, revision, indices, lead, modifiers)
+                    }
                     TapHandler {
                         parent: listing
                         acceptedButtons: Qt.LeftButton
@@ -3717,7 +3742,11 @@ ApplicationWindow {
                             if (!event.isAutoRepeat) fileTasks.pasteFiles()
                             event.accepted = true
                         }
-                        else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
+                        else if (event.key === Qt.Key_Escape) {
+                            if (marquee.armed) marquee.cancel()
+                            else browser.clearSelection()
+                            event.accepted = true
+                        }
                         else if (nameJump.handleKey(event)) { event.accepted = true; return; }
                         else event.accepted = false;
                         nameJump.clear()
@@ -3754,14 +3783,14 @@ ApplicationWindow {
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
-                        width: listing.cellWidth
-                        height: listing.rowHeight
-                        highlighted: entryInfo.selected
+                        width: listing.cellWidth - listing.tileGutter
+                        height: listing.rowHeight - listing.tileGutter
+                        highlighted: marquee.preview(index, entryInfo.selected)
                         Accessible.role: Accessible.ListItem
                         Accessible.selectable: true
-                        Accessible.selected: highlighted
+                        Accessible.selected: entryInfo.selected
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
-                            selectionEvents.queue(row, highlighted)
+                            selectionEvents.queue(row, entryInfo.selected)
                         Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
                         Accessible.description: (moveTarget ? "Move here. " : "") + "Modified " + entryInfo.modified_label
                         Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
@@ -4209,6 +4238,7 @@ ApplicationWindow {
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
             iconView: listing.iconView, columns: listing.columnCount,
+            marqueeActive: marquee.selecting,
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,

@@ -522,6 +522,10 @@ class Browser(QAbstractListModel):
     @Property('QVariantList', notify=changed)
     def selectedRows(self): return [i for i,row in enumerate(self.current.rows)if row['_name'] in self.current.selection]
 
+    @Property(str, notify=changed)
+    def selectionRevision(self):
+        return str(self._selection_revision)
+
     @Slot(result='QVariantMap')
     def selectedProperties(self):
         tab = self.current
@@ -1292,6 +1296,30 @@ class Browser(QAbstractListModel):
             self.checkpoint_selection(self.current)
             self.publish()
         else:self.pick(index,modifiers)
+
+    @Slot(int, str, 'QVariantList', int, int)
+    def selectGridRegion(self, generation, revision, indices, lead, modifiers):
+        tab = self.current
+        if (self._closing or self.busy or generation != self._generation
+                or revision != self.selectionRevision
+                or any(type(index) is not int or not 0 <= index < len(tab.rows) for index in indices)):
+            return
+        names = {tab.rows[index]['_name'] for index in indices}
+        if modifiers & Qt.ShiftModifier.value:
+            selection = tab.selection | names
+        elif modifiers & Qt.ControlModifier.value:
+            selection = tab.selection ^ names
+        else:
+            selection = names
+        if lead in indices:
+            tab.selected_row = lead
+            tab.selected = tab.rows[lead]['_name']
+        elif selection and tab.selected not in selection:
+            tab.selected_row = next(i for i, row in enumerate(tab.rows) if row['_name'] in selection)
+            tab.selected = tab.rows[tab.selected_row]['_name']
+        if selection:
+            tab.anchor = tab.selected
+        self.set_selection(selection)
 
     @Slot(int)
     def step(self,distance):self.stepModified(distance,0)
