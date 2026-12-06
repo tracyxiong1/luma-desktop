@@ -536,6 +536,8 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 传输时限随数据量增加，便于在窄带上完成大文件上传或下载。连接中断时，原页面仍可按文件和版本续传。[窄带传输验收](docs/verification/2026-12-06-m4-file-transfer-budget-671c510.md)
 
+文件面板底部显示当前文件的传输进度，批量上传逐个显示。上传按远端收到的字节计数，收到远端保存确认后显示成功。下载按浏览器收到并保留的字节计数。[进度与续传验收](docs/verification/2026-12-06-m4-file-progress-a6c21ea.md)
+
 点击“选择文件夹”，再点“上传文件夹”，可把本机目录连同层级送入 **Remote Inbox**。要保留空目录，把整个文件夹拖入文件面板的拖放区。目录收齐后才出现在收件箱。断线后在原页面重连，点“继续上传文件夹”可补传。网关更换或桌面经过锁屏后从头上传。[目录上传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录上传)
 
 目录下载也从 **Remote Outbox** 发起。点击带“文件夹 · ZIP”标记的目录名，浏览器会保存保留层级的 ZIP。目录内可包含空文件夹，最多 256 个条目、8 层和 128 MiB 文件内容。[目录下载验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录下载)
