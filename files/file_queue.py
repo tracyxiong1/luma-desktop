@@ -276,7 +276,17 @@ def enqueue(request,channel,directory):
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
     if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
+    duplicate = request.get('duplicate_folder')
     clipboard = request.get('clipboard_destination')
+    if duplicate is not None:
+        if operation != 'copy' or clipboard is not None:
+            raise ValueError('Duplicate requires a copy in the original folder')
+        duplicate_parent = Path(duplicate['path']).resolve(strict=True)
+        duplicate_identity = duplicate['identity']
+        current = w.identity(duplicate_parent)
+        if not stat.S_ISDIR(current['mode']) or any(current[key] != duplicate_identity[key] for key in ('dev', 'ino')):
+            raise ValueError('The original folder changed. Reopen it and try again.')
+        duplicate_name_max = os.pathconf(duplicate_parent, 'PC_NAME_MAX')
     if clipboard is not None:
         if operation not in ('copy', 'move'):
             raise ValueError('Clipboard files can only be copied or moved')
@@ -326,7 +336,14 @@ def enqueue(request,channel,directory):
         # replacement of the selected item permission to run.
         if not Path(source).name or '\0' in source:raise ValueError('Invalid source path')
         child=dict(id=str(uuid.uuid4()),operation=operation,source=source,source_identity=expected)
-        if clipboard is not None:
+        if duplicate is not None:
+            original = Path(w.absolute_item(source))
+            if original.parent != duplicate_parent:
+                raise ValueError('The selected item is no longer in the original folder')
+            target = copy_path(original, duplicate_name_max)
+            child.update(destination=str(target), target_parent_identity=duplicate_identity,
+                         target_parent_exact=True, duplicate=True)
+        elif clipboard is not None:
             target = folder / Path(source).name
             child.update(destination=str(target), target_parent_identity=folder_identity)
             if folder_row or drop_tab is not None:

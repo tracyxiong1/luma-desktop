@@ -16,7 +16,7 @@ import time
 import urllib.parse
 import uuid
 
-from file_names import with_name_suffix
+from file_names import copy_path, with_name_suffix
 
 
 class Cancelled(Exception): pass
@@ -819,7 +819,19 @@ class Task:
         if stat.S_ISDIR(os.lstat(source).st_mode)and Path(os.path.realpath(destination)).is_relative_to(Path(os.path.realpath(source))):
             raise ValueError('A folder cannot be copied or moved inside itself')
         if not Path(destination).name:raise ValueError('Choose a valid destination name')
-        destination,replacement=self.resolve(source,destination)
+        if request.get('duplicate'):
+            parent = Path(destination).parent
+            if Path(source).parent != parent:
+                raise ValueError('The selected item is no longer in the original folder')
+
+            def occupied(candidate):
+                self.channel.poll()
+                return exists(candidate)
+
+            destination = str(copy_path(Path(source), os.pathconf(parent, 'PC_NAME_MAX'), occupied=occupied))
+            replacement = None
+        else:
+            destination, replacement = self.resolve(source, destination)
         if destination is None:self.update('skipped');return
         self.value['destination']=destination
         parent=Path(destination).parent;parent_identity=identity(parent)

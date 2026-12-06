@@ -295,6 +295,15 @@ class FileTasks(QObject):
         self.publishFiles('copy')
 
     @Slot()
+    def duplicateFiles(self):
+        if self.closing:
+            return
+        tab = self.browser.current
+        folder = self.paste_target(tab, -1)
+        if folder is not None and (items := self.selected_items()):
+            self.enqueue('copy', items, duplicate_folder=folder)
+
+    @Slot()
     def cutFiles(self):
         self.publishFiles('move')
 

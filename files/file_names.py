@@ -22,10 +22,10 @@ def with_name_suffix(path, suffix, limit):
     return path.with_name(name)
 
 
-def copy_path(path, limit):
+def copy_path(path, limit, *, occupied=None):
     candidate = with_name_suffix(path, ' copy', limit)
     number = 2
-    while candidate == path:
+    while candidate == path or (occupied is not None and occupied(candidate)):
         candidate = with_name_suffix(path, f' copy ({number})', limit)
         number += 1
     return candidate

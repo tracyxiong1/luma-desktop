@@ -62,6 +62,7 @@ def main():
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
+    parser.add_argument('--duplicate', action='store_true', help='duplicate selected files and folders through real input')
     parser.add_argument('--folder-new-tab', action='store_true', help='open a directory from its real row menu in a new tab')
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
@@ -178,7 +179,7 @@ def main():
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,
-        copy_location=args.copy_location,
+        copy_location=args.copy_location, duplicate=args.duplicate,
         gpu_validation=False,
         checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
@@ -2054,7 +2055,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('mixed selection previews only its file and a live insert updates its navigation')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-            if args.context_menu or args.copy_location or args.folder_new_tab:
+            if args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate:
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -2121,6 +2122,73 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('type', '--clearmodifiers', str(path))
                     ev('key', 'Return')
                     loaded(path)
+
+            if args.duplicate:
+                source = fixture/'Duplicate inputs'
+                source.mkdir()
+                original = source/'报告.txt'
+                original.write_bytes(b'original bytes')
+                occupied = source/'报告 copy.txt'
+                occupied.write_bytes(b'keep existing bytes')
+                broken = source/'报告 copy (2).txt'
+                broken.symlink_to('missing target')
+                folder = source/'Items'
+                folder.mkdir()
+                (folder/'child.txt').write_bytes(b'nested bytes')
+                show_folder(source)
+                originals = {path: path.lstat().st_ino for path in (original, occupied, broken, folder)}
+
+                def batch_ids():
+                    return {batch['id'] for batch in files()['batches']}
+
+                def completed_copy(previous, count):
+                    batch = wait(lambda: next((item for item in files()['batches'] if item['id'] not in previous
+                                               and item['state'] in ('completed', 'failed', 'partial')), None),
+                                 'the queued Duplicate has settled')
+                    assert batch['operation'] == 'copy' and batch['counts'] == {'completed': count}, batch
+                    wait(lambda: not files()['task_busy'], 'the duplicate worker is finished')
+
+                show_row_menu(original.name)
+                first = batch_ids()
+                choose_menu_item('Duplicate')
+                completed_copy(first, 1)
+                copy = source/'报告 copy (3).txt'
+                assert copy.read_bytes() == original.read_bytes() and copy.stat().st_ino != originals[original]
+                assert occupied.read_bytes() == b'keep existing bytes' and broken.readlink() == Path('missing target')
+                record('Duplicate creates the next numbered copy through the queue without overwriting files or symlinks')
+
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and not copy.exists(), 'Undo retires only the new duplicate')
+                assert all(path.lstat().st_ino == inode for path, inode in originals.items())
+                record('Undo removes the duplicate and preserves the original inodes')
+
+                click_box(file_row(folder.name)['geometry'])
+                ev('keydown', 'Control_L')
+                try:
+                    click_box(file_row(original.name)['geometry'])
+                finally:
+                    ev('keyup', 'Control_L')
+                wait(lambda: selected_names() == {folder.name, original.name}, 'the file and folder are selected together')
+                ev('key', 'ctrl+c')
+                wait(lambda: files()['task_message'] == 'Copied 2 items.', 'an existing file clipboard offer')
+                previous_clipboard = control.request('metrics')['clipboard_generation']
+                second = batch_ids()
+                ev('key', 'ctrl+shift+d')
+                completed_copy(second, 2)
+                assert copy.read_bytes() == original.read_bytes()
+                assert (source/'Items copy/child.txt').read_bytes() == b'nested bytes'
+                assert control.request('metrics')['clipboard_generation'] == previous_clipboard
+                record('the Duplicate shortcut queues a file and a directory together and leaves the clipboard alone')
+
+                show_folder(fixture/'Readonly')
+                show_row_menu('read.txt')
+                assert not menu_item('Duplicate')['enabled']
+                ev('key', 'Escape')
+                before = batch_ids()
+                ev('key', 'ctrl+shift+d')
+                assert before == batch_ids() and not (fixture/'Readonly/read copy.txt').exists()
+                record('the context action and shortcut cannot duplicate into a read-only folder')
+                show_folder(fixture)
 
             if args.folder_new_tab:
                 parent = fixture/'Folder tab source'

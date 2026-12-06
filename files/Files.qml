@@ -269,6 +269,12 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
         }
         ContextAction {
+            text: "Duplicate"
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.transfer === true && duplicateAction.enabled
+            onTriggered: if (fileMenu.current()) duplicateAction.trigger()
+        }
+        ContextAction {
             text: "Paste Into Folder"
             included: !fileMenu.backgroundMenu && fileMenu.actions.folder === true
             enabled: fileMenu.actions.pasteInto === true && fileClipboard.available
@@ -1979,6 +1985,18 @@ ApplicationWindow {
     Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
     Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
     Action {
+        id: duplicateAction
+        text: "Duplicate"
+        enabled: copyAction.enabled && browser.canCreateFolder && !browser.busy
+        onTriggered: fileTasks.duplicateFiles()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+D"
+        enabled: duplicateAction.enabled && root.listShortcutEnabled
+        autoRepeat: false
+        onActivated: duplicateAction.trigger()
+    }
+    Action {
         id: cutFilesAction
         text: "Cut Files"
         enabled: copyFilesAction.enabled && browser.canCreateFolder && !browser.busy
@@ -2565,6 +2583,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
                     CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
                     CompactActionItem { objectName: "pasteFiles"; command: pasteFilesAction }
+                    CompactActionItem { objectName: "duplicateFiles"; command: duplicateAction }
                     CompactActionItem { objectName: "copyTask"; command: copyAction }
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
