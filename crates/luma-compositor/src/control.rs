@@ -16,7 +16,6 @@ use smithay::{
     backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
     desktop::Window,
     reexports::wayland_server::Resource,
-    utils::SERIAL_COUNTER,
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -1651,10 +1650,10 @@ impl Luma {
         self.release_popup_grab();
         self.raise_window_ancestors(window);
         let surface = KeyboardFocus::for_window(window);
-        self.seat
-            .get_keyboard()
-            .unwrap()
-            .set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        self.set_activation_keyboard_focus(
+            surface,
+            authority.is_some_and(|activation| activation.launch_id.is_some()),
+        );
         for window in self.space.elements() {
             if let Some(top) = window.toplevel() {
                 crate::gtk_shell::send_pending_configure(top);

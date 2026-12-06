@@ -42,13 +42,15 @@ class Tile(QWidget):
             painter.fillRect(0, 0, center, self.height()//4, QColor('#2c2b24'))
 
 
-app = QApplication(sys.argv)
+defer_map = '--defer-map' in sys.argv
+app = QApplication([arg for arg in sys.argv if arg != '--defer-map'])
 app.setDesktopFileName('org.luma.DockThumbnailProbe')
 app.setQuitOnLastWindowClosed(False)
 directory = Path(os.environ['LUMA_APPLICATION_STATE_DIR'])
 windows = [Tile(0), Tile(1)]
-for window in windows:
-    window.show()
+if not defer_map:
+    for window in windows:
+        window.show()
 seen = 0
 children = {}
 

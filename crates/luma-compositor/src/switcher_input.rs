@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use smithay::{
     backend::input::{KeyState, Keycode},
     desktop::Window,
+    utils::SERIAL_COUNTER,
 };
 
 use crate::{
     dock_keyboard::ShellEntryTarget,
+    focus::KeyboardFocus,
     grouped_work::{RailKey, WORK_RAIL_SHORTCUT},
     ime_gate::KeyEvent,
     shell_gestures::{GestureKind, FIRST_BUTTON_CODE},
@@ -35,6 +37,14 @@ fn prefix_modifier(key: Keycode) -> bool {
     logo(key) || shift(key)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum PrefixScope {
+    #[default]
+    Ordinary,
+    ModalHandoff,
+    LaunchShellEntry,
+}
+
 pub struct SystemKeys {
     physical: HashSet<Keycode>,
     consumed: HashSet<Keycode>,
@@ -44,7 +54,7 @@ pub struct SystemKeys {
     prefix: Vec<KeyEvent>,
     // A buffered chord may finish through a verified modal handoff, but its
     // original key edges must never be flushed to the new application surface.
-    shortcut_only_prefix: bool,
+    prefix_scope: PrefixScope,
     // Once ordinary input has received a Super press, leave its chord alone.
     passthrough: bool,
     // Claimed modifiers drain without ever entering the seat or IME.
@@ -60,7 +70,7 @@ impl Default for SystemKeys {
             consumed: HashSet::new(),
             forwarded_shifts: HashSet::new(),
             prefix: Vec::new(),
-            shortcut_only_prefix: false,
+            prefix_scope: PrefixScope::Ordinary,
             passthrough: false,
             gesture: false,
             cancel_key: std::env::var("LUMA_REMOTE_CANCEL_KEY")
@@ -124,7 +134,7 @@ impl SystemKeys {
             "physical_keys": self.physical.len(),
             "consumed_keys": self.consumed.len(),
             "pending_prefix": self.prefix.len(),
-            "shortcut_only_prefix": self.shortcut_only_prefix,
+            "shortcut_only_prefix": self.prefix_scope != PrefixScope::Ordinary,
             "prefix_limit": PREFIX_LIMIT,
             "passthrough": self.passthrough,
             "gesture": self.gesture,
@@ -160,7 +170,7 @@ impl SystemKeys {
 
     fn clear_prefix(&mut self) {
         self.prefix.clear();
-        self.shortcut_only_prefix = false;
+        self.prefix_scope = PrefixScope::Ordinary;
     }
 
     fn shift_first_prefix(&self) -> bool {
@@ -190,6 +200,38 @@ impl SystemKeys {
 }
 
 impl Luma {
+    pub(crate) fn set_activation_keyboard_focus(
+        &mut self,
+        focus: Option<KeyboardFocus>,
+        launched: bool,
+    ) {
+        let origin = self.capture_shell_input_origin();
+        let carry = launched
+            && focus.is_some()
+            && self
+                .active_window
+                .as_ref()
+                .is_some_and(|window| self.is_dock(window))
+            && self.system_keys.prefix_scope == PrefixScope::Ordinary
+            && self.system_keys.held_logo_prefix().is_some()
+            && self
+                .system_keys
+                .prefix
+                .iter()
+                .all(|edge| logo(edge.code) && self.shell_input.fresh_key_press(*edge, origin));
+        // The accepted launch can finish between Super and the shortcut key.
+        // Only the compositor may use those edges after focus leaves the Dock.
+        let prefix = carry.then(|| std::mem::take(&mut self.system_keys.prefix));
+        self.seat
+            .get_keyboard()
+            .unwrap()
+            .set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        if let Some(prefix) = prefix {
+            self.system_keys.prefix = prefix;
+            self.system_keys.prefix_scope = PrefixScope::LaunchShellEntry;
+        }
+    }
+
     /// Safe inside a focus callback: never locks the seat or emits input.
     pub fn cancel_switcher_input(&mut self) {
         self.cancel_switcher();
@@ -205,14 +247,14 @@ impl Luma {
                 });
         if modal_handoff {
             self.cancel_switcher();
-            self.system_keys.shortcut_only_prefix = true;
+            self.system_keys.prefix_scope = PrefixScope::ModalHandoff;
         } else {
             self.cancel_switcher_input();
         }
     }
 
     pub fn flush_system_prefix(&mut self) {
-        if self.system_keys.shortcut_only_prefix {
+        if self.system_keys.prefix_scope != PrefixScope::Ordinary {
             self.system_keys.cancel_prefix();
             return;
         }
@@ -243,6 +285,32 @@ impl Luma {
         if alt_tiling_was_active != self.alt_tiling_active() {
             self.refresh_held_drag_preview();
         }
+    }
+
+    fn claim_shell_entry_key(&mut self, event: KeyEvent) -> bool {
+        let origin = self.capture_shell_input_origin();
+        let Some(kind) = ShellEntryTarget::shortcut(event.code.raw()).filter(|kind| {
+            event.state == KeyState::Pressed
+                && self.system_keys.held_logo_prefix().is_some()
+                && self
+                    .system_keys
+                    .physical
+                    .iter()
+                    .all(|key| logo(*key) || *key == event.code)
+                && self.shell_input.fresh_key_press(event, origin)
+                && self.system_keys.prefix.iter().all(|prefix| {
+                    logo(prefix.code) && self.shell_input.fresh_key_press(*prefix, origin)
+                })
+                && self.dock_entry_ready(*kind)
+        }) else {
+            return false;
+        };
+        // Claim before set_focus, whose synchronous callback cancels queues.
+        self.system_keys.clear_prefix();
+        self.system_keys.gesture = true;
+        self.system_keys.consumed.insert(event.code);
+        self.enter_dock_keyboard(event, kind);
+        true
     }
 
     fn forward_ordinary_key(&mut self, event: KeyEvent) {
@@ -545,6 +613,16 @@ impl Luma {
             }
             return false;
         }
+        if self.system_keys.prefix_scope == PrefixScope::LaunchShellEntry && !logo(event.code) {
+            if self.claim_shell_entry_key(event) {
+                return true;
+            }
+            self.system_keys.cancel_prefix();
+            if pressed {
+                self.system_keys.consumed.insert(event.code);
+            }
+            return pressed;
+        }
 
         if pressed && event.code.raw() == 9 {
             let hover = self
@@ -681,32 +759,7 @@ impl Luma {
                 return true;
             }
         }
-        if let Some(kind) = ShellEntryTarget::shortcut(event.code.raw()).filter(|kind| {
-            pressed
-                && logo_down
-                && !self.system_keys.prefix.is_empty()
-                && self
-                    .system_keys
-                    .physical
-                    .iter()
-                    .all(|key| logo(*key) || *key == event.code)
-                && self
-                    .shell_input
-                    .fresh_key_press(event, self.capture_shell_input_origin())
-                && self.system_keys.prefix.iter().all(|prefix| {
-                    logo(prefix.code)
-                        && self
-                            .shell_input
-                            .fresh_key_press(*prefix, self.capture_shell_input_origin())
-                })
-                && self.dock_entry_ready(*kind)
-        }) {
-            // Claim before set_focus: its synchronous callback cancels prefix
-            // queues, and neither shortcut edge may enter XKB or the IME.
-            self.system_keys.clear_prefix();
-            self.system_keys.gesture = true;
-            self.system_keys.consumed.insert(event.code);
-            self.enter_dock_keyboard(event, kind);
+        if self.claim_shell_entry_key(event) {
             return true;
         }
         if pressed
@@ -775,7 +828,8 @@ impl Luma {
                 .iter()
                 .all(|prefix| prefix_modifier(prefix.code))
             && matches!(event.code.raw(), 23 | 49)
-            && ((!self.system_keys.shortcut_only_prefix && !self.system_keys.shift_first_prefix())
+            && ((self.system_keys.prefix_scope == PrefixScope::Ordinary
+                && !self.system_keys.shift_first_prefix())
                 || (self
                     .shell_input
                     .fresh_key_press(event, self.capture_shell_input_origin())
@@ -798,7 +852,7 @@ impl Luma {
                 return true;
             }
         }
-        if self.system_keys.shortcut_only_prefix {
+        if self.system_keys.prefix_scope != PrefixScope::Ordinary {
             self.system_keys.cancel_prefix();
             if pressed {
                 self.system_keys.consumed.insert(event.code);

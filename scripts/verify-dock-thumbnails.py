@@ -38,7 +38,7 @@ def has_buffer(window):
     return bool((window['buffer'] or {}).get('width'))
 
 
-def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False):
+def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False, launch_handoff=None):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -75,9 +75,67 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
     if backend == 'x11':
         application += ['-platform', 'xcb']
         app_id = fixture.name
+    if launch_handoff:
+        application.append('--defer-map')
     install_fixture_entry(base/'profile/data', APP+'.desktop', 'Thumbnail Probe',
                           application, visible=True, app_ids=[app_id])
-    desk.open_app('Thumbnail Probe', app_id, desktop_id=APP+'.desktop')
+    if launch_handoff:
+        desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        wait(lambda: state()['dock_keyboard']['active'], 'the real Dock starts with borrowed keyboard focus')
+        desk.request_app(APP+'.desktop')
+        started = wait(lambda: next((slot for slot in helpers.read(run/'application-service-state.json').get('launches', [])
+                                    if slot['desktop_id'] == APP+'.desktop' and slot.get('pid')), None),
+                       'the real Launcher starts the deferred XWayland fixture')
+        directory = run/'applications'/started['instance']
+
+        def show(index):
+            (directory/'command.json').write_text(json.dumps(dict(operation='show', window=index, sequence=index+1)))
+
+        def dock_ready():
+            shell = helpers.read(run/'shell-state.json')
+            return (shell.get('shell_root_focused')
+                    and not shell['switcher_ui'].get('catalog_popup_native_focused')
+                    and not any(w['pid'] == started['pid'] and w['mapped'] for w in state()['windows']))
+
+        wait(dock_ready, 'the launch is accepted and the Dock still holds focus before the first map')
+        previous = int(state()['dock_keyboard']['generation'])
+        desk.send('keydown', 'Super_L')
+        try:
+            wait(lambda: desk.control.request('metrics')['system_keys']['pending_prefix'] == 1,
+                 'the physical Super press is buffered on the original Dock surface')
+            show(0)
+            root = wait(lambda: next((w for w in state()['windows'] if w['pid'] == started['pid']
+                                      and w['backend'] == backend and w['mapped'] and w['active']), None),
+                        'the accepted launch transfers real focus while Super is still held')
+            desk.send('key', 'F6' if launch_handoff == 'dock' else 'Tab')
+            if launch_handoff == 'dock':
+                def entered():
+                    keyboard = state()['dock_keyboard']
+                    shell = helpers.read(run/'shell-state.json')
+                    notice = shell['dock_entry']['last'] or {}
+                    if (keyboard['active'] and int(keyboard['generation']) > previous
+                            and shell['shell_root_focused'] and notice.get('entry_generation') == keyboard['generation']):
+                        return keyboard
+
+                entry = wait(entered, 'the same original Super press completes a new real Dock entry after the launch')
+                assert entry['return_window'] == root['id']
+                record('the held shortcut enters the Dock after the accepted launch gains focus',
+                       entry=entry, window=root['id'])
+            else:
+                def drained():
+                    keys = desk.control.request('metrics')['system_keys']
+                    return not keys['pending_prefix'] and keys['gesture'] and keys['physical_keys'] == 1
+
+                wait(drained, 'the unsupported chord drains the old modifier')
+                assert not state()['switcher']['active'] and any(w['id'] == root['id'] and w['active']
+                                                                 for w in state()['windows'])
+                record('the original Super press cannot start the application switcher across the launch',
+                       window=root['id'])
+        finally:
+            desk.send('keyup', 'Super_L')
+        show(1)
+    else:
+        desk.open_app('Thumbnail Probe', app_id, desktop_id=APP+'.desktop')
 
     def windows():
         return {window['title']: window for window in state()['windows']
@@ -151,7 +209,7 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                                 if slot.get('pid') == first['pid'] and slot['desktop_id'] == APP+'.desktop'),
                                None), 'original application identity')
     process_directory = run/'applications'/launch['instance']
-    sequence = 0
+    sequence = 2 if launch_handoff else 0
 
     def command(operation, index, **values):
         nonlocal sequence
@@ -856,12 +914,16 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-menu', action='store_true', help='exercise a large Wayland window menu on a compact dual output')
     parser.add_argument('--minimized-strip', action='store_true', help='verify visible thumbnails of separate minimized Dock entries')
+    parser.add_argument('--launch-handoff', choices=('dock', 'unsupported'),
+                        help='hold Super across the real first map of the XWayland fixture')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.compact_menu and (args.xwayland or args.dual_output):
         parser.error('--compact-menu supplies its own Wayland dual-output fixture')
     if args.minimized_strip and (args.compact_menu or args.dual_output):
         parser.error('--minimized-strip uses a single output')
+    if args.launch_handoff and not (args.minimized_strip and args.xwayland):
+        parser.error('--launch-handoff requires --minimized-strip and --xwayland')
     product, launcher, manifest = ROOT, None, None
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -884,7 +946,7 @@ def main():
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
         window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
         with_material=args.with_material, compact_menu=args.compact_menu,
-        minimized_strip=args.minimized_strip, compact_bounds={})
+        minimized_strip=args.minimized_strip, launch_handoff=args.launch_handoff, compact_bounds={})
     if manifest:
         result['bundle'] = manifest
 
@@ -942,7 +1004,8 @@ def main():
                         exercise_compact(base, desk, record, result)
                     else:
                         exercise(base, run, desk, record, result['window_backend'],
-                                 args.dual_output, minimized_strip=args.minimized_strip)
+                                 args.dual_output, minimized_strip=args.minimized_strip,
+                                 launch_handoff=args.launch_handoff)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
