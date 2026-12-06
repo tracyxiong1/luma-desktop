@@ -104,6 +104,8 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 #local-text-reselect { margin-top: 8px; }
 .text-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
+.files-dialog-actions { display: flex; align-items: center; gap: 6px; }
+#files-background-label { margin-inline-start: 6px; color: #526079; font-size: 12px; }
 .files-upload-row { margin-top: 6px; flex-wrap: wrap; }
 #files-panel .dialog-body { overflow-wrap: anywhere; }
 #files-input, #files-folder-input { max-width: 100%; }
@@ -129,6 +131,10 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   .dialog-heading { margin-bottom: 8px; }
   #clipboard-text, #local-text { max-height: 35dvh; }
   #files-outbox { max-height: none; overflow: visible; }
+  #files-panel .dialog-heading { gap: 4px; }
+  #files-title { font-size: 15px; }
+  .files-dialog-actions { gap: 4px; }
+  .files-dialog-actions button { padding: 4px 5px; font-size: 12px; }
   .files-feedback { margin-top: 8px; }
   #files-status { max-height: 25dvh; overflow: auto; overscroll-behavior: contain; }
 }

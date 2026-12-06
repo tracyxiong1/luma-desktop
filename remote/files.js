@@ -34,6 +34,9 @@ export class RemoteFiles {
   constructor() {
     this.button = document.querySelector('#files-open');
     this.panel = document.querySelector('#files-panel');
+    this.backgroundButton = document.querySelector('#files-background');
+    this.backgroundLabel = document.querySelector('#files-background-label');
+    this.backgroundStatus = document.querySelector('#files-background-status');
     this.input = document.querySelector('#files-input');
     this.upload = document.querySelector('#files-upload');
     this.folderInput = document.querySelector('#files-folder-input');
@@ -57,6 +60,8 @@ export class RemoteFiles {
     this.folder = null;
     this.folderAttempt = null;
     this.request = null;
+    this.backgrounded = false;
+    this.canBackground = false;
     this.queue = [];
     this.selected = new Map();
     this.resultRows = new Map();
@@ -64,13 +69,22 @@ export class RemoteFiles {
 
     this.button.addEventListener('click', () => {
       if (!this.lease || !this.capability || this.panel.open) return;
+      const restoring = this.backgrounded;
       // A previous opening's close event can still be queued.
-      this.clear();
+      if (!restoring) this.clear();
       this.panel.showModal();
-      void this.load();
+      this.backgrounded = false;
+      if (restoring) this.render();
+      else void this.load();
+    });
+    this.backgroundButton.addEventListener('click', () => {
+      if (!this.canBackground || !this.panel.open) return;
+      this.backgrounded = true;
+      this.panel.close();
+      this.render();
     });
     this.panel.addEventListener('close', () => {
-      if (!this.panel.open) this.clear();
+      if (!this.panel.open && !this.backgrounded) this.clear();
     });
     this.input.addEventListener('change', () => {
       this.uploadAttempt = null;
@@ -102,13 +116,14 @@ export class RemoteFiles {
   }
 
   update(lease, capability, source) {
-    if (!capability || this.source !== source || (!source && this.lease !== lease)) {
+    const sourceChanged = this.source !== source;
+    if (!capability || sourceChanged || (!source && this.lease !== lease)) {
       this.partial = null;
       this.uploadAttempt = null;
       this.folder = null;
       this.folderAttempt = null;
     }
-    if (this.lease !== lease || !capability) {
+    if (this.lease !== lease || sourceChanged || !capability) {
       if (this.panel.open) this.panel.close();
       this.clear();
     }
@@ -121,6 +136,8 @@ export class RemoteFiles {
   clear() {
     this.request?.abort();
     this.request = null;
+    this.backgrounded = false;
+    this.canBackground = false;
     if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
     this.input.value = '';
     this.folderInput.value = '';
@@ -144,6 +161,11 @@ export class RemoteFiles {
     const busy = this.request !== null;
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
+    this.backgroundButton.hidden = !this.canBackground;
+    this.backgroundLabel.hidden = !this.backgrounded;
+    this.backgroundLabel.textContent = this.backgrounded ? (busy ? '传输中' : '查看结果') : '';
+    const announcement = this.backgrounded ? (busy ? '文件正在后台传输。' : this.status.textContent) : '';
+    if (this.backgroundStatus.textContent !== announcement) this.backgroundStatus.textContent = announcement;
     this.input.disabled = !enabled || busy;
     const allowFolder = enabled && Boolean(this.capability.directory_entries);
     this.folderInput.disabled = !allowFolder || busy || !('webkitdirectory' in this.folderInput);
@@ -191,12 +213,13 @@ export class RemoteFiles {
     }
   }
 
-  async perform(loading, work, bytes = 0) {
+  async perform(loading, work, {bytes = 0, background = false} = {}) {
     if (!this.panel.open || !this.lease || !this.capability || this.request) return;
     const controller = new AbortController();
     const lease = this.lease;
     this.request = controller;
-    const current = () => this.request === controller && this.panel.open && this.lease === lease;
+    this.canBackground = background;
+    const current = () => this.request === controller && this.lease === lease && (this.panel.open || this.backgrounded);
     const budgetRate = this.capability.transfer_budget_bytes_per_second;
     const transferMs = Number.isSafeInteger(budgetRate) && budgetRate > 0 ? Math.ceil(1000 * bytes / budgetRate) : 0;
     const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), 95000 + transferMs);
@@ -228,8 +251,9 @@ export class RemoteFiles {
       clearTimeout(timer);
       this.panel.removeEventListener('focusin', relinquishFocus);
       if (this.request === controller) {
-        const restoreFocus = focusedControl && current();
+        const restoreFocus = focusedControl && this.panel.open && current();
         this.request = null;
+        this.canBackground = false;
         this.transferProgress.hidden = true;
         this.render();
         if (restoreFocus && document.hasFocus() &&
@@ -368,7 +392,7 @@ export class RemoteFiles {
       this.folderAttempt = null;
       this.folderInput.value = '';
       this.status.textContent = '文件夹已存入远端 Remote Inbox。';
-    }, bytes);
+    }, {bytes, background: true});
   }
 
   async uploadBlob(name, body, ticket, retry, {post, json, lease, current}, manifest = {}) {
@@ -455,7 +479,7 @@ export class RemoteFiles {
         this.status.textContent = files.length === 1 ? latest :
           `已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
       }
-    }, bytes);
+    }, {bytes, background: true});
   }
 
   uploadResult(file, result) {
@@ -556,7 +580,7 @@ export class RemoteFiles {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
         offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current, signal);
-    }, file.bytes);
+    }, {bytes: file.bytes, background: true});
   }
 
   async receiveArchive() {
@@ -580,7 +604,7 @@ export class RemoteFiles {
       const revision = this.partial?.revision;
       await this.download({...plan, type: 'application/zip'},
         offset => json(path, {...offer, offset, archive_revision: revision}), current, signal);
-    }, this.capability?.archive_bytes ?? 0);
+    }, {bytes: this.capability?.archive_bytes ?? 0, background: true});
   }
 
   async download(plan, request, current, signal) {

@@ -45,7 +45,7 @@
     <button id="microphone" hidden disabled aria-label="麦克风" aria-pressed="false" aria-describedby="microphone-status">开启麦克风</button>
     <span id="microphone-status" role="status" hidden></span>
     <button id="clipboard-open" disabled title="此会话未启用剪贴板传输">剪贴板</button>
-    <button id="files-open" disabled title="此会话未启用文件传输">文件</button>
+    <button id="files-open" aria-haspopup="dialog" disabled title="此会话未启用文件传输">文件<span id="files-background-label" hidden></span></button>
     <button id="video-mode" type="button" aria-pressed="false" hidden>实时画面</button>
     <span id="video-status" role="status" class="visually-hidden"></span>
     <button id="reconnect">重新连接</button>
@@ -58,6 +58,7 @@
 </header>
 <span id="audio-status" role="status" class="visually-hidden"></span>
 <span id="local-text-result" role="status" class="visually-hidden"></span>
+<span id="files-background-status" role="status" class="visually-hidden"></span>
 <main id="desktop" aria-label="Luma 桌面"></main>
 <span id="preview-pan-help" hidden>原比例下，用方向键移动视野。按 Enter 或 Esc 返回远端桌面。</span>
 <dialog id="fixed-size-panel" aria-labelledby="fixed-size-title">
@@ -128,7 +129,10 @@
 <dialog id="files-panel" aria-labelledby="files-title">
   <div class="dialog-heading">
     <h2 id="files-title">文件传输</h2>
-    <form method="dialog"><button>关闭</button></form>
+    <div class="files-dialog-actions">
+      <button id="files-background" type="button" hidden>后台传输</button>
+      <form method="dialog"><button>关闭</button></form>
+    </div>
   </div>
   <div class="dialog-body">
     <label for="files-input">上传到远端 Remote Inbox</label>

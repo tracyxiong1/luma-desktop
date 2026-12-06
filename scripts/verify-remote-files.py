@@ -316,6 +316,7 @@ def hold_download_prefix(page, endpoint, limit=None):
             probe.interrupt = false;
             const body = response.body.getReader();
             let first = true;
+            let held = false;
             return {ok: true, headers: response.headers, body: {getReader: () => ({
                 async read() {
                     if (first) {
@@ -325,12 +326,24 @@ def hold_download_prefix(page, endpoint, limit=None):
                         probe.prefix = chunk.value.byteLength;
                         return chunk;
                     }
-                    await new Promise((resolve, reject) => {
-                        probe.breakRead = () => reject(new TypeError('interrupted download'));
-                        if (options.signal.aborted) probe.breakRead();
-                        else options.signal.addEventListener('abort', probe.breakRead, {once: true});
-                        probe.waiting = true;
-                    });
+                    if (!held) {
+                        held = true;
+                        await new Promise((resolve, reject) => {
+                            const interrupt = () => {
+                                options.signal.removeEventListener('abort', interrupt);
+                                reject(new TypeError('interrupted download'));
+                            };
+                            probe.breakRead = interrupt;
+                            probe.releaseRead = () => {
+                                options.signal.removeEventListener('abort', interrupt);
+                                resolve();
+                            };
+                            if (options.signal.aborted) interrupt();
+                            else options.signal.addEventListener('abort', interrupt, {once: true});
+                            probe.waiting = true;
+                        });
+                    }
+                    return body.read();
                 },
                 releaseLock() {
                     void body.cancel().catch(() => {});
@@ -339,6 +352,106 @@ def hold_download_prefix(page, endpoint, limit=None):
             })}};
         };
     }""", [endpoint, limit])
+
+
+def exercise_background_transfer(desk, inbox, outbox, downloads, record):
+    page = desk.page
+    name = 'background-transfer.bin'
+    source, saved, received = outbox/name, downloads/name, inbox/name
+    payload = hashlib.shake_256(b'background transfer').digest(768 * 1024)
+    source.write_bytes(payload)
+    note = wait(lambda: desk.window('org.luma.Probe'), 'original Notes is mapped')
+    note_report = desk.run/'qt-ime.json'
+    lease = desk.leases[-1]
+    background = page.locator('#files-background')
+    label = page.locator('#files-background-label')
+    progress = page.locator('#files-progress')
+    status = page.locator('#files-background-status')
+
+    def use_notes(text):
+        desk.click(note, dict(x=90, y=160, width=30, height=20))
+        wait(lambda: READ(note_report).get('focused'), 'actual Notes keyboard focus')
+        page.keyboard.press('Control+a')
+        page.keyboard.type(text)
+        wait(lambda: READ(note_report).get('text') == text, 'the original Notes accepts browser keystrokes')
+        expect(desk.canvas).to_be_focused()
+
+    try:
+        hold_download_prefix(page, '/files/download')
+        try:
+            desk.button.click()
+            action = desk.panel.get_by_role('button', name=name, exact=True)
+            expect(action).to_be_enabled()
+            expect(background).to_be_hidden()
+            page.evaluate('() => { window.downloadProbe.interrupt = true; }')
+            action.click()
+            wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'the download holds after real bytes')
+            prefix = page.evaluate('() => window.downloadProbe.prefix')
+            assert 0 < prefix < len(payload)
+            expect(progress).to_have_attribute('value', str(prefix))
+            background.press('Enter')
+            expect(desk.panel).to_be_hidden()
+            expect(desk.button).to_be_focused()
+            expect(label).to_have_text('传输中')
+            use_notes('editing during download')
+            desk.button.click()
+            expect(progress).to_have_attribute('value', str(prefix))
+            expect(action).to_be_disabled()
+            assert page.evaluate('() => window.downloadProbe.requests.length') == 1
+            background.click()
+            use_notes('download can finish in the background')
+            page.evaluate('() => window.downloadProbe.releaseRead()')
+            expect(label).to_have_text('查看结果')
+            expect(status).to_have_text('文件已交给浏览器保存。')
+            expect(desk.canvas).to_be_focused()
+            wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'background download saves the original bytes')
+            desk.button.click()
+            expect(desk.status).to_have_text('文件已交给浏览器保存。')
+            expect(progress).to_be_hidden()
+            desk.close_panel()
+        finally:
+            page.evaluate('() => window.downloadProbe.restore()')
+        record('background download permits real Notes editing, reopens the same partial and saves without taking focus')
+
+        page.evaluate("""() => {
+            const fetchNetwork = window.fetch;
+            const probe = window.backgroundUpload = {restore: () => { window.fetch = fetchNetwork; }};
+            window.fetch = async (path, options) => {
+                const reply = await fetchNetwork(path, options);
+                if (path === '/files/upload/resume') await new Promise(resolve => { probe.release = resolve; });
+                return reply;
+            };
+        }""")
+        try:
+            desk.button.click()
+            page.locator('#files-input').set_input_files({
+                'name':name,'mimeType':'application/octet-stream','buffer':payload})
+            page.locator('#files-upload').click()
+            wait(lambda: page.evaluate('() => Boolean(window.backgroundUpload.release)'), 'gateway upload reply arrives')
+            background.click()
+            expect(label).to_have_text('传输中')
+            use_notes('editing during upload confirmation')
+            page.evaluate('() => window.backgroundUpload.release()')
+            expect(label).to_have_text('查看结果')
+            expect(status).to_contain_text('已存入远端 Remote Inbox')
+            expect(desk.canvas).to_be_focused()
+            assert received.read_bytes() == payload
+            desk.button.click()
+            expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+            expect(page.locator('#files-results')).to_contain_text(name)
+            desk.close_panel()
+        finally:
+            page.evaluate('() => window.backgroundUpload.restore()')
+        assert desk.leases[-1] == lease and desk.owner()['browser_lease'] == lease
+        current_note = desk.window('org.luma.Probe')
+        assert current_note['id'] == note['id'] and current_note['pid'] == note['pid']
+        record('background upload keeps the original desktop and shows the server-confirmed result on reopening')
+        (desk.run/'file-transfer-background.json').write_text(json.dumps(dict(
+            payload_sha256=hashlib.sha256(payload).hexdigest(), actual_partial_bytes=prefix,
+            same_lease=True, same_notes=True, background_results=['download', 'upload']), indent=2)+'\n')
+    finally:
+        for path in (source, saved, received):
+            path.unlink(missing_ok=True)
 
 
 def exercise_resumable_download(desk, outbox, downloads, record, *, download_event=False):
@@ -390,6 +503,9 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
     try:
         desk.button.click()
         retained = interrupt()
+        page.locator('#files-background').click()
+        expect(desk.panel).to_be_hidden()
+        expect(page.locator('#files-background-label')).to_have_text('传输中')
         old_lease = desk.leases[-1]
         status = page.evaluate("""async lease => (await fetch('/disconnect', {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease})
@@ -397,6 +513,7 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         assert status == 202
         page.locator('body[data-state="disconnected"], body[data-state="lost"]').wait_for()
         expect(desk.panel).to_be_hidden()
+        expect(page.locator('#files-background-label')).to_be_hidden()
         wait(lambda: desk.owner()['phase']=='fenced', 'real old RFB lease retires')
         page.locator('#reconnect').click()
         desk.ready()
@@ -410,7 +527,7 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         expect(page.locator('#files-progress')).to_be_hidden()
         requested = page.evaluate('() => window.downloadProbe.requests')
         assert requested == [dict(request, offset=0, lease=old_lease), dict(request, offset=retained, lease=fresh_lease)]
-        record('the browser resumes the original bytes with the new authenticated lease after a disconnect')
+        record('disconnect clears the background notice and a fresh authenticated lease resumes the exact partial')
 
         saved.unlink()
         retained_again = interrupt()
@@ -1001,6 +1118,7 @@ def exercise(desk, commands, downloads, playwright, record):
     record('file exchange checks same-origin browser lease and rejects non-leaf or unsupported names')
 
     exercise_panel_reopen(desk, inbox, outbox, record)
+    exercise_background_transfer(desk,inbox,outbox,downloads,record)
 
     desk.button.click()
     expect(desk.status).to_contain_text('没有可下载')
