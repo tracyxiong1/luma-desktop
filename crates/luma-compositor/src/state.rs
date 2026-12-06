@@ -103,6 +103,7 @@ pub struct Luma {
     // Preserve the requested work-area offset while output geometry clamps it.
     pub(crate) floating_position_offsets: HashMap<Window, Point<i32, Logical>>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
+    pub(crate) tile_margins: bool,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
@@ -299,6 +300,7 @@ impl Luma {
             resize_outputs: HashMap::new(),
             floating_position_offsets: HashMap::new(),
             tile_preview: None,
+            tile_margins: false,
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),

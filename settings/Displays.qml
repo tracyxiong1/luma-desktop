@@ -215,7 +215,8 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               menuBarAutoHideChoice, titleBarDoubleClickChoice, translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
+               menuBarAutoHideChoice, titleBarDoubleClickChoice, tileMarginsCheck,
+               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck].concat(
                    hotCornerRows().flatMap(row => [row.actionControl, row.modifierControl]))
             : (section === "applications" ? defaultApplicationsPage.focusControls
@@ -302,6 +303,7 @@ ApplicationWindow {
             title_bar_double_click: theme.titleBarDoubleClick, title_bar_double_click_control: box(titleBarDoubleClickChoice),
             title_bar_double_click_popup: titleBarDoubleClickChoice.popup.visible,
             title_bar_double_click_highlighted: titleBarDoubleClickChoice.highlightedIndex,
+            tile_margins: theme.tileMargins, tile_margins_control: box(tileMarginsCheck),
             hot_corners: hotCornerRows().map(row => ({key: row.modelData.key,
                 action: box(row.actionControl), modifier: box(row.modifierControl),
                 action_popup: row.actionControl.popup.visible, modifier_popup: row.modifierControl.popup.visible,
@@ -593,6 +595,8 @@ ApplicationWindow {
                     keywords: "menu bar visibility auto hide desktop fullscreen top edge 菜单栏 自动 隐藏 全屏"},
                 {title: qsTr("Double-click title bar"), section: "appearance", navigation: appearanceNavigation,
                     destination: titleBarDoubleClickChoice, keywords: "window titlebar fill zoom minimize title bar 双击 标题栏 填满 最小化"},
+                {title: qsTr("Tiled window margins"), section: "appearance", navigation: appearanceNavigation,
+                    destination: tileMarginsCheck, keywords: "tiling gap spacing windows 平铺 边距 间距"},
                 {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
@@ -1021,6 +1025,15 @@ ApplicationWindow {
                             function onClosed() { window.record() }
                         }
                     }
+                }
+                CheckBox {
+                    id: tileMarginsCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Tiled window margins")
+                    Accessible.description: qsTr("Leave space around tiled windows when their size limits allow it.")
+                    checked: theme.tileMargins
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseTileMargins(!theme.tileMargins)
                 }
                 CheckBox {
                     id: translucentMenuBarCheck

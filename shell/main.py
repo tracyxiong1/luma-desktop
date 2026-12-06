@@ -632,6 +632,7 @@ class Desktop(QObject):
         self._hot_corners = None
         self._wallpaper_click = None
         self._title_bar_double_click = None
+        self._tile_margins = None
         self._dock_material = None
         self._dock_layout = None
         self._popup_material = None
@@ -1120,6 +1121,10 @@ class Desktop(QObject):
         if title_bar_double_click != self._title_bar_double_click:
             self._title_bar_double_click = title_bar_double_click
             self.command("set_title_bar_double_click", action=title_bar_double_click)
+        tile_margins = self._appearance.tileMargins
+        if tile_margins != self._tile_margins:
+            self._tile_margins = tile_margins
+            self.command("set_tile_margins", enabled=tile_margins)
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1183,6 +1188,7 @@ class Desktop(QObject):
                     self._hot_corners = None
                     self._wallpaper_click = None
                     self._title_bar_double_click = None
+                    self._tile_margins = None
                     self._dock_material = None
                     self._dock_layout = None
                     self._popup_material = None

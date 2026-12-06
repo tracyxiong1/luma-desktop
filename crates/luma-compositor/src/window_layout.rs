@@ -635,7 +635,7 @@ impl Luma {
             .filter(|layout| !layout.fullscreen)
             .and_then(|layout| layout.tile)
         {
-            size_refusal(window, tile.rect(area).size)
+            size_refusal(window, self.tile_rect(window, tile, area).size)
                 .is_none()
                 .then_some(destination)
         } else {
@@ -917,7 +917,10 @@ impl Luma {
     }
 
     pub fn tile_refusal(&self, window: &Window, tile: Tile) -> Option<&'static str> {
-        size_refusal(window, tile.rect(self.window_work_area(window)?).size)
+        size_refusal(
+            window,
+            self.tile_rect(window, tile, self.window_work_area(window)?).size,
+        )
     }
 
     pub fn tile_drag_floating_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
@@ -1183,7 +1186,7 @@ impl Luma {
         } else {
             if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
                 configured_tile = work_area
-                    .map(|area| tile.rect(area))
+                    .map(|area| self.tile_rect(window, tile, area))
                     .filter(|rect| size_refusal(window, rect.size).is_none())
                     .map(|rect| (tile, rect));
                 if configured_tile.is_none() {
@@ -1307,6 +1310,18 @@ impl Luma {
             }
             return;
         };
+        if self.tile_margins
+            && layout.drag_restore.is_none()
+            && layout.configured_tile.is_some_and(|(tile, rect)| {
+                self.layout_output(window, &layout)
+                    .and_then(|output| self.output_work_area(&output))
+                    .is_some_and(|area| self.tile_rect(window, tile, area) != rect)
+            })
+        {
+            // A client can commit new size hints after accepting its tile.
+            self.send_wayland_layout(window, top);
+            return;
+        }
         if layout.before_output_fit.is_some() && layout.pending.is_none() {
             // A client can complete the fit with a cropped frame and expand
             // its viewport on a later commit without another configure.

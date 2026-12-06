@@ -257,7 +257,7 @@ impl Luma {
             return Some(X11LayoutTarget::exact(rect));
         }
         if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
-            return Some(X11LayoutTarget::exact(tile.rect(work)));
+            return Some(X11LayoutTarget::exact(self.tile_rect(window, tile, work)));
         }
         if layout.maximized == (false, false)
             && layout.floating.is_some()
@@ -337,7 +337,19 @@ impl Luma {
             let pointer = self.seat.get_pointer().unwrap();
             self.update_tile_preview(window, pointer.current_location());
         }
-        if self.x11_tile_is_invalid(window) {
+        let target_changed = self.tile_margins
+            && self.window_layouts.get(window).is_some_and(|layout| {
+                layout.tile.is_some()
+                    && !layout.fullscreen
+                    && layout.drag_restore.is_none()
+                    && !self.minimized_windows.contains_key(window)
+                    && self.x11_layout_geometry(window).is_some_and(|target| {
+                        let configured = layout.x11.as_ref().and_then(|x11| x11.pending)
+                            .or_else(|| layout.applied_tile.map(|(_, rect)| rect));
+                        configured.is_some_and(|configured| configured != target)
+                    })
+            });
+        if target_changed || self.x11_tile_is_invalid(window) {
             self.configure_x11_layout(window);
         }
     }

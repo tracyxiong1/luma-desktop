@@ -99,6 +99,10 @@ class Appearance(QObject):
         return self._preference.title_bar_double_click
 
     @Property(bool, notify=changed)
+    def tileMargins(self):
+        return self._preference.tile_margins
+
+    @Property(bool, notify=changed)
     def translucentDock(self):
         return self._preference.translucent_dock
 
@@ -251,6 +255,10 @@ class Appearance(QObject):
     @Slot(str, result=bool)
     def chooseTitleBarDoubleClick(self, action):
         return action in TITLE_BAR_DOUBLE_CLICK_ACTIONS and self.save_preference(title_bar_double_click=action)
+
+    @Slot(bool, result=bool)
+    def chooseTileMargins(self, enabled):
+        return self.save_preference(tile_margins=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):

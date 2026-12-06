@@ -739,6 +739,16 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_auto_hide");
                             }
                         }
+                        "set_tile_margins" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(enabled) = request["enabled"].as_bool() {
+                                state.set_tile_margins(enabled);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_tile_margins");
+                            }
+                        }
                         "set_title_bar_double_click" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -2041,6 +2051,7 @@ impl Luma {
             "hot_corners":self.hot_corners.bindings,
             "wallpaper_click":self.wallpaper_click.mode,
             "title_bar_double_click":self.title_bar_double_click,
+            "tile_margins":self.tile_margins,
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),

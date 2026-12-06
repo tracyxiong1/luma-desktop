@@ -65,6 +65,7 @@ class Preferences:
     hot_corners: tuple[HotCorner, ...] = (HotCorner(),) * len(HOT_CORNER_NAMES)
     wallpaper_click: str = 'off'
     title_bar_double_click: str = 'fill'
+    tile_margins: bool = False
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -106,6 +107,8 @@ class Preferences:
             value['wallpaper_click'] = self.wallpaper_click
         if self.title_bar_double_click != Preferences.title_bar_double_click:
             value['title_bar_double_click'] = self.title_bar_double_click
+        if self.tile_margins:
+            value['tile_margins'] = True
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
         if self.accent != Preferences.accent:
@@ -148,6 +151,7 @@ def read_preference(path, source):
     menu_bar_auto_hide = preference.get('menu_bar_auto_hide', Preferences.menu_bar_auto_hide)
     wallpaper_click = preference.get('wallpaper_click', Preferences.wallpaper_click)
     title_bar_double_click = preference.get('title_bar_double_click', Preferences.title_bar_double_click)
+    tile_margins = preference.get('tile_margins', False)
     light_at = preference.get('light_at', Preferences.light_at)
     dark_at = preference.get('dark_at', Preferences.dark_at)
     accent = preference.get('accent', Preferences.accent)
@@ -160,10 +164,12 @@ def read_preference(path, source):
             or menu_bar_auto_hide not in MENU_BAR_AUTO_HIDE_MODES
             or wallpaper_click not in WALLPAPER_CLICK_MODES
             or title_bar_double_click not in TITLE_BAR_DOUBLE_CLICK_ACTIONS
+            or type(tile_margins) is not bool
             or not valid_schedule(light_at, dark_at)
             or not isinstance(accent, str) or accent not in source['accents']):
         raise ValueError('Invalid appearance preference')
     return Preferences(scheme, reduced, contrast, light_at, dark_at, accent,
                        translucent_menu_bar, translucent_dock, translucent_popups, application_blur, dock_auto_hide,
                        dock_size, dock_position, dock_magnification, menu_bar_auto_hide,
-                       read_hot_corners(preference.get('hot_corners', {})), wallpaper_click, title_bar_double_click)
+                       read_hot_corners(preference.get('hot_corners', {})), wallpaper_click, title_bar_double_click,
+                       tile_margins)

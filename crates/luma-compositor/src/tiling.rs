@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
@@ -8,6 +10,8 @@ use smithay::{
 };
 
 use crate::Luma;
+
+const TILE_MARGIN: i32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +103,7 @@ impl Tile {
         Self::ALL.into_iter().find(|tile| tile.command() == command)
     }
 
-    pub fn rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    fn rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let (half_width, half_height) = (area.size.w / 2, area.size.h / 2);
         let (x, width) = match self {
             Self::Left | Self::TopLeft | Self::BottomLeft => (0, half_width),
@@ -195,6 +199,61 @@ pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'stati
 }
 
 impl Luma {
+    pub(crate) fn tile_rect(
+        &self,
+        window: &Window,
+        tile: Tile,
+        area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let cell = tile.rect(area);
+        if self.tile_margins && cell.size.w > 2 * TILE_MARGIN && cell.size.h > 2 * TILE_MARGIN {
+            let inset = Rectangle::new(
+                cell.loc + Point::from((TILE_MARGIN, TILE_MARGIN)),
+                (cell.size.w - 2 * TILE_MARGIN, cell.size.h - 2 * TILE_MARGIN).into(),
+            );
+            if size_refusal(window, inset.size).is_none() {
+                return inset;
+            }
+        }
+        cell
+    }
+
+    pub(crate) fn set_tile_margins(&mut self, enabled: bool) {
+        if self.tile_margins == enabled {
+            return;
+        }
+        self.tile_margins = enabled;
+        self.clear_tile_preview();
+        let tiled: Vec<_> = self
+            .window_layouts
+            .iter()
+            .filter(|(window, layout)| {
+                layout.tile.is_some()
+                    && layout.maximized == (false, false)
+                    && !layout.fullscreen
+                    && layout.drag_restore.is_none()
+                    && layout.before_output_fit.is_none()
+                    && !self.minimized_windows.contains_key(*window)
+            })
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in tiled {
+            self.configure_window_layout(&window);
+            // A hidden workspace does not continuously deliver frame callbacks.
+            if !self.window_is_presented(&window) {
+                if let Some(output) = self.window_output(&window) {
+                    window.send_frame(
+                        output,
+                        self.start_time.elapsed(),
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
+            }
+        }
+        self.needs_redraw = true;
+    }
+
     pub fn can_tile(&self, window: &Window) -> bool {
         (window.toplevel().is_some()
             || window
@@ -221,7 +280,7 @@ impl Luma {
             self.clear_tile_preview();
             return;
         };
-        let rect = tile.rect(area);
+        let rect = self.tile_rect(window, tile, area);
         let refusal = size_refusal(window, rect.size);
         if self.tile_preview.as_ref().is_some_and(|preview| {
             preview.window == *window
@@ -261,7 +320,7 @@ impl Luma {
 
     pub fn tile_at_release(&self, window: &Window) -> Option<(Tile, smithay::output::Output)> {
         let preview = self.tile_preview.as_ref()?;
-        let rect = preview.tile.rect(self.output_work_area(&preview.output)?);
+        let rect = self.tile_rect(window, preview.tile, self.output_work_area(&preview.output)?);
         (preview.window == *window
             && preview.refusal.is_none()
             && rect == preview.rect

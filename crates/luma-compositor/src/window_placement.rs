@@ -1032,7 +1032,7 @@ impl Luma {
                     if axes.1 { area.size.h } else { bounded.h },
                 ))
             },
-            |tile| tile.rect(area).size,
+            |tile| self.tile_rect(window, tile, area).size,
         );
         if size_refusal(window, base_size).is_some() {
             axes = (false, false);
@@ -1118,7 +1118,7 @@ impl Luma {
             let target = if saved.fullscreen {
                 self.space.output_geometry(&output)
             } else {
-                Some(tile.map_or(area, |tile| tile.rect(area)))
+                Some(tile.map_or(area, |tile| self.tile_rect(window, tile, area)))
             };
             if target.is_some_and(|target| size_refusal(window, target.size).is_none()) {
                 let mut layout = WindowLayout::restored(
