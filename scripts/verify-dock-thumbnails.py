@@ -268,7 +268,7 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
             # Changing the scale retires the original Dock entry context.
             focus(first)
             frame = pixels_in_strip(first, 2, 'the updated thumbnail is clipped in the resized right Dock')
-            record('changing scale recomputes the placement for the same XWayland client', **frame)
+            record('changing scale recomputes the placement for the same original client', **frame)
             desk.remote.close(desk.control)
             wait(lambda: not state()['minimized_dock_previews'], 'the inactive remote lease hides the previews')
 
