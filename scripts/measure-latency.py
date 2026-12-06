@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import random
+import re
 import runpy
 import signal
 import socket
@@ -46,6 +47,7 @@ NETWORK_PROFILES = {
     'rtt20-unlimited': (.01, None), 'rtt0-50mbps': (0, 50_000_000),
 }
 LOSS_ORIGIN_NAMESPACE = 'LUMA_LATENCY_LOSS_ORIGIN_NETNS'
+FRAME_ENCODING_LOG = re.compile(rb'(?:Using (hextile|tight) encoding| to (hextile|tight) Encoding) for client')
 
 
 def isolate_tcp_packet_loss():
@@ -632,6 +634,13 @@ def framebuffer_update_mode(page):
     }''')
 
 
+def frame_encoding_history(exporter_log, offset):
+    with exporter_log.open('rb') as stream:
+        stream.seek(offset)
+        return [(initial or switched).decode('ascii') for initial, switched in
+                FRAME_ENCODING_LOG.findall(stream.read())]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
@@ -658,8 +667,11 @@ def main():
                         help='display on which the measured application receives input')
     parser.add_argument('--input-kind', choices=('keyboard', 'pointer'), default='keyboard',
                         help='sample Space keydown or a left mouse press')
-    parser.add_argument('--bandwidth-saving', action='store_true',
-                        help='enable the viewer’s lossless bandwidth-saving option')
+    bandwidth_options = parser.add_mutually_exclusive_group()
+    bandwidth_options.add_argument('--bandwidth-saving', action='store_true',
+                                   help='force the viewer’s lossless bandwidth-saving option')
+    bandwidth_options.add_argument('--automatic-bandwidth', action='store_true',
+                                   help='leave the viewer in automatic encoding mode and record exporter decisions')
     parser.add_argument('--expect-framebuffer-updates', choices=('pull', 'continuous'),
                         help='require the selected viewer to report this framebuffer update mode')
     parser.add_argument('--rfb-timing', action='store_true',
@@ -756,6 +768,7 @@ def main():
               'mixed_dpi_dual_output': args.mixed_dpi_dual_output,
               'input_output': args.input_output,
               'bandwidth_saving': args.bandwidth_saving,
+              'bandwidth_mode': 'automatic' if args.automatic_bandwidth else 'manual',
               'expected_framebuffer_updates': args.expect_framebuffer_updates,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'rfb_rectangles': args.rfb_rectangles,
@@ -774,6 +787,8 @@ def main():
         result['network_model'] = 'private loopback with port-scoped TCP netem; relay profiles calibrated without loss'
         result['tcp_loss_percent'] = args.tcp_loss_percent
         result['network_namespace'] = loss_namespace
+    if args.automatic_bandwidth:
+        result['automatic_encoding_observations'] = []
     if manifest:
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     process = fixture = load = browser = proxy = session = host_probe = browser_probe = None
@@ -894,16 +909,23 @@ def main():
                 width, height = DUAL_SIZE if args.mixed_dpi_dual_output else (1280, 800)
                 set_fixed_viewer_size(page, width, height)
                 bandwidth = page.locator('#bandwidth-saving')
-                switch_offset = exporter_log.stat().st_size
-                changed = bandwidth.evaluate('''(input, requested) => {
-                    const changed = input.checked !== requested;
-                    input.checked = requested;
-                    input.dispatchEvent(new Event('change', {bubbles: true}));
-                    return changed;
-                }''', args.bandwidth_saving)
-                assert bandwidth.get_attribute('data-mode') == 'manual'
-                encoding = 'tight' if args.bandwidth_saving else 'hextile'
-                wait_for_frame_encoding(exporter_log, encoding, switch_offset if changed else export_offset)
+                if args.automatic_bandwidth:
+                    expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+                    initial_encodings = wait(lambda: frame_encoding_history(exporter_log, export_offset),
+                                             'exporter selects the automatic encoding')
+                    automatic_encoding = {'link': name, 'scale': scale, 'after_resize': initial_encodings}
+                    result['automatic_encoding_observations'].append(automatic_encoding)
+                else:
+                    switch_offset = exporter_log.stat().st_size
+                    changed = bandwidth.evaluate('''(input, requested) => {
+                        const changed = input.checked !== requested;
+                        input.checked = requested;
+                        input.dispatchEvent(new Event('change', {bubbles: true}));
+                        return changed;
+                    }''', args.bandwidth_saving)
+                    assert bandwidth.get_attribute('data-mode') == 'manual'
+                    encoding = 'tight' if args.bandwidth_saving else 'hextile'
+                    wait_for_frame_encoding(exporter_log, encoding, switch_offset if changed else export_offset)
                 browser.focus()
                 if fixture is None:
                     fixture_command = [*probe, '--pointer-latency'] if event == 'pointer' else probe
@@ -1021,6 +1043,9 @@ def main():
                 redraw_before = control.request('metrics')
                 relay_before = proxy.latest().copy() if proxy else None
                 packets_before = tcp_packet_counters() if loss_namespace else None
+                if args.automatic_bandwidth:
+                    before_sampling = frame_encoding_history(exporter_log, export_offset)
+                    automatic_encoding['before_sampling'] = before_sampling
                 spacing = []
                 for index in range(args.samples + 10):
                     delay_ms = rng.uniform(*args.spacing_ms)
@@ -1039,6 +1064,13 @@ def main():
                     if args.browser_window_timing and not args.window_pixels_only:
                         wait_for_marker(browser_probe, browser_path, sequence + index + 1)
                 page.evaluate('latency.stop()')
+                if args.automatic_bandwidth:
+                    expect(bandwidth).to_have_attribute('data-mode', 'automatic')
+                    through_sampling = frame_encoding_history(exporter_log, export_offset)
+                    assert through_sampling[:len(before_sampling)] == before_sampling
+                    during_sampling = through_sampling[len(before_sampling) - 1:]
+                    automatic_encoding['during_sampling'] = during_sampling
+                    encoding = 'mixed' if len(set(during_sampling)) > 1 else during_sampling[0]
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
                 relay_after = proxy.latest().copy() if proxy else None
                 if packets_before:
