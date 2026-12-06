@@ -1825,17 +1825,8 @@ ApplicationWindow {
         onTriggered: fileTasks.pasteFiles()
     }
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
-    component CompactActionItem: MenuItem {
-        id: actionItem
-        required property Action command
-        text: command.text
-        // Read availability while the menu is visible and preserve it through closing.
-        Binding on enabled {
-            when: actionsMenu.visible
-            value: command.enabled
-            restoreMode: Binding.RestoreNone
-        }
-        onTriggered: command.trigger(actionItem)
+    component CompactMenuItem: ContextAction {
+        included: true
         readonly property color labelColor: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
         palette.windowText: labelColor
         palette.text: labelColor
@@ -1849,6 +1840,18 @@ ApplicationWindow {
                 event.accepted = true
             }
         }
+    }
+    component CompactActionItem: CompactMenuItem {
+        id: actionItem
+        required property Action command
+        text: command.text
+        // Read availability while the menu is visible and preserve it through closing.
+        Binding on enabled {
+            when: actionsMenu.visible
+            value: command.enabled
+            restoreMode: Binding.RestoreNone
+        }
+        onTriggered: command.trigger(actionItem)
     }
     Drawer {
         id: placesDrawer
@@ -2346,14 +2349,27 @@ ApplicationWindow {
                     width: Math.min(256, root.width - 16)
                     height: Math.min(implicitHeight, root.contentItem.height - 16)
                     property bool returnFocusToList: false
+                    function revealCurrent() {
+                        if (!opened) return
+                        const row = itemAt(currentIndex)
+                        if (!row) return
+                        const viewport = contentItem
+                        viewport.forceLayout()
+                        viewport.positionViewAtIndex(currentIndex, ListView.Contain)
+                        // Hidden short-only items can leave a partial row after Qt's index-based scroll.
+                        const top = row.mapToItem(viewport, 0, 0).y
+                        if (top < 0) viewport.contentY += top
+                        else if (top + row.height > viewport.height)
+                            viewport.contentY += top + row.height - viewport.height
+                    }
                     function focusFrom(start, direction) {
                         for (let step = 0; step < count; ++step) {
                             const index = (start + step * direction + count) % count
                             const candidate = itemAt(index)
                             if (!candidate || !candidate.text || !candidate.enabled || !candidate.visible) continue
                             currentIndex = index
-                            contentItem.positionViewAtIndex(index, ListView.Contain)
                             candidate.forceActiveFocus(Qt.TabFocusReason)
+                            Qt.callLater(revealCurrent)
                             break
                         }
                     }
@@ -2375,10 +2391,10 @@ ApplicationWindow {
                     }
                     CompactActionItem { objectName: "newFolderTask"; command: newFolderAction }
                     CompactActionItem { command: openWithAction }
-                    ContextAction { objectName: "shortQueue"; included: root.shortBrowser; action: queueAction }
-                    ContextAction { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
-                    ContextAction { included: root.shortBrowser && root.canReopenTab; text: qsTr("Reopen Closed Tab"); onTriggered: root.reopenTab(false) }
+                    CompactActionItem { objectName: "shortQueue"; included: root.shortBrowser; command: queueAction }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
+                    CompactMenuItem { included: root.shortBrowser && root.canReopenTab; text: qsTr("Reopen Closed Tab"); onTriggered: root.reopenTab(false) }
                     MenuSeparator {}
                     CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
                     CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
@@ -2390,16 +2406,16 @@ ApplicationWindow {
                     MenuSeparator {}
                     CompactActionItem { objectName: "undoTask"; command: undoAction }
                     CompactActionItem { objectName: "taskHistory"; command: historyAction }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
-                    ContextAction { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
-                    ContextAction { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
-                    ContextAction { included: root.shortBrowser; text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files"); onTriggered: browser.setHidden(!browser.showHidden) }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
+                    CompactMenuItem { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
+                    CompactMenuItem { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
+                    CompactMenuItem { included: root.shortBrowser; text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files"); onTriggered: browser.setHidden(!browser.showHidden) }
                     MenuSeparator { visible: root.shortBrowser; height: visible ? implicitHeight : 0 }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Name"); onTriggered: browser.setSort(0) }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Size"); onTriggered: browser.setSort(1) }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Modified"); onTriggered: browser.setSort(2) }
-                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Kind"); onTriggered: browser.setSort(3) }
-                    ContextAction { included: root.shortBrowser; text: browser.descending ? qsTr("Ascending Order") : qsTr("Descending Order"); onTriggered: browser.setDescending(!browser.descending) }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Name"); onTriggered: browser.setSort(0) }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Size"); onTriggered: browser.setSort(1) }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Modified"); onTriggered: browser.setSort(2) }
+                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Kind"); onTriggered: browser.setSort(3) }
+                    CompactMenuItem { included: root.shortBrowser; text: browser.descending ? qsTr("Ascending Order") : qsTr("Descending Order"); onTriggered: browser.setDescending(!browser.descending) }
                     CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
                 }
             }
@@ -3517,6 +3533,7 @@ ApplicationWindow {
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
+            compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),

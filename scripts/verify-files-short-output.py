@@ -83,6 +83,19 @@ def exercise(desk, home, result, record):
         geometry = wait(lambda: ui().get(control), f'actual {control} geometry')
         desk.click(desk.window(FILES), geometry)
 
+    def focused_action(name):
+        entry = next((item for item in ui().get('compactActions', ()) if item['name'] == name), None)
+        return entry and entry['geometry']['focused'] and entry['inView']
+
+    def reach_action(name):
+        for _ in range(30):
+            if focused_action(name):
+                return
+            before = ui()['compactActionsIndex']
+            desk.send('key', 'Down')
+            wait(lambda: ui()['compactActionsIndex'] != before, 'the Actions highlight moves')
+        assert focused_action(name), name
+
     go(home)
     resize(320, 360, compact=True)
     check_toolbar('320x360')
@@ -156,14 +169,7 @@ def exercise(desk, home, result, record):
 
     click('compactActionsButton')
     wait(lambda: ui().get('compactActionsOpen'), 'the short Actions menu reopens')
-    for _ in range(4):
-        view = ui()
-        queue = next(item for item in view['compactActions'] if item['name'] == 'shortQueue')
-        if queue['geometry']['focused']:
-            break
-        desk.send('key', 'Down')
-        wait(lambda: ui()['compactActionsIndex'] != view['compactActionsIndex'], 'the Actions highlight moves')
-    assert queue['geometry']['focused'] and queue['inView']
+    reach_action('shortQueue')
     desk.send('key', 'Return')
     wait(lambda: ui().get('queueVisible'), 'the file Queue opens from the short Actions menu')
     wait(lambda: (frame := ui().get('queueFrame')) and contained(frame, client)
@@ -173,6 +179,27 @@ def exercise(desk, home, result, record):
     resize(320, 240, compact=True)
     assert len(state()['tabs']) == 2
     record('Queue stays accessible and closing it restores the unscaled short browser')
+
+    desk.send('key', 'ctrl+l', 'Return', 'Home')
+    wait(lambda: ui().get('listingFocused') and state().get('selected_rows') == [0], 'the renamed folder is selected for Copy')
+    click('compactActionsButton')
+    wait(lambda: ui().get('compactActionsOpen'), 'the short Actions menu opens for the selected folder')
+    reach_action('shortQueue')
+    desk.send('key', 'End')
+    wait(lambda: focused_action('newWindowTask'), 'End from the short Queue row reaches the final Actions item')
+    view = ui()
+    result['short_actions_end'] = dict(viewport=view['compactActionsViewport'],
+                                      item=next(item['geometry'] for item in view['compactActions']
+                                                if item['name'] == 'newWindowTask'))
+    desk.send('key', 'Home')
+    wait(lambda: focused_action('newFolderTask'), 'Home returns to the first available Actions item')
+    reach_action('copyTask')
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('operationVisible') and ui().get('operationKind') == 'copy',
+         'the Copy dialog opens after traversing the short-only menu rows')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui().get('operationVisible'), 'Escape cancels the actual Copy dialog')
+    record('short Actions traversal reaches Copy and both ends of the menu without getting stuck on Queue')
 
     resize(960, 720, compact=False)
     go(home/'B-second')
