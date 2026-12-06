@@ -990,6 +990,8 @@ def main():
             navigate(parent)
             wait(lambda: ui()['generation'] > previous_scan, 'the replaced parent gets a fresh directory scan')
             settled(parent)
+            wait(lambda: (view := ui()['ui'])['active'] and view['listingFocused'],
+                 'the refreshed SaveFiles listing regains focus after address entry')
             click('newFolder')
             folder_prompt()
             batch = parent/'Batch folder'
