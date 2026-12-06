@@ -290,13 +290,15 @@ class ApplicationDirectory(QObject):
     @Property('QVariantMap', notify=changed)
     def automation(self):
         desktop = self.parent()
-        return desktop._automation.view(desktop.workspaces, desktop._system_actions.quiet_revision)
+        return desktop._automation.view(desktop.workspaces, desktop._system_actions.quiet_revision,
+                                        lock_available=desktop.sessionLockAvailable)
 
     @Slot()
     def reviewAutomation(self):
         desktop = self.parent()
         if self.automationMode and self.popup_visible and desktop.ready:
-            desktop._automation.review(desktop.workspaces, desktop._system_actions.quiet_revision)
+            desktop._automation.review(desktop.workspaces, desktop._system_actions.quiet_revision,
+                                       lock_available=desktop.sessionLockAvailable)
             self.search_changed()
 
     @Slot()
@@ -1262,7 +1264,8 @@ class Desktop(QObject):
                 self.record_state()
 
     def refresh_system_results(self):
-        self._automation.observe(self.workspaces, self._system_actions.quiet_revision)
+        self._automation.observe(self.workspaces, self._system_actions.quiet_revision,
+                                 lock_available=self.sessionLockAvailable)
         if self._directory.systemMode:
             self._directory.filter()
             self._directory.changed.emit()

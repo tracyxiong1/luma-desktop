@@ -359,7 +359,7 @@ def verify_launcher_lock(desktop, commands, record, result):
                 box = wait(lambda: shell()['switcher_ui']['catalog_actions']['result'], 'Lock Screen geometry')
                 desktop.click(dock(), box)
             else:
-                actor.press('Lock Screen')
+                actor.press('Lock Screen', 'list item')
 
             def reply():
                 row = shell()['system_actions']['last'] or {}

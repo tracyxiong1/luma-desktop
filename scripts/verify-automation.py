@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shlex
 import signal
 import tempfile
 import time
@@ -22,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, short_output=None, history_path=None, notification_preference=None):
+def exercise(desk, record, short_output=None, history_path=None, notification_preference=None, lock_commands=None):
     send = desk.send
 
     def shell():
@@ -198,6 +199,73 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
         record('resizing preserves the next step and cancel leaves the applied workspace switch intact')
         return
 
+    if lock_commands is not None:
+        assert desk.state()['session_lock_available']
+        edit('switch to desktop 4 then lock screen then switch to desktop 1')
+        draft('Switch to Desktop 4', 'Lock Screen', 'Switch to Desktop 1')
+        send('key', 'Return')
+        assert not shell()['system_actions']['last'] and state()['active'] == '1'
+        review('Next', 'Pending', 'Pending')
+        assert desk.control.request('metrics')['session_lock'] == 'unlocked'
+
+        step('switch', '4', click=True)
+        wait(lambda: state()['active'] == '4' and not shell()['catalog_popup_visible'], 'separate workspace confirmation')
+        plan('ready', ['Applied', 'Next', 'Pending'], 1)
+        assert not (lock_commands/'locked').exists()
+        record('review and the first workspace confirmation leave the session unlocked')
+
+        open_launcher()
+        if desk.remote:
+            send('key', 'Return')
+        else:
+            Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            actor = Accessibility(desk.session, desk.run)
+            try:
+                actor.press('Lock Screen', 'list item')
+            finally:
+                actor.close()
+
+        def locked_by_plan():
+            reply = shell()['system_actions']['last'] or {}
+            if (reply.get('action') == {'type': 'lock_session', 'source': 'launcher'}
+                    and reply.get('action_state') == 'applied' and reply.get('consumed') is True
+                    and not shell()['catalog_popup_visible']):
+                return reply
+
+        reply = wait(locked_by_plan, 'authenticated lock action closes the original Launcher')
+        assert reply['actor'] == ('input' if desk.remote else 'native_accessibility')
+
+        def protected():
+            metrics = desk.control.request('metrics')
+            return metrics['session_lock'] == 'locked' and not metrics['presented_windows']
+
+        wait(protected, 'real lock protects the desktop presentation')
+        session = desk.session
+        black = ((0, 0),) * 3
+        wait(lambda: capture(session['display'], session['xauthority'], desk.run/'plan-protected.png',
+                             session['host_window']).getextrema() == black, 'actual protected output is black')
+        (lock_commands/'draw').touch()
+        wait(lambda: (lock_commands/'painted').exists() and (lock_commands/'keyboard').exists(),
+             'lock surface is drawn and receives keyboard input')
+        send('key', 'z', 'Return')
+        wait(lambda: (lock_commands/'rejected').exists(), 'incorrect fixture input cannot unlock')
+        assert protected() and state()['active'] == '4'
+        plan('ready', ['Applied', 'Applied', 'Next'], 2)
+        assert shell()['system_actions']['last'] == reply
+        record('the lock step protects output and a rejected unlock leaves the later workspace step pending')
+
+        send('key', 'a', 'Return')
+        wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked', 'fixture unlock restores the desktop')
+        assert state()['active'] == '4' and shell()['system_actions']['last'] == reply
+        open_launcher()
+        plan('ready', ['Applied', 'Applied', 'Next'], 2)
+        step('switch', '1')
+        plan('completed', ['Applied', 'Applied', 'Applied'], 3)
+        wait(lambda: state()['active'] == '1' and not shell()['catalog_popup_visible'], 'fresh confirmation resumes the plan')
+        assert desk.window('org.luma.Probe')['id'] == notes['id']
+        record('unlock restores the reviewed plan and only a fresh confirmation switches to the original editor')
+        return
+
     if notification_preference is not None:
         def quiet_enabled():
             return shell()['top_panel']['notification_center']['quiet']
@@ -276,6 +344,14 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
     assert not shell()['filtered_catalog'] and shell()['system_actions']['last'] == prev
     assert not state()['desktop_shown']
     record('an unsupported instruction invalidates the whole draft and submits nothing')
+
+    if not desk.state()['session_lock_available']:
+        edit('show desktop then lock screen')
+        view = draft('Show Desktop', 'Lock Screen')
+        assert not view['canReview'] and view['summary'] == 'Lock Screen is unavailable.'
+        send('key', 'Return')
+        assert not state()['desktop_shown'] and shell()['system_actions']['last'] == prev
+        record('without a configured locker the reviewed plan cannot start or apply an earlier step')
 
     edit('show desktop then switch to desktop 99')
     view = draft('Show Desktop', 'Switch to Desktop 99')
@@ -460,6 +536,7 @@ def main():
     modes.add_argument('--short-output', action='store_true')
     modes.add_argument('--history', action='store_true', help='verify persisted history after replacing the real Shell')
     modes.add_argument('--notification-steps', action='store_true', help='verify plans that set Do Not Disturb')
+    modes.add_argument('--lock-steps', action='store_true', help='verify a mixed plan through actual lock and unlock')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
@@ -475,6 +552,10 @@ def main():
               'launch_owners.py', 'switcher_actions.py', 'catalog_search.py', 'notifications.py')),
              ROOT/'scripts/notification_service.py', ROOT/'scripts/profile_record.py', ROOT/'scripts/validation_shell_supervision.py',
              ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/workspaces.rs']
+    if args.lock_steps:
+        paths.extend(ROOT/name for name in ('scripts/verify-session-lock.py', 'scripts/run-session.py',
+                     'tests/clients/session-lock.c', 'crates/luma-compositor/src/session_lock.rs',
+                     'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   short_output={} if args.short_output else None, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
@@ -488,8 +569,19 @@ def main():
         if args.installed_bundle:
             product, bundle, launch = HELPERS['installed_launch'](*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-        flags = ('--profile', bundle['profile'] if bundle else args.profile)
-        with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
+        flags = ['--profile', bundle['profile'] if bundle else args.profile]
+        lock_commands = None
+        if args.lock_steps:
+            fixture = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
+            binary, _ = fixture['build_fixture'](base)
+            lock_commands = base/'lock-commands'
+            lock_commands.mkdir(mode=0o700)
+            wrapper = base/'locker'
+            wrapper.write_text('#!/bin/sh\nexec ' + shlex.join([str(binary), str(lock_commands)]) + '\n')
+            wrapper.chmod(0o700)
+            flags.extend(['--session-locker', str(wrapper)])
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.lock_steps and not args.remote_input else None
+        with launch(run, home, profile, remote=args.remote_input, extra_args=flags, extra_env=environment) as (process, session):
             if bundle:
                 assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
@@ -501,7 +593,7 @@ def main():
                     history = profile/'state/automation-history.json' if args.history else None
                     preference = profile/'config/luma/notification-quiet' if args.notification_steps else None
                     exercise(HELPERS['Desktop'](run, session, control, remote),
-                             record, result['short_output'], history, preference)
+                             record, result['short_output'], history, preference, lock_commands)
                 finally:
                     if remote:
                         remote.close(control)

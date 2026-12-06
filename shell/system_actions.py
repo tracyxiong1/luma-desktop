@@ -65,7 +65,7 @@ class SystemActions(WorkspaceActions):
         return choices
 
     def inverse(self, choice, state):
-        if (choice.quiet is not None or choice.key in (UNDO, LOCK.key)
+        if (choice.quiet is not None or choice.key == UNDO or choice.operation == LOCK.operation
                 or (choice.operation == 'switch' and state['desktop_shown'])):
             return None
         if choice.operation == 'switch':
@@ -81,7 +81,7 @@ class SystemActions(WorkspaceActions):
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 
     def service_operation(self, choice):
-        if choice.key == LOCK.key:
+        if choice.operation == LOCK.operation:
             return (('type', 'lock_session'), ('source', 'launcher'))
         if choice.quiet is not None:
             if not self.notifications.available or self.notifications.quiet_revision != choice.quiet_revision:
@@ -95,7 +95,7 @@ class SystemActions(WorkspaceActions):
         return self.begin(state, choice.operation, choice.destination, '', receipt)
 
     def finish_choice(self, handle, state, choice, receipt):
-        if choice.quiet is not None or choice.key == LOCK.key:
+        if choice.quiet is not None or choice.operation == LOCK.operation:
             action = self.take_press(handle)
             if action.operation != self.service_operation(choice):
                 raise ActionError('desktop_action_unavailable')

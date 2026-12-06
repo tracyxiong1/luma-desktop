@@ -6,7 +6,7 @@ import re
 from actions import canonical_u64
 from catalog_search import search_text
 from profile_record import read_private_json, write_private_json
-from system_actions import Choice, QUIET_OFF, QUIET_ON, RESTORE, SHOW
+from system_actions import Choice, LOCK, QUIET_OFF, QUIET_ON, RESTORE, SHOW
 
 
 MAX_STEPS = 6
@@ -22,6 +22,8 @@ SWITCH = re.compile(r'(?:switch to (?:desktop|workspace)\s+|切换到?\s*(?:桌�
 PHRASES = {
     'show desktop': SHOW, 'show the desktop': SHOW, '显示桌面': SHOW,
     'restore windows': RESTORE, 'restore the windows': RESTORE, '恢复窗口': RESTORE,
+    'lock screen': LOCK, 'lock the screen': LOCK, 'lock session': LOCK,
+    '锁屏': LOCK, '锁定屏幕': LOCK,
     'turn on do not disturb': QUIET_ON, 'enable do not disturb': QUIET_ON,
     '开启勿扰': QUIET_ON, '开启勿扰模式': QUIET_ON,
     'turn off do not disturb': QUIET_OFF, 'disable do not disturb': QUIET_OFF,
@@ -125,8 +127,9 @@ class Automation:
         self.index = 0
         self.generation += 1
 
-    def review(self, state, quiet_revision=''):
-        if self.status != 'draft' or not self.steps or self.unavailable(state, self.steps, quiet_revision):
+    def review(self, state, quiet_revision='', *, lock_available=False):
+        if (self.status != 'draft' or not self.steps
+                or self.unavailable(state, self.steps, quiet_revision, lock_available=lock_available)):
             return
         self.status = 'ready'
         self.save_progress(new=True)
@@ -168,7 +171,7 @@ class Automation:
         self.pending = ''
 
     @staticmethod
-    def unavailable(state, steps, quiet_revision, *, reviewed=False):
+    def unavailable(state, steps, quiet_revision, *, lock_available, reviewed=False):
         ids = {item['id'] for item in state.get('entries', [])}
         missing = next((step.destination for step in steps
                         if step.operation == 'switch' and step.destination not in ids), '')
@@ -176,12 +179,15 @@ class Automation:
             return f'Desktop {missing} ' + ('was closed.' if reviewed else 'is unavailable.')
         if not quiet_revision and any(step.quiet is not None for step in steps):
             return 'Do Not Disturb is unavailable.'
+        if not lock_available and any(step.operation == LOCK.operation for step in steps):
+            return 'Lock Screen is unavailable.'
         return ''
 
-    def observe(self, state, quiet_revision=''):
+    def observe(self, state, quiet_revision='', *, lock_available=False):
         if not state.get('revision') or self.status != 'ready':
             return
-        error = self.unavailable(state, (self.steps[self.index],), quiet_revision, reviewed=True)
+        error = self.unavailable(state, (self.steps[self.index],), quiet_revision,
+                                 lock_available=lock_available, reviewed=True)
         if error:
             self.status = 'failed'
             self.error = error
@@ -213,12 +219,12 @@ class Automation:
                                for row, name in enumerate(record['steps'])])
         return view
 
-    def view(self, state, quiet_revision=''):
+    def view(self, state, quiet_revision='', *, lock_available=False):
         if self.draft == '':
             return self.history_view()
         error = self.error
         if self.status == 'draft':
-            error = error or self.unavailable(state, self.steps, quiet_revision)
+            error = error or self.unavailable(state, self.steps, quiet_revision, lock_available=lock_available)
         total = len(self.steps)
         count = f'{self.index} of {total} steps applied.'
         summary = {
