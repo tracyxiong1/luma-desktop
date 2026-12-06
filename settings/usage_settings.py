@@ -3,9 +3,53 @@ import os
 from pathlib import Path
 import sqlite3
 
-from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
+from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, QTimer, Qt, Signal, Slot
 
 from usage_store import UsageStore
+
+
+class UsageRows(QAbstractListModel):
+    EntryRole = int(Qt.UserRole) + 1
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.entries = []
+
+    def roleNames(self):
+        return {self.EntryRole: b'usageEntry'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.entries)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.entries):
+            return self.entries[index.row()]
+        return None
+
+    def update(self, entries):
+        wanted = {entry['id'] for entry in entries}
+        root = QModelIndex()
+        for row in range(len(self.entries) - 1, -1, -1):
+            if self.entries[row]['id'] not in wanted:
+                self.beginRemoveRows(root, row, row)
+                self.entries.pop(row)
+                self.endRemoveRows()
+        for row, entry in enumerate(entries):
+            source = next((index for index in range(row, len(self.entries))
+                           if self.entries[index]['id'] == entry['id']), None)
+            if source is None:
+                self.beginInsertRows(root, row, row)
+                self.entries.insert(row, entry)
+                self.endInsertRows()
+                continue
+            if source != row:
+                self.beginMoveRows(root, source, source, root, row)
+                self.entries.insert(row, self.entries.pop(source))
+                self.endMoveRows()
+            if self.entries[row] != entry:
+                self.entries[row] = entry
+                index = self.index(row, 0)
+                self.dataChanged.emit(index, index, [self.EntryRole])
 
 
 class UsageTime(QObject):
@@ -16,6 +60,7 @@ class UsageTime(QObject):
         self.available_flag = os.environ.get('LUMA_USAGE_TIME') == '1'
         self.store = None
         self.days = 1
+        self._rows = UsageRows(self)
         self.state = self.view()
         self.timer = QTimer(self)
         self.timer.setInterval(500)
@@ -29,6 +74,10 @@ class UsageTime(QObject):
     def model(self):
         return self.state
 
+    @Property(QObject, constant=True)
+    def rows(self):
+        return self._rows
+
     def view(self, enabled=False, rows=(), ready=False, usable=False, message=''):
         return dict(enabled=enabled, rows=list(rows), total=sum(row['milliseconds'] for row in rows),
                     ready=ready, usable=usable, days=self.days, message=message)
@@ -41,6 +90,7 @@ class UsageTime(QObject):
     def publish(self, state):
         if self.state != state:
             self.state = state
+            self._rows.update(state['rows'])
             self.changed.emit()
 
     def refresh(self):

@@ -190,6 +190,43 @@ def first_session(desk, store, locker, record):
     record('real lock and unlock pause and resume the same application without charging locked time')
 
 
+def usage_list_navigation(desk, store, record):
+    day = date.today().isoformat()
+    fixture = [(day, f'org.luma.UsageFixture{index:02}.desktop', f'Fixture app {index:02}', (index + 1) * 10)
+               for index in range(24)]
+    store.record(store.mode()[1], fixture)
+    wait(lambda: current_usage(desk).get('listCount') == 26, 'the actual usage page loads all recorded applications')
+    wait(lambda: current_usage(desk)['period']['focused'], 'the period selector has keyboard focus')
+    desk.send('key', 'Tab')
+    wait(lambda: current_usage(desk)['applications']['focused'], 'Tab reaches the usage application list')
+    desk.send('key', 'Home')
+    wait(lambda: current_usage(desk)['selectedIndex'] == 0, 'Home reaches the first usage row')
+
+    last_id, previous_id = fixture[0][1], fixture[1][1]
+
+    def selected_in_view(identity, index=None):
+        view = current_usage(desk)
+        row, bounds = view['selectedRow'], view['applications']
+        return (bounds['focused'] and view['selectedApplication'] == identity
+                and (index is None or view['selectedIndex'] == index)
+                and row.get('height', 0) > 0
+                and row['y'] >= bounds['y'] - 2
+                and row['y'] + row['height'] <= bounds['y'] + bounds['height'] + 2)
+
+    desk.send('key', 'End')
+    wait(lambda: selected_in_view(last_id, 25), 'End scrolls the last usage row into view')
+    desk.send('key', 'Up')
+    wait(lambda: selected_in_view(previous_id, 24), 'Up reaches the previous application')
+    desk.send('key', 'Down')
+    wait(lambda: selected_in_view(last_id, 25), 'Down returns to the last application')
+    _, app, label, _ = fixture[0]
+    store.record(store.mode()[1], [(day, app, label, 600000)])
+    wait(lambda: selected_in_view(last_id, 0), 'a live ranking change keeps the same focused application visible')
+    desk.send('key', 'Tab')
+    wait(lambda: current_usage(desk)['clear']['focused'], 'Tab leaves the read-only usage list')
+    record('keyboard navigation exposes all usage rows and keeps the same app selected across an actual ranking change')
+
+
 def second_session(desk, store, before, record):
     settings_page(desk)
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
@@ -202,6 +239,7 @@ def second_session(desk, store, before, record):
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-time.png',
             desk.session['host_window'])
     record('the same profile restores consent and application totals and exposes the seven-day view')
+    usage_list_navigation(desk, store, record)
 
     settings_click(desk, 'track')
     wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')

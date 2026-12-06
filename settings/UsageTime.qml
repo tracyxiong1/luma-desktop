@@ -6,8 +6,10 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var usage: usageTime.model
-    readonly property var focusControls: [track, period, clear, confirm, keepHistory]
+    readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory]
     property bool confirming: false
+    property string selectedApplication: ""
+    readonly property int selectedIndex: usage.rows.findIndex(row => row.id === selectedApplication)
     contentWidth: availableWidth
     clip: true
 
@@ -23,15 +25,23 @@ ScrollView {
         if (minutes > 0) return minutes + " min " + seconds % 60 + " s"
         return seconds + " s"
     }
+    function applicationName(entry) {
+        return qsTr("%1, %2").arg(entry.name).arg(duration(entry.milliseconds))
+    }
     function diagnostics() {
         function controlBox(control) {
             return Object.assign(settingsWindow.box(control), {visible: control.visible})
         }
+        const row = applications.itemAtIndex(selectedIndex)
         return {track: controlBox(track), period: controlBox(period), periodOpen: period.popup.opened,
+                applications: controlBox(applications), listCount: applications.count,
+                selectedApplication: selectedApplication, selectedIndex: selectedIndex,
+                selectedRow: row ? controlBox(row) : {},
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
                 ready: usage.ready, confirming: confirming}
     }
+    onSelectedIndexChanged: Qt.callLater(applications.restoreSelection)
     Connections {
         target: usageTime
         function onChanged() { settingsWindow.record() }
@@ -95,24 +105,105 @@ ScrollView {
             text: "No recorded usage in this period."
             color: theme.tokens.colors.muted
         }
-        Repeater {
-            model: root.usage.rows
-            RowLayout {
-                required property var modelData
-                Layout.fillWidth: true
-                Layout.leftMargin: theme.tokens.space.page
-                Layout.rightMargin: theme.tokens.space.page
-                Label {
-                    Layout.fillWidth: true
-                    text: modelData.name
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: theme.tokens.colors.text
+        Rectangle {
+            visible: applications.count > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            Layout.preferredHeight: Math.min(164, Math.max(36, root.height - 16), applications.count * 32 + 4)
+            color: theme.tokens.colors.panel
+            border.color: applications.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+            border.width: applications.activeFocus ? 2 : 1
+            radius: theme.tokens.radius.medium
+
+            ListView {
+                id: applications
+                anchors { fill: parent; margins: 2 }
+                clip: true
+                model: usageTime.rows
+                currentIndex: -1
+                keyNavigationEnabled: false
+                activeFocusOnTab: true
+                Accessible.name: qsTr("Applications by usage")
+                Accessible.role: Accessible.List
+
+                function select(index, speak) {
+                    const entry = root.usage.rows[index]
+                    if (!entry) return
+                    root.selectedApplication = entry.id
+                    positionViewAtIndex(index, ListView.Contain)
+                    if (speak) usageSpeech.announce(root.applicationName(entry))
+                    root.settingsWindow.record()
                 }
-                Label {
-                    text: root.duration(modelData.milliseconds)
-                    color: theme.tokens.colors.text
+
+                function restoreSelection() {
+                    if (!activeFocus) return
+                    if (count === 0) {
+                        period.forceActiveFocus(Qt.OtherFocusReason)
+                    } else if (root.selectedIndex < 0) {
+                        select(0, true)
+                    } else {
+                        positionViewAtIndex(root.selectedIndex, ListView.Contain)
+                    }
                 }
+
+                onActiveFocusChanged: if (activeFocus && count > 0) select(Math.max(0, root.selectedIndex), true)
+                Keys.onPressed: event => {
+                    if (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                        return
+                    let index = root.selectedIndex
+                    if (event.key === Qt.Key_Home) index = 0
+                    else if (event.key === Qt.Key_End) index = count - 1
+                    else if (event.key === Qt.Key_Up) index = Math.max(0, index - 1)
+                    else if (event.key === Qt.Key_Down) index = Math.min(count - 1, index + 1)
+                    else return
+                    select(index, index !== root.selectedIndex)
+                    event.accepted = true
+                }
+                delegate: ItemDelegate {
+                    required property var usageEntry
+                    required property int index
+                    width: applications.width
+                    height: 32
+                    activeFocusOnTab: false
+                    focusPolicy: Qt.NoFocus
+                    rightPadding: 16
+                    highlighted: usageEntry.id === root.selectedApplication
+                    Accessible.name: root.applicationName(usageEntry)
+                    Accessible.role: Accessible.ListItem
+                    Accessible.selected: highlighted
+                    Accessible.onPressAction: if (settingsWindow.active) activate(Qt.OtherFocusReason)
+                    onClicked: activate(Qt.MouseFocusReason)
+                    function activate(reason) {
+                        const alreadyFocused = applications.activeFocus
+                        applications.select(index, alreadyFocused)
+                        applications.forceActiveFocus(reason)
+                    }
+                    contentItem: RowLayout {
+                        Label {
+                            Layout.fillWidth: true
+                            text: usageEntry.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: theme.tokens.colors.text
+                            Accessible.ignored: true
+                        }
+                        Label {
+                            text: root.duration(usageEntry.milliseconds)
+                            color: theme.tokens.colors.text
+                            Accessible.ignored: true
+                        }
+                    }
+                    background: Rectangle {
+                        color: highlighted ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        radius: theme.tokens.radius.small
+                    }
+                }
+                ScrollBar.vertical: ScrollBar { }
+            }
+            AccessibleSearchStatus {
+                id: usageSpeech
+                active: applications.activeFocus && root.visible && settingsWindow.active
             }
         }
         RowLayout {
