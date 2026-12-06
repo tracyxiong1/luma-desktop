@@ -182,6 +182,7 @@ impl Luma {
                 self.update_menu_bar_reveal(position);
                 self.wallpaper_click_motion(position);
                 let Some(pos) = position else {
+                    self.clear_tile_preview();
                     self.reset_hot_corner_visit();
                     return;
                 };

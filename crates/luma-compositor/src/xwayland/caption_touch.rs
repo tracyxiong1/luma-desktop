@@ -165,9 +165,9 @@ impl Luma {
         let window = &touch.window;
         let mapped = self.window_is_presented(window);
         if released && mapped {
-            if let Some((tile, output)) = self.tile_at_release(window) {
+            if let Some((layout, output)) = self.drag_layout_at_release(window, touch.current) {
                 self.clear_tile_preview();
-                self.tile_window(window, tile, geometry.rect, Some(output));
+                self.arrange_window(window, layout, geometry.rect, Some(output));
                 return;
             }
         }

@@ -1360,6 +1360,7 @@ pub fn init_winit(
                 }
                 WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event, host_scale),
                 WinitEvent::CursorLeft => {
+                    state.clear_tile_preview();
                     state.cancel_wallpaper_click();
                     state.reset_hot_corner_visit();
                     state.retire_dock_pointer();

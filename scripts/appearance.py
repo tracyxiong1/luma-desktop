@@ -103,6 +103,14 @@ class Appearance(QObject):
         return self._preference.tile_margins
 
     @Property(bool, notify=changed)
+    def tileByDragging(self):
+        return self._preference.tile_by_dragging
+
+    @Property(bool, notify=changed)
+    def fillByDragging(self):
+        return self._preference.fill_by_dragging
+
+    @Property(bool, notify=changed)
     def translucentDock(self):
         return self._preference.translucent_dock
 
@@ -259,6 +267,14 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseTileMargins(self, enabled):
         return self.save_preference(tile_margins=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseTileByDragging(self, enabled):
+        return self.save_preference(tile_by_dragging=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseFillByDragging(self, enabled):
+        return self.save_preference(fill_by_dragging=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):

@@ -739,6 +739,18 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_auto_hide");
                             }
                         }
+                        "set_drag_layout_preferences" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let (Some(tile), Some(fill)) =
+                                (request["tile"].as_bool(), request["fill"].as_bool())
+                            {
+                                state.set_drag_layout_preferences(tile, fill);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_drag_layout_preferences");
+                            }
+                        }
                         "set_tile_margins" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -2052,6 +2064,8 @@ impl Luma {
             "wallpaper_click":self.wallpaper_click.mode,
             "title_bar_double_click":self.title_bar_double_click,
             "tile_margins":self.tile_margins,
+            "tile_by_dragging":self.tile_by_dragging,
+            "fill_by_dragging":self.fill_by_dragging,
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),

@@ -104,6 +104,8 @@ pub struct Luma {
     pub(crate) floating_position_offsets: HashMap<Window, Point<i32, Logical>>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
     pub(crate) tile_margins: bool,
+    pub(crate) tile_by_dragging: bool,
+    pub(crate) fill_by_dragging: bool,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
@@ -301,6 +303,8 @@ impl Luma {
             floating_position_offsets: HashMap::new(),
             tile_preview: None,
             tile_margins: false,
+            tile_by_dragging: true,
+            fill_by_dragging: false,
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),

@@ -633,6 +633,7 @@ class Desktop(QObject):
         self._wallpaper_click = None
         self._title_bar_double_click = None
         self._tile_margins = None
+        self._drag_layout = None
         self._dock_material = None
         self._dock_layout = None
         self._popup_material = None
@@ -1125,6 +1126,10 @@ class Desktop(QObject):
         if tile_margins != self._tile_margins:
             self._tile_margins = tile_margins
             self.command("set_tile_margins", enabled=tile_margins)
+        drag_layout = self._appearance.tileByDragging, self._appearance.fillByDragging
+        if drag_layout != self._drag_layout:
+            self._drag_layout = drag_layout
+            self.command("set_drag_layout_preferences", tile=drag_layout[0], fill=drag_layout[1])
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1189,6 +1194,7 @@ class Desktop(QObject):
                     self._wallpaper_click = None
                     self._title_bar_double_click = None
                     self._tile_margins = None
+                    self._drag_layout = None
                     self._dock_material = None
                     self._dock_layout = None
                     self._popup_material = None

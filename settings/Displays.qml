@@ -215,7 +215,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               menuBarAutoHideChoice, titleBarDoubleClickChoice, tileMarginsCheck,
+               menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
@@ -307,6 +307,8 @@ ApplicationWindow {
             title_bar_double_click_popup: titleBarDoubleClickChoice.popup.visible,
             title_bar_double_click_highlighted: titleBarDoubleClickChoice.highlightedIndex,
             tile_margins: theme.tileMargins, tile_margins_control: box(tileMarginsCheck),
+            tile_by_dragging: theme.tileByDragging, tile_by_dragging_control: box(tileByDraggingCheck),
+            fill_by_dragging: theme.fillByDragging, fill_by_dragging_control: box(fillByDraggingCheck),
             hot_corners: hotCornerRows().map(row => ({key: row.modelData.key,
                 action: box(row.actionControl), modifier: box(row.modifierControl),
                 action_popup: row.actionControl.popup.visible, modifier_popup: row.modifierControl.popup.visible,
@@ -600,6 +602,10 @@ ApplicationWindow {
                     destination: titleBarDoubleClickChoice, keywords: "window titlebar fill zoom minimize title bar 双击 标题栏 填满 最小化"},
                 {title: qsTr("Tiled window margins"), section: "appearance", navigation: appearanceNavigation,
                     destination: tileMarginsCheck, keywords: "tiling gap spacing windows 平铺 边距 间距"},
+                {title: qsTr("Drag to side edges to tile"), section: "appearance", navigation: appearanceNavigation,
+                    destination: tileByDraggingCheck, keywords: "window left right half quarter snap 拖动 侧边 平铺"},
+                {title: qsTr("Drag to top edge to fill"), section: "appearance", navigation: appearanceNavigation,
+                    destination: fillByDraggingCheck, keywords: "window top menu bar maximize snap 拖动 顶部 填满"},
                 {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
@@ -1028,6 +1034,24 @@ ApplicationWindow {
                             function onClosed() { window.record() }
                         }
                     }
+                }
+                CheckBox {
+                    id: tileByDraggingCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Drag to side edges to tile")
+                    Accessible.description: qsTr("Drag to a side for a half tile, or a corner for a quarter tile.")
+                    checked: theme.tileByDragging
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseTileByDragging(!theme.tileByDragging)
+                }
+                CheckBox {
+                    id: fillByDraggingCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Drag to top edge to fill")
+                    Accessible.description: qsTr("Drag a window to the top edge to fill the display’s work area.")
+                    checked: theme.fillByDragging
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseFillByDragging(!theme.fillByDragging)
                 }
                 CheckBox {
                     id: tileMarginsCheck

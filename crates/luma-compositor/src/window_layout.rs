@@ -19,7 +19,7 @@ use smithay::{
 
 use crate::{
     grabs::resize_grab::ResizeEdge,
-    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, Tile, TileDrag},
+    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, Tile, TileDrag},
     window_placement::LayoutCheckpoint,
     Luma,
 };
@@ -1005,10 +1005,10 @@ impl Luma {
 
     /// Also called inside the pointer grab, so this must not re-enter the seat
     /// or cancel the grab. The caller has already ended its interaction.
-    pub fn tile_window(
+    pub(crate) fn arrange_window(
         &mut self,
         window: &Window,
-        tile: Tile,
+        arrangement: DragLayout,
         floating: Rectangle<i32, Logical>,
         output: Option<Output>,
     ) {
@@ -1017,9 +1017,13 @@ impl Luma {
         layout.output = output;
         layout.retain_floating_preference(Some(floating));
         layout.floating.get_or_insert(floating);
-        layout.tile = Some(tile);
+        let (tile, maximized) = match arrangement {
+            DragLayout::Tile(tile) => (Some(tile), (false, false)),
+            DragLayout::Fill => (None, (true, true)),
+        };
+        layout.tile = tile;
         layout.drag_restore = None;
-        layout.maximized = (false, false);
+        layout.maximized = maximized;
         layout.save_on_commit = true;
         self.configure_window_layout(window);
     }
@@ -1064,7 +1068,7 @@ impl Luma {
                 return false;
             };
             self.cancel_window_interactions(window);
-            self.tile_window(window, tile, floating, None);
+            self.arrange_window(window, DragLayout::Tile(tile), floating, None);
             return true;
         }
         match command {

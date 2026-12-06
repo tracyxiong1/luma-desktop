@@ -12,6 +12,7 @@ use smithay::{
 use crate::Luma;
 
 const TILE_MARGIN: i32 = 8;
+const TOP_EDGE: f64 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +31,12 @@ pub struct TileDrag {
     horizontal: f64,
     vertical: f64,
     pub released: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragLayout {
+    Tile(Tile),
+    Fill,
 }
 
 impl TileDrag {
@@ -121,7 +128,7 @@ impl Tile {
 pub struct TilePreview {
     pub id: Id,
     pub window: Window,
-    pub tile: Tile,
+    layout: DragLayout,
     pub rect: Rectangle<i32, Logical>,
     pub refusal: Option<&'static str>,
     pub output: smithay::output::Output,
@@ -199,6 +206,19 @@ pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'stati
 }
 
 impl Luma {
+    pub(crate) fn set_drag_layout_preferences(
+        &mut self,
+        tile_by_dragging: bool,
+        fill_by_dragging: bool,
+    ) {
+        if (self.tile_by_dragging, self.fill_by_dragging) == (tile_by_dragging, fill_by_dragging) {
+            return;
+        }
+        self.tile_by_dragging = tile_by_dragging;
+        self.fill_by_dragging = fill_by_dragging;
+        self.clear_tile_preview();
+    }
+
     pub(crate) fn tile_rect(
         &self,
         window: &Window,
@@ -265,26 +285,69 @@ impl Luma {
             && self.modal_target(window) == *window
     }
 
+    fn drag_layout_at(
+        &self,
+        bounds: Rectangle<i32, Logical>,
+        position: Point<f64, Logical>,
+    ) -> Option<DragLayout> {
+        if self.tile_by_dragging {
+            if let Some(tile) = Tile::at_pointer(bounds, position) {
+                return Some(DragLayout::Tile(tile));
+            }
+        }
+        (self.fill_by_dragging
+            && bounds.to_f64().contains(position)
+            && position.y - f64::from(bounds.loc.y) < TOP_EDGE)
+            .then_some(DragLayout::Fill)
+    }
+
+    fn drag_layout_rect(
+        &self,
+        window: &Window,
+        layout: DragLayout,
+        area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        match layout {
+            DragLayout::Tile(tile) => self.tile_rect(window, tile, area),
+            DragLayout::Fill => area,
+        }
+    }
+
+    fn drag_layout_refusal(
+        window: &Window,
+        layout: DragLayout,
+        rect: Rectangle<i32, Logical>,
+    ) -> Option<&'static str> {
+        if layout == DragLayout::Fill
+            && window.x11_surface().is_some_and(|surface| {
+                surface.server_caption_height() > 0 && !surface.server_caption_can_maximize()
+            })
+        {
+            return Some("maximize_disabled");
+        }
+        size_refusal(window, rect.size)
+    }
+
     pub fn update_tile_preview(&mut self, window: &Window, position: Point<f64, Logical>) {
         let candidate = self
             .output_at(position)
             .filter(|_| self.can_preview_tile(window))
             .and_then(|output| {
                 Some((
-                    Tile::at_pointer(self.space.output_geometry(output)?, position)?,
+                    self.drag_layout_at(self.space.output_geometry(output)?, position)?,
                     self.output_work_area(output)?,
                     output.clone(),
                 ))
             });
-        let Some((tile, area, output)) = candidate else {
+        let Some((layout, area, output)) = candidate else {
             self.clear_tile_preview();
             return;
         };
-        let rect = self.tile_rect(window, tile, area);
-        let refusal = size_refusal(window, rect.size);
+        let rect = self.drag_layout_rect(window, layout, area);
+        let refusal = Self::drag_layout_refusal(window, layout, rect);
         if self.tile_preview.as_ref().is_some_and(|preview| {
             preview.window == *window
-                && preview.tile == tile
+                && preview.layout == layout
                 && preview.rect == rect
                 && preview.refusal == refusal
         }) {
@@ -293,7 +356,7 @@ impl Luma {
         self.tile_preview = Some(TilePreview {
             id: Id::new(),
             window: window.clone(),
-            tile,
+            layout,
             rect,
             refusal,
             output,
@@ -309,24 +372,37 @@ impl Luma {
 
     pub fn tile_preview_model(&self) -> Option<Value> {
         let preview = self.tile_preview.as_ref()?;
+        let (action, tile) = match preview.layout {
+            DragLayout::Tile(tile) => ("tile", Some(tile.name())),
+            DragLayout::Fill => ("fill", None),
+        };
         Some(json!({
             "window": self.window_ids.get(&preview.window),
-            "tile": preview.tile.name(),
+            "action": action,
+            "tile": tile,
             "x": preview.rect.loc.x, "y": preview.rect.loc.y,
             "width": preview.rect.size.w, "height": preview.rect.size.h,
             "refusal": preview.refusal,
         }))
     }
 
-    pub fn tile_at_release(&self, window: &Window) -> Option<(Tile, smithay::output::Output)> {
+    pub(crate) fn drag_layout_at_release(
+        &self,
+        window: &Window,
+        position: Point<f64, Logical>,
+    ) -> Option<(DragLayout, smithay::output::Output)> {
         let preview = self.tile_preview.as_ref()?;
-        let rect = self.tile_rect(window, preview.tile, self.output_work_area(&preview.output)?);
+        let output = self.output_at(position)?;
+        let bounds = self.space.output_geometry(output)?;
+        let rect = self.drag_layout_rect(window, preview.layout, self.output_work_area(output)?);
         (preview.window == *window
+            && preview.output == *output
             && preview.refusal.is_none()
             && rect == preview.rect
+            && self.drag_layout_at(bounds, position) == Some(preview.layout)
             && self.can_preview_tile(window)
-            && size_refusal(window, rect.size).is_none())
-        .then(|| (preview.tile, preview.output.clone()))
+            && Self::drag_layout_refusal(window, preview.layout, rect).is_none())
+        .then(|| (preview.layout, output.clone()))
     }
 
     pub(crate) fn cancel_tile_drag(&mut self) -> bool {

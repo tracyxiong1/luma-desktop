@@ -247,9 +247,11 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             || (self.window.is_some() && !handle.current_pressed().contains(&BTN_LEFT))
         {
             if let Some(window) = &self.window {
-                if let Some((tile, output)) = data.tile_at_release(window) {
+                if let Some((layout, output)) =
+                    data.drag_layout_at_release(window, handle.current_location())
+                {
                     data.clear_tile_preview();
-                    data.tile_window(window, tile, self.initial_window_rect, Some(output));
+                    data.arrange_window(window, layout, self.initial_window_rect, Some(output));
                 } else if data.tile_preview.is_none() {
                     data.finish_tiled_drag(window, true);
                     self.save_move = self.tile_drag.is_none()
