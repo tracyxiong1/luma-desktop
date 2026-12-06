@@ -118,6 +118,8 @@ def main():
                         help='check that the application popup is absent after Shell startup')
     parser.add_argument('--expect-deferred-switcher', action='store_true',
                         help='check that the switcher controls are created on first use')
+    parser.add_argument('--expect-deferred-dock-hint', action='store_true',
+                        help='check that an idle Dock has not created its tooltip window')
     parser.add_argument('--idle-at-clock-rollover', action='store_true',
                         help='keep sampling the recovered idle desktop across the next real minute')
     args = parser.parse_args()
@@ -260,6 +262,15 @@ def main():
             if args.expect_deferred_switcher:
                 result['initial_switcher_instantiated'] = switcher_layout_absent(initial[2])
                 record('the original Shell presents both panels before creating the window switcher controls')
+
+            def dock_hint_absent(diagnostic):
+                dock = diagnostic['switcher_ui']
+                assert dock['dock_name_hint_instantiated'] is False and not dock['dock_name_hint'], dock
+                return dock['dock_name_hint_instantiated']
+
+            if args.expect_deferred_dock_hint:
+                result['initial_dock_hint_instantiated'] = dock_hint_absent(initial[2])
+                record('the original idle Dock presents without creating a tooltip window')
 
             def long_windows(snapshot):
                 return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
@@ -454,6 +465,8 @@ def main():
                     result['cycles'][-1]['application_menu_instantiated'] = application_menu_instance(ui)
                 if args.expect_deferred_switcher:
                     result['cycles'][-1]['switcher_instantiated'] = switcher_layout_absent(ui)
+                if args.expect_deferred_dock_hint:
+                    result['cycles'][-1]['dock_hint_instantiated'] = dock_hint_absent(ui)
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
                     image.save(run/'over-budget.png')
