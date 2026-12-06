@@ -43,9 +43,14 @@ def exercise(desk, home, record, *, screenshot=False):
     def expect_selection(names):
         return wait(lambda: selection() == set(names), f'Files selects exactly {names}')
 
-    def box(index):
-        return wait(lambda: next((row['geometry'] for row in ui().get('visibleRows', ())
-                                 if row['index'] == index), None), f'icon tile {index} is instantiated')
+    def row_boxes(first, last):
+        def settled():
+            view = ui()
+            boxes = {row['index']: row['geometry'] for row in view.get('visibleRows', ())}
+            a, b = boxes.get(first), boxes.get(last)
+            if a and b and a['y'] == b['y'] and a['height'] < view['rowHeight']:
+                return a, b, view['listing']
+        return wait(settled, 'both tiles are laid out in the same visible grid row')
 
     def point(logical):
         current = desk.window(FILES)
@@ -55,8 +60,7 @@ def exercise(desk, home, record, *, screenshot=False):
                 round((current['y'] - origin['y'] + logical[1]) * scale))
 
     def rect(first, last):
-        a, b = box(first), box(last)
-        assert a['y'] == b['y'], (a, b)
+        a, b, _ = row_boxes(first, last)
         return (a['x'] + 3, a['y'] + a['height'] + 4), (b['x'] + b['width'] - 3, b['y'] + 5)
 
     def begin(first, last):
@@ -108,7 +112,7 @@ def exercise(desk, home, record, *, screenshot=False):
     rows = ui()
     columns = rows['columns']
     viewport = rows['listing']
-    a = box(0)
+    a, _, _ = row_boxes(0, 0)
     start = (a['x'] + 2, a['y'] + a['height'] + 4)
     edge = (viewport['x'] + viewport['width'] - 12, viewport['y'] + viewport['height'] - 2)
     initial_offset = rows['contentY']
@@ -145,7 +149,7 @@ def exercise(desk, home, record, *, screenshot=False):
         desk.send('key', 'ctrl+Home')
         wait(lambda: not ui()['contentY'], 'the scaled first row is in view')
         names = [row['name'] for row in state()['rows'][:2]]
-        a, b, viewport = box(0), box(1), ui()['listing']
+        a, b, viewport = row_boxes(0, 1)
         draw((b['x'] + b['width'] + 4, min(b['y'] + b['height'] - 4, viewport['y'] + viewport['height'] - 8)),
              (a['x'] + 3, a['y'] + 5))
         expect_selection(names)
