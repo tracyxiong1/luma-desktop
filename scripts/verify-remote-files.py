@@ -918,8 +918,8 @@ def exercise_folder_upload(desk, inbox, staging, record, *, native_drop=True):
     (desk.run/'directory-upload.json').write_text(json.dumps(raw,indent=2)+'\n')
 
 
-def hold_upload_replies(page, prefix):
-    page.evaluate("""prefix => {
+def hold_upload_replies(page, prefix, held_replies=2):
+    page.evaluate("""([prefix, heldReplies]) => {
         const send = window.fetch;
         const probe = {requests: [], responses: [], startingOffsets: [], restore: () => { window.fetch = send; }};
         window.uploadProbe = probe;
@@ -939,21 +939,102 @@ def hold_upload_replies(page, prefix):
             probe.requests.push(request);
             const response = await send(path, {...options, body});
             probe.responses.push({status: response.status, progress: await response.clone().json()});
-            if (index > 1) return response;
-            // The request is real. Drop its reply when the viewer retires the lease.
+            if (index >= heldReplies) return response;
+            // The request is real. Suppress the reply until the browser aborts.
             return new Promise((resolve, reject) => {
                 const abort = () => reject(options.signal.reason);
                 if (options.signal.aborted) abort();
                 else options.signal.addEventListener('abort', abort, {once: true});
             });
         };
-    }""", prefix)
+    }""", [prefix, held_replies])
 
 def upload_observation(page):
     return page.evaluate("""() => {
         const {requests, responses, startingOffsets} = window.uploadProbe;
         return {requests, responses, startingOffsets};
     }""")
+
+
+def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record):
+    page = desk.page
+    pause = desk.panel.get_by_role('button', name='暂停传输')
+    lease = desk.leases[-1]
+    name, next_name = 'paused-transfer.bin', 'queued-after-pause.txt'
+    outgoing, saved = outbox/name, downloads/name
+    incoming, next_file = inbox/name, inbox/next_name
+    payload = hashlib.shake_256(b'user pauses an active browser transfer').digest(512 * 1024)
+    outgoing.write_bytes(payload)
+    try:
+        hold_download_prefix(page, '/files/download')
+        try:
+            desk.button.click()
+            action = desk.panel.get_by_role('button', name=name, exact=True)
+            expect(action).to_be_enabled()
+            expect(pause).to_be_hidden()
+            page.evaluate('() => { window.downloadProbe.interrupt = true; }')
+            action.click()
+            wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'download retains delivered bytes')
+            download_offset = page.evaluate('() => window.downloadProbe.prefix')
+            assert 0 < download_offset < len(payload)
+            pause.press('Enter')
+            expect(desk.status).to_contain_text('传输已暂停')
+            expect(desk.status).to_contain_text('继续下载')
+            expect(action).to_be_focused()
+            expect(pause).to_be_hidden()
+            expect(desk.panel).to_be_visible()
+            assert not saved.exists()
+            action.press('Enter')
+            wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'same-panel retry saves the exact file')
+            requests = page.evaluate('() => window.downloadProbe.requests')
+            assert [part['offset'] for part in requests] == [0, download_offset]
+            assert all(part['lease'] == lease for part in requests)
+            desk.close_panel()
+        finally:
+            page.evaluate('() => window.downloadProbe.restore()')
+        record('keyboard pause preserves the download checkpoint, dialog and original action under the same lease')
+
+        upload_offset = 0x9003
+        hold_upload_replies(page, upload_offset, held_replies=1)
+        try:
+            desk.button.click()
+            page.locator('#files-input').set_input_files([
+                {'name':name, 'mimeType':'application/octet-stream', 'buffer':payload},
+                {'name':next_name, 'mimeType':'text/plain', 'buffer':b'kept in the upload queue'},
+            ])
+            upload = page.locator('#files-upload')
+            upload.click()
+            before = wait(lambda: value if (value := upload_observation(page))['responses'] else None,
+                          'gateway received the first partial upload')
+            assert before['responses'] == [dict(status=202, progress=dict(offset=upload_offset, complete=False))]
+            pause.click()
+            expect(desk.status).to_contain_text('传输已暂停')
+            expect(upload).to_have_text('重试剩余 2 个文件')
+            expect(upload).to_be_focused()
+            expect(desk.panel).to_be_visible()
+            partial, = staging.glob('upload-*')
+            assert partial.read_bytes() == payload[:upload_offset]
+            assert not incoming.exists() and not next_file.exists()
+            upload.press('Enter')
+            expect(desk.status).to_contain_text('已上传 2 个，剩余 0 个')
+            after = upload_observation(page)
+            assert after['startingOffsets'] == [0, upload_offset, 0]
+            assert [request['offset'] for request in after['requests']] == [0, upload_offset, 0]
+            assert after['requests'][0]['ticket'] == after['requests'][1]['ticket']
+            assert all(request['lease'] == lease for request in after['requests'])
+            assert incoming.read_bytes() == payload and next_file.read_bytes() == b'kept in the upload queue'
+            assert not list(staging.glob('upload-*'))
+            desk.close_panel()
+        finally:
+            page.evaluate('() => window.uploadProbe.restore()')
+        assert desk.leases[-1] == lease and desk.owner()['browser_lease'] == lease
+        record('pausing a batch upload keeps the checkpoint and remaining file, then resumes both on the original lease')
+        (desk.run/'file-transfer-pause.json').write_text(json.dumps(dict(
+            payload_sha256=hashlib.sha256(payload).hexdigest(), download_offset=download_offset,
+            upload_offset=upload_offset, same_lease=True, queued_files_published=2), indent=2)+'\n')
+    finally:
+        for path in (outgoing, saved, incoming, next_file):
+            path.unlink(missing_ok=True)
 
 
 def reconnect_upload(desk):
@@ -1119,6 +1200,7 @@ def exercise(desk, commands, downloads, playwright, record):
 
     exercise_panel_reopen(desk, inbox, outbox, record)
     exercise_background_transfer(desk,inbox,outbox,downloads,record)
+    exercise_paused_transfers(desk,inbox,outbox,staging,downloads,record)
 
     desk.button.click()
     expect(desk.status).to_contain_text('没有可下载')
@@ -1266,6 +1348,26 @@ def exercise(desk, commands, downloads, playwright, record):
     assert not (inbox/offer['name']).exists()
     record('only the active authenticated offer can read the live staged bytes while the transfer owns the store')
     record('a real truncated HTTP request retains exactly what the gateway received')
+    with desk.raw() as (connection, headers):
+        connection.putrequest('POST','/files/upload/resume')
+        for key, value in dict(upload_headers, **{
+            'Content-Length':str(offer['size']-4096), 'X-Luma-Upload-Offset':'4096',
+        }).items():
+            connection.putheader(key,value)
+        connection.endheaders(PAYLOAD[4096:8192])
+        wait(lambda: desk.post('/files/upload/progress', dict(offer, live=True)) == (200, {'offset':8192}),
+             'the resumed stream writes the next block')
+        assert desk.post('/files/upload/progress', dict(offer, pause=True), lease='stale') == (
+            409, {'error':'stale_connection'})
+        assert desk.post('/files/upload/progress', dict(offer, pause=True, name='other.bin')) == (
+            200, {'offset':None})
+        assert desk.post('/files/upload/progress', offer) == (409, {'error':'files_busy'})
+        assert desk.post('/files/upload/progress', dict(offer, pause=True)) == (200, {'offset':8192})
+        wait(lambda: desk.post('/files/upload/progress', offer) == (200, {'offset':8192, 'complete':False}),
+             'the approved pause releases the file slot before the original client closes')
+        partial, = staging.glob('upload-*')
+        assert partial.read_bytes()==PAYLOAD[:8192] and not (inbox/offer['name']).exists()
+    record('an authenticated pause interrupts only the matching live upload and leaves its exact checkpoint')
     with desk.raw() as (connection, headers):
         desk.upload_begin(connection,headers,'locked.bin',len(PAYLOAD),PAYLOAD[:4096])
         wait(lambda:len(list(staging.iterdir()))==2,'legacy upload joins the private staging area')

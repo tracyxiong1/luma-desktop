@@ -17,6 +17,8 @@ const messages = {
   directory_structure: '文件夹层级无效，请重新选择一个文件夹。',
 };
 const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
+const TRANSFER_PAUSED = new DOMException('Transfer paused', 'AbortError');
+const FILE_SLOT_GRACE_MS = 3000;
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
 const progressNumber = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2});
 
@@ -35,6 +37,7 @@ export class RemoteFiles {
     this.button = document.querySelector('#files-open');
     this.panel = document.querySelector('#files-panel');
     this.backgroundButton = document.querySelector('#files-background');
+    this.pauseButton = document.querySelector('#files-pause');
     this.backgroundLabel = document.querySelector('#files-background-label');
     this.backgroundStatus = document.querySelector('#files-background-status');
     this.input = document.querySelector('#files-input');
@@ -61,7 +64,10 @@ export class RemoteFiles {
     this.folderAttempt = null;
     this.request = null;
     this.backgrounded = false;
-    this.canBackground = false;
+    this.transferActive = false;
+    this.fileSlotRetryUntil = 0;
+    this.pauseUpload = null;
+    this.pauseCompletion = null;
     this.displayTransition = null;
     this.downloadFetch = null;
     this.downloadWaiting = false;
@@ -81,10 +87,16 @@ export class RemoteFiles {
       else void this.load();
     });
     this.backgroundButton.addEventListener('click', () => {
-      if (!this.canBackground || !this.panel.open) return;
+      if (!this.transferActive || !this.panel.open) return;
       this.backgrounded = true;
       this.panel.close();
       this.render();
+    });
+    this.pauseButton.addEventListener('click', () => {
+      if (!this.transferActive || !this.panel.open || this.request.signal.aborted) return;
+      this.fileSlotRetryUntil = performance.now() + FILE_SLOT_GRACE_MS;
+      this.pauseCompletion = this.pauseUpload?.() ?? null;
+      this.request.abort(TRANSFER_PAUSED);
     });
     this.panel.addEventListener('close', () => {
       if (!this.panel.open && !this.backgrounded) this.clear();
@@ -148,7 +160,10 @@ export class RemoteFiles {
     this.request?.abort();
     this.request = null;
     this.backgrounded = false;
-    this.canBackground = false;
+    this.transferActive = false;
+    this.fileSlotRetryUntil = 0;
+    this.pauseUpload = null;
+    this.pauseCompletion = null;
     this.downloadFetch = null;
     this.downloadWaiting = false;
     if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
@@ -174,7 +189,7 @@ export class RemoteFiles {
     const busy = this.request !== null;
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
-    this.backgroundButton.hidden = !this.canBackground;
+    this.backgroundButton.hidden = this.pauseButton.hidden = !this.transferActive;
     this.backgroundLabel.hidden = !this.backgrounded;
     const transferLabel = this.downloadWaiting ? '等待画面' : '传输中';
     this.backgroundLabel.textContent = this.backgrounded ? (busy ? transferLabel : '查看结果') : '';
@@ -228,29 +243,33 @@ export class RemoteFiles {
     }
   }
 
-  async perform(loading, work, {bytes = 0, background = false} = {}) {
+  async perform(loading, work, {bytes = 0, transfer = false} = {}) {
     if (!this.panel.open || !this.lease || !this.capability || this.request) return;
     const controller = new AbortController();
     const lease = this.lease;
     this.request = controller;
-    this.canBackground = background;
+    this.transferActive = transfer;
     const current = () => this.request === controller && this.lease === lease && (this.panel.open || this.backgrounded);
     const budgetRate = this.capability.transfer_budget_bytes_per_second;
     const transferMs = Number.isSafeInteger(budgetRate) && budgetRate > 0 ? Math.ceil(1000 * bytes / budgetRate) : 0;
     const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), 95000 + transferMs);
+    const retryBusyUntil = this.fileSlotRetryUntil;
     const post = async (path, options, signal = controller.signal) => {
-      const response = await fetch(path, {method: 'POST', ...options, signal});
-      if (!response.ok) {
+      for (;;) {
+        const response = await fetch(path, {method: 'POST', ...options, signal});
+        if (response.ok) return response;
         const {error} = await response.json();
-        throw fileError(error);
+        // A paused connection can still be releasing the gateway's file slot.
+        if (error !== 'files_busy' || performance.now() >= retryBusyUntil) throw fileError(error);
+        await new Promise(resolve => setTimeout(resolve, 100));
       }
-      return response;
     };
     const json = (path, data = {}, signal = controller.signal) => post(path, {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease, ...data}),
     }, signal);
     this.status.textContent = loading;
-    let focusedControl = document.activeElement;
+    const startingControl = document.activeElement;
+    let focusedControl = startingControl;
     this.render();
     if (!this.panel.contains(focusedControl) || !focusedControl.disabled) focusedControl = null;
     // Disabling the action can blur it. Honor any later focus choice while the request runs.
@@ -265,15 +284,25 @@ export class RemoteFiles {
     } finally {
       clearTimeout(timer);
       this.panel.removeEventListener('focusin', relinquishFocus);
+      if (this.request === controller && this.pauseCompletion) {
+        const confirmed = await this.pauseCompletion;
+        if (current()) {
+          if (!confirmed) this.status.textContent = '远端未确认暂停，可以重试。';
+          this.fileSlotRetryUntil = performance.now() + FILE_SLOT_GRACE_MS;
+        }
+      }
       if (this.request === controller) {
-        const restoreFocus = focusedControl && this.panel.open && current();
+        const active = document.activeElement;
+        let target = active === this.pauseButton ? startingControl : focusedControl;
+        const restoreFocus = target && this.panel.open && current();
         this.request = null;
-        this.canBackground = false;
+        this.transferActive = false;
+        this.pauseCompletion = null;
         this.transferProgress.hidden = true;
         this.render();
         if (restoreFocus && document.hasFocus() &&
-            (document.activeElement === document.body || document.activeElement === focusedControl)) {
-          let target = focusedControl;
+            (document.activeElement === document.body || document.activeElement === target ||
+             document.activeElement === this.pauseButton)) {
           if (target.disabled) {
             if (target === this.upload) target = this.input;
             else if (target === this.folderUpload) target = this.folderInput;
@@ -285,6 +314,7 @@ export class RemoteFiles {
   }
 
   errorText(error) {
+    if (error === TRANSFER_PAUSED) return '传输已暂停，可以继续。';
     if (error.name === 'TimeoutError') return messages.file_timeout;
     return error instanceof TypeError || error.name === 'AbortError' ?
       '连接中断或文件已变化，可以重试。' : error.message;
@@ -389,6 +419,7 @@ export class RemoteFiles {
         if (encoded.byteLength > this.capability.directory_manifest_bytes) throw new Error(messages.archive_limits);
         const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoded));
         if (!io.current()) return;
+        io.signal.throwIfAborted();
         const revision = Array.from(digest, value => value.toString(16).padStart(2, '0')).join('');
         const files = folder.entries.flatMap(({file}) => file ? [file] : []);
         this.folderAttempt = {ticket: crypto.randomUUID().replaceAll('-', ''), body: new Blob([encoded, ...files]),
@@ -397,7 +428,8 @@ export class RemoteFiles {
       const {ticket, body, manifest} = this.folderAttempt;
       try {
         if (!await this.uploadBlob(folder.name, body, ticket, retry, io, manifest)) return;
-      } catch (error) {
+      } catch (failure) {
+        const error = io.signal.aborted ? io.signal.reason : failure;
         if (io.current() && (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code))) {
           this.folderAttempt = null;
         }
@@ -407,13 +439,14 @@ export class RemoteFiles {
       this.folderAttempt = null;
       this.folderInput.value = '';
       this.status.textContent = '文件夹已存入远端 Remote Inbox。';
-    }, {bytes, background: true});
+    }, {bytes, transfer: true});
   }
 
-  async uploadBlob(name, body, ticket, retry, {post, json, lease, current}, manifest = {}) {
+  async uploadBlob(name, body, ticket, retry, {post, json, lease, current, signal}, manifest = {}) {
     const offer = {ticket, name, size: body.size, ...manifest};
     const progress = retry ? await (await json('/files/upload/progress', offer)).json() : {offset: 0, complete: false};
     if (!current()) return false;
+    signal.throwIfAborted();
     const {offset, complete} = progress;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.size ||
         typeof complete !== 'boolean' || (complete && offset !== body.size)) {
@@ -447,10 +480,14 @@ export class RemoteFiles {
         if (observing() && observed < body.size) timer = setTimeout(poll, 1000);
       };
       if (offset < body.size) timer = setTimeout(poll, 1000);
+      const pause = () => json('/files/upload/progress', {...offer, pause: true}, AbortSignal.timeout(3500))
+        .then(() => true, () => false);
+      this.pauseUpload = pause;
       try {
         const saved = await (await post('/files/upload/resume', {headers, body: body.slice(offset)})).json();
         if (saved?.complete !== true || saved.offset !== body.size) throw new Error('上传未完成，可以继续。');
       } finally {
+        if (this.pauseUpload === pause) this.pauseUpload = null;
         clearTimeout(timer);
         monitor.abort();
       }
@@ -463,7 +500,7 @@ export class RemoteFiles {
     const files = this.queue.slice();
     const bytes = files.reduce((total, file) => total + file.size, 0);
     await this.perform('正在上传…', async io => {
-      const {current} = io;
+      const {current, signal} = io;
       let completed = 0;
       let latest = '';
       for (let i = 0; i < files.length && current(); i++) {
@@ -471,6 +508,7 @@ export class RemoteFiles {
         this.transferProgress.hidden = true;
         this.status.textContent = `正在上传 ${i + 1} / ${files.length}…`;
         try {
+          signal.throwIfAborted();
           const resuming = this.uploadAttempt?.file === file;
           if (!resuming) this.uploadAttempt = {file, ticket: crypto.randomUUID().replaceAll('-', '')};
           const ticket = this.uploadAttempt.ticket;
@@ -480,8 +518,9 @@ export class RemoteFiles {
           latest = '已存入远端 Remote Inbox。';
           this.uploadResult(file, latest);
           completed++;
-        } catch (error) {
+        } catch (failure) {
           if (!current()) return;
+          const error = signal.aborted ? signal.reason : failure;
           latest = this.errorText(error);
           this.uploadResult(file, latest);
           if (error.code === 'file_upload_identity' || CONTINUE_UPLOAD.has(error.code)) this.uploadAttempt = null;
@@ -491,10 +530,11 @@ export class RemoteFiles {
       if (current()) {
         this.input.value = '';
         this.retry = Boolean(this.queue.length);
+        const stopped = signal.reason === TRANSFER_PAUSED && this.retry ? '传输已暂停。' : '';
         this.status.textContent = files.length === 1 ? latest :
-          `已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
+          `${stopped}已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
       }
-    }, {bytes, background: true});
+    }, {bytes, transfer: true});
   }
 
   uploadResult(file, result) {
@@ -596,7 +636,7 @@ export class RemoteFiles {
       await this.download({file, name: file.name, type: 'application/octet-stream'},
         (offset, signal) => json('/files/download', {name: file.name, revision: file.revision, offset}, signal),
         current, signal);
-    }, {bytes: file.bytes, background: true});
+    }, {bytes: file.bytes, transfer: true});
   }
 
   async receiveArchive() {
@@ -620,7 +660,7 @@ export class RemoteFiles {
       await this.download({...plan, type: 'application/zip'},
         (offset, signal) => json(path, {...offer, offset, archive_revision: this.partial?.revision}, signal),
         current, signal);
-    }, {bytes: this.capability?.archive_bytes ?? 0, background: true});
+    }, {bytes: this.capability?.archive_bytes ?? 0, transfer: true});
   }
 
   async waitForDisplay(current, signal) {
@@ -649,7 +689,7 @@ export class RemoteFiles {
       while (current()) {
         if (this.displayTransition) {
           await this.waitForDisplay(current, signal);
-          resumeDeadline = performance.now() + 3000;
+          resumeDeadline = performance.now() + FILE_SLOT_GRACE_MS;
         }
         if (!current()) return;
         signal.throwIfAborted();
@@ -660,7 +700,7 @@ export class RemoteFiles {
           return;
         } catch (failure) {
           if (attempt.signal.aborted && !signal.aborted) {
-            resumeDeadline = performance.now() + 3000;
+            resumeDeadline = performance.now() + FILE_SLOT_GRACE_MS;
             continue;
           }
           // Allow the interrupted HTTP response to release the gateway's file slot.

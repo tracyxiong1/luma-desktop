@@ -415,24 +415,26 @@ class FileTransfer:
         pending = self.find_upload(offer)
         return pending.reply() if pending else dict(offset=0, complete=False)
 
-    def active_upload_offset(self, lease, lock_generation, offer):
-        # The upload holds the store lock. Readers only inspect its current checkpoint.
+    def active_upload_offset(self, lease, lock_generation, offer, *, pause=False):
+        # The upload holds the store lock. Control requests target this exact stream.
         active = self.active_upload
         if active and active[0] == lease:
-            pending = active[1]
+            _, pending, stop = active
             if pending.lock_generation == lock_generation and pending.offer == offer:
+                if pause:
+                    stop()
                 return pending.offset
         return None
 
     @contextmanager
-    def track_upload(self, lease, pending):
-        self.active_upload = (lease, pending)
+    def track_upload(self, lease, pending, stop):
+        self.active_upload = (lease, pending, stop)
         try:
             yield
         finally:
             self.active_upload = None
 
-    def resume_upload(self, offer, offset, length, lock_generation, read, authorize, *, lease):
+    def resume_upload(self, offer, offset, length, lock_generation, read, authorize, *, lease, stop):
         if not 0 <= offset <= offer.size or length > offer.size - offset or (not length and offset < offer.size):
             raise FileError('file_upload_offset', 400)
         pending = self.find_upload(offer)
@@ -441,7 +443,7 @@ class FileTransfer:
             return pending.reply()
         if offset != (pending.offset if pending else 0):
             raise FileError('file_upload_offset')
-        with self.directories('Inbox', '.staging') as (inbox, staging):
+        with self.directories('Inbox', '.staging') as (inbox, staging), ExitStack() as active:
             self.check_inbox(inbox, offer.name, offer.payload_bytes)
             if pending is None:
                 self.discard_pending_upload()
@@ -453,7 +455,8 @@ class FileTransfer:
                     offer, lock_generation, temporary, time.monotonic() + UPLOAD_RESUME_SECONDS)
             fd = os.open(pending.temporary, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                          dir_fd=staging)
-            with os.fdopen(fd, 'r+b', buffering=0) as output, self.track_upload(lease, pending):
+            active.enter_context(self.track_upload(lease, pending, stop))
+            with os.fdopen(fd, 'r+b', buffering=0) as output:
                 info = os.fstat(output.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != pending.offset:
                     raise FileError('file_upload_identity')

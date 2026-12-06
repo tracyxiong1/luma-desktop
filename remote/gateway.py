@@ -539,19 +539,21 @@ class Handler(ProxyRequestHandler):
             connection = self.lease_connection(browser_lease)
         except OwnerError as error:
             return self.json_response(error.status, {'error': error.reason}, close=True)
-        live_upload = self.path == '/files/upload/progress' and data.get('live') is True
-        if not live_upload and not store.lock.acquire(blocking=False):
+        pause_upload = self.path == '/files/upload/progress' and data.get('pause') is True
+        upload_control = self.path == '/files/upload/progress' and (data.get('live') is True or pause_upload)
+        if not upload_control and not store.lock.acquire(blocking=False):
             return self.json_response(409, {'error': 'files_busy'}, close=True)
         self.close_connection = True
         started = False
         try:
             lease = connection.lease
             generation = owner.transfer_generation(lease, 'files')
-            if not live_upload:
+            if not upload_control:
                 store.expire_pending_upload(generation)
             deadline = time.monotonic() + 90
             next_check = 0
             archive = self.path in FILE_ARCHIVES
+            upload_paused = threading.Event() if self.path == '/files/upload/resume' else None
             self.connection.settimeout(2)
 
             def allow_transfer(size):
@@ -560,6 +562,8 @@ class Handler(ProxyRequestHandler):
 
             def authorize(force=False):
                 nonlocal next_check
+                if upload_paused is not None and upload_paused.is_set():
+                    raise FileError('file_paused')
                 now = time.monotonic()
                 if now >= deadline:
                     raise FileError('file_timeout', 408)
@@ -593,7 +597,10 @@ class Handler(ProxyRequestHandler):
             if self.path == '/files/upload/progress':
                 offer = check_upload_offer(data.get('ticket'), data.get('name'), data.get('size'),
                                            data.get('manifest_bytes', 0), data.get('manifest_revision'))
-                progress = (dict(offset=store.active_upload_offset(lease, generation, offer)) if live_upload
+                if pause_upload:
+                    authorize(force=True)
+                progress = (dict(offset=store.active_upload_offset(lease, generation, offer, pause=pause_upload))
+                            if upload_control
                             else store.upload_progress(offer))
                 authorize(force=True)
                 return self.json_response(200, progress, close=True)
@@ -608,8 +615,15 @@ class Handler(ProxyRequestHandler):
                 offer = check_upload_offer(self.headers.get('X-Luma-Upload'), name, int(total), manifest_bytes,
                                            self.headers.get('X-Luma-Manifest-Revision'))
                 allow_transfer(length)
+                def stop_upload():
+                    upload_paused.set()
+                    try:
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize,
-                                               lease=lease)
+                                               lease=lease, stop=stop_upload)
                 return self.json_response(201 if progress['complete'] else 202, progress, close=True)
 
             offset = data.get('offset', 0)
@@ -667,7 +681,7 @@ class Handler(ProxyRequestHandler):
                         authorize(force=True)
                     self.wfile.write(block)
         except (FileError, OwnerError, OSError) as error:
-            if not live_upload and isinstance(error, OwnerError) and error.reason == 'files_locked':
+            if not upload_control and isinstance(error, OwnerError) and error.reason == 'files_locked':
                 try:
                     store.discard_pending_upload()
                 except OSError:
@@ -684,7 +698,7 @@ class Handler(ProxyRequestHandler):
                 except OSError:
                     pass
         finally:
-            if not live_upload:
+            if not upload_control:
                 store.lock.release()
 
     def file_manifest_length(self):
