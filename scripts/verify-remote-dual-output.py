@@ -48,6 +48,14 @@ class FirefoxViewport:
         return subprocess.check_output(['xdotool', *map(str, args)], env=self.browser.env,
                                        text=True, timeout=6).strip()
 
+    def viewport_size(self):
+        return self.page.evaluate("""() => new Promise(resolve => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve({
+              css: [innerWidth, innerHeight],
+              visual: [visualViewport.width, visualViewport.height]
+          })));
+        })""")
+
     def __call__(self, width, height, scale):
         steps = self.scales.index(scale) - self.scales.index(self.page.evaluate('devicePixelRatio'))
         if steps:
@@ -66,21 +74,30 @@ class FirefoxViewport:
                     canvas.evaluate('(canvas) => canvas.focus({preventScroll: true})')
                 canvas.dispose()
         requested = [width, height]
-        actual = self.page.evaluate('[innerWidth, innerHeight]')
+        actual = self.viewport_size()
+        attempts = []
         for _ in range(3):
-            if actual == requested:
+            if actual['css'] == requested:
                 return
             geometry = dict(line.split('=', 1) for line in self.xdotool(
                 'getwindowgeometry', '--shell', self.window).splitlines())
-            # Round corrections toward zero so a one-CSS-pixel mismatch can
-            # settle on the intervening device pixel at fractional zoom.
-            outer_width = int(geometry['WIDTH']) + int((width - actual[0]) * scale)
-            outer_height = int(geometry['HEIGHT']) + int((height - actual[1]) * scale)
-            self.xdotool('windowsize', '--sync', self.window, outer_width, outer_height)
-            actual = self.page.evaluate('''() => new Promise(resolve => {
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve([innerWidth, innerHeight])));
-            })''')
-        assert actual == requested, f'Firefox viewport {actual} differs from {requested} at {scale}×'
+            outer = [int(geometry['WIDTH']), int(geometry['HEIGHT'])]
+            # Firefox rounds innerWidth/innerHeight to whole CSS pixels.
+            # Use the fractional measurements where scrollbars haven't changed the visual viewport.
+            target = []
+            for size, css, visual, desired in zip(outer, actual['css'], actual['visual'], requested):
+                if css == desired:
+                    target.append(size)
+                    continue
+                measured = visual if abs(visual-css) <= .5 else css
+                pixels = round((desired-measured)*scale)
+                target.append(size + (pixels or (1 if desired > css else -1)))
+            attempts.append(dict(before=actual, outer=outer, target=target))
+            self.xdotool('windowsize', '--sync', self.window, *target)
+            actual = self.viewport_size()
+        assert actual['css'] == requested, (
+            f'Firefox viewport {actual} differs from {requested} at {scale}×, X11 resize attempts: {attempts}'
+        )
 
 
 class Viewer(helpers.Desktop):
