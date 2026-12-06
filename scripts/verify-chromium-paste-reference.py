@@ -133,7 +133,8 @@ def main():
                 '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                 '--disable-component-update', '--password-store=basic',
                 f'--user-data-dir={runtime}/profile',
-                '--app=' + (ROOT/'tests/clients/chromium.html').as_uri() + f'?luma-input-trace=1&editor={args.editor}',
+                '--app=' + (ROOT/'tests/clients/chromium.html').as_uri() +
+                f'?luma-input-trace=1&luma-pointer-geometry=1&editor={args.editor}',
             ], browser_env)
 
             def text_since(offset=0):
@@ -149,9 +150,24 @@ def main():
                          'the active reference clipboard reaches the browser', 16)
             wait(lambda: 'Luma Chromium Probe' in text_since() and child.poll() is None,
                  'the probe page appears', 10)
-            wait(lambda: any(event['type'] == 'focus' and event['target'] == 'entry' and event['documentFocused']
-                             for event in chromium_input_events(text_since().splitlines())),
-                 'the focused probe receives its autofocus event')
+            focus = wait(lambda: next((event for event in chromium_input_events(text_since().splitlines())
+                                      if event['type'] == 'focus' and event['target'] == 'entry'
+                                      and event['documentFocused'] and event.get('entryBounds')), None),
+                         'the focused probe reports its editor bounds')
+            x, y, width, height = focus['entryBounds']
+            proof['editor_bounds'] = focus['entryBounds']
+            editor_point = (round(x + min(48, width/2)), round(y + height/2))
+            if args.menu_trigger == 'pointer':
+                probe_point = (WIDTH//2+60, HEIGHT//2+40)
+                offset = trace.stat().st_size
+                send('mousemove', *probe_point)
+                motion = wait(lambda: next((event['pointerPoint']
+                                            for event in chromium_input_events(text_since(offset).splitlines())
+                                            if event.get('pointerPoint')), None),
+                              'the browser receives the reference pointer motion')
+                proof['pointer_origin'] = [origin - reported for origin, reported in zip(probe_point, motion, strict=True)]
+                editor_point = tuple(round(coordinate + origin)
+                                     for coordinate, origin in zip(editor_point, proof['pointer_origin'], strict=True))
 
             def last_input():
                 return next((event for event in chromium_input_events(reversed(text_since().splitlines()))
@@ -165,7 +181,7 @@ def main():
                 offset = trace.stat().st_size
                 send('key', 'ctrl+a')
                 if args.menu_trigger == 'pointer':
-                    send('mousemove', 90, 148, 'click', 3)
+                    send('mousemove', *editor_point, 'click', 3)
                     wait(lambda: any(event['type'] == 'pointerdown' and event['target'] == 'entry'
                                      for event in chromium_input_events(text_since(offset).splitlines())),
                          'the mouse opens the native menu inside the test input')

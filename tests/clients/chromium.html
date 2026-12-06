@@ -24,8 +24,11 @@
   }
   const editorText = () => entry.isContentEditable ? entry.textContent : entry.value;
   if (params.has('luma-input-trace')) {
+    const pointerGeometry = params.has('luma-pointer-geometry');
     const trace = (event) => {
       const value = event.type === 'input' ? editorText() : undefined;
+      const bounds = pointerGeometry && event.type === 'focus' && event.target === entry
+        ? entry.getBoundingClientRect() : null;
       if (value !== undefined && value.length >= 65536) {
         const bytes = new TextEncoder().encode(value);
         crypto.subtle.digest('SHA-256', bytes).then((hash) => {
@@ -44,6 +47,8 @@
         repeat: event.repeat ?? null,
         time: performance.now(),
         wallMs: Date.now(),
+        entryBounds: bounds ? [bounds.x, bounds.y, bounds.width, bounds.height] : undefined,
+        pointerPoint: pointerGeometry && event.type === 'pointermove' ? [event.clientX, event.clientY] : undefined,
         value,
       }));
     };
@@ -51,6 +56,7 @@
       'paste', 'beforeinput', 'input']) {
       window.addEventListener(name, trace, true);
     }
+    if (pointerGeometry) window.addEventListener('pointermove', trace, true);
   }
   entry.addEventListener('compositionupdate', (event) => {
     document.title = 'Luma Chromium composing | ' + event.data;
