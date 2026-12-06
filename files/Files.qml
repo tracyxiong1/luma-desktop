@@ -3652,7 +3652,7 @@ ApplicationWindow {
                         parent: listing
                         acceptedButtons: Qt.LeftButton
                         onTapped: point => {
-                            const p = listing.mapToItem(listing.contentItem, point.position)
+                            const p = listing.contentItem.mapFromItem(null, point.scenePosition)
                             if (listing.indexAt(p.x, p.y) < 0) listing.forceActiveFocus(Qt.MouseFocusReason)
                         }
                     }
@@ -3663,8 +3663,10 @@ ApplicationWindow {
                         onPressedChanged: if (pressed) pressGeneration = browser.generation
                         onTapped: point => {
                             if (pressGeneration !== browser.generation) return
-                            const contentPoint = listing.mapToItem(listing.contentItem, point.position)
-                            fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), point.position)
+                            // A Flickable can deliver handler positions in its scrolled content coordinates.
+                            const contentPoint = listing.contentItem.mapFromItem(null, point.scenePosition)
+                            const viewportPoint = listing.mapFromItem(null, point.scenePosition)
+                            fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), viewportPoint)
                         }
                     }
                     Keys.onDownPressed: event => { nameJump.clear(); listing.moveVertically(1, event.modifiers); event.accepted = true; }
