@@ -3,7 +3,7 @@ use crate::{
     clipboard_history::SelectionOwner,
     focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
-    tiling::TileDrag,
+    tiling::LayoutDrag,
     window_state::fit_window_origin,
     x11_layout::{fit_x11_size, x11_can_fit},
     Luma,
@@ -48,7 +48,7 @@ struct X11MoveGeometry {
     rect: Rectangle<i32, Logical>,
     anchor: Option<Point<f64, Logical>>,
     work_area: Option<Rectangle<i32, Logical>>,
-    tile_drag: Option<TileDrag>,
+    layout_drag: Option<LayoutDrag>,
 }
 
 impl Luma {
@@ -415,7 +415,7 @@ impl Luma {
             initial_work_area: geometry.work_area,
             deferred_output_fits: Default::default(),
             window: Some(window),
-            tile_drag: geometry.tile_drag,
+            layout_drag: geometry.layout_drag,
             save_move: false,
         };
         self.seat.get_pointer().unwrap().set_grab(
@@ -458,9 +458,8 @@ impl Luma {
     ) -> Option<X11MoveGeometry> {
         let initial_window_rect =
             Rectangle::new(self.space.element_location(window)?, window.geometry().size);
-        let tile_drag = (self.tile_drag_floating_rect(window).is_some() && self.can_tile(window))
-            .then(|| TileDrag::new(location, initial_window_rect));
-        if self.window_is_constrained(window) && tile_drag.is_none() {
+        let layout_drag = self.new_layout_drag(window, location, initial_window_rect);
+        if self.window_is_constrained(window) && layout_drag.is_none() {
             return None;
         }
         Some(X11MoveGeometry {
@@ -469,7 +468,7 @@ impl Luma {
                 .presentation_fit(window)
                 .map(|fit| fit.unproject(location) - initial_window_rect.loc.to_f64()),
             work_area: self.window_work_area(window),
-            tile_drag,
+            layout_drag,
         })
     }
 

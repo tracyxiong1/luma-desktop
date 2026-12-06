@@ -252,6 +252,7 @@ impl Luma {
             .layout_floating_rect(window, layout)
             .or_else(|| self.retained_geometry(window))?;
         let work = self.output_work_area(&output)?;
+        let maximized = layout.configured_maximized();
         if layout.before_output_fit.is_some() {
             rect.loc = crate::window_state::fit_window_origin(rect, work);
             return Some(X11LayoutTarget::exact(rect));
@@ -259,7 +260,7 @@ impl Luma {
         if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
             return Some(X11LayoutTarget::exact(self.tile_rect(window, tile, work)));
         }
-        if layout.maximized == (false, false)
+        if maximized == (false, false)
             && layout.floating.is_some()
             && self.mapped_windows.contains(window)
         {
@@ -297,13 +298,13 @@ impl Luma {
                 rect.size,
             )));
         }
-        if layout.maximized != (false, false) {
-            rect.size.w = if layout.maximized.0 {
+        if maximized != (false, false) {
+            rect.size.w = if maximized.0 {
                 work.size.w
             } else {
                 rect.size.w.min(work.size.w)
             };
-            rect.size.h = if layout.maximized.1 {
+            rect.size.h = if maximized.1 {
                 work.size.h
             } else {
                 rect.size.h.min(work.size.h)
@@ -446,6 +447,7 @@ impl Luma {
         rect: Rectangle<i32, Logical>,
     ) {
         let layout = self.window_layouts.get_mut(window).unwrap();
+        let maximized = layout.configured_maximized();
         let x11 = layout.x11.get_or_insert_with(|| X11Layout {
             confirmed: Some(surface.geometry()),
             ..Default::default()
@@ -460,7 +462,7 @@ impl Luma {
         x11.apply_cached = x11.configured;
         x11.pending = Some(rect);
         let result = surface
-            .set_maximized_axes(layout.maximized.0, layout.maximized.1)
+            .set_maximized_axes(maximized.0, maximized.1)
             .and_then(|_| surface.set_fullscreen(layout.fullscreen));
         if let Err(error) = result {
             tracing::warn!(%error, "X11 layout state update failed");
@@ -531,7 +533,7 @@ impl Luma {
             && self
                 .x11_layout_geometry(window)
                 .is_some_and(|next| next != rect);
-        if follow_pointer && layout.applied_tile.is_some() {
+        if follow_pointer && (layout.applied_tile.is_some() || x11.maximized == (true, true)) {
             // Wait for the current pointer anchor before publishing the first
             // restored position. The sized X11 buffer may have arrived late.
             self.configure_x11_layout(window);
@@ -578,7 +580,7 @@ impl Luma {
             let x11 = current.x11.as_mut().unwrap();
             x11.pending = None;
             x11.apply_cached = false;
-            x11.maximized = layout.maximized;
+            x11.maximized = layout.configured_maximized();
             x11.fullscreen = layout.fullscreen;
             current.minimize_on_commit = false;
             if follow_pointer {

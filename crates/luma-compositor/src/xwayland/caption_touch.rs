@@ -121,7 +121,7 @@ impl Luma {
                 geometry.rect,
                 start,
                 geometry.anchor,
-                geometry.tile_drag,
+                geometry.layout_drag,
                 location,
             );
         } else if distance > TAP_SLOP {
@@ -173,8 +173,8 @@ impl Luma {
         }
         let commit = released && mapped && self.tile_preview.is_none();
         self.clear_tile_preview();
-        if geometry.tile_drag.is_some() {
-            self.finish_tiled_drag(window, commit);
+        if geometry.layout_drag.is_some() {
+            self.finish_layout_drag(window, commit);
         } else if mapped {
             if commit {
                 if geometry.work_area != self.window_work_area(window) {

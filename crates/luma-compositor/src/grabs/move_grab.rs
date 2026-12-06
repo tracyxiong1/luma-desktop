@@ -1,7 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use crate::{
     pointer_focus::PointerFocus,
-    tiling::{fit_wayland_size, TileDrag},
+    tiling::{fit_wayland_size, LayoutDrag},
     window_layout::WindowFit,
     window_state::fit_window_origin,
     Luma,
@@ -38,7 +38,7 @@ pub struct MoveSurfaceGrab {
     pub initial_output: Option<Output>,
     pub initial_work_area: Option<Rectangle<i32, Logical>>,
     pub deferred_output_fits: RefCell<HashSet<(i32, i32)>>,
-    pub tile_drag: Option<TileDrag>,
+    pub layout_drag: Option<LayoutDrag>,
     pub save_move: bool,
 }
 
@@ -67,7 +67,7 @@ impl Luma {
                 )
             })
         else {
-            return self.cancel_tile_drag();
+            return self.cancel_layout_drag();
         };
         if self.space.element_location(&window).is_none() {
             return false;
@@ -111,7 +111,7 @@ impl Luma {
         self.seat.get_pointer()?.with_grab(|_, grab| {
             let grab = grab
                 .downcast_ref::<MoveSurfaceGrab>()
-                .filter(|grab| grab.tile_drag.is_none())?;
+                .filter(|grab| grab.layout_drag.is_none())?;
             Some(f(grab, grab.window.as_ref()?))
         })?
     }
@@ -135,20 +135,20 @@ impl Luma {
         initial_rect: Rectangle<i32, Logical>,
         start: Point<f64, Logical>,
         presentation_anchor: Option<Point<f64, Logical>>,
-        tile_drag: Option<TileDrag>,
+        layout_drag: Option<LayoutDrag>,
         location: Point<f64, Logical>,
     ) {
         let delta = location - start;
-        if let Some(mut drag) = tile_drag {
-            if self.active_tiled_drag(window) {
-                self.move_tiled_drag(window, location);
+        if let Some(mut drag) = layout_drag {
+            if self.active_layout_drag(window) {
+                self.move_layout_drag(window, location);
             } else {
                 const DETACH_DISTANCE: f64 = 8.0;
                 if delta.x.hypot(delta.y) < DETACH_DISTANCE {
                     return;
                 }
                 drag.pointer = location;
-                if !self.begin_tiled_drag(window, drag) {
+                if !self.begin_layout_drag(window, drag) {
                     return;
                 }
             }
@@ -216,7 +216,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             self.initial_window_rect,
             self.start_data.location + remap.start_offset,
             self.presentation_anchor,
-            self.tile_drag,
+            self.layout_drag,
             event.location,
         );
     }
@@ -253,8 +253,8 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                     data.clear_tile_preview();
                     data.arrange_window(window, layout, self.initial_window_rect, Some(output));
                 } else if data.tile_preview.is_none() {
-                    data.finish_tiled_drag(window, true);
-                    self.save_move = self.tile_drag.is_none()
+                    data.finish_layout_drag(window, true);
+                    self.save_move = self.layout_drag.is_none()
                         && data
                             .space
                             .element_location(window)
@@ -356,8 +356,8 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
 
     fn unset(&mut self, data: &mut Luma) {
         data.set_operation_cursor(None);
-        if let Some(window) = self.window.as_ref().filter(|_| self.tile_drag.is_some()) {
-            data.finish_tiled_drag(window, false);
+        if let Some(window) = self.window.as_ref().filter(|_| self.layout_drag.is_some()) {
+            data.finish_layout_drag(window, false);
         } else if let Some(window) = self.window.as_ref() {
             if data
                 .tile_preview

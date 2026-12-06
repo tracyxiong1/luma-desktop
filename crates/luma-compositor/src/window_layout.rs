@@ -19,7 +19,7 @@ use smithay::{
 
 use crate::{
     grabs::resize_grab::ResizeEdge,
-    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, Tile, TileDrag},
+    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, DragLayout, Tile, LayoutDrag},
     window_placement::LayoutCheckpoint,
     Luma,
 };
@@ -200,7 +200,7 @@ pub struct WindowLayout {
     pub(crate) configured_floating_fit: Option<Rectangle<i32, Logical>>,
     waiting_for_tile_buffer: bool,
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
-    pub(crate) drag_restore: Option<TileDrag>,
+    pub(crate) drag_restore: Option<LayoutDrag>,
     pub(crate) save_on_commit: bool,
     pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
@@ -212,6 +212,15 @@ pub struct WindowLayout {
 }
 
 impl WindowLayout {
+    pub(crate) fn configured_maximized(&self) -> (bool, bool) {
+        // Keep the pre-drag mode available for Escape or a cancelled input lease.
+        if self.drag_restore.is_some() {
+            (false, false)
+        } else {
+            self.maximized
+        }
+    }
+
     fn remember_configure(&mut self, serial: Serial, configure: LayoutConfigure) {
         let previous = self
             .layout_configures
@@ -923,26 +932,45 @@ impl Luma {
         )
     }
 
-    pub fn tile_drag_floating_rect(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
-        let layout = self.window_layouts.get(window)?;
-        if layout.is_pending()
-            || layout.drag_restore.is_some()
-            || self.window_tile(window).is_none()
-        {
-            return None;
-        }
-        layout.floating
+    fn can_drag_from_layout(&self, window: &Window) -> bool {
+        self.window_layouts.get(window).is_some_and(|layout| {
+            layout.floating.is_some()
+                && !layout.is_pending()
+                && layout.drag_restore.is_none()
+                && !layout.fullscreen
+                && !self.window_is_fullscreen(window)
+                && (self.window_tile(window).is_some()
+                    || (layout.maximized == (true, true) && self.window_is_maximized(window)))
+        }) && self.can_tile(window)
     }
 
-    pub fn active_tiled_drag(&self, window: &Window) -> bool {
+    pub(crate) fn new_layout_drag(
+        &self,
+        window: &Window,
+        pointer: Point<f64, Logical>,
+        rect: Rectangle<i32, Logical>,
+    ) -> Option<LayoutDrag> {
+        if !self.can_drag_from_layout(window) {
+            return None;
+        }
+        let anchor = if self.window_is_maximized(window) {
+            // A large maximized buffer can be fitted to a smaller displayed frame.
+            self.presentation_fit(window).map_or(rect, |fit| fit.projected_rect(rect))
+        } else {
+            rect
+        };
+        Some(LayoutDrag::new(pointer, anchor))
+    }
+
+    pub fn active_layout_drag(&self, window: &Window) -> bool {
         self.window_layouts
             .get(window)
             .and_then(|layout| layout.drag_restore)
             .is_some_and(|drag| !drag.released)
     }
 
-    pub fn begin_tiled_drag(&mut self, window: &Window, drag: TileDrag) -> bool {
-        if self.tile_drag_floating_rect(window).is_none() || !self.can_tile(window) {
+    pub fn begin_layout_drag(&mut self, window: &Window, drag: LayoutDrag) -> bool {
+        if !self.can_drag_from_layout(window) {
             return false;
         }
         self.window_layouts.get_mut(window).unwrap().drag_restore = Some(drag);
@@ -950,7 +978,7 @@ impl Luma {
         true
     }
 
-    pub fn move_tiled_drag(&mut self, window: &Window, position: Point<f64, Logical>) {
+    pub fn move_layout_drag(&mut self, window: &Window, position: Point<f64, Logical>) {
         let Some(layout) = self.window_layouts.get_mut(window) else {
             return;
         };
@@ -969,7 +997,7 @@ impl Luma {
         }
     }
 
-    pub fn finish_tiled_drag(&mut self, window: &Window, keep_floating: bool) {
+    pub fn finish_layout_drag(&mut self, window: &Window, keep_floating: bool) {
         let location = self.space.element_location(window);
         let Some(layout) = self.window_layouts.get_mut(window) else {
             return;
@@ -984,6 +1012,7 @@ impl Luma {
             self.floating_position_offsets.remove(window);
             drag.released = true;
             layout.tile = None;
+            layout.maximized = (false, false);
             if layout.is_pending() {
                 layout.save_on_commit = true;
             } else if let Some(location) =
@@ -1171,11 +1200,12 @@ impl Luma {
         let floating = self.layout_floating_rect(window, &layout);
         let mut configured_tile = None;
         let mut configured_floating_fit = None;
+        let maximized = layout.configured_maximized() == (true, true);
         let rect = if layout.fullscreen {
             output
                 .as_ref()
                 .and_then(|output| self.space.output_geometry(output))
-        } else if layout.maximized == (true, true) {
+        } else if maximized {
             work_area.map(|mut area| {
                 let scale = output
                     .as_ref()
@@ -1235,8 +1265,7 @@ impl Luma {
             let source_size = source.size.unwrap_or(current_size);
             let size_changes = source_size != rect.map_or(current_size, |target| target.size);
             let moving = layout.transfer_output.is_some();
-            let mode_changes = layout_mode(&source.states)
-                != (layout.maximized == (true, true), layout.fullscreen);
+            let mode_changes = layout_mode(&source.states) != (maximized, layout.fullscreen);
             let edges_change = tiled_edges(&source.states) != edges;
             if layout.layout_frame.is_some()
                 || moving
@@ -1255,7 +1284,7 @@ impl Luma {
             }
         }
         top.with_pending_state(|state| {
-            if layout.maximized == (true, true) {
+            if maximized {
                 state.states.set(xdg_toplevel::State::Maximized);
             } else {
                 state.states.unset(xdg_toplevel::State::Maximized);

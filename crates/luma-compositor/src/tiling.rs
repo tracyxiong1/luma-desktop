@@ -26,7 +26,7 @@ pub enum Tile {
 }
 
 #[derive(Clone, Copy)]
-pub struct TileDrag {
+pub struct LayoutDrag {
     pub pointer: Point<f64, Logical>,
     horizontal: f64,
     vertical: f64,
@@ -39,7 +39,7 @@ pub(crate) enum DragLayout {
     Fill,
 }
 
-impl TileDrag {
+impl LayoutDrag {
     pub fn new(pressed: Point<f64, Logical>, tiled: Rectangle<i32, Logical>) -> Self {
         let local = pressed - tiled.loc.to_f64();
         Self {
@@ -405,14 +405,14 @@ impl Luma {
         .then(|| (preview.layout, output.clone()))
     }
 
-    pub(crate) fn cancel_tile_drag(&mut self) -> bool {
+    pub(crate) fn cancel_layout_drag(&mut self) -> bool {
         let window = self
             .seat
             .get_pointer()
             .unwrap()
             .with_grab(|_, grab| {
                 let moving = grab.downcast_ref::<crate::grabs::MoveSurfaceGrab>()?;
-                moving.tile_drag?;
+                moving.layout_drag?;
                 moving.window.clone()
             })
             .flatten();
@@ -425,6 +425,6 @@ impl Luma {
 
     fn can_preview_tile(&self, window: &Window) -> bool {
         self.can_tile(window)
-            && (!self.window_is_constrained(window) || self.active_tiled_drag(window))
+            && (!self.window_is_constrained(window) || self.active_layout_drag(window))
     }
 }

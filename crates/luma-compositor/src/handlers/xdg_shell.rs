@@ -32,7 +32,6 @@ use smithay::{
 use crate::{
     focus::KeyboardFocus,
     grabs::{resize_grab, MoveSurfaceGrab, ResizeSurfaceGrab},
-    tiling::TileDrag,
     Luma,
 };
 
@@ -181,10 +180,8 @@ impl XdgShellHandler for Luma {
                 self.space.element_location(&window).unwrap(),
                 window.geometry().size,
             );
-            let tile_drag = (self.tile_drag_floating_rect(&window).is_some()
-                && self.can_tile(&window))
-            .then(|| TileDrag::new(start_data.location, initial_window_rect));
-            if self.window_is_constrained(&window) && tile_drag.is_none() {
+            let layout_drag = self.new_layout_drag(&window, start_data.location, initial_window_rect);
+            if self.window_is_constrained(&window) && layout_drag.is_none() {
                 return;
             }
 
@@ -205,7 +202,7 @@ impl XdgShellHandler for Luma {
                 initial_work_area: self.window_work_area(&window),
                 deferred_output_fits: Default::default(),
                 window: Some(window),
-                tile_drag,
+                layout_drag,
                 save_move: false,
             };
 

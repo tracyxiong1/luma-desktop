@@ -825,7 +825,7 @@ impl Luma {
                     initial_output: None,
                     initial_work_area: None,
                     deferred_output_fits: Default::default(),
-                    tile_drag: None,
+                    layout_drag: None,
                     save_move: false,
                 },
                 serial,

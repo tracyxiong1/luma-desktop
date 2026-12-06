@@ -190,6 +190,7 @@ Rectangle {
             target: null; acceptedButtons: Qt.LeftButton
             grabPermissions: PointerHandler.TakeOverForbidden
             enabled: chrome.targetWindow.visibility === Window.Windowed
+                  || chrome.targetWindow.visibility === Window.Maximized
             onActiveChanged: if (active) chrome.targetWindow.startSystemMove()
         }
         TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.doubleClickTitleBar() }
