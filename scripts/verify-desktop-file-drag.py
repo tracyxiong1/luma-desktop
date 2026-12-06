@@ -140,6 +140,10 @@ def exercise(home, desktop, desk, record, *, multi=False):
     record('the Desktop location opens the same custom XDG directory used by the actual desktop icons')
 
     if multi:
+        desk.send('key', 'Super_L+F3')
+        wait(lambda: ICONS['pane'](desk)['panel'] == 'desktop_items'
+             and ICONS['pane'](desk)['return_window'] == files_window['id'],
+             'the Files window lends keyboard focus to the desktop icons')
         DESKTOP.click_item(desk, album.name, repeat=1)
         wait(lambda: ICONS['grid'](desk).get('selection') == [album.as_uri()], 'the first icon is selected')
         desk.send('keydown', 'Control_L')
@@ -149,6 +153,10 @@ def exercise(home, desktop, desk, record, *, multi=False):
             desk.send('keyup', 'Control_L')
         wait(lambda: ICONS['grid'](desk).get('selection') == [album.as_uri(), raw.as_uri()],
              'both original icons are selected')
+        desk.send('key', 'Escape')
+        wait(lambda: not ICONS['pane'](desk)['active'] and desk.window(FILES)['active']
+             and ICONS['grid'](desk).get('selection') == [album.as_uri(), raw.as_uri()],
+             'the desktop group stays selected while keyboard focus returns to Files')
         clipboard = metrics()['clipboard_generation']
         start_drag(raw, list_point(), copy_highlighted)
         batch = finish({'completed': 2})
