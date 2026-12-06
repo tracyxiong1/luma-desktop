@@ -490,14 +490,35 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         node = a11y.find('Do Not Disturb', 'check box')
         return node and ('checked' in node['states']) == value
 
-    def leave_center(*, borrowed=False):
+    def leave_center(*, borrowed=False, expect_banner=False):
         send('key', 'Escape')
+        surface = None
+        if expect_banner:
+            # Sample the short-lived surface before polling focus or walking the accessibility tree.
+            surface = wait(banner, 'a real notification is shown after closing the center')
+            assert surface['mapped'] and surface['buffer'] and not surface['active']
         wait(lambda: not center().get('visible'), 'Escape closes the center')
         if borrowed:
             wait(lambda: panel().get('native_focused') and state()['dock_keyboard']['panel'] == 'menu_bar',
                  'first Escape returns actual focus to the borrowed menu bar')
             send('key', 'Escape')
         wait(note, 'Notes owns focus after leaving the center')
+        return surface
+
+    def accessibility_checkpoint():
+        events = a11y.request('events')
+        return events[-1]['sequence'] if events else 0
+
+    def showing_event(checkpoint, name):
+        names = {}
+        for entry in a11y.request('events', after=checkpoint):
+            key = entry['sender'], entry['path']
+            if entry['member'] == 'PropertyChange' and entry['args'][:3] == ['accessible-name', 0, 0]:
+                names[key] = entry['args'][3]
+            if (entry['member'] == 'StateChanged' and entry['args'][:2] == ['showing', 1]
+                    and names.get(key) == name):
+                return entry
+        return None
 
     send('key', 'Super_L+F2')
     wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'borrowed focus on the bar')
@@ -568,19 +589,9 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     record('real pointer invokes a suppressed notification and its historical copy has no stale action')
 
     title = 'Transient quiet notice'
-    previous = a11y.request('events')
-    sequence = previous[-1]['sequence'] if previous else 0
+    sequence = accessibility_checkpoint()
     transient = await notify(title, timeout=900, hints={'transient': Variant('b', True)})
-
-    def transient_shown():
-        # A full accessibility snapshot can outlast the transient notice.
-        events = a11y.request('events', after=sequence)
-        named = {(entry['sender'], entry['path']) for entry in events
-                 if entry['member'] == 'PropertyChange' and entry['args'][:4] == ['accessible-name', 0, 0, title]}
-        return next((entry for entry in events if entry['member'] == 'StateChanged'
-                     and entry['args'][:2] == ['showing', 1] and (entry['sender'], entry['path']) in named), None)
-
-    presented = wait(transient_shown, 'the original transient label is exposed while live')
+    presented = wait(lambda: showing_event(sequence, title), 'the original transient label is exposed while live')
     await event(('NotificationClosed', transient, 1))
     wait(lambda: not a11y.find(title), 'transient notice leaves no history after expiry')
     record('transient quiet notification is usable while live and omitted from history after expiry',
@@ -629,16 +640,19 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     assert await notify('Suppressed ID replacement', replaces=visible) == visible
     a11y.node('Suppressed ID replacement', 'label')
     assert banner() is None and not a11y.find('Present before quiet', 'label')
-    new = await notify('New banner after quiet', timeout=850)
-    a11y.node('New banner after quiet', 'label')
+    title = 'New banner after quiet'
+    new = await notify(title, timeout=850)
+    a11y.node(title, 'label')
     await asyncio.sleep(.95)
     assert banner() is None and ('NotificationClosed', new, 1) not in signals
-    leave_center()
-    shown('New banner after quiet')
-    assert note()
+    sequence = accessibility_checkpoint()
+    surface = leave_center(expect_banner=True)
+    presented = wait(lambda: showing_event(sequence, f'Luma fixture. {title}. Literal <b>body</b>'),
+                     'the newly painted banner exposes its exact announcement')
     await event(('NotificationClosed', new, 1))
-    wait(lambda: banner() is None, 'normal banner expires again')
-    record('disabling Quiet leaves old IDs suppressed and presents fresh notifications without a focus steal')
+    wait(lambda: banner() is None and note(), 'normal banner expires without taking focus')
+    record('disabling Quiet leaves old IDs suppressed and presents fresh notifications without a focus steal',
+           banner_surface=surface['id'], showing_event=presented['sequence'])
 
     if desk.remote:
         open_mouse()
