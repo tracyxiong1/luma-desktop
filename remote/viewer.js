@@ -193,6 +193,7 @@ class ClearRFB extends RFB {
 
   get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
   get continuousUpdatesEnabled() { return this._enabledContinuousUpdates; }
+  get wantsContinuousUpdates() { return Boolean(this.continuousUpdatesPreference && !document.hidden); }
 
   setContinuousUpdates(enabled) {
     if (!this.transportConnected || !this.continuousUpdatesSupported ||
@@ -218,10 +219,11 @@ class ClearRFB extends RFB {
     }
     this._sock.rQshift8();
     const first = !this._supportsContinuousUpdates;
+    const requestedStop = this.continuousStopPending;
     this._supportsContinuousUpdates = true;
     this._enabledContinuousUpdates = false;
     this.continuousStopPending = false;
-    if (first && this.continuousUpdatesPreference) {
+    if ((first || requestedStop) && this.wantsContinuousUpdates) {
       this.setContinuousUpdates(true);
     } else {
       // ServerInit already issued the initial request. A stopped stream needs
@@ -1601,8 +1603,9 @@ bandwidthAutomatic.addEventListener('click', () => {
 continuousUpdates.addEventListener('change', () => {
   if (continuousUpdates.disabled || !rfb) return;
   continuousUpdatesPreference = continuousUpdates.checked;
+  rfb.continuousUpdatesPreference = continuousUpdatesPreference;
   saveEncodingOptions();
-  rfb.setContinuousUpdates(continuousUpdatesPreference);
+  rfb.setContinuousUpdates(rfb.wantsContinuousUpdates);
 });
 secondaryDisplay.addEventListener('click', () => {
   const client = rfb;
@@ -1649,6 +1652,7 @@ window.addEventListener('focus', focusReconnectOnReturn);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) release();
   else focusReconnectOnReturn();
+  if (rfb) rfb.setContinuousUpdates(rfb.wantsContinuousUpdates);
 }, true);
 // A browser can miss focus loss or the hardware release while another window
 // owns focus. Reconcile before noVNC handles the next trusted input. A wheel

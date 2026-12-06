@@ -1611,8 +1611,53 @@ try:
             continuous = page.get_by_role('checkbox', name='连续更新')
             expect(continuous).to_be_checked()
             expect(continuous).to_be_enabled()
+
+            def select_viewer_tab(other, hidden):
+                (other if hidden else page).bring_to_front()
+                page.wait_for_function('hidden => document.hidden === hidden', arg=hidden, polling=50, timeout=5000)
+
+            def has_frame(prefix):
+                return any(frame['hex'].startswith(prefix) for frame in input_diagnostics['frames'])
+
+            prior_lease = leases[-1]
+            saved_encoding = page.evaluate("sessionStorage.getItem('luma.viewer.encoding')")
             input_diagnostics['frames'].clear()
             input_diagnostics['active'] = True
+            other = context.new_page()
+            try:
+                select_viewer_tab(other, hidden=True)
+                wait(lambda: has_frame('9600'), 'hidden viewer stops continuous updates')
+                expect(continuous).not_to_be_checked()
+                wait(lambda: has_frame('0301'), 'hidden viewer falls back to incremental requests')
+                input_diagnostics['frames'].clear()
+                select_viewer_tab(other, hidden=False)
+                expect(continuous).to_be_checked()
+                wait(lambda: has_frame('9601'), 'foreground viewer restores continuous updates')
+                assert leases[-1] == prior_lease
+                assert page.evaluate("sessionStorage.getItem('luma.viewer.encoding')") == saved_encoding
+                record('a hidden tab uses pull and foreground restores the stream on the original lease')
+
+                input_diagnostics['frames'].clear()
+                connection = fault_proxy.latest()
+                connection['downstream_limit'] = connection['sent_down']
+                try:
+                    select_viewer_tab(other, hidden=True)
+                    wait(lambda: has_frame('9600'), 'hidden viewer sends stop with its acknowledgement delayed')
+                    select_viewer_tab(other, hidden=False)
+                    expect(continuous).to_be_disabled()
+                    assert not has_frame('9601') and not has_frame('0301')
+                finally:
+                    connection['downstream_limit'] = None
+                expect(continuous).to_be_enabled()
+                expect(continuous).to_be_checked()
+                wait(lambda: has_frame('9601'), 'foreground viewer resubscribes once the stop is acknowledged')
+                assert leases[-1] == prior_lease
+                record('foreground return during a pending stop restores continuous updates after acknowledgement')
+            finally:
+                other.close()
+                page.bring_to_front()
+
+            input_diagnostics['frames'].clear()
             connection = fault_proxy.latest()
             connection['downstream_limit'] = connection['sent_down']
             try:
@@ -1629,6 +1674,19 @@ try:
             wait(lambda: any(frame['hex'].startswith('0301') for frame in input_diagnostics['frames']),
                  'viewer resumes incremental pull after the acknowledgement')
             record('continuous update stop waits for the acknowledgement before requesting pixels')
+
+            input_diagnostics['frames'].clear()
+            other = context.new_page()
+            try:
+                select_viewer_tab(other, hidden=True)
+                select_viewer_tab(other, hidden=False)
+                expect(continuous).not_to_be_checked()
+                expect(continuous).to_be_enabled()
+                assert not has_frame('9601') and leases[-1] == prior_lease
+                record('tab visibility never overrides a manually selected pull mode')
+            finally:
+                other.close()
+                page.bring_to_front()
 
             editor()
             page.keyboard.press('Control+End')
