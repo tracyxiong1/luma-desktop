@@ -26,6 +26,7 @@ from application_content import FIELDS
 from appearance import Appearance
 from filename_jump import find_name_prefix
 from output_observer import OutputObserver
+from profile_record import read_private_json, write_private_json
 from scan import display, size_label
 from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
@@ -1484,6 +1485,8 @@ class Browser(QAbstractListModel):
 
 
 class FilesWindows(QObject):
+    viewChanged = Signal()
+
     def __init__(self, appearance, outputs, session):
         super().__init__()
         self.appearance = appearance
@@ -1492,6 +1495,20 @@ class FilesWindows(QObject):
         self.clipboard = FileClipboard(self)
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
         self.favorites = Favorites(state/'luma/files-favorites.json', self)
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
+        self._view_path = config/'luma/files-view.json'
+        self._icon_view = False
+        self._view_warning = ''
+        try:
+            value = read_private_json(self._view_path, 256)
+            if value == {'view': 'icons'}:
+                self._icon_view = True
+            elif value != {'view': 'list'}:
+                raise ValueError('Unknown Files view preference')
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            self._view_warning = 'Could not read the Files view preference.'
         self.placement = None
         if session is not None:
             try:
@@ -1505,6 +1522,27 @@ class FilesWindows(QObject):
         self.quit_shortcut.setContext(Qt.ApplicationShortcut)
         self.quit_shortcut.setAutoRepeat(False)
         self.quit_shortcut.activated.connect(self.quit)
+
+    @Property(bool, notify=viewChanged)
+    def iconView(self):
+        return self._icon_view
+
+    @Property(str, notify=viewChanged)
+    def viewWarning(self):
+        return self._view_warning
+
+    @Slot(bool)
+    def setIconView(self, enabled):
+        if enabled == self._icon_view and not self._view_warning:
+            return
+        try:
+            self._view_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self._view_path, {'view': 'icons' if enabled else 'list'})
+            self._icon_view = enabled
+            self._view_warning = ''
+        except OSError:
+            self._view_warning = 'Could not save the Files view preference.'
+        self.viewChanged.emit()
 
     def share_task_journal(self, source, journal):
         for slot, (browser, _) in tuple(self.opened.items()):

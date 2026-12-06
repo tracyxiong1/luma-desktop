@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Verify the Files icon grid through real native or authenticated RFB input."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+
+
+def exercise(desk, home, config, record, *, screenshot=False):
+    workspace = home/'Project Files'
+    workspace.mkdir()
+    archive, inbox = workspace/'Archive', workspace/'Inbox'
+    archive.mkdir()
+    inbox.mkdir()
+    for name in ('Notes.txt', 'Outline.txt', 'Schedule.txt', 'Summary.txt'):
+        (workspace/name).write_text(f'Contents of {name}\n')
+    raw = workspace/os.fsdecode(b'draft-\xff.txt')
+    raw.write_bytes(b'the original draft\x00')
+    raw_label = os.fsencode(raw.name).decode('utf-8', 'replace')
+    for index in range(25):
+        (workspace/f'Reference {index:02d}.txt').touch()
+    window = desk.open_app('Files', FILES)
+    APP['navigate'](desk, workspace)
+    APP['expect_tabs'](desk.run, [workspace], 0)
+
+    def state(slot=1):
+        return APP['files_state'](desk.run, slot)
+
+    def ui(slot=1):
+        return state(slot).get('ui', {})
+
+    def check_mode(icons, slot=1):
+        return wait(lambda: (view := ui(slot)).get('iconView') is icons and view.get('visibleRows') and view,
+                    'Files presents the requested view')
+
+    def window_by_id(identity):
+        return next((row for row in desk.state()['windows'] if row['id'] == identity and row['visible']), None)
+
+    def activate_box(box):
+        desk.click(window_by_id(window['id']), box)
+
+    def tile(name):
+        return wait(lambda: next((row for row in ui().get('visibleRows', ()) if row['name'] == name), None),
+                    'the visible entry '+name)
+
+    def selection():
+        data = state()
+        names = [row['name'] for row in data['rows']]
+        return {names[index] for index in data['selected_rows']}
+
+    def focus():
+        data = state()
+        index = data['selected']
+        return data['rows'][index]['name'] if index >= 0 else None
+
+    def point(box):
+        current = window_by_id(window['id'])
+        scale = desk.state()['outputs'][0]['scale']
+        offset = current['geometry_offset']
+        return (round((current['x'] - offset['x'] + box['x'] + box['width']/2) * scale),
+                round((current['y'] - offset['y'] + box['y'] + box['height']/2) * scale))
+
+    assert check_mode(False)['columns'] == 1 and not config.exists()
+    activate_box(tile(archive.name)['geometry'])
+    wait(lambda: selection() == {archive.name}, 'the original row is selected')
+    activate_box(ui()['changeView'])
+    view = check_mode(True)
+    assert view['columns'] >= 3 and selection() == {archive.name} and focus() == archive.name
+    assert tile(archive.name)['geometry']['y'] == tile(inbox.name)['geometry']['y']
+    assert tile(archive.name)['geometry']['x'] < tile(inbox.name)['geometry']['x']
+    assert json.loads(config.read_text()) == {'view': 'icons'}
+    record('the toolbar switches list to a real multicolumn grid without losing the selected folder')
+
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-icons.png',
+                desk.session['host_window'])
+
+    names = [row['name'] for row in state()['rows']]
+    columns = view['columns']
+    desk.send('key', 'ctrl+Right')
+    wait(lambda: focus() == inbox.name and selection() == {archive.name}, 'Control moves focus without changing selection')
+    desk.send('key', 'Down')
+    wait(lambda: focus() == names[1 + columns] and selection() == {names[1 + columns]}, 'Down moves to the same column')
+    desk.send('key', 'shift+Left')
+    wait(lambda: selection() == {names[columns], names[1 + columns]}, 'Shift extends the original range across tiles')
+    desk.send('key', 'ctrl+2')
+    check_mode(False)
+    assert focus() == names[columns] and selection() == {names[columns], names[1 + columns]}
+    desk.send('key', 'ctrl+1', 'key', 'Home')
+    check_mode(True)
+    wait(lambda: focus() == archive.name, 'Home returns to the first tile')
+    desk.send('key', 'Page_Down')
+    wait(lambda: ui()['contentY'] > 0 and (name := focus()) in names and names.index(name) >= columns,
+         'paging advances by complete grid rows')
+    desk.send('key', 'Home')
+    wait(lambda: focus() == archive.name and ui()['contentY'] == 0, 'Home brings the first row into view')
+    record('grid arrows, selection modifiers and page navigation use the shared Files selection model')
+
+    def start_drag():
+        x, y = point(tile(raw_label)['geometry'])
+        desk.send('mousemove', x, y, 'mousedown', 1, 'sleep', .06, 'mousemove', x + 28, y)
+        wait(lambda: ui()['fileDragActive'], 'the native file drag starts from a tile')
+
+    try:
+        start_drag()
+        desk.send('mousemove', *point(tile(archive.name)['geometry']))
+        wait(lambda: tile(archive.name)['dropTarget'], 'the first folder tile is highlighted')
+        desk.send('mousemove', *point(tile(inbox.name)['geometry']))
+        wait(lambda: tile(inbox.name)['dropTarget'] and not tile(archive.name)['dropTarget'],
+             'horizontal motion retargets from one folder to its neighbor')
+    finally:
+        desk.send('mouseup', 1)
+    copied = inbox/raw.name
+    wait(copied.is_file, 'the neighboring folder receives the raw-byte filename')
+    wait(lambda: not state()['task_busy'] and not ui()['fileDragActive'], 'the Files queue has settled')
+    assert copied.read_bytes() == raw.read_bytes() and not (archive/raw.name).exists()
+    record('dragging horizontally between adjacent folder icons copies into the second folder only')
+
+    moved = workspace/'Previous Archive'
+    batches = {batch['id'] for batch in state()['batches']}
+    try:
+        start_drag()
+        target_x, target_y = point(tile(archive.name)['geometry'])
+        desk.send('mousemove', target_x, target_y)
+        wait(lambda: tile(archive.name)['dropTarget'], 'the original archive is the authorized target')
+        generation = state()['generation']
+        archive.rename(moved)
+        archive.mkdir()
+        wait(lambda: (current := state())['generation'] > generation and not current['busy'],
+             'the listing refreshes after the target is replaced')
+        desk.send('mousemove', target_x + 2, target_y)
+        wait(lambda: not tile(archive.name)['dropTarget'], 'the replacement under the same tile is not highlighted')
+    finally:
+        desk.send('mouseup', 1)
+    wait(lambda: not ui()['fileDragActive'] and not state()['task_busy'], 'the rejected drop settles')
+    assert {batch['id'] for batch in state()['batches']} == batches
+    assert not (archive/raw.name).exists() and not (moved/raw.name).exists()
+    record('a folder replaced under a held grid drop does not receive the source file')
+
+    desk.send('key', 'ctrl+n')
+    second = wait(lambda: next((row for row in desk.state()['windows']
+                                if row['app_id'] == FILES and row['id'] != window['id'] and row['active']), None),
+                  'a new Files window takes focus')
+    check_mode(True, 2)
+    desk.send('key', 'ctrl+2')
+    check_mode(False, 2)
+    check_mode(False)
+    desk.send('key', 'ctrl+1')
+    check_mode(True, 2)
+    check_mode(True)
+    desk.send('key', 'ctrl+w')
+    wait(lambda: not window_by_id(second['id']) and window_by_id(window['id'])['active'], 'the original window regains focus')
+    record('changing the view updates open Files windows through one profile preference')
+
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: (layout := ui()).get('shortBrowser') and layout['columns'] < columns
+         and layout['compactActionsButton']['enabled'], 'the open grid reflows into the short work area')
+    activate_box(ui()['compactActionsButton'])
+    for _ in range(40):
+        if any(item['name'] == 'filesViewMode' and item['geometry']['focused'] and item['inView']
+               for item in ui().get('compactActions', ())):
+            break
+        before = ui().get('compactActionsIndex')
+        desk.send('key', 'Down')
+        wait(lambda: ui().get('compactActionsIndex') != before, 'the compact Actions focus moves')
+    else:
+        raise AssertionError('Show as List is not reachable in compact Actions')
+    desk.send('key', 'Return')
+    check_mode(False)
+    desk.send('key', 'ctrl+1')
+    check_mode(True)
+    record('the compact layout reflows the grid and its Actions menu can restore the list')
+
+    desk.send('key', 'ctrl+q')
+    wait(lambda: not desk.window(FILES), 'Files closes before restarting')
+    reopened = desk.open_app('Files', FILES)
+    assert reopened['pid'] != window['pid']
+    check_mode(True)
+    assert json.loads(config.read_text()) == {'view': 'icons'}
+    record('a fresh Files process reads the saved icon view from the profile')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-icon-view-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'), (ROOT, 'scripts/verify-files-icon-view.py'))
+    result['sources'] = {path: hashlib.sha256((directory/path).read_bytes()).hexdigest()
+                         for directory, path in paths}
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, remote), home,
+                         profile/'config/luma/files-view.json', record, screenshot=args.screenshot)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

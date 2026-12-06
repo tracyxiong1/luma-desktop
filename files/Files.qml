@@ -25,6 +25,8 @@ ApplicationWindow {
         || batchRenameDialog.visible
     readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
+    readonly property bool canChangeView: active && !chromeBlocked && !previewDialog.visible
+        && !listing.Drag.active && !fileDrop.containsDrag && !tabs.Drag.active
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
@@ -70,6 +72,11 @@ ApplicationWindow {
     }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function changeView(icons) {
+        if (!canChangeView) return
+        fileWindows.setIconView(icons)
+        Qt.callLater(root.focusFiles)
+    }
     function returnFromPlaces() {
         if (placesDrawer.visible) placesDrawer.close()
         else Qt.callLater(root.focusFiles)
@@ -530,8 +537,10 @@ ApplicationWindow {
         function updateTarget(drag, entering) {
             const index = indexAt(drag)
             const supported = offersCopy(drag)
-            const sameRow = boundRow && (boundRow.index === index
-                || (boundRow.bounds && drag.y >= boundRow.bounds.top && drag.y < boundRow.bounds.bottom))
+            const bounds = boundRow && boundRow.bounds
+            const sameRow = boundRow && (boundRow.index === index || (bounds
+                && drag.x >= bounds.x && drag.x < bounds.x + bounds.width
+                && drag.y >= bounds.y && drag.y < bounds.y + bounds.height))
             if (breadcrumbBound || sameRow) {
                 // Moving inside a target does not select a replacement shown by a rescan.
                 const loadingRow = sameRow && destinationKind === "row" && browser.busy
@@ -627,6 +636,8 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
     Shortcut { sequence: "Alt+Right"; onActivated: browser.forward() }
+    Shortcut { sequence: "Ctrl+1"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(true) }
+    Shortcut { sequence: "Ctrl+2"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(false) }
     Shortcut {
         sequence: "Alt+Shift+Left"
         autoRepeat: false
@@ -2987,6 +2998,13 @@ ApplicationWindow {
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Modified"); onTriggered: browser.setSort(2) }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Kind"); onTriggered: browser.setSort(3) }
                     CompactMenuItem { included: root.shortBrowser; text: browser.descending ? qsTr("Ascending Order") : qsTr("Descending Order"); onTriggered: browser.setDescending(!browser.descending) }
+                    CompactMenuItem {
+                        objectName: "filesViewMode"
+                        included: root.compactWidth
+                        enabled: root.canChangeView
+                        text: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
+                        onTriggered: root.changeView(!fileWindows.iconView)
+                    }
                     CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
                 }
             }
@@ -3254,9 +3272,7 @@ ApplicationWindow {
                             }
                             rowBounds: function(index) {
                                 const item = places.itemAtIndex(index)
-                                if (!item) return null
-                                const top = item.mapToItem(placesDrop, 0, 0).y
-                                return {top: top, bottom: top + item.height}
+                                return item ? item.mapToItem(placesDrop, 0, 0, item.width, item.height) : null
                             }
                         }
                         function focusLocation(start, step, reason = Qt.TabFocusReason) {
@@ -3476,18 +3492,27 @@ ApplicationWindow {
                     ToolButton { id: descending; text: "↓"; checkable: true; checked: browser.descending; Accessible.name: "Descending order"; onClicked: browser.setDescending(checked) }
                     Item { Layout.fillWidth: true }
                     CheckBox { id: hidden; text: "Hidden files"; checked: browser.showHidden; onToggled: browser.setHidden(checked) }
+                    ToolButton {
+                        id: changeViewButton
+                        visible: !root.compactWidth
+                        enabled: root.canChangeView
+                        text: fileWindows.iconView ? qsTr("List") : qsTr("Icons")
+                        Accessible.name: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
+                        onClicked: root.changeView(!fileWindows.iconView)
+                    }
                 }
                 Label {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     visible: text.length > 0
-                    text: [browser.tabSessionError, browser.favoriteWarning, browser.error].filter(message => message.length > 0).join("\n")
+                    text: [browser.tabSessionError, browser.favoriteWarning, fileWindows.viewWarning,
+                           browser.error].filter(message => message.length > 0).join("\n")
                     textFormat: Text.PlainText
                     color: theme.tokens.colors.errorStrong
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.AlertMessage
                 }
-                ListView {
+                GridView {
                     id: listing
                     objectName: "files-list"
                     Layout.fillWidth: true
@@ -3497,13 +3522,50 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    readonly property int rowHeight: root.shortBrowser ? 30 : 48
+                    keyNavigationEnabled: false
+                    readonly property bool iconView: fileWindows.iconView
+                    readonly property int columnCount: iconView ? Math.max(1, Math.floor(width / 112)) : 1
+                    readonly property int rowHeight: iconView ? (root.shortBrowser ? 68 : 96) : (root.shortBrowser ? 30 : 48)
+                    cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
+                    cellHeight: rowHeight
+                    function revealCurrent() {
+                        if (currentIndex < 0) return
+                        forceLayout()
+                        positionViewAtIndex(currentIndex, GridView.Contain)
+                    }
+                    onIconViewChanged: {
+                        fileDrop.resetDrag()
+                        fileMenu.close()
+                        Qt.callLater(revealCurrent)
+                    }
+                    onColumnCountChanged: if (iconView && !moving) Qt.callLater(revealCurrent)
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         browser.stepModified(distance, modifiers)
                         // A boundary key still reveals the same row after mouse scrolling.
                         if (before >= 0 && browser.selectedRow === before)
-                            positionViewAtIndex(before, ListView.Contain)
+                            positionViewAtIndex(before, GridView.Contain)
+                    }
+                    function moveVertically(direction, modifiers) {
+                        const current = browser.selectedRow
+                        const nextRowStart = (Math.floor(current / columnCount) + direction) * columnCount
+                        if (iconView && current >= 0 && (nextRowStart < 0 || nextRowStart >= count)) {
+                            revealCurrent()
+                            return
+                        }
+                        navigateRows(direction * columnCount, modifiers)
+                    }
+                    function moveHorizontally(direction, event) {
+                        if (!iconView) { event.accepted = false; return }
+                        nameJump.clear()
+                        const current = browser.selectedRow
+                        const delta = effectiveLayoutDirection === Qt.RightToLeft ? -direction : direction
+                        const target = current + delta
+                        if (current < 0 || (target >= 0 && target < count
+                                && Math.floor(current / columnCount) === Math.floor(target / columnCount)))
+                            navigateRows(current < 0 ? 1 : delta, event.modifiers)
+                        else revealCurrent()
+                        event.accepted = true
                     }
                     property real previousViewportHeight: 0
                     onHeightChanged: {
@@ -3516,7 +3578,7 @@ ApplicationWindow {
                         const index = currentIndex
                         Qt.callLater(function() {
                             if (currentIndex === index && contentY === offset && !moving)
-                                positionViewAtIndex(index, ListView.Contain)
+                                positionViewAtIndex(index, GridView.Contain)
                         })
                     }
                     Luma.NameJump {
@@ -3564,9 +3626,7 @@ ApplicationWindow {
                         }
                         rowBounds: function(index) {
                             const item = listing.itemAtIndex(index)
-                            if (!item) return null
-                            const top = item.mapToItem(fileDrop, 0, 0).y
-                            return {top: top, bottom: top + item.height}
+                            return item ? item.mapToItem(fileDrop, 0, 0, item.width, item.height) : null
                         }
                     }
                     Rectangle {
@@ -3607,8 +3667,10 @@ ApplicationWindow {
                             fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), point.position)
                         }
                     }
-                    Keys.onDownPressed: event => { nameJump.clear(); listing.navigateRows(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { nameJump.clear(); listing.navigateRows(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { nameJump.clear(); listing.moveVertically(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { nameJump.clear(); listing.moveVertically(-1, event.modifiers); event.accepted = true; }
+                    Keys.onLeftPressed: event => listing.moveHorizontally(-1, event)
+                    Keys.onRightPressed: event => listing.moveHorizontally(1, event)
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
                             if (!event.isAutoRepeat) {
@@ -3635,7 +3697,7 @@ ApplicationWindow {
                             event.accepted = true
                         }
                         else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
-                            const rowsPerPage = Math.max(1, Math.floor(height / rowHeight))
+                            const rowsPerPage = Math.max(1, Math.floor(height / rowHeight)) * columnCount
                             listing.navigateRows(event.key === Qt.Key_PageUp ? -rowsPerPage : rowsPerPage,
                                                  event.modifiers)
                             event.accepted = true
@@ -3680,7 +3742,7 @@ ApplicationWindow {
                             else fileOpener.activateFolder(press.row)
                         }
                     }
-                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, GridView.Contain)
                     delegate: ItemDelegate {
                         id: row
                         required property int index
@@ -3690,7 +3752,7 @@ ApplicationWindow {
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
-                        width: ListView.view.width
+                        width: listing.cellWidth
                         height: listing.rowHeight
                         highlighted: entryInfo.selected
                         Accessible.role: Accessible.ListItem
@@ -3765,13 +3827,18 @@ ApplicationWindow {
                             color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                             border.width: row.dropTarget || row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
                             border.color: theme.tokens.colors.focus
+                            radius: listing.iconView ? 8 : 0
                         }
-                        contentItem: RowLayout {
+                        contentItem: GridLayout {
                             // Text draws the metadata while the row publishes its accessible strings.
-                            spacing: 10
+                            columnSpacing: 10
+                            rowSpacing: 2
                             Item {
-                                Layout.preferredWidth: root.shortBrowser ? 18 : 25
-                                Layout.preferredHeight: root.shortBrowser ? 20 : 29
+                                Layout.row: 0
+                                Layout.column: 0
+                                Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
+                                Layout.preferredWidth: listing.iconView ? (root.shortBrowser ? 30 : 44) : (root.shortBrowser ? 18 : 25)
+                                Layout.preferredHeight: listing.iconView ? (root.shortBrowser ? 31 : 46) : (root.shortBrowser ? 20 : 29)
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
@@ -3797,6 +3864,8 @@ ApplicationWindow {
                                 }
                             }
                             ColumnLayout {
+                                Layout.row: listing.iconView ? 1 : 0
+                                Layout.column: listing.iconView ? 0 : 1
                                 Layout.fillWidth: true
                                 spacing: 1
                                 Text {
@@ -3806,11 +3875,12 @@ ApplicationWindow {
                                     textFormat: Text.PlainText
                                     font: row.font
                                     elide: Text.ElideMiddle
+                                    horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
                                     color: theme.tokens.colors.text
                                     Accessible.ignored: true
                                 }
                                 Text {
-                                    visible: !root.shortBrowser
+                                    visible: !root.shortBrowser && !listing.iconView
                                     text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible"
                                         : (row.entryInfo.read_only ? " · Read-only" : ""))
                                     font.family: row.font.family
@@ -3820,13 +3890,18 @@ ApplicationWindow {
                                 }
                             }
                             Text {
-                                visible: root.width >= 760
+                                Layout.row: 0
+                                Layout.column: 2
+                                visible: !listing.iconView && root.width >= 760
                                 text: row.entryInfo.modified_label
                                 font: row.font
                                 color: theme.tokens.colors.muted
                                 Accessible.ignored: true
                             }
                             Text {
+                                Layout.row: listing.iconView ? 2 : 0
+                                Layout.column: listing.iconView ? 0 : 3
+                                Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
                                 visible: row.moveTarget
                                 text: "Move"
                                 font: row.font
@@ -3834,6 +3909,9 @@ ApplicationWindow {
                                 Accessible.ignored: true
                             }
                             Text {
+                                Layout.row: 0
+                                Layout.column: 4
+                                visible: !listing.iconView
                                 Layout.preferredWidth: 70
                                 text: row.entryInfo.size_label
                                 font: row.font
@@ -4128,6 +4206,8 @@ ApplicationWindow {
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
+            iconView: listing.iconView, columns: listing.columnCount,
+            changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
