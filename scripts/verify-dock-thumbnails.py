@@ -271,6 +271,12 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
             record('changing scale recomputes the placement for the same XWayland client', **frame)
             desk.remote.close(desk.control)
             wait(lambda: not state()['minimized_dock_previews'], 'the inactive remote lease hides the previews')
+
+            def icons_replace_previews():
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                return [image.getpixel(tuple(point))[:3] for point in frame['points']] != frame['colors']
+
+            wait(icons_replace_previews, 'the retired lease also removes the actual thumbnail pixels')
             desk.remote = RemoteInput(desk.session, run, desk.control)
             focus(first)
             frame = pixels_in_strip(first, 2, 'a new remote lease displays the current thumbnail')
@@ -897,8 +903,8 @@ def main():
             if not args.remote_input:
                 flags += ['--max-output-size', '3200x2400']
         if args.with_material or args.minimized_strip:
-            with closing(SessionProfile(base/'profile')) as profile:
-                config = profile.path/'config/luma'
+            with closing(SessionProfile(base/'profile')) as session_profile:
+                config = session_profile.path/'config/luma'
                 config.mkdir(mode=0o700)
                 appearance = dict(version=1, scheme='light', translucent_dock=args.with_material,
                                   translucent_popups=args.with_material)
