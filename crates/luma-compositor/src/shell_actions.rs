@@ -105,10 +105,33 @@ enum WindowOperation {
     MoveToOtherDisplay,
     Tile(Tile),
     Untile,
+    ArrangePair {
+        first: Tile,
+        second: Tile,
+        companion: u64,
+    },
 }
 impl WindowOperation {
-    fn parse(value: &Value) -> Result<Self, &'static str> {
-        match value.as_str() {
+    fn parse(value: &Value, companion: Option<&Value>) -> Result<Self, &'static str> {
+        let name = value.as_str();
+        let pair = match name {
+            Some("arrange_left_right") => Some((Tile::Left, Tile::Right)),
+            Some("arrange_right_left") => Some((Tile::Right, Tile::Left)),
+            Some("arrange_top_bottom") => Some((Tile::Top, Tile::Bottom)),
+            Some("arrange_bottom_top") => Some((Tile::Bottom, Tile::Top)),
+            _ => None,
+        };
+        if let Some((first, second)) = pair {
+            return Ok(Self::ArrangePair {
+                first,
+                second,
+                companion: decimal(companion.ok_or("invalid_action_request")?)?,
+            });
+        }
+        if companion.is_some() {
+            return Err("invalid_action_request");
+        }
+        match name {
             Some("close") => Ok(Self::Close),
             Some("minimize") => Ok(Self::Minimize),
             Some("maximize") => Ok(Self::Maximize),
@@ -137,6 +160,7 @@ impl WindowOperation {
             Self::MoveToOtherDisplay => "move_to_other_display",
             Self::Tile(tile) => tile.command(),
             Self::Untile => "untile",
+            Self::ArrangePair { .. } => unreachable!("pair operations use both window targets"),
         }
     }
 }
@@ -345,10 +369,16 @@ impl Request {
                 Action::ActivateWindow(decimal(&value["action"]["window"])?)
             }
             Some("set_window_state") => {
-                fields(&value["action"], &["type", "window", "operation"])?;
+                fields(
+                    &value["action"],
+                    &["type", "window", "operation", "companion"],
+                )?;
                 Action::SetWindowState {
                     window: decimal(&value["action"]["window"])?,
-                    operation: WindowOperation::parse(&value["action"]["operation"])?,
+                    operation: WindowOperation::parse(
+                        &value["action"]["operation"],
+                        value["action"].get("companion"),
+                    )?,
                 }
             }
             Some("start_switcher") => {
@@ -1250,17 +1280,31 @@ impl Luma {
                 ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
                 WindowOperation::Minimize => ActionState::Failed,
-                _ if self.set_window_layout(window, operation.command()) => {
-                    let context = match request.actor {
-                        Actor::Input { popup_context, .. }
-                        | Actor::NativeAccessibility { popup_context, .. } => popup_context,
-                        Actor::PointerMenuRelease { popup_context, .. } => Some(popup_context),
-                        Actor::PointerMenuPress { .. } => None,
+                operation => {
+                    let submitted = match *operation {
+                        WindowOperation::ArrangePair {
+                            first,
+                            second,
+                            companion,
+                        } => self.arrange_window_pair(window, first, second, companion),
+                        _ => self.set_window_layout(window, operation.command()),
                     };
-                    self.dismiss_dock_menu_after_layout(context, layout_receipt_surface.as_ref());
-                    ActionState::Submitted
+                    if submitted {
+                        let context = match request.actor {
+                            Actor::Input { popup_context, .. }
+                            | Actor::NativeAccessibility { popup_context, .. } => popup_context,
+                            Actor::PointerMenuRelease { popup_context, .. } => Some(popup_context),
+                            Actor::PointerMenuPress { .. } => None,
+                        };
+                        self.dismiss_dock_menu_after_layout(
+                            context,
+                            layout_receipt_surface.as_ref(),
+                        );
+                        ActionState::Submitted
+                    } else {
+                        ActionState::Failed
+                    }
                 }
-                _ => ActionState::Failed,
             };
             let id = request.id.clone();
             self.shell_actions.results.push_back(ResultEntry {

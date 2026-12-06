@@ -34,8 +34,8 @@ from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, PROVIDER, icon_url
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
-from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
-                            tile_action_restrictions, tile_size_summary)
+from window_actions import (ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
+                            tile_action_restrictions, tile_size_summary, window_arrangement)
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from automation import Automation
@@ -1050,14 +1050,27 @@ class Desktop(QObject):
             if str(window['id']) == target and window['role'] == 'application':
                 restrictions = tile_action_restrictions(window)
                 summary = tile_size_summary(restrictions) if window.get('can_tile') else ''
+                companion, arrangements = window_arrangement(window, windows)
+                operations = menu_window_operations(window, restrictions)
+                operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 return dict(window=window, available=window['mapped'],
-                            enabled_operations=menu_window_operations(window, restrictions),
-                            tile_restrictions=restrictions, tile_size_summary=summary)
+                            enabled_operations=operations, companion=companion,
+                            arrangement_restrictions=arrangements, tile_restrictions=restrictions,
+                            tile_size_summary=summary)
         return dict(available=False)
 
     @Property('QVariantList', constant=True)
     def tileMenuActions(self):
-        return [dict(operation=operation, label=label) for operation, label in TILE_LABELS.items()]
+        return ([dict(operation=operation, label=label) for operation, label in TILE_LABELS.items()]
+                + [dict(operation=operation, label=label) for operation, (label, _, _) in ARRANGEMENTS.items()])
+
+    def _arrangement_companion(self, window, operation):
+        if operation not in ARRANGEMENTS:
+            return ''
+        info = self.menuWindowInfo(window)
+        if operation not in info.get('enabled_operations', ()):
+            raise ActionError('window_arrangement_unavailable')
+        return str(info['companion']['id'])
 
     @Slot('QVariantMap')
     def recordTopPanel(self, value):
@@ -1908,7 +1921,9 @@ class Desktop(QObject):
                 raise ActionError('original_release_scope_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             context = self._popups.menu_item_context(popup, item)
-            return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt, operation))
+            companion = self._arrangement_companion(window, operation)
+            return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt,
+                                                                                operation, companion))
         except ActionError as error:
             self.reject_window_action(error)
             return ''
@@ -1919,7 +1934,8 @@ class Desktop(QObject):
             if not self.ready:
                 raise ActionError('shell_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
-            handle = self._window_actions.begin(owner, receipt, operation)
+            handle = self._window_actions.begin(owner, receipt, operation,
+                                                self._arrangement_companion(window, operation))
             self.record_state()
             return handle
         except ActionError as error:
@@ -1944,7 +1960,8 @@ class Desktop(QObject):
             if owner is None:
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
-            return self.send_window_action(self._window_actions.accessible(owner, context, operation))
+            companion = self._arrangement_companion(window, operation)
+            return self.send_window_action(self._window_actions.accessible(owner, context, operation, companion))
         except ActionError as error:
             self.reject_window_action(error)
             return ''

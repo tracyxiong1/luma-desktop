@@ -1921,6 +1921,7 @@ impl Luma {
                     .collect();
                 let mut value = old_windows.next().unwrap_or_else(|| json!({}));
                 let modal_target = self.modal_target(window);
+                let can_center = self.can_center_window(window);
                 update_window_fields!(value, windows_changed, {"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
@@ -1948,7 +1949,8 @@ impl Luma {
                 "fullscreen":fullscreen,
                 "tile":self.window_tile(window).map(|tile| tile.name()),
                 "can_tile":self.can_tile(window),
-                "can_center":self.can_center_window(window),
+                "can_center":can_center,
+                "arrange_output":if can_center {self.window_output(window).map(|output| output.name())} else {None},
                 "can_move_to_other_display": self.other_display(window).is_some(),
                 "can_close": self.can_request_window_close(window),
                 "tile_left_refusal": tile_refusals["left"],

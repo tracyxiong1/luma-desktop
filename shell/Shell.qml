@@ -3719,6 +3719,14 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                         font.pixelSize: theme.tokens.font.caption
                                     }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        readonly property var companion: windowsMenu.windowInfo.companion
+                                        visible: !windowsMenu.showingDesktopActions && !!companion
+                                        text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
+                                        elide: Text.ElideRight
+                                        font.pixelSize: theme.tokens.font.caption
+                                    }
                                     GridLayout {
                                         id: windowStateGrid
                                         Layout.fillWidth: true
@@ -3746,20 +3754,26 @@ ApplicationWindow {
                                                 property string stateHandle: ""
                                                 property int stateKey: 0
                                                 readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
+                                                readonly property bool arranging: operation.startsWith("arrange_")
+                                                readonly property var companion: windowsMenu.windowInfo.companion
                                                 readonly property var tileState: windowsMenu.windowInfo.window
                                                 readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
-                                                Layout.columnSpan: operation === "move_to_other_display" || operation === "close" ? 2 : 1
+                                                Layout.columnSpan: arranging || operation === "move_to_other_display" || operation === "close" ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
                                                 visible: operation === "move_to_other_display"
                                                     ? !!(tileState && tileState.can_move_to_other_display)
+                                                    : arranging ? !!companion
                                                     : !tiling || !!(tileState && tileState.can_tile)
                                                 enabled: visible && windowsMenu.windowInfo.available
                                                     && windowsMenu.windowInfo.enabled_operations.includes(operation)
                                                 Accessible.name: text
-                                                Accessible.description: tileRestriction || "Apply to the selected window"
+                                                Accessible.description: arranging
+                                                    ? (windowsMenu.windowInfo.arrangement_restrictions || {})[operation]
+                                                      || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
+                                                    : tileRestriction || "Apply to the selected window"
                                                 function cancelState() {
                                                     if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
                                                     stateHandle = ""

@@ -701,6 +701,59 @@ impl Luma {
         true
     }
 
+    pub(crate) fn arrange_window_pair(
+        &mut self,
+        window: &Window,
+        first: Tile,
+        second: Tile,
+        companion: u64,
+    ) -> bool {
+        if !self.can_center_window(window) {
+            return false;
+        }
+        let Some(output) = self.window_output(window).cloned() else {
+            return false;
+        };
+        let workspace = self.window_workspace(window);
+        let Some(other) = self
+            .space
+            .elements()
+            .rev()
+            .find(|candidate| {
+                *candidate != window
+                    && self.can_center_window(candidate)
+                    && self.window_workspace(candidate) == workspace
+                    && self.window_output(candidate) == Some(&output)
+            })
+            .filter(|other| self.window_ids.get(*other) == Some(&companion))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(area) = self.output_work_area(&output) else {
+            return false;
+        };
+        let windows = [(window, first), (&other, second)];
+        if windows.iter().any(|(window, tile)| {
+            size_refusal(window, self.tile_rect(window, *tile, area).size).is_some()
+        }) {
+            return false;
+        }
+        let Some((floating, other_floating)) = self
+            .retained_geometry(window)
+            .zip(self.retained_geometry(&other))
+        else {
+            return false;
+        };
+        // Validate both targets before cancelling grabs or sending either configure.
+        self.cancel_window_interactions(window);
+        self.cancel_window_interactions(&other);
+        for ((target, tile), rect) in windows.into_iter().zip([floating, other_floating]) {
+            self.arrange_window(target, DragLayout::Tile(tile), rect, Some(output.clone()));
+        }
+        true
+    }
+
     pub(crate) fn centered_window_origin(
         window: &Window,
         size: Size<i32, Logical>,

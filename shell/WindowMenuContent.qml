@@ -45,6 +45,13 @@ ColumnLayout {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
     }
+    Label {
+        Layout.fillWidth: true
+        elide: Text.ElideRight
+        readonly property var companion: content.targetInfo.companion
+        visible: !!companion
+        text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
+    }
     Repeater {
         id: actions
         model: [{operation: "activate", label: "Activate Window"},
@@ -61,6 +68,7 @@ ColumnLayout {
             id: action
             required property var modelData
             readonly property string operation: modelData.operation
+            readonly property bool arranging: operation.startsWith("arrange_")
             readonly property string tileRestriction: (content.targetInfo.tile_restrictions || {})[operation] || ""
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
@@ -68,6 +76,7 @@ ColumnLayout {
             Layout.fillWidth: true
             visible: operation === "move_to_other_display"
                      ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
+                     : arranging ? !!content.targetInfo.companion
                      : !(operation.startsWith("tile_") || operation === "untile")
                        || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
             text: modelData.label
@@ -81,7 +90,9 @@ ColumnLayout {
                 visible: action.activeFocus
             }
             Accessible.name: text
-            Accessible.description: tileRestriction
+            Accessible.description: arranging ? (content.targetInfo.arrangement_restrictions || {})[operation]
+                || qsTr("Arrange with %1").arg(content.targetInfo.companion?.title || qsTr("Untitled window"))
+                : tileRestriction
                 || (operation === "activate" ? content.targetInfo.tile_size_summary : "")
                 || "Apply to the window selected when this menu opened"
             enabled: content.targetInfo.available && content.targetInfo.enabled_operations.includes(operation)

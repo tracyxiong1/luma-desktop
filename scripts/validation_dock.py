@@ -266,7 +266,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
                          'center', 'move_to_other_display', 'close',
                          'tile_left', 'tile_right', 'tile_top', 'tile_bottom', 'tile_top_left', 'tile_top_right',
-                         'tile_bottom_left', 'tile_bottom_right', 'untile')
+                         'tile_bottom_left', 'tile_bottom_right', 'untile',
+                         'arrange_left_right', 'arrange_right_left', 'arrange_top_bottom', 'arrange_bottom_top')
     expected = window_id if expected_window_id is None else expected_window_id
     menu, opened, visited = open_window_menu(control, run, window_id, send_input)
     application, opening = opened['application'], opened['opening']
@@ -368,7 +369,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     raise AssertionError('Exact original window was not reachable in its menu')
 
 
-def activate_top_window_menu(desk, identity, operation, label):
+def activate_top_window_menu(desk, identity, operation, label, *, before_release=None, expected='submitted'):
     """Invoke a window state action in the real menu bar with the keyboard."""
     def ui():
         return json.loads((desk.run / 'shell-state.json').read_text())
@@ -392,7 +393,12 @@ def activate_top_window_menu(desk, identity, operation, label):
         current = menu()
         assert current['opening'] == opened['opening']
         if current['focused_action'] == label:
-            desk.send('key', 'space')
+            if before_release is None:
+                desk.send('key', 'space')
+            else:
+                desk.send('keydown', 'space')
+                before_release()
+                desk.send('keyup', 'space')
             break
         desk.send('key', 'Tab')
         wait(lambda: menu()['focused_action'] != current['focused_action'], 'Window menu advances')
@@ -401,10 +407,11 @@ def activate_top_window_menu(desk, identity, operation, label):
 
     def consumed():
         reply = ui()['window_actions'].get('last') or {}
-        return (reply if not menu()['visible'] and reply.get('operation') == operation
+        return (reply if (not menu()['visible'] or expected == 'failed') and reply.get('event') == 'reply'
+                and reply.get('operation') == operation
                 and reply.get('opening') == opened['opening'].split(':')[-1] else None)
 
     reply = wait(consumed, 'the original Window action is consumed')
     assert reply['window'] == str(identity) and reply['consumed'] and not reply['replayed'], reply
-    assert reply['status'] == 'accepted' and reply['action_state'] == 'submitted', reply
+    assert reply['status'] == 'accepted' and reply['action_state'] == expected, reply
     return reply
