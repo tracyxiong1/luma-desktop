@@ -7,14 +7,59 @@ import threading
 import time
 
 
+class _StreamingRequest:
+    """Find a watched HTTP request even when the browser reuses a connection."""
+
+    def __init__(self, path):
+        self.path = path
+        self.headers = bytearray()
+        self.remaining = 0
+
+    def feed(self, data):
+        self.headers.extend(data)
+        while self.path and self.headers:
+            if self.remaining:
+                consumed = min(len(self.headers), self.remaining)
+                del self.headers[:consumed]
+                self.remaining -= consumed
+                continue
+            header, separator, rest = self.headers.partition(b'\r\n\r\n')
+            if not separator:
+                if len(header) > 65536:
+                    self.path = None
+                    self.headers.clear()
+                return None
+            self.headers = rest
+            request, *fields = bytes(header).split(b'\r\n')
+            parts = request.split()
+            if len(parts) != 3 or not parts[2].startswith(b'HTTP/1.'):
+                self.path = None
+                break
+            values = dict(line.lower().split(b':', 1) for line in fields if b':' in line)
+            length = values.get(b'content-length', b'0').strip()
+            if (b'transfer-encoding' in values or not length.isdigit() or len(length) > 16):
+                self.path = None
+                break
+            self.remaining = int(length)
+            if parts[1].split(b'?', 1)[0] == self.path:
+                path, self.path = self.path, None
+                self.headers.clear()
+                return path.decode('ascii')
+        if not self.path:
+            self.headers.clear()
+        return None
+
+
 class FaultProxy:
-    def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False):
+    def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False,
+                 watch_stream=None):
         if shared_rate and not (bits_per_second and bits_per_second > 0):
             raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
         self.delay = delay
         self.bits_per_second = bits_per_second
         self.path = path.encode('ascii') if path else None
+        self.watch_stream = watch_stream.encode('ascii') if watch_stream else None
         self.shared_clock = {'up': 0, 'down': 0} if shared_rate else None
         self.block_http = False
         self.listener = socket.socket()
@@ -92,6 +137,18 @@ class FaultProxy:
                     request.extend(data)
             if self.stopped.is_set():
                 return
+            watcher = _StreamingRequest(self.watch_stream) if self.watch_stream and not state['websocket'] else None
+            stream_offset = None
+
+            def watch(data):
+                nonlocal stream_offset
+                if watcher and watcher.path and (path := watcher.feed(data)):
+                    # The streaming response closes the HTTP connection. Account
+                    # for any earlier response bytes already delivered or queued.
+                    stream_offset = state['sent_down'] + state['queued_down']
+                    state.update(stream_path=path, stream_sent_down=0)
+
+            watch(request)
             server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
             server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             queues = {'up': deque(), 'down': deque()}
@@ -154,6 +211,8 @@ class FaultProxy:
                             state['server_eof'] = True
                             continue
                         return
+                    if direction == 'up':
+                        watch(data)
                     enqueue(direction, data)
                 for direction, destination in (('up', server), ('down', client)):
                     if destination not in writable:
@@ -173,6 +232,8 @@ class FaultProxy:
                     sent = destination.send(data[:remaining])
                     state['queued_' + direction] -= sent
                     state['sent_' + direction] += sent
+                    if direction == 'down' and stream_offset is not None:
+                        state['stream_sent_down'] = max(0, state['sent_down'] - stream_offset)
                     if sent == len(data):
                         queues[direction].popleft()
                     else:

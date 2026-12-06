@@ -122,10 +122,11 @@ def playing_tone(source, tone, log):
 
 
 class Viewer:
-    def __init__(self, page, run, session, control, *, link=None):
+    def __init__(self, page, run, session, control, *, link=None, ready_timeout_ms=15000):
         self.page = page
         self.control = control
         self.run = run
+        self.ready_timeout_ms = ready_timeout_ms
         self.base = (link.partition('#')[0] if link else session['remote']['url']).rstrip('/')
         self.leases = []
         self.errors = []
@@ -166,16 +167,25 @@ class Viewer:
         return self.page.evaluate('''() => ({
             state: document.body.dataset.state,
             health_reason: document.body.dataset.healthReason ?? null,
+            health_details: JSON.parse(document.body.dataset.healthDetails ?? 'null'),
             audio_pressed: document.querySelector('#audio').getAttribute('aria-pressed'),
             audio_status: document.querySelector('#audio-status').textContent,
             input_disabled: document.querySelector('#desktop').inert
         })''')
 
     def ready(self):
-        self.page.wait_for_selector('body[data-state=connected] canvas', timeout=15000)
+        started = time.monotonic()
+        try:
+            self.page.wait_for_selector('body[data-state=connected] canvas', timeout=self.ready_timeout_ms)
+        except BrowserError as error:
+            with suppress(BrowserError):
+                error.add_note(f'Browser state at the connection deadline: {self.status_snapshot()}')
+            raise
         assert self.leases
         wait(lambda: self.owner()['phase'] == 'active' and
              self.owner()['browser_lease'] == self.leases[-1], 'active browser lease')
+        self.connection_event('desktop_ready', connection=len(self.leases),
+                              wait_milliseconds=round((time.monotonic() - started) * 1000))
 
     def post(self, *, client=None, origin=None, lease=None, profile=None, playback=None, replace=False):
         data = {'lease': lease or self.leases[-1]}
@@ -760,8 +770,11 @@ def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter
 
         def delivered_bytes():
             with shared_relay.lock:
-                return {path: sum(row['sent_down'] for row in shared_relay.connections if row['channel'] == path)
-                        for path in ('/audio', '/websocket')}
+                return {
+                    '/audio': sum(row.get('stream_sent_down', 0) for row in shared_relay.connections
+                                  if row.get('stream_path') == '/audio'),
+                    '/websocket': sum(row['sent_down'] for row in shared_relay.connections if row['websocket']),
+                }
 
         def key_speech(key, index, *, audible, timeout=8):
             desk.page.locator('canvas').focus()
@@ -901,10 +914,13 @@ def orca_session(root, playwright, record, result, args):
                 proxy = FaultProxy(urlsplit(session['remote']['url']).port, delay=args.audio_delay_ms / 1000,
                                    bits_per_second=rate_kbps * 1000 if rate_kbps else None,
                                    path=None if args.shared_link_kbps else '/audio',
-                                   shared_rate=bool(args.shared_link_kbps))
+                                   shared_rate=bool(args.shared_link_kbps),
+                                   watch_stream='/audio' if args.shared_link_kbps else None)
                 cleanup.callback(proxy.close)
                 link = proxy.url((run/'remote-url').read_text().strip())
-            desk = Viewer(browser.page, run, session, control, link=link)
+            # A full initial framebuffer shares the explicitly limited link with the page.
+            ready_timeout_ms = 45000 if args.shared_link_kbps else 15000
+            desk = Viewer(browser.page, run, session, control, link=link, ready_timeout_ms=ready_timeout_ms)
             browser.focus()
             if args.shared_link_kbps:
                 bandwidth = desk.page.locator('#bandwidth-saving')
@@ -986,7 +1002,8 @@ def orca_session(root, playwright, record, result, args):
                     result['audio_link'] = dict(limit_kbps=rate_kbps, shared=bool(args.shared_link_kbps),
                         one_way_delay_ms=args.audio_delay_ms,
                         connections=[{key: item[key] for key in (
-                                         'channel', 'sent_up', 'sent_down', 'peak_queued_down')}
+                                         'channel', 'sent_up', 'sent_down', 'peak_queued_down',
+                                         'stream_path', 'stream_sent_down') if key in item}
                                      for item in proxy.connections if item['delay'] or item['bits_per_second']])
             browser_version = browser.browser.version
         digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()

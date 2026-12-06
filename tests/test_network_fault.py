@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
@@ -12,6 +13,56 @@ from network_fault import FaultProxy
 
 
 class SharedRelayTests(unittest.TestCase):
+    def test_stream_bytes_on_a_reused_http_connection(self):
+        control_body = b'C' * 4096
+        audio_body = b'A' * 256
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                audio = self.path == '/audio'
+                body = audio_body if audio else control_body
+                self.send_response(200)
+                if audio:
+                    self.send_header('Connection', 'close')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            proxy = FaultProxy(server.server_port, bits_per_second=8_000_000, shared_rate=True,
+                               watch_stream='/audio')
+            try:
+                connection = HTTPConnection('127.0.0.1', proxy.port, timeout=5)
+                try:
+                    connection.request('POST', '/disconnect', body=b'POST /audio HTTP/1.1\r\n\r\n')
+                    self.assertEqual(connection.getresponse().read(), control_body)
+                    self.assertNotIn('stream_path', proxy.connections[0])
+                    connection.request('POST', '/audio', body=b'{}')
+                    self.assertEqual(connection.getresponse().read(), audio_body)
+                finally:
+                    connection.close()
+            finally:
+                try:
+                    proxy.close()
+                finally:
+                    server.shutdown()
+                    worker.join()
+
+        self.assertEqual(len(proxy.connections), 1)
+        record = proxy.connections[0]
+        self.assertEqual(record['channel'], '/disconnect')
+        self.assertEqual(record['stream_path'], '/audio')
+        self.assertGreaterEqual(record['stream_sent_down'], len(audio_body))
+        self.assertGreaterEqual(record['sent_down'] - record['stream_sent_down'], len(control_body))
+
     def test_rate_change_affects_an_open_download(self):
         send_body = Event()
         size = 64 * 1024
