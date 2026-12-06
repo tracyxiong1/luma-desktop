@@ -12,7 +12,7 @@ ApplicationWindow {
     width: 940
     height: 620
     minimumWidth: 320
-    minimumHeight: needsDialogHeight ? 300 : 88
+    minimumHeight: 88
     title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
     color: "transparent"
     readonly property bool compactHeight: height < 400
@@ -22,7 +22,6 @@ ApplicationWindow {
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-    readonly property bool needsDialogHeight: previewDialog.visible
     readonly property bool chromeBlocked: taskDialogOpen || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
@@ -32,7 +31,6 @@ ApplicationWindow {
         height: root.shortBrowser ? 28 : implicitHeight
         modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible
     }
-    onNeedsDialogHeightChanged: Qt.callLater(fitToOutput)
     onCompactWidthChanged: if (!compactWidth) {
         // Hand focus to the list before Qt restores the compact Places button.
         if (placesDrawer.activeFocus && !popupForAddress && !previewDialog.visible && !chromeBlocked)
@@ -506,11 +504,15 @@ ApplicationWindow {
                 filePreview.showSelected()
         }
     }
-    Dialog {
+    FileTaskDialog {
         id: previewDialog
         property real zoom: 1
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
+        property bool toolsOpen: false
+        readonly property bool showFind: findOpen && !toolsOpen
+        // Use the heading's space for Find when the viewport can show only a few lines.
+        readonly property bool findReplacesHeading: shortPanel && root.height < 130 && showFind
         readonly property bool textFind: filePreview.kind === "text"
         // Keep the labels for the displayed mode when the preview model is cleared.
         property bool textFindButtonLabel: false
@@ -540,16 +542,25 @@ ApplicationWindow {
         }
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
-        parent: root.contentItem
-        anchors.centerIn: parent
-        width: Math.max(0, Math.min(840, parent.width - 24))
-        height: Math.max(0, Math.min(640, parent.height - 24))
+        shortPanelLimit: 240
+        shortHeading: filePreview.name || title
+        showShortHeading: !findReplacesHeading
+        regularWidth: Math.max(0, Math.min(840, root.contentItem.width - 24))
+        regularHeight: Math.max(0, Math.min(640, root.contentItem.height - 24))
+        onShortPanelChanged: if (!shortPanel && toolsOpen) setTools(false)
         modal: false
         focus: true
         title: "Quick Preview"
         closePolicy: Popup.CloseOnPressOutside
         standardButtons: Dialog.Close
         footer: DialogButtonBox {
+            Button {
+                id: previewTools
+                visible: previewDialog.shortPanel
+                text: previewDialog.toolsOpen ? "Hide tools" : "Tools"
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: previewDialog.setTools(!previewDialog.toolsOpen)
+            }
             Button {
                 id: previewOpenWith
                 text: "Open With…"
@@ -559,7 +570,11 @@ ApplicationWindow {
             }
         }
         onRejected: filePreview.close()
-        onClosed: { if (filePreview.opened) filePreview.close(); Qt.callLater(root.focusFiles); }
+        onClosed: {
+            toolsOpen = false
+            if (filePreview.opened) filePreview.close()
+            Qt.callLater(root.focusFiles)
+        }
         // Resolve Escape before Qt's asynchronous accessibility key delivery can
         // move it past a pointer press that changes the file and clears Find.
         Shortcut {
@@ -567,7 +582,8 @@ ApplicationWindow {
             enabled: previewDialog.opened && previewDialog.activeFocus
             autoRepeat: false
             onActivated: {
-                if (previewDialog.findOpen) previewDialog.closeFind()
+                if (previewDialog.toolsOpen) previewDialog.setTools(false)
+                else if (previewDialog.findOpen) previewDialog.closeFind()
                 else filePreview.close()
             }
         }
@@ -577,10 +593,23 @@ ApplicationWindow {
             Qt.callLater(updatePreviewViewport)
             focusContent()
         }
+        function setTools(open) {
+            toolsOpen = open
+            if (open) {
+                shortToolsScroll.contentY = shortToolsScroll.originY
+                shortToolsScroll.forceActiveFocus()
+            } else if (findOpen) {
+                findQuery.forceActiveFocus()
+            } else {
+                previewPane.forceActiveFocus()
+                focusContent()
+            }
+        }
         function focusContent() {
             const focused = root.activeFocusItem
             // A disabled navigation button can leave focus on the popup itself.
-            if (!opened || !root.active || filePreview.busy || (focused !== previewPane && focused !== previewPane.parent))
+            if (!opened || !root.active || toolsOpen || filePreview.busy
+                    || (focused !== previewPane && focused !== previewPane.parent))
                 return
             if (filePreview.passwordRequired) {
                 pdfPassword.forceActiveFocus()
@@ -594,6 +623,7 @@ ApplicationWindow {
         }
         function openFind() {
             if (!canFind) return
+            toolsOpen = false
             textFindBarLabels = textFind
             findOpen = true
             Qt.callLater(() => {
@@ -626,10 +656,11 @@ ApplicationWindow {
             filePreview.viewport(Math.round(previewViewport.width * renderScale * zoom),
                                  Math.round(previewViewport.height * renderScale * zoom))
         }
-        contentItem: ColumnLayout {
+        contentItem: GridLayout {
             id: previewPane
             focus: true
-            spacing: 6
+            columns: 1
+            rowSpacing: previewDialog.findReplacesHeading ? 0 : previewDialog.shortPanel ? 2 : 6
             Keys.onSpacePressed: filePreview.close()
             Keys.onPressed: event => {
                 const modifiers = event.modifiers & ~Qt.KeypadModifier
@@ -650,7 +681,7 @@ ApplicationWindow {
                 } else if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
                     if (!event.isAutoRepeat) filePreview.copyImage()
                     event.accepted = true
-                } else if (previewZoomOut.visible && previewZoomOut.enabled) {
+                } else if (previewDialog.showZoomTools && previewZoomOut.enabled) {
                     const control = modifiers === Qt.ControlModifier
                     let targetZoom
                     if (event.matches(StandardKey.ZoomIn) || (control && event.key === Qt.Key_Equal))
@@ -666,12 +697,14 @@ ApplicationWindow {
                     event.accepted = true
                 }
             }
-            Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
+            Label { visible: !previewDialog.shortPanel; Layout.row: 0; Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
             GridLayout {
                 id: previewToolbar
+                parent: previewDialog.shortPanel ? shortToolsBody : previewPane
                 readonly property bool stacked: previewDialog.availableWidth < fileNavigation.implicitWidth
                                                   + documentTools.implicitWidth + previewRetry.implicitWidth + 2 * columnSpacing
                 Layout.fillWidth: true
+                Layout.row: 1
                 Layout.fillHeight: false
                 columnSpacing: 6
                 rowSpacing: 4
@@ -739,6 +772,8 @@ ApplicationWindow {
                             }
                             if (filePreview.goToPage(page)) {
                                 resetPage()
+                                if (previewDialog.toolsOpen)
+                                    previewDialog.setTools(false)
                                 previewImage.forceActiveFocus(Qt.OtherFocusReason)
                             }
                         }
@@ -761,11 +796,13 @@ ApplicationWindow {
                 }
             }
             StackLayout {
+                parent: previewDialog.shortPanel && !previewDialog.showFind ? shortToolsBody : previewPane
+                Layout.row: 2
                 Layout.fillWidth: true
-                Layout.preferredHeight: 32
-                Layout.minimumHeight: 32
-                Layout.maximumHeight: 32
-                currentIndex: previewDialog.findOpen ? 1 : 0
+                Layout.preferredHeight: previewDialog.findReplacesHeading ? 24 : 32
+                Layout.minimumHeight: Layout.preferredHeight
+                Layout.maximumHeight: Layout.preferredHeight
+                currentIndex: previewDialog.showFind ? 1 : 0
                 RowLayout {
                     Layout.fillWidth: true
                     Label {
@@ -923,6 +960,7 @@ ApplicationWindow {
             }
             Item {
                 id: previewViewport
+                Layout.row: 3
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
@@ -995,9 +1033,10 @@ ApplicationWindow {
                     width: Math.max(0, Math.min(parent.width - 16, 360))
                     visible: filePreview.passwordRequired
                     onVisibleChanged: if (visible) Qt.callLater(() => {
-                        if (visible && previewDialog.opened && !filePreview.busy)
+                        if (visible && previewDialog.opened && !previewDialog.toolsOpen && !filePreview.busy)
                             pdfPassword.forceActiveFocus()
                     })
+                    enabled: !previewDialog.toolsOpen
                     function submit() {
                         if (filePreview.busy || !pdfPassword.length) return
                         const accepted = filePreview.unlockPdf(pdfPassword.text)
@@ -1011,7 +1050,7 @@ ApplicationWindow {
                         TextField {
                             id: pdfPassword
                             anchors.fill: parent
-                            placeholderText: "PDF password"
+                            placeholderText: previewDialog.shortPanel && filePreview.message ? filePreview.message : "PDF password"
                             // Qt text events can carry the raw edit. Expose only the sibling's mask to AT-SPI.
                             Accessible.ignored: true
                             Accessible.role: Accessible.Pane
@@ -1049,6 +1088,7 @@ ApplicationWindow {
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
                     visible: !filePreview.passwordRequired && (filePreview.kind === "image" || filePreview.kind === "pdf")
+                    enabled: !previewDialog.toolsOpen
                     clip: true
                     contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
                     contentHeight: viewMetrics ? viewMetrics.contentHeight : 0
@@ -1170,7 +1210,9 @@ ApplicationWindow {
                     id: previewTextScroll
                     anchors.fill: parent
                     visible: filePreview.kind === "text"
+                    enabled: !previewDialog.toolsOpen
                     clip: true
+                    onHeightChanged: if (previewDialog.findReplacesHeading) Qt.callLater(revealMatch)
                     contentWidth: previewWrap.checked ? availableWidth
                         : Math.max(availableWidth, previewText.contentWidth + previewText.leftPadding + previewText.rightPadding)
                     ScrollBar.horizontal: ScrollBar {
@@ -1218,15 +1260,52 @@ ApplicationWindow {
                         color: theme.tokens.colors.text
                         Accessible.name: "File preview text"
                         Accessible.description: filePreview.name
+                        Binding { target: previewText; property: "topPadding"; value: 0; when: previewDialog.findReplacesHeading }
+                        Binding { target: previewText; property: "bottomPadding"; value: 0; when: previewDialog.findReplacesHeading }
                     }
                 }
-                BusyIndicator { anchors.centerIn: parent; running: filePreview.busy }
+                BusyIndicator {
+                    anchors.centerIn: parent
+                    width: Math.min(implicitWidth, parent.width)
+                    height: Math.min(implicitHeight, parent.height)
+                    running: filePreview.busy
+                    visible: running
+                }
                 Rectangle {
                     anchors.fill: parent
                     visible: previewImage.activeFocus && root.active
                     color: "transparent"
                     border.width: 2
                     border.color: theme.tokens.colors.focus
+                }
+                Label {
+                    anchors.fill: parent
+                    visible: previewDialog.shortPanel && !previewDialog.toolsOpen && !filePreview.busy
+                             && !filePreview.passwordRequired && filePreview.status !== "ready"
+                    text: filePreview.message
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WordWrap
+                    elide: Text.ElideRight
+                    color: theme.tokens.colors.muted
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: shortToolsScroll.visible
+                    color: theme.tokens.colors.surface
+                }
+                TaskDialogScroll {
+                    id: shortToolsScroll
+                    anchors.fill: parent
+                    visible: previewDialog.shortPanel && previewDialog.toolsOpen
+                    body: GridLayout {
+                        id: shortToolsBody
+                        parent: shortToolsScroll.contentItem
+                        width: shortToolsScroll.width
+                        height: implicitHeight
+                        columns: 1
+                        rowSpacing: 4
+                    }
                 }
             }
         }
@@ -1248,10 +1327,12 @@ ApplicationWindow {
     property int operationOpening: 0
     component FileTaskDialog: Dialog {
         id: taskPanel
-        readonly property bool shortPanel: root.height < 180
+        property real shortPanelLimit: 180
+        readonly property bool shortPanel: root.height < shortPanelLimit
         property real regularWidth: Math.min(650, root.width - 24)
         property real regularHeight: Math.min(430, root.contentItem.height - 24)
         property string shortHeading: title
+        property bool showShortHeading: true
         readonly property alias shortPager: shortPagerSlot
 
         parent: shortPanel ? Overlay.overlay : root.contentItem
@@ -1263,7 +1344,7 @@ ApplicationWindow {
 
         Binding { target: taskPanel; property: "padding"; value: 3; when: taskPanel.shortPanel }
         Binding { target: taskPanel.footer; property: "padding"; value: 2; when: taskPanel.shortPanel && !!taskPanel.footer }
-        Binding { target: taskPanel; property: "header"; value: shortTitle; when: taskPanel.shortPanel }
+        Binding { target: taskPanel; property: "header"; value: taskPanel.showShortHeading ? shortTitle : null; when: taskPanel.shortPanel }
         RowLayout {
             id: shortTitle
             parent: null
@@ -3643,14 +3724,20 @@ ApplicationWindow {
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
             previewPassword: box(pdfPassword),
+            previewPasswordPrompt: pdfPassword.visible ? pdfPassword.placeholderText : "",
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
             previewFindStatus: findStatus.text,
+            previewFindQuery: findQuery.visible ? box(findQuery) : ({}),
+            previewFrame: previewDialog.visible ? box(previewDialog.background) : ({}),
+            previewTools: previewTools.visible ? box(previewTools) : ({}), previewToolsOpen: previewDialog.toolsOpen,
+            previewToolsViewport: shortToolsScroll.visible ? box(shortToolsScroll) : ({}),
             previewOpenWith: previewDialog.visible ? box(previewOpenWith) : ({}),
             previewWrap: box(previewWrap), previewTextWrapped: previewWrap.checked,
             previewTextContentWidth: previewTextScroll.contentWidth,
             previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
                 x: previewText.x + previewText.positionToRectangle(previewText.selectionStart).x,
                 y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
+                height: previewText.positionToRectangle(previewText.selectionStart).height,
                 scrollX: previewTextScroll.contentItem.contentX,
                 scrollY: previewTextScroll.contentItem.contentY},
             selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask), copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),

@@ -5,11 +5,13 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from preview_fixtures import PROTECTED_PASSWORD, create
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -256,18 +258,220 @@ def exercise(desk, home, result, record):
     record('widening restores the regular Files layout with both original tabs')
 
 
+def exercise_preview(desk, home, result, record):
+    def state():
+        return SESSION['read'](desk.run/'files-state.json')
+
+    def ui():
+        return state().get('ui', {})
+
+    def shot(name):
+        session = desk.session
+        capture(session['display'], session['xauthority'], desk.run/name, session['host_window'])
+
+    def contained(box, area):
+        return all(area[axis] <= box[axis] < box[axis] + box[extent] <= area[axis] + area[extent]
+                   for axis, extent in (('x', 'width'), ('y', 'height')))
+
+    def click(control):
+        geometry = wait(lambda: ui().get(control), f'actual {control} geometry')
+        desk.click(desk.window(FILES), geometry)
+
+    def tool_in_view(control):
+        view = ui()
+        viewport = view.get('previewToolsViewport')
+        return viewport and view.get(control) and contained(view[control], viewport)
+
+    def ready(name, kind, status='ready', *, page=None):
+        def opened():
+            browser = state()
+            preview = browser.get('preview', {})
+            return (browser if browser.get('ui', {}).get('previewOpened') and not preview.get('busy')
+                    and (preview.get('name'), preview.get('kind'), preview.get('status')) == (name, kind, status)
+                    and (page is None or preview.get('page') == page)
+                    else None)
+        return wait(opened, f'actual {name} preview is {status}' + (f' on page {page}' if page else ''), 25)
+
+    original = desk.open_app('Files', FILES)
+    wait(lambda: state().get('path') == str(home) and not state().get('busy'), 'Files opens its fixture home')
+    desk.send('key', 'Home', 'space')
+    ready('01-text.txt', 'text')
+    wait(lambda: ui().get('previewTextPrefix', '').startswith('<b>Literal preview'), 'literal text reaches the window')
+    desk.send('key', 'ctrl+f')
+    wait(lambda: ui().get('previewFindOpen'), 'Ctrl+F opens the actual search editor')
+    desk.send('type', '--clearmodifiers', '--', 'Literal')
+    desk.send('key', 'Return')
+    match = '1 of 1 matches'
+    wait(lambda: ui().get('previewFindStatus') == match, 'the actual search highlights the literal match')
+
+    def resize(width, height, *, short, evidence=None):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def settled():
+            snapshot = desk.state()
+            output = snapshot['outputs'][0]
+            window = next((entry for entry in snapshot['windows'] if entry['id'] == original['id']), None)
+            view = ui()
+            frame = view.get('resizeFrame', {})
+            if ((output['width'], output['height']) != (width, height) or not window or not window['active']
+                    or not window.get('buffer') or window['layout_pending'] or not view.get('previewOpened')
+                    or tuple(frame.get(axis) for axis in ('width', 'height')) != (window['width'], window['height'])):
+                return None
+            return dict(window=window, area=output['work_area'], view=view)
+
+        measured = wait(settled, f'original preview settles after the output changes to {width}×{height}')
+        window, area, view = (measured[key] for key in ('window', 'area', 'view'))
+        extent = window['width'], window['height']
+        result.setdefault(f'{width}x{height}', []).append(dict(
+            area=area, window={key: window[key] for key in ('width', 'height', 'id', 'pid', 'buffer')},
+            view={key: value for key, value in view.items() if key.startswith('preview') and key != 'previewTextPrefix'}))
+        if evidence:
+            shot(evidence)
+        if short:
+            assert extent == (area['width'], area['height']), (extent, area)
+        assert extent == (window['buffer']['width'], window['buffer']['height']), (extent, window['buffer'])
+        assert original['pid'] == window['pid']
+        return dict(x=0, y=0, width=extent[0], height=extent[1])
+
+    def fits(client, *controls):
+        def geometry():
+            view = ui()
+            frame = view.get('previewFrame')
+            return (frame and contained(frame, client)
+                    and all(view.get(key) and contained(view[key], frame) for key in controls))
+        wait(geometry, 'all named controls fit inside the actual preview frame')
+
+    for height in (240, 360, 240):
+        client = resize(320, height, short=True, evidence=f'preview-layout-320x{height}.png')
+        fits(client, 'previewViewport', 'previewFindQuery', 'previewClose', 'previewTools')
+        assert ui()['previewFindStatus'] == match and ui()['previewFindQuery']['focused']
+
+        def match_fits():
+            view = ui()
+            selection = view['previewTextMatch']
+            top = selection['y'] - selection['scrollY']
+            return 0 <= top < top + selection['height'] <= view['previewViewport']['height']
+
+        wait(match_fits, 'the complete highlighted line fits the short viewport')
+        shot(f'preview-find-320x{height}.png')
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('previewFindStatus') == match, 'Find still searches the original query after resizing')
+    record('real text and Find retain the original buffer, query, match and focus at 320×360 and 320×240')
+
+    desk.send('key', 'Escape')
+    wait(lambda: ui().get('previewOpened') and not ui().get('previewFindOpen'), 'Escape closes Find first')
+    click('previewTools')
+    wait(lambda: ui().get('previewToolsOpen'), 'the short preview opens its tool panel')
+    fits(client, 'previewToolsViewport', 'previewNext', 'previewClose')
+    wait(lambda: tool_in_view('previewNext'), 'Next file is not clipped by the tool viewport')
+    click('previewNext')
+    ready('02-image.png', 'image')
+    desk.send('key', 'Escape')
+    wait(lambda: ui().get('previewOpened') and not ui().get('previewToolsOpen'), 'Escape closes Tools first')
+    wait(lambda: ui().get('previewImagePainted', {}).get('height', 0) > 12, 'real raster pixels fit the short preview')
+    desk.send('key', 'ctrl+equal')
+    wait(lambda: ui().get('previewZoom') == 1.5, 'the original image shortcut zooms while Tools is closed')
+    wait(lambda: ui().get('previewImageStatus') == 1, 'the zoomed raster has reached Qt')
+    shot('preview-image-short.png')
+    record('short Tools navigates files and Escape restores the raster and its keyboard shortcuts')
+
+    click('previewTools')
+    click('previewNext')
+    ready('03-pages.pdf', 'pdf')
+    click('previewTools')
+    wait(lambda: not ui().get('previewToolsOpen'), 'the PDF viewport is visible')
+    click('previewTools')
+    wait(lambda: ui().get('previewToolsViewport', {}).get('focused'), 'opening Tools focuses its scroll viewport')
+    desk.send('key', 'Page_Down')
+    wait(lambda: ui()['previewPageNumber']['y'] < ui()['previewToolsViewport']['y'] + ui()['previewToolsViewport']['height'] / 2,
+         'the keyboard scroll reaches the document row')
+    click('previewPageNumber')
+    wait(lambda: tool_in_view('previewPageNumber') and ui()['previewPageNumber']['focused'],
+         'the document row scrolls the focused page field entirely into view')
+    desk.send('key', 'Tab')
+    wait(lambda: tool_in_view('previewPageNext') and ui()['previewPageNext']['focused'],
+         'Tab moves to the visible Next Page button')
+    shot('preview-tools-short.png')
+    click('previewPageNext')
+    ready('03-pages.pdf', 'pdf', page=2)
+    click('previewTools')
+    wait(lambda: not ui().get('previewToolsOpen'), 'Hide tools returns focus to the PDF')
+    desk.send('key', 'Page_Up')
+    ready('03-pages.pdf', 'pdf', page=1)
+    desk.send('key', 'Page_Down')
+    ready('03-pages.pdf', 'pdf', page=2)
+    wait(lambda: ui().get('previewImageStatus') == 1, 'the PDF has reached Qt')
+    shot('preview-pdf-short.png')
+    regular = resize(960, 720, short=False)
+    fits(regular, 'previewViewport', 'previewPageNext', 'previewClose')
+    ready('03-pages.pdf', 'pdf', page=2)
+    desk.send('key', 'Page_Up')
+    ready('03-pages.pdf', 'pdf', page=1)
+    record('actual PDF retains its selected page and controls while restoring the regular layout')
+
+    click('previewNext')
+    ready('15-protected.pdf', 'pdf', 'password_required')
+    wait(lambda: ui().get('previewPassword', {}).get('focused'), 'protected PDF initially focuses the password')
+    half = len(PROTECTED_PASSWORD) // 2
+    desk.send('type', '--clearmodifiers', '--', PROTECTED_PASSWORD[:half])
+    client = resize(320, 240, short=True)
+    fits(client, 'previewPassword', 'previewClose', 'previewTools')
+    click('previewTools')
+    wait(lambda: ui().get('previewToolsOpen'), 'Tools opens while the password has a draft')
+    desk.send('key', 'Escape')
+    wait(lambda: ui().get('previewPassword', {}).get('focused'), 'Hide tools restores password focus')
+    desk.send('type', '--clearmodifiers', '--', PROTECTED_PASSWORD[half:])
+    desk.send('key', 'Return')
+    ready('15-protected.pdf', 'pdf')
+    click('previewTools')
+    wait(lambda: tool_in_view('previewRetry'), 'Retry fits the short tools')
+    # Reopen via Previous/Next so the original document requires a fresh password.
+    click('previewPrevious')
+    ready('03-pages.pdf', 'pdf')
+    click('previewNext')
+    ready('15-protected.pdf', 'pdf', 'password_required')
+    desk.send('key', 'Escape')
+    wait(lambda: ui().get('previewPassword', {}).get('focused'), 'the reopened PDF requests a password on the short output')
+    desk.send('type', '--clearmodifiers', '--', 'incorrect')
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('previewPasswordPrompt', '').startswith('Incorrect PDF password'),
+         'the visible short editor identifies a rejected password')
+    click('previewClose')
+    wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'),
+         'clicking Close restores the original Files list')
+    record('short PDF passwords preserve the draft through resizing and Tools and show an incorrect password in place')
+
+    desk.send('key', 'Home', 'space')
+    ready('01-text.txt', 'text')
+    fits(client, 'previewViewport', 'previewClose')
+    assert desk.window(FILES)['buffer']['height'] == 92
+    desk.send('key', 'Escape')
+    wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'Escape returns to the short Files list')
+    record('Space and Escape open and close Quick Preview directly on the 320×240 output')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--preview', action='store_true', help='exercise Quick Preview instead of file tasks')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
-    for name in ('A-first/Inside', 'B-second'):
-        (home/name).mkdir(parents=True, mode=0o700)
-    target = home/'A-target/Existing Folder'
-    target.mkdir(parents=True, mode=0o700)
-    (target/'marker.txt').write_text('keep this destination')
+    if args.preview:
+        fixture = base/'fixture'
+        create(fixture, protected=True)
+        home.mkdir(mode=0o700)
+        for name in ('01-text.txt', '02-image.png', '03-pages.pdf', '15-protected.pdf'):
+            shutil.move(fixture/name, home/name)
+        shutil.rmtree(fixture)
+    else:
+        for name in ('A-first/Inside', 'B-second'):
+            (home/name).mkdir(parents=True, mode=0o700)
+        target = home/'A-target/Existing Folder'
+        target.mkdir(parents=True, mode=0o700)
+        (target/'marker.txt').write_text('keep this destination')
     SessionProfile(profile).close()
     product, bundle, launch = ROOT, None, SESSION['launch']
     if args.installed_bundle:
@@ -288,7 +492,8 @@ def main():
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = SESSION['Desktop'](run, session, control, client)
-                    exercise(desk, home, result['layout'], record)
+                    scenario = exercise_preview if args.preview else exercise
+                    scenario(desk, home, result['layout'], record)
                 finally:
                     if client:
                         client.close(control)
