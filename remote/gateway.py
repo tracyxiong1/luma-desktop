@@ -3,10 +3,15 @@
 import argparse
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 import fcntl
+from functools import lru_cache
+import gzip
 import hashlib
 import hmac
 from http.cookies import CookieError, SimpleCookie
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -41,6 +46,39 @@ from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 FILE_UPLOADS = ('/files/upload', '/files/upload/resume', '/files/upload-directory')
 FILE_ARCHIVES = ('/files/archive', '/files/archive-directory')
 FILE_ROUTES = (*FILE_UPLOADS, *FILE_ARCHIVES, '/files/upload/progress', '/files/list', '/files/download')
+VIEWER_ASSETS = ('/viewer.js', '/canvas-damage.js', '/connection-health.js', '/audio.js', '/files.js',
+                 '/text-input.js', '/video.js', '/microphone.js', '/microphone-processor.js', '/style.css')
+
+
+def text_asset(path):
+    return path in VIEWER_ASSETS or (path.startswith('/novnc/') and path.endswith(('.js', '.css')))
+
+
+def asset_encoding(header):
+    weights = {}
+    for item in header.lower().split(','):
+        coding, *parameters = item.split(';')
+        coding = coding.strip()
+        if coding not in ('gzip', 'identity', '*'):
+            continue
+        quality = 1.0
+        for parameter in parameters:
+            key, _, value = parameter.partition('=')
+            if key.strip() == 'q':
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        weights[coding] = quality if 0 <= quality <= 1 else 0.0
+    gzip_weight = weights.get('gzip', weights.get('*', 0))
+    identity_weight = weights.get('identity')
+    identity_allowed = identity_weight > 0 if identity_weight is not None else weights.get('*') != 0
+    return gzip_weight > 0 and (identity_weight is None or gzip_weight >= identity_weight), identity_allowed
+
+
+@lru_cache(maxsize=64)
+def gzip_asset(data):
+    return gzip.compress(data, compresslevel=6, mtime=0)
 
 
 class ControlConnectionLost(Exception):
@@ -181,6 +219,8 @@ class Handler(ProxyRequestHandler):
         # connection and clears the clipboard dialog before history restoration.
         viewer = self.command == 'GET' and urlsplit(self.path).path == '/'
         self.send_header('Cache-Control', 'private, no-cache' if viewer else 'no-store')
+        if self.command == 'GET' and text_asset(urlsplit(self.path).path):
+            self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         connect_sources = "'self'"
@@ -243,11 +283,47 @@ class Handler(ProxyRequestHandler):
                     state['transport'] = {'limits': LIMITS, 'browser': BROWSER_LIMITS,
                                           'last': self.server.last_transport}
             return self.json_response(200 if authenticated else 401, state)
-        if path not in ('/', '/viewer.js', '/canvas-damage.js', '/connection-health.js', '/audio.js', '/files.js', '/text-input.js', '/video.js',
-                        '/microphone.js', '/microphone-processor.js',
-                        '/style.css') and not path.startswith('/novnc/'):
+        if path != '/' and path not in VIEWER_ASSETS and not path.startswith('/novnc/'):
             return self.send_error(404)
         super().do_GET()
+
+    def send_head(self):
+        if not text_asset(urlsplit(self.path).path):
+            return super().send_head()
+        want_gzip, identity_allowed = asset_encoding(','.join(self.headers.get_all('Accept-Encoding', [])))
+        target = Path(self.translate_path(self.path))
+        if not target.is_file() or (not want_gzip and identity_allowed):
+            return super().send_head()
+        if not want_gzip:
+            return self.send_error(406)
+        try:
+            with target.open('rb') as source:
+                modified = os.fstat(source.fileno()).st_mtime
+                data = source.read()
+        except OSError:
+            return self.send_error(404)
+        if 'If-Modified-Since' in self.headers and 'If-None-Match' not in self.headers:
+            try:
+                since = parsedate_to_datetime(self.headers['If-Modified-Since'])
+                if since.tzinfo is None:
+                    since = since.replace(tzinfo=timezone.utc)
+                if since.tzinfo == timezone.utc and int(modified) <= since.timestamp():
+                    self.send_response(304)
+                    self.end_headers()
+                    return None
+            except (TypeError, IndexError, OverflowError, ValueError):
+                pass
+        encoded = gzip_asset(data)
+        compressed = len(encoded) < len(data) or not identity_allowed
+        body = encoded if compressed else data
+        self.send_response(200)
+        self.send_header('Content-Type', self.guess_type(str(target)))
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Last-Modified', self.date_time_string(modified))
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
+        self.end_headers()
+        return BytesIO(body)
 
     def do_POST(self):
         if not self.allowed_origin():

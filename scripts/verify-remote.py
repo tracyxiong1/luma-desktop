@@ -4,6 +4,7 @@ import argparse
 import base64
 from contextlib import ExitStack, contextmanager
 import ctypes
+import gzip
 import hashlib
 import io
 import json
@@ -214,9 +215,9 @@ def client_state():
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def http(path, *, token=None, origin=None, cookie=None, data=None):
+def http(path, *, token=None, origin=None, cookie=None, data=None, extra_headers=None):
     base = manifest()['remote']['url'].rstrip('/')
-    headers = {}
+    headers = dict(extra_headers or {})
     if origin is not None:
         headers['Origin'] = base if origin is True else origin
     if cookie:
@@ -382,6 +383,29 @@ try:
     assert http('/novnc/%2e%2e/%2e%2e/%2e%2e/remote-url')[0] == 404
     assert http('/gateway.py')[0] == 404
     record('HTTP and WebSocket authentication, origin, private token and path boundaries')
+    if b'def gzip_asset(' in (product_root/'remote/gateway.py').read_bytes():
+        received_assets = {}
+        for path in ('/viewer.js', '/style.css', '/novnc/core/rfb.js'):
+            raw_status, raw_headers, raw = http(path)
+            compressed_status, headers, body = http(path, extra_headers={'Accept-Encoding': 'gzip'})
+            assert raw_status == compressed_status == 200
+            assert headers['Content-Encoding'] == 'gzip'
+            assert headers['Vary'] == raw_headers['Vary'] == 'Accept-Encoding'
+            assert int(headers['Content-Length']) == len(body) < len(raw) and gzip.decompress(body) == raw
+            raw_type = next(value for key, value in raw_headers.items() if key.lower() == 'content-type')
+            assert headers['Content-Type'] == raw_type
+            received_assets[path] = {'identity_bytes': len(raw), 'gzip_bytes': len(body)}
+        denied_headers = {'Accept-Encoding': 'gzip;q=0, *;q=1'}
+        status, headers, body = http('/viewer.js', extra_headers=denied_headers)
+        assert status == 200 and 'Content-Encoding' not in headers
+        assert len(body) == received_assets['/viewer.js']['identity_bytes']
+        conditional = {'Accept-Encoding': 'gzip', 'If-Modified-Since': headers['Last-Modified']}
+        status, headers, body = http('/viewer.js', extra_headers=conditional)
+        assert status == 304 and not body and headers['Vary'] == 'Accept-Encoding'
+        status, headers, _ = http('/session', cookie=cookie, extra_headers={'Accept-Encoding': 'gzip'})
+        assert status == 200 and 'Content-Encoding' not in headers
+        record('static viewer assets negotiate gzip and retain their identity and conditional responses',
+               assets=received_assets)
 
     if args.network or args.display:
         with acquire_owned_resource():

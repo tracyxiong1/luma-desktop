@@ -51,8 +51,10 @@ const isNarrowDownload = bitsPerSecond =>
 function startupDownloadRate() {
   const rates = [];
   for (const resource of performance.getEntriesByType('resource')) {
-    const {encodedBodySize, transferSize, responseStart, responseEnd} = resource;
-    if (!transferSize || encodedBodySize < 32 * 1024 || responseEnd <= responseStart) continue;
+    const {decodedBodySize, encodedBodySize, transferSize, responseStart, responseEnd} = resource;
+    // Identify large modules by their original size, then measure the actual bytes on the link.
+    if (!transferSize || decodedBodySize < 32 * 1024 || encodedBodySize < 16 * 1024 ||
+        responseEnd <= responseStart) continue;
     const url = new URL(resource.name);
     if (url.origin !== location.origin || (url.pathname !== '/viewer.js' && !url.pathname.startsWith('/novnc/'))) continue;
     rates.push(encodedBodySize * 8000 / (responseEnd - responseStart));
