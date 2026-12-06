@@ -22,7 +22,7 @@ DESKTOP = ICONS['desktop_items']
 FILES = COPY['FILES']
 
 
-def exercise(home, desktop, desk, record, *, multi=False):
+def exercise(home, desktop, desk, record, *, multi=False, files_focused_selection=False):
     destination = home/'Destination'
     raw = desktop/os.fsdecode(b'raw-\xff.txt')
     raw.write_bytes(b'native desktop drag\x00\n')
@@ -129,6 +129,55 @@ def exercise(home, desktop, desk, record, *, multi=False):
         finally:
             desk.send('keyup', 'Shift_L')
 
+    def select_with_files_focused():
+        def expect_selection(paths):
+            expected = [path.as_uri() for path in paths]
+            view = wait(lambda: (current := ICONS['grid'](desk)).get('selection') == expected
+                        and current, f'the desktop selection is {expected}')
+            window = desk.window(FILES)
+            assert window['id'] == files_window['id'] and window['active'], window
+            assert not ICONS['pane'](desk)['active'] and not view['native_focused'], view
+
+        def modified_click(key, name, repeat=1):
+            desk.send('keydown', key)
+            try:
+                DESKTOP.click_item(desk, name, repeat=repeat)
+            finally:
+                desk.send('keyup', key)
+
+        DESKTOP.click_item(desk, album.name, repeat=1)
+        expect_selection([album])
+        surface = DESKTOP.panel(desk, 'desktop_items')
+        raw_name = os.fsencode(raw.name).decode('utf-8', 'replace')
+        raw_row = wait(lambda: DESKTOP.row(desk, raw_name), 'the raw-byte desktop icon is visible')
+        x, y = point(surface, raw_row)
+        desk.send('keydown', 'Control_L', 'mousemove', x, y, 'mousedown', 1)
+        try:
+            wait(lambda: metrics()['pointer_buttons_pressed'] == 1 and metrics()['keyboard_ctrl'],
+                 'the desktop press arrives with Control held')
+            desk.send('keyup', 'Control_L')
+            wait(lambda: not metrics()['keyboard_ctrl'], 'Control is released before the pointer button')
+        finally:
+            desk.send('keyup', 'Control_L', 'mouseup', 1)
+        expect_selection([album, raw])
+        record('the desktop click uses Control from its press while Files retains keyboard focus')
+
+        DESKTOP.click_item(desk, album.name, repeat=1)
+        expect_selection([album])
+        modified_click('Shift_L', stale.name)
+        expect_selection([album, alias, raw, stale])
+        record('Shift click selects the visible range without borrowing Files keyboard focus')
+
+        modified_click('Control_L', alias.name, repeat=2)
+        expect_selection([album, raw, stale, alias])
+        APPLICATION['expect_tabs'](desk.run, [destination], 0)
+        record('two rapid Control clicks remove and re-add the item without opening it')
+
+        DESKTOP.click_item(desk, album.name, repeat=1)
+        expect_selection([album])
+        modified_click('Control_L', raw_name)
+        expect_selection([album, raw])
+
     locations = files()['places']
     assert [row['path'] for row in locations if row['label'] == 'Desktop'] == [str(desktop)], locations
     assert not any(row['path'] == str(home/'Desktop') for row in locations)
@@ -139,7 +188,7 @@ def exercise(home, desktop, desk, record, *, multi=False):
     APPLICATION['expect_tabs'](desk.run, [destination], 0)
     record('the Desktop location opens the same custom XDG directory used by the actual desktop icons')
 
-    if multi:
+    if multi and not files_focused_selection:
         desk.send('key', 'Super_L+F3')
         wait(lambda: ICONS['pane'](desk)['panel'] == 'desktop_items'
              and ICONS['pane'](desk)['return_window'] == files_window['id'],
@@ -157,6 +206,9 @@ def exercise(home, desktop, desk, record, *, multi=False):
         wait(lambda: not ICONS['pane'](desk)['active'] and desk.window(FILES)['active']
              and ICONS['grid'](desk).get('selection') == [album.as_uri(), raw.as_uri()],
              'the desktop group stays selected while keyboard focus returns to Files')
+    if files_focused_selection:
+        select_with_files_focused()
+    if multi or files_focused_selection:
         clipboard = metrics()['clipboard_generation']
         start_drag(raw, list_point(), copy_highlighted)
         batch = finish({'completed': 2})
@@ -309,7 +361,10 @@ def exercise(home, desktop, desk, record, *, multi=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--multi', action='store_true', help='drag the selected group to the actual Files list')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--multi', action='store_true', help='drag the selected group to the actual Files list')
+    selection.add_argument('--files-focused-selection', action='store_true',
+                           help='select and drag from the desktop while Files retains keyboard focus')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'desktop-file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -318,7 +373,10 @@ def main():
     desktop = home/'Workspace Desk'
     desktop.mkdir()
     (home/'Destination').mkdir()
-    result = dict(passed=False, remote_input=args.remote_input, multi=args.multi, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, multi=args.multi or args.files_focused_selection,
+                  checks=[])
+    if args.files_focused_selection:
+        result['files_focused_selection'] = True
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -350,7 +408,8 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
             try:
-                exercise(home, desktop, desk, record, multi=args.multi)
+                exercise(home, desktop, desk, record, multi=args.multi,
+                         files_focused_selection=args.files_focused_selection)
             finally:
                 if desk.remote:
                     desk.remote.close(control)

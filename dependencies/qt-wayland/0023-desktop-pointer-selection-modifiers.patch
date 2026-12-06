@@ -1,0 +1,125 @@
+--- a/src/plugins/platforms/wayland/luma-shell-input-v1.xml
++++ b/src/plugins/platforms/wayland/luma-shell-input-v1.xml
+@@ -4,7 +4,7 @@
+     Copyright 2026 Luma Desktop contributors
+     SPDX-License-Identifier: MIT
+   </copyright>
+-  <interface name="luma_shell_input_manager_v1" version="5">
++  <interface name="luma_shell_input_manager_v1" version="6">
+     <description summary="private input receipts for the registered Luma Shell">
+       This private protocol associates an immutable receipt with one actual
+       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
+@@ -149,7 +149,7 @@
+       <arg name="entry_generation_lo" type="uint"/>
+     </event>
+   </interface>
+-  <interface name="luma_shell_pointer_v1" version="1">
++  <interface name="luma_shell_pointer_v1" version="6">
+     <request name="destroy" type="destructor"/>
+     <event name="input">
+       <description summary="receipt immediately preceding the matching pointer button">
+@@ -167,5 +167,26 @@
+       <arg name="receipt_hi" type="uint"/>
+       <arg name="receipt_lo" type="uint"/>
+     </event>
++    <enum name="selection_modifiers" bitfield="true" since="6">
++      <entry name="shift" value="1"/>
++      <entry name="control" value="2"/>
++    </enum>
++    <event name="desktop_input" since="6">
++      <description summary="desktop primary button receipt with selection modifiers">
++        Replaces input for this delivery on the registered Shell's desktop
++        items surface. Matches exactly once using the same rules as input.
++        Modifiers are the effective Shift and Control state at this button
++        edge, even if another client has keyboard focus. They apply only to
++        the matched event on this surface. This event does not change focus,
++        keyboard state or what the receipt authorizes.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="serial" type="uint"/>
++      <arg name="code" type="uint"/>
++      <arg name="state" type="uint"/>
++      <arg name="receipt_hi" type="uint"/>
++      <arg name="receipt_lo" type="uint"/>
++      <arg name="modifiers" type="uint" enum="selection_modifiers"/>
++    </event>
+   </interface>
+ </protocol>
+--- a/src/plugins/platforms/wayland/qwaylandlumainput_p.h
++++ b/src/plugins/platforms/wayland/qwaylandlumainput_p.h
+@@ -4,6 +4,7 @@
+ #include <QtCore/QPointer>
+ #include <QtGui/QWindow>
+ #include <memory>
++#include <optional>
+ #include <chrono>
+ #include <QtCore/QJsonObject>
+ #include "qtwaylandclientglobal_p.h"
+@@ -19,6 +20,7 @@
+     std::weak_ptr<const char> feed;
+     uint32_t serial = 0, code = 0, state = 0;
+     bool keyboard = false;
++    std::optional<uint32_t> selectionModifiers;
+     std::chrono::steady_clock::time_point receivedAt = std::chrono::steady_clock::now();
+ };
+ namespace LumaInput {
+--- a/src/plugins/platforms/wayland/qwaylandlumainput.cpp
++++ b/src/plugins/platforms/wayland/qwaylandlumainput.cpp
+@@ -77,7 +77,8 @@
+ static void record(QJsonObject object) { if (trace.size() < 8192) trace.append(object); }
+ bool enabled() { static const bool value = qEnvironmentVariable("LUMA_SHELL_INPUT_RECEIPTS") == u"1"; return value; }
+ static void metadata(Pending &pending, wl_surface *surface, uint32_t serial, uint32_t code,
+-                     uint32_t state, uint32_t hi, uint32_t lo, const char *kind)
++                     uint32_t state, uint32_t hi, uint32_t lo, const char *kind,
++                     std::optional<uint32_t> selectionModifiers = std::nullopt)
+ {
+     if (pending.present) {
+         // Two metadata events without an intervening native event are ambiguous.
+@@ -94,6 +95,7 @@
+         pending.serial = serial; pending.code = code; pending.state = state;
+         pending.receipt.serial = serial; pending.receipt.code = code;
+         pending.receipt.state = state; pending.receipt.keyboard = qstrcmp(kind, "key") == 0;
++        pending.receipt.selectionModifiers = selectionModifiers;
+     }
+     record({{"stage", "metadata"}, {"kind", kind}, {"receipt", QString::number(pending.receipt.value)},
+             {"serial", int(serial)}, {"code", int(code)}, {"state", int(state)}});
+@@ -129,6 +131,11 @@
+     [](void *data, luma_shell_pointer_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
+        uint32_t state, uint32_t hi, uint32_t lo) {
+         metadata(static_cast<Pointer *>(data)->pending, s, serial, code, state, hi, lo, "button");
++    },
++    [](void *data, luma_shell_pointer_v1 *, wl_surface *s, uint32_t serial, uint32_t code,
++       uint32_t state, uint32_t hi, uint32_t lo, uint32_t modifiers) {
++        metadata(static_cast<Pointer *>(data)->pending, s, serial, code, state, hi, lo,
++                 "button", modifiers);
+     }
+ };
+ static void bind(Keyboard &k, Manager &m) {
+@@ -150,7 +157,7 @@
+     if (!enabled() || managers.count(d)) return;
+     auto manager = std::make_unique<Manager>(); manager->id = id; manager->display = d;
+     manager->object = static_cast<luma_shell_input_manager_v1 *>(wl_registry_bind(
+-        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(5))));
++        registry, id, &luma_shell_input_manager_v1_interface, qMin(version, uint32_t(6))));
+     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager->object), nullptr);
+     luma_shell_input_manager_v1_add_listener(manager->object, &managerListener, manager.get());
+     for (auto &[device, k] : keyboards) if (k->display == d) bind(*k, *manager);
+@@ -313,9 +320,17 @@
+         QWindowSystemInterface::handleMouseEvent(w, e.timestamp, device, local, global, e.buttons, e.button, e.type, e.modifiers);
+         return;
+     }
++    // The keyboard may be focused on a different client. Apply the desktop
++    // selection modifiers only when the original pointer target still matches.
++    auto modifiers = e.modifiers;
++    if (receipt.selectionModifiers) {
++        const auto selection = *receipt.selectionModifiers;
++        modifiers.setFlag(Qt::ShiftModifier, selection & LUMA_SHELL_POINTER_V1_SELECTION_MODIFIERS_SHIFT);
++        modifiers.setFlag(Qt::ControlModifier, selection & LUMA_SHELL_POINTER_V1_SELECTION_MODIFIERS_CONTROL);
++    }
+     receipt.window = w;
+     submit<TaggedMouse>(w, e.timestamp, QHighDpi::fromNativeLocalPosition(local, w),
+-        QHighDpi::fromNativeGlobalPosition(global, w), e.buttons, e.modifiers, e.button, e.type, device, receipt);
++        QHighDpi::fromNativeGlobalPosition(global, w), e.buttons, modifiers, e.button, e.type, device, receipt);
+ }
+ 
+ // Frozen prototype semantics: actual event object, GUI isolation, root claim once,

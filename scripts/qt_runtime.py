@@ -34,11 +34,12 @@ ANNOUNCEMENT_LISTENER_PATCH = 'dependencies/qt-wayland/0019-track-atspi-announce
 TRANSIENT_PARENT_PATCH = 'dependencies/qt-wayland/0020-live-transient-parents.patch'
 POPUP_ACCESSIBLE_TREE_PATCH = 'dependencies/qt-wayland/0021-expose-visible-popup-accessibility-roots.patch'
 ATSPI_INPUT_ORDER_PATCH = 'dependencies/qt-wayland/0022-order-atspi-keys-before-pointer-input.patch'
+DESKTOP_POINTER_PATCH = 'dependencies/qt-wayland/0023-desktop-pointer-selection-modifiers.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
            DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
            LIST_SELECTION_PATCH, CARET_PATCH, ANNOUNCEMENT_LISTENER_PATCH, TRANSIENT_PARENT_PATCH,
-           POPUP_ACCESSIBLE_TREE_PATCH, ATSPI_INPUT_ORDER_PATCH)
+           POPUP_ACCESSIBLE_TREE_PATCH, ATSPI_INPUT_ORDER_PATCH, DESKTOP_POINTER_PATCH)
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
 BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,

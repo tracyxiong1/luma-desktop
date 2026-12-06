@@ -125,12 +125,17 @@
       "path": "dependencies/qt-wayland/0022-order-atspi-keys-before-pointer-input.patch",
       "sha256": "7e8ec862fb1a3dadf3901db00696eb82b021a65c8e10de9c7811349fc8e8a4fb",
       "bytes": 6298
+    },
+    {
+      "path": "dependencies/qt-wayland/0023-desktop-pointer-selection-modifiers.patch",
+      "sha256": "fc6d2217a2eb685cff130deada81d3ad9016d5072720c279a3bcff197d8cc0f4",
+      "bytes": 6599
     }
   ],
   "protocol": {
     "path": "protocols/luma-shell-input-v1.xml",
-    "sha256": "9f1f2496d180d41428157d3c96bd44843bbbf7196119c0edfb54217d7b87f86a",
-    "bytes": 9685
+    "sha256": "5445ce5322b8514051d14a7f04c28511bc1916ca0415d6305c94846f09fe622b",
+    "bytes": 10769
   },
   "patched_files": {
     "src/gui/accessible/linux/atspiadaptor.cpp": {
@@ -174,8 +179,8 @@
       "bytes": 11421
     },
     "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
-      "sha256": "9f1f2496d180d41428157d3c96bd44843bbbf7196119c0edfb54217d7b87f86a",
-      "bytes": 9685
+      "sha256": "5445ce5322b8514051d14a7f04c28511bc1916ca0415d6305c94846f09fe622b",
+      "bytes": 10769
     },
     "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp": {
       "sha256": "8efe156ff870b46635604e8fefa579be5624e40d8e73afa76889935bec8a20c6",
@@ -206,12 +211,12 @@
       "bytes": 17598
     },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
-      "sha256": "25f6d6ce62204d949de1180d6c0b367a0b566a235eb5f2b4f5919f7eda5ce9b6",
-      "bytes": 40219
+      "sha256": "3108f4e69222358873adef01dcdba0a7a1a696c20d38dc885431f47732cf4ee8",
+      "bytes": 41170
     },
     "src/plugins/platforms/wayland/qwaylandlumainput_p.h": {
-      "sha256": "ee46383985978dfb44e09e81072d53a2027af5f574ba21ae5f4c658f0660e34a",
-      "bytes": 3621
+      "sha256": "01ea46aa631b344b60f1f1bd59d4bf7f2c885a4eb46af8dbc8f14147ae43fc97",
+      "bytes": 3689
     },
     "src/plugins/platforms/wayland/qwaylandlumapopup.cpp": {
       "sha256": "2b02b6eefa132d5f64f1c6e6519a2c9ea78ddefd5c1e574774847f76dbb36a63",

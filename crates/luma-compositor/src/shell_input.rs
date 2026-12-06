@@ -46,6 +46,7 @@ mod protocol {
     use self::__interfaces::*;
     wayland_scanner::generate_server_code!("../../protocols/luma-shell-input-v1.xml");
 }
+pub(crate) use protocol::luma_shell_pointer_v1::SelectionModifiers;
 use protocol::{
     luma_shell_input_manager_v1::{self, LumaShellInputManagerV1},
     luma_shell_keyboard_v1::{self, LumaShellKeyboardV1},
@@ -82,6 +83,7 @@ pub struct InputDelivery {
     pub gesture: Option<GestureEdge<InputOrigin>>,
     pub event: InputEvent,
     pub shift_f10: bool,
+    pub(crate) selection_modifiers: SelectionModifiers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +172,13 @@ impl Feed {
             Self::Pointer(..) => InputKind::Button,
         }
     }
-    fn send(&self, surface: &WlSurface, event: InputEvent, receipt: u64) {
+    fn send(
+        &self,
+        surface: &WlSurface,
+        event: InputEvent,
+        receipt: u64,
+        selection_modifiers: Option<SelectionModifiers>,
+    ) {
         let hi = (receipt >> 32) as u32;
         let lo = receipt as u32;
         match self {
@@ -181,7 +189,19 @@ impl Feed {
             }
             Self::Pointer(feed, _) => {
                 if let Ok(feed) = feed.upgrade() {
-                    feed.input(surface, event.serial, event.code, event.state, hi, lo);
+                    if let Some(modifiers) = selection_modifiers.filter(|_| feed.version() >= 6) {
+                        feed.desktop_input(
+                            surface,
+                            event.serial,
+                            event.code,
+                            event.state,
+                            hi,
+                            lo,
+                            modifiers,
+                        );
+                    } else {
+                        feed.input(surface, event.serial, event.code, event.state, hi, lo);
+                    }
                 }
             }
         }
@@ -322,6 +342,7 @@ impl ShellInput {
         delivery: InputDelivery,
         current: Option<InputOrigin>,
         seat: &Seat<Luma>,
+        selection_modifiers: Option<SelectionModifiers>,
     ) {
         self.prune(current, seat);
         let Some(origin) = delivery.origin.filter(|origin| Some(*origin) == current) else {
@@ -364,7 +385,7 @@ impl ShellInput {
                 gesture,
                 shift_f10: delivery.shift_f10,
             });
-            feed.send(surface, event, id);
+            feed.send(surface, event, id, selection_modifiers);
         }
     }
 
@@ -594,10 +615,20 @@ fn gesture_reason(error: GestureError) -> &'static str {
 }
 
 pub fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaShellInputManagerV1, _>(5, ());
+    display.create_global::<Luma, LumaShellInputManagerV1, _>(6, ());
 }
 
 impl Luma {
+    pub(crate) fn desktop_selection_modifiers(&self) -> SelectionModifiers {
+        let mut modifiers = SelectionModifiers::empty();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let state = keyboard.modifier_state();
+            modifiers.set(SelectionModifiers::Shift, state.shift);
+            modifiers.set(SelectionModifiers::Control, state.ctrl);
+        }
+        modifiers
+    }
+
     pub fn capture_shell_input_origin(&self) -> Option<InputOrigin> {
         Some(InputOrigin {
             source: self.remote_input.input_source()?,
@@ -695,7 +726,18 @@ impl Luma {
             self.note_window_menu_escape(order);
             self.cancel_popup_context(surface);
         }
-        self.shell_input.issue(surface, event, current, seat);
+        let selection_modifiers = (expected.kind == InputKind::Button
+            && expected.code == 0x110
+            && pid == Some(origin.shell.pid)
+            && self.space.elements().any(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == surface)
+                    && self.is_desktop_items(window)
+            }))
+        .then_some(event.selection_modifiers);
+        self.shell_input
+            .issue(surface, event, current, seat, selection_modifiers);
     }
 
     pub fn issue_shell_key(

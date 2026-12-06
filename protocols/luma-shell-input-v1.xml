@@ -4,7 +4,7 @@
     Copyright 2026 Luma Desktop contributors
     SPDX-License-Identifier: MIT
   </copyright>
-  <interface name="luma_shell_input_manager_v1" version="5">
+  <interface name="luma_shell_input_manager_v1" version="6">
     <description summary="private input receipts for the registered Luma Shell">
       This private protocol associates an immutable receipt with one actual
       wl_keyboard.key or wl_pointer.button delivery. It does not itself permit
@@ -149,7 +149,7 @@
       <arg name="entry_generation_lo" type="uint"/>
     </event>
   </interface>
-  <interface name="luma_shell_pointer_v1" version="1">
+  <interface name="luma_shell_pointer_v1" version="6">
     <request name="destroy" type="destructor"/>
     <event name="input">
       <description summary="receipt immediately preceding the matching pointer button">
@@ -166,6 +166,27 @@
       <arg name="state" type="uint"/>
       <arg name="receipt_hi" type="uint"/>
       <arg name="receipt_lo" type="uint"/>
+    </event>
+    <enum name="selection_modifiers" bitfield="true" since="6">
+      <entry name="shift" value="1"/>
+      <entry name="control" value="2"/>
+    </enum>
+    <event name="desktop_input" since="6">
+      <description summary="desktop primary button receipt with selection modifiers">
+        Replaces input for this delivery on the registered Shell's desktop
+        items surface. Matches exactly once using the same rules as input.
+        Modifiers are the effective Shift and Control state at this button
+        edge, even if another client has keyboard focus. They apply only to
+        the matched event on this surface. This event does not change focus,
+        keyboard state or what the receipt authorizes.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="serial" type="uint"/>
+      <arg name="code" type="uint"/>
+      <arg name="state" type="uint"/>
+      <arg name="receipt_hi" type="uint"/>
+      <arg name="receipt_lo" type="uint"/>
+      <arg name="modifiers" type="uint" enum="selection_modifiers"/>
     </event>
   </interface>
 </protocol>

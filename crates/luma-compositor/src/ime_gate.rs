@@ -247,6 +247,7 @@ impl Luma {
                 origin: event.origin,
                 gesture: event.gesture,
                 shift_f10,
+                selection_modifiers: crate::shell_input::SelectionModifiers::empty(),
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Key,
                     serial: serial.into(),

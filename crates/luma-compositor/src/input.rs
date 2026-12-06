@@ -562,6 +562,7 @@ impl Luma {
                 origin,
                 gesture,
                 shift_f10: false,
+                selection_modifiers: self.desktop_selection_modifiers(),
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Button,
                     serial: serial.into(),
