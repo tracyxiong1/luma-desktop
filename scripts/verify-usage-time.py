@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the usage collector and profile controls in a real desktop."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import date, datetime, timedelta
 from functools import partial
 from hashlib import sha256
@@ -86,8 +86,9 @@ def store_cases(base, record):
 
 
 @contextmanager
-def desktop(run, home, profile, *, remote, options, launch, product, bundle):
-    with launch(run, home, profile, demo=False, remote=remote, extra_args=options) as (proc, session):
+def desktop(run, home, profile, *, remote, options, launch, product, bundle, environment):
+    with launch(run, home, profile, demo=False, remote=remote,
+                extra_args=options, extra_env=environment) as (proc, session):
         if bundle is not None:
             assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
@@ -195,7 +196,7 @@ def first_session(desk, store, locker, record):
     record('real lock and unlock pause and resume the same application without charging locked time')
 
 
-def usage_list_navigation(desk, store, record):
+def usage_list_navigation(desk, store, record, accessibility, atspi_result):
     day = date.today().isoformat()
     fixture = [(day, f'org.luma.UsageFixture{index:02}.desktop', f'Fixture app {index:02}', (index + 1) * 10)
                for index in range(24)]
@@ -220,19 +221,40 @@ def usage_list_navigation(desk, store, record):
 
     desk.send('key', 'End')
     wait(lambda: selected_in_view(last_id, 25), 'End scrolls the last usage row into view')
+    if accessibility:
+        atspi_result['list'] = accessibility.node('Applications by usage', 'list', focused=True)
+        atspi_result['last'] = accessibility.node('Fixture app 00, 0 s', 'list item', selected=True)
     desk.send('key', 'Up')
     wait(lambda: selected_in_view(previous_id, 24), 'Up reaches the previous application')
     desk.send('key', 'Down')
     wait(lambda: selected_in_view(last_id, 25), 'Down returns to the last application')
+    if accessibility:
+        cursor = max((event['sequence'] for event in accessibility.request('events')), default=0)
+        assert accessibility.request('subscribe_announcements')
+        row = accessibility.press('Fixture app 01, 0 s', 'list item')
+        wait(lambda: selected_in_view(previous_id, 24), 'AT-SPI activates the visible application')
+        atspi_result['activated'] = accessibility.node('Fixture app 01, 0 s', 'list item', selected=True)
+        assert row['path'] == atspi_result['activated']['path']
+        desk.send('key', 'Down')
+        wait(lambda: selected_in_view(last_id, 25), 'keyboard returns to the last row after AT-SPI selection')
+        atspi_result['announcements'] = wait(
+            lambda: [event for event in accessibility.request('events', after=cursor)
+                     if event['member'] == 'Announcement'
+                     and 'Fixture app 01, 0 s' in event['args']],
+            'the selected application and duration are announced through AT-SPI')
+        record('AT-SPI exposes the focused usage list and announces an application selected with its press action')
     _, app, label, _ = fixture[0]
     store.record(store.mode()[1], [(day, app, label, 600000)])
     wait(lambda: selected_in_view(last_id, 0), 'a live ranking change keeps the same focused application visible')
+    if accessibility:
+        atspi_result['ranked_first'] = accessibility.node('Fixture app 00, 10 min 0 s', 'list item', selected=True)
+        record('the same selected application exposes its updated duration through AT-SPI after reordering')
     desk.send('key', 'Tab')
     wait(lambda: current_usage(desk)['clear']['focused'], 'Tab leaves the read-only usage list')
     record('keyboard navigation exposes all usage rows and keeps the same app selected across an actual ranking change')
 
 
-def second_session(desk, store, before, record):
+def second_session(desk, store, before, record, *, atspi_result=None):
     settings_page(desk)
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
     assert current_usage(desk)['total'] >= sum(before.values())
@@ -244,7 +266,16 @@ def second_session(desk, store, before, record):
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'usage-time.png',
             desk.session['host_window'])
     record('the same profile restores consent and application totals and exposes the seven-day view')
-    usage_list_navigation(desk, store, record)
+    with ExitStack() as stack:
+        accessibility = None
+        if atspi_result is not None:
+            Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            accessibility = Accessibility(desk.session, desk.run)
+            stack.callback(accessibility.close)
+            window = desk.window('org.luma.Settings')
+            atspi_result['registration'] = wait(lambda: accessibility.request('retarget', pid=window['pid']),
+                                                'the real Settings process registers with AT-SPI')
+        usage_list_navigation(desk, store, record, accessibility, atspi_result)
 
     settings_click(desk, 'track')
     wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')
@@ -289,6 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--atspi-list', action='store_true', help='check the real accessible usage list')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
     home, profile, locker = base/'home', base/'profile', base/'lock-commands'
@@ -323,8 +355,13 @@ def main():
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             flags.extend(['--profile', bundle['profile']])
         result['source_sha256'].update({name: sha256((product/name).read_bytes()).hexdigest() for name in sources})
+        if args.atspi_list:
+            result['atspi'] = {}
+            for name in ('scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'):
+                result['source_sha256'][name] = sha256((ROOT/name).read_bytes()).hexdigest()
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.atspi_list else None
         open_desktop = partial(desktop, remote=args.remote_input, options=flags,
-                               launch=launch, product=product, bundle=bundle)
+                               launch=launch, product=product, bundle=bundle, environment=environment)
         store_cases(base, record)
         with open_desktop(base/'live', home, profile) as desk:
             result['compositor_sha256'] = desk.session['compositor_build']['sha256']
@@ -338,7 +375,7 @@ def main():
             fresh_session(desk, independent, store, record)
         with open_desktop(base/'reopen', home, profile) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
-            second_session(desk, store, before, record)
+            second_session(desk, store, before, record, atspi_result=result.get('atspi'))
         assert [path_identity(path) for path in refs] == reference
         record('all three actual isolated sessions retire with the reference display untouched')
         result['passed'] = True
