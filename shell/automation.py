@@ -1,11 +1,12 @@
 """Review and track a bounded sequence of existing desktop actions."""
+from dataclasses import replace
 from datetime import datetime
 import re
 
 from actions import canonical_u64
 from catalog_search import search_text
 from profile_record import read_private_json, write_private_json
-from system_actions import Choice, RESTORE, SHOW
+from system_actions import Choice, QUIET_OFF, QUIET_ON, RESTORE, SHOW
 
 
 MAX_STEPS = 6
@@ -21,6 +22,10 @@ SWITCH = re.compile(r'(?:switch to (?:desktop|workspace)\s+|切换到?\s*(?:桌�
 PHRASES = {
     'show desktop': SHOW, 'show the desktop': SHOW, '显示桌面': SHOW,
     'restore windows': RESTORE, 'restore the windows': RESTORE, '恢复窗口': RESTORE,
+    'turn on do not disturb': QUIET_ON, 'enable do not disturb': QUIET_ON,
+    '开启勿扰': QUIET_ON, '开启勿扰模式': QUIET_ON,
+    'turn off do not disturb': QUIET_OFF, 'disable do not disturb': QUIET_OFF,
+    '关闭勿扰': QUIET_OFF, '关闭勿扰模式': QUIET_OFF,
 }
 
 
@@ -40,7 +45,7 @@ def parse_steps(text):
             if not match or not canonical_u64(match[1]):
                 return (), f'Step {index} could not be interpreted.'
             choice = Choice('', f'Switch to Desktop {match[1]}', 'switch', match[1])
-        steps.append(Choice(f'system:automation.{index}', choice.name, choice.operation, choice.destination))
+        steps.append(replace(choice, key=f'system:automation.{index}'))
     return tuple(steps), ''
 
 
@@ -120,8 +125,8 @@ class Automation:
         self.index = 0
         self.generation += 1
 
-    def review(self, state):
-        if self.status != 'draft' or not self.steps or self.missing_workspace(state, self.steps):
+    def review(self, state, quiet_revision=''):
+        if self.status != 'draft' or not self.steps or self.unavailable(state, self.steps, quiet_revision):
             return
         self.status = 'ready'
         self.save_progress(new=True)
@@ -131,21 +136,26 @@ class Automation:
             self.status = 'canceled'
             self.save_progress()
 
-    def next_step(self):
-        return self.steps[self.index] if self.status == 'ready' else None
+    def next_step(self, quiet_revision=''):
+        if self.status != 'ready':
+            return None
+        step = self.steps[self.index]
+        if step.quiet is None:
+            return step
+        return replace(step, quiet_revision=quiet_revision) if quiet_revision else None
 
     def submitted(self, action_id):
         self.pending = action_id
         self.status = 'running'
         self.save_progress()
 
-    def reply(self, action_id, accepted):
+    def reply(self, action_id, accepted, error=''):
         if not self.pending or self.pending != action_id:
             return
         self.pending = ''
         if not accepted:
             self.status = 'failed'
-            self.error = 'The current step failed.'
+            self.error = error or 'The current step failed.'
         else:
             self.index += 1
             self.status = 'completed' if self.index == len(self.steps) else 'ready'
@@ -158,18 +168,23 @@ class Automation:
         self.pending = ''
 
     @staticmethod
-    def missing_workspace(state, steps):
+    def unavailable(state, steps, quiet_revision, *, reviewed=False):
         ids = {item['id'] for item in state.get('entries', [])}
-        return next((step.destination for step in steps
-                     if step.operation == 'switch' and step.destination not in ids), '')
+        missing = next((step.destination for step in steps
+                        if step.operation == 'switch' and step.destination not in ids), '')
+        if missing:
+            return f'Desktop {missing} ' + ('was closed.' if reviewed else 'is unavailable.')
+        if not quiet_revision and any(step.quiet is not None for step in steps):
+            return 'Do Not Disturb is unavailable.'
+        return ''
 
-    def observe(self, state):
+    def observe(self, state, quiet_revision=''):
         if not state.get('revision') or self.status != 'ready':
             return
-        missing = self.missing_workspace(state, (self.next_step(),))
-        if missing:
+        error = self.unavailable(state, (self.steps[self.index],), quiet_revision, reviewed=True)
+        if error:
             self.status = 'failed'
-            self.error = f'Desktop {missing} was closed.'
+            self.error = error
             self.save_progress()
 
     def browse(self, offset):
@@ -198,13 +213,12 @@ class Automation:
                                for row, name in enumerate(record['steps'])])
         return view
 
-    def view(self, state):
+    def view(self, state, quiet_revision=''):
         if self.draft == '':
             return self.history_view()
         error = self.error
-        missing = self.missing_workspace(state, self.steps) if self.status == 'draft' else ''
-        if missing:
-            error = f'Desktop {missing} is unavailable.'
+        if self.status == 'draft':
+            error = error or self.unavailable(state, self.steps, quiet_revision)
         total = len(self.steps)
         count = f'{self.index} of {total} steps applied.'
         summary = {

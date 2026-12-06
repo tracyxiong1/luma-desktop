@@ -1,5 +1,5 @@
 """Declared Launcher actions with compositor input authority."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 
 from actions import ActionError, canonical_u64
@@ -25,6 +25,8 @@ class Choice:
 SHOW = Choice('system:desktop.show', 'Show Desktop', 'show_desktop', keywords=('显示桌面',))
 RESTORE = Choice('system:desktop.restore', 'Restore Windows', 'hide_desktop', keywords=('恢复窗口',))
 LOCK = Choice('system:session.lock', 'Lock Screen', 'lock_session', keywords=('lock session', '锁屏', '锁定屏幕'))
+QUIET_ON = Choice('system:dnd.on', 'Turn On Do Not Disturb', 'notification_quiet', keywords=('quiet', '开启勿扰'), quiet=True)
+QUIET_OFF = Choice('system:dnd.off', 'Turn Off Do Not Disturb', 'notification_quiet', keywords=('quiet', '关闭勿扰'), quiet=False)
 UNDO = 'system:undo'
 UNDO_QUIET_NAME = 'Undo Do Not Disturb setting'
 
@@ -39,6 +41,10 @@ class SystemActions(WorkspaceActions):
         self.undo = None
         self.feedback = ''
 
+    @property
+    def quiet_revision(self):
+        return self.notifications.quiet_revision if self.notifications.available else ''
+
     def choices(self, state, *, lock_available):
         revision = state.get('revision')
         if not canonical_u64(revision):
@@ -47,11 +53,8 @@ class SystemActions(WorkspaceActions):
         choices.extend(Choice(f'system:workspace.{entry["id"]}', f'Switch to {entry["name"]}', 'switch',
                               entry['id'], ('workspace', f'切换桌面 {entry["id"]}'))
                        for entry in state['entries'] if entry['id'] != state['active'])
-        if self.notifications.available and self.notifications.quiet_revision:
-            for enabled, label, alias in ((False, 'Off', '关闭勿扰'), (True, 'On', '开启勿扰')):
-                choices.append(Choice('system:dnd.' + label.lower(), f'Turn {label} Do Not Disturb',
-                                      'notification_quiet', keywords=('quiet', alias), quiet=enabled,
-                                      quiet_revision=self.notifications.quiet_revision))
+        if quiet_revision := self.quiet_revision:
+            choices.extend(replace(choice, quiet_revision=quiet_revision) for choice in (QUIET_OFF, QUIET_ON))
         if lock_available:
             choices.append(LOCK)
         if self.undo:

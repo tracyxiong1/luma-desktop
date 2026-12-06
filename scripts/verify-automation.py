@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, short_output=None, history_path=None):
+def exercise(desk, record, short_output=None, history_path=None, notification_preference=None):
     send = desk.send
 
     def shell():
@@ -196,6 +196,77 @@ def exercise(desk, record, short_output=None, history_path=None):
         if not desk.remote:
             screenshot('short-canceled-plan')
         record('resizing preserves the next step and cancel leaves the applied workspace switch intact')
+        return
+
+    if notification_preference is not None:
+        def quiet_enabled():
+            return shell()['top_panel']['notification_center']['quiet']
+
+        def confirm_quiet(value, expected='applied', *, click=False):
+            open_launcher()
+            action = shell()['system_actions']['last'] or {}
+            if click:
+                launcher_click('result')
+            else:
+                send('key', 'Return')
+
+            def acknowledged():
+                reply = shell()['system_actions']['last'] or {}
+                return (reply.get('action_id') != action.get('action_id')
+                        and reply.get('notification_status') == expected
+                        and quiet_enabled() is value and reply)
+
+            reply = wait(acknowledged, f'notification service returns {expected} for Quiet={value}')
+            assert reply['consumed'] and reply['actor'] == 'input'
+            assert reply['action_state'] == 'submitted'
+            assert reply['action'] == {'type': 'notification_quiet', 'enabled': value}
+
+        edit('turn on do not disturb then switch to desktop 4 then turn off do not disturb')
+        draft('Turn On Do Not Disturb', 'Switch to Desktop 4', 'Turn Off Do Not Disturb')
+        review('Next', 'Pending', 'Pending')
+        assert quiet_enabled() is False and not notification_preference.exists() and state()['active'] == '1'
+        record('review lists explicit notification settings and leaves the preference and workspace untouched')
+
+        confirm_quiet(True)
+        plan('ready', ['Applied', 'Next', 'Pending'], 1)
+        assert notification_preference.read_bytes() == b'1\n' and state()['active'] == '1'
+        step('switch', '4', click=True)
+        wait(lambda: not shell()['catalog_popup_visible'] and state()['active'] == '4', 'separate workspace confirmation')
+        plan('ready', ['Applied', 'Applied', 'Next'], 2)
+        assert quiet_enabled() is True
+        confirm_quiet(False, click=True)
+        plan('completed', ['Applied', 'Applied', 'Applied'], 3)
+        assert notification_preference.read_bytes() == b'0\n' and state()['active'] == '4'
+        record('two notification acknowledgments and a separate workspace receipt complete the mixed plan')
+
+        launcher_click('search')
+        edit('disable do not disturb')
+        draft('Turn Off Do Not Disturb')
+        review('Next')
+        inode = notification_preference.stat().st_ino
+        confirm_quiet(False, 'unchanged')
+        plan('completed', ['Applied'], 1)
+        assert notification_preference.stat().st_ino == inode
+        record('confirming an existing setting completes the step without rewriting the saved value')
+
+        # Obstruct only the private test profile, so the broker can apply a
+        # session change while reporting that the preference could not be saved.
+        notification_preference.unlink()
+        notification_preference.mkdir()
+        try:
+            edit('enable do not disturb then switch to desktop 1')
+            draft('Turn On Do Not Disturb', 'Switch to Desktop 1')
+            review('Next', 'Pending')
+            confirm_quiet(True, 'save_failed')
+            view = plan('failed', ['Failed', 'Not run'])
+            assert 'Could not save the preference' in view['summary']
+            before = shell()['system_actions']['last']
+            send('key', 'Return')
+            assert state()['active'] == '4' and not shell()['filtered_catalog']
+            assert shell()['system_actions']['last'] == before
+        finally:
+            notification_preference.rmdir()
+        record('a notification save failure reports the actual outcome and blocks the later workspace step')
         return
 
     prev = shell()['system_actions']['last']
@@ -385,12 +456,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--short-output', action='store_true')
-    parser.add_argument('--history', action='store_true', help='verify persisted history after replacing the real Shell')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--short-output', action='store_true')
+    modes.add_argument('--history', action='store_true', help='verify persisted history after replacing the real Shell')
+    modes.add_argument('--notification-steps', action='store_true', help='verify plans that set Do Not Disturb')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.short_output and args.history:
-        parser.error('choose either --short-output or --history')
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
     home, run, profile = base/'home', base/'session', base/'profile'
     home.mkdir(mode=0o700)
@@ -401,8 +472,8 @@ def main():
     before = [path_identity(path) for path in refs]
     paths = [Path(__file__).resolve(), *(ROOT/'shell'/name for name in
              ('automation.py', 'system_actions.py', 'main.py', 'Shell.qml', 'workspace_actions.py',
-              'launch_owners.py', 'switcher_actions.py', 'catalog_search.py')),
-             ROOT/'scripts/profile_record.py', ROOT/'scripts/validation_shell_supervision.py',
+              'launch_owners.py', 'switcher_actions.py', 'catalog_search.py', 'notifications.py')),
+             ROOT/'scripts/notification_service.py', ROOT/'scripts/profile_record.py', ROOT/'scripts/validation_shell_supervision.py',
              ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/workspaces.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   short_output={} if args.short_output else None, source_sha256={
@@ -428,7 +499,9 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     history = profile/'state/automation-history.json' if args.history else None
-                    exercise(HELPERS['Desktop'](run, session, control, remote), record, result['short_output'], history)
+                    preference = profile/'config/luma/notification-quiet' if args.notification_steps else None
+                    exercise(HELPERS['Desktop'](run, session, control, remote),
+                             record, result['short_output'], history, preference)
                 finally:
                     if remote:
                         remote.close(control)

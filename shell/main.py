@@ -290,13 +290,13 @@ class ApplicationDirectory(QObject):
     @Property('QVariantMap', notify=changed)
     def automation(self):
         desktop = self.parent()
-        return desktop._automation.view(desktop.workspaces)
+        return desktop._automation.view(desktop.workspaces, desktop._system_actions.quiet_revision)
 
     @Slot()
     def reviewAutomation(self):
         desktop = self.parent()
         if self.automationMode and self.popup_visible and desktop.ready:
-            desktop._automation.review(desktop.workspaces)
+            desktop._automation.review(desktop.workspaces, desktop._system_actions.quiet_revision)
             self.search_changed()
 
     @Slot()
@@ -429,7 +429,7 @@ class ApplicationDirectory(QObject):
             desktop = self.parent()
             state = desktop.workspaces
             if self.automationMode:
-                step = desktop._automation.next_step()
+                step = desktop.automation_choice()
                 entries = [step.row((state['revision'], desktop._automation.generation))] if step and state else []
             else:
                 query = search_text(self.query.lstrip()[1:])
@@ -1262,7 +1262,7 @@ class Desktop(QObject):
                 self.record_state()
 
     def refresh_system_results(self):
-        self._automation.observe(self.workspaces)
+        self._automation.observe(self.workspaces, self._system_actions.quiet_revision)
         if self._directory.systemMode:
             self._directory.filter()
             self._directory.changed.emit()
@@ -1270,10 +1270,14 @@ class Desktop(QObject):
     def system_choices(self):
         return self._system_actions.choices(self.workspaces, lock_available=self.sessionLockAvailable)
 
+    def automation_choice(self):
+        return self._automation.next_step(self._system_actions.quiet_revision)
+
     @Slot(str, str, dict)
     def notification_action_reply(self, action_id, status, reply):
         result = self._system_actions.notification_reply(action_id, status, reply)
         if result:
+            self._automation.reply(*result, error=self._system_actions.feedback)
             self.refresh_system_results()
             self.systemActionFinished.emit(*result)
             self.record_state()
@@ -1966,7 +1970,7 @@ class Desktop(QObject):
         context = self._launch_owners.context(owner)
         if not context:
             raise ActionError('popup_context_required')
-        choice = (self._automation.next_step() if self._directory.automationMode else
+        choice = (self.automation_choice() if self._directory.automationMode else
                   next((choice for choice in self.system_choices() if choice.key == target), None))
         if choice is None or choice.key != target:
             raise ActionError('desktop_action_unavailable')
@@ -2006,7 +2010,7 @@ class Desktop(QObject):
             raise ActionError('notification_action_in_progress')
         plan = choice, actions.inverse(choice, self.workspaces)
         automation = choice.key.startswith('system:automation.')
-        if automation and self._automation.next_step() != choice:
+        if automation and self.automation_choice() != choice:
             raise ActionError('automation_step_changed')
         action_id = self.send_workspace_action(replace(action, popup_context=context), system=True)
         actions.plans[action_id] = plan
