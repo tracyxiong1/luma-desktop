@@ -26,7 +26,7 @@ SETTING = 'Show minimized windows separately'
 SETTINGS = 'org.luma.Settings'
 
 
-def exercise(desk, preference, record):
+def exercise(desk, preference, record, card_menu=False):
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
 
@@ -97,6 +97,20 @@ def exercise(desk, preference, record):
             wait(lambda: not entries().get(focused['key'], {}).get('focused'), 'the Dock focus moves one item')
         raise AssertionError('the requested minimized item is unreachable')
 
+    def open_card_menu(w, action):
+        previous = {menu['opening'] for menu in ui().get('window_menus', []) if menu['opening']}
+        action()
+
+        def focused_menu():
+            for menu in ui().get('window_menus', []):
+                if (menu['visible'] and menu['native_focused'] and menu['opening']
+                        and menu['opening'] not in previous and any(
+                            item['focused'] and item['window'] == str(w['id']) and item['in_view']
+                            for item in menu['items'])):
+                    return menu
+
+        return wait(focused_menu, 'the actual menu selects the exact minimized window')
+
     def toggle_setting(w, enabled):
         menu(w, 'activate')
         desk.send('key', 'ctrl+f')
@@ -148,6 +162,34 @@ def exercise(desk, preference, record):
     assert all(row['name'].startswith('Restore ') for row in separate.values()), separate
     record('Appearance creates separate items for two windows in one application', controls=separate)
 
+    if card_menu:
+        control = focus_dock(second)
+        keyboard = open_card_menu(second, lambda: desk.send('key', 'Shift_L+F10'))
+        desk.send('key', 'Escape')
+        wait(lambda: (row := entries().get(key(second))) and row['focused'] and row['in_view']
+             and not any(menu['visible'] for menu in ui().get('window_menus', [])),
+             'Escape returns focus to the original minimized card')
+        record('the menu shortcut selects the second window and Escape returns to its card',
+               opening=keyboard['opening'])
+
+        panel = wait(dock_window, 'the actual Dock is visible for the secondary click')
+        box = control['geometry']
+        scale = desk.state()['outputs'][0]['scale']
+        point = [round((panel[axis] - panel['geometry_offset'][axis] + box[axis]
+                        + box[extent] / 2) * scale)
+                 for axis, extent in (('x', 'width'), ('y', 'height'))]
+        pointer = open_card_menu(second, lambda: desk.send('mousemove', *point, 'click', 3))
+        desk.send('key', 'Return')
+        wait(lambda: (row := window(second['id'])) and row['active'] and row['visible']
+             and not row['minimized'] and key(second) not in entries()
+             and not any(menu['visible'] for menu in ui().get('window_menus', [])),
+             'Return restores the original window from the card menu')
+        assert window(first['id'])['minimized'] and key(first) in entries()
+        NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+        record('a secondary click opens the second card menu and Return restores only that draft',
+               opening=pointer['opening'], point=point)
+        second = minimize(second)
+
     control = focus_dock(first)
     panel = wait(dock_window, 'the actual Dock is visible for the click')
     first_reply = restore(first, lambda: desk.click(panel, control['geometry']))
@@ -181,6 +223,13 @@ def exercise(desk, preference, record):
                             and w['visible'] and w['buffer']), None), 'the actual XWayland probe')
     x11 = minimize(x11)
     control = focus_dock(x11)
+    if card_menu:
+        context = open_card_menu(x11, lambda: desk.send('key', 'Menu'))
+        desk.send('key', 'Escape')
+        control = wait(lambda: (row := entries().get(key(x11))) and row['focused'] and row['in_view'] and row,
+                       'the original XWayland card regains focus after its context menu')
+        record('the Menu key also selects and returns to the original XWayland card',
+               opening=context['opening'])
     panel = wait(dock_window, 'the mapped Dock contains the XWayland item')
     reply = restore(x11, lambda: desk.click(panel, control['geometry']))
     record('the separate item restores the original XWayland client and buffer', reply=reply)
@@ -208,12 +257,13 @@ def exercise(desk, preference, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--card-menu', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, bundle=manifest, remote=args.remote_input, checks=[],
+    result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
     def record(name, **details):
@@ -238,7 +288,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run, session, control, remote), preference, record)
+                    exercise(SESSION.Desktop(run, session, control, remote), preference, record, args.card_menu)
                 finally:
                     if remote:
                         remote.close(control)

@@ -439,6 +439,11 @@ ApplicationWindow {
     Connections {
         target: desktop.minimizedDockWindows
         function onRowsAboutToBeRemoved(parent, first, last) {
+            for (let i = first; i <= last; ++i) {
+                const entry = minimizedRepeater.itemAt(i)
+                const menu = entry?.owner()?.windowMenu
+                if (menu?.minimizedAnchor === entry) menu.close()
+            }
             shellWindow.dockRowsAboutToBeRemoved(minimizedRepeater, dockRepeater.count, first, last)
         }
     }
@@ -720,6 +725,14 @@ ApplicationWindow {
         onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
         onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
 
+        function owner() {
+            for (let i = 0; i < dockRepeater.count; ++i) {
+                const entry = dockRepeater.itemAt(i)
+                if (entry && String(entry.applicationInfo.id) === windowInfo.dock_id) return entry
+            }
+            return null
+        }
+
         DockButton {
             id: restoreButton
             anchors.fill: parent
@@ -741,10 +754,16 @@ ApplicationWindow {
             Accessible.description: windowInfo.workspace
                 ? qsTr("%1 on %2").arg(windowInfo.application).arg(windowInfo.workspace) : windowInfo.application
             property string restoreHandle: ""
+            PopupPress { id: menuPress }
+            keyboardMenu: function() {
+                cancelActivation()
+                minimizedEntry.owner()?.ensureWindowMenu()?.openKey(restoreButton, minimizedEntry)
+            }
             cancelDockPress: function() { cancelActivation() }
             function cancelActivation() {
                 if (restoreHandle.length) desktop.cancelDockActivation(restoreHandle)
                 restoreHandle = ""
+                if (menuPress) menuPress.cancel()
             }
             Accessible.onPressAction: {
                 cancelActivation()
@@ -765,6 +784,25 @@ ApplicationWindow {
             onEnabledChanged: if (!enabled) cancelActivation()
             Component.onDestruction: cancelActivation()
 
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onPressedChanged: {
+                    if (pressed) {
+                        restoreButton.cancelActivation()
+                        menuPress.begin()
+                    } else {
+                        const press = menuPress.value
+                        Qt.callLater(function() { desktop.releasePopupCapture(press) })
+                    }
+                }
+                onCanceled: menuPress.cancel()
+                onTapped: {
+                    const press = menuPress.take()
+                    const menu = minimizedEntry.owner()?.ensureWindowMenu()
+                    if (menu) menu.openPair(press, desktop.capturePopupInput(), null, minimizedEntry)
+                    else desktop.releasePopupCapture(press)
+                }
+            }
             contentItem: Item {
                 Column {
                     anchors.centerIn: parent
@@ -3118,6 +3156,7 @@ ApplicationWindow {
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 property string openingKey: ""
                                 property Item keyboardOpener: null
+                                property Item minimizedAnchor: null
                                 property string pendingAction: ""
                                 property string pendingLaunch: ""
                                 property string pendingLaunchError: ""
@@ -3242,6 +3281,10 @@ ApplicationWindow {
                                     selectedWindowTarget = item ? item.windowTarget : ""
                                 }
                                 function windowItemsChanged(removedTarget) {
+                                    if (removedTarget.length && removedTarget === minimizedAnchor?.windowTarget) {
+                                        close()
+                                        return
+                                    }
                                     // Repeater.itemAt() has no dependency for a
                                     // row removed at the same selected index.
                                     // Revoke the removed selection immediately.
@@ -3305,24 +3348,25 @@ ApplicationWindow {
                                     }
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
-                                function openAtEntry(opener = null) {
+                                function openAtEntry(opener = null, anchor = null) {
                                     shellWindow.returningDockMenu = null
                                     keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
+                                    minimizedAnchor = anchor
                                     // Pointer scrolling may have moved the keyboard opener out of view.
                                     if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
                                     // On the side, let Wayland constrain the top using the actual size.
-                                    openingPosition = shellWindow.popupAlongDockButton(applicationEntry,
+                                    openingPosition = shellWindow.popupAlongDockButton(anchor || applicationEntry,
                                         shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
                                     open()
                                 }
-                                function openKey(opener) {
+                                function openKey(opener, anchor = null) {
                                     if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), ""))
-                                        openAtEntry(opener)
+                                        openAtEntry(opener, anchor)
                                 }
-                                function openPair(press, release, opener = null) {
+                                function openPair(press, release, opener = null, anchor = null) {
                                     const fromKeyboard = opener && desktop.popupCaptureTrigger(press) === 3 // Space pair
                                     if (desktop.beginPopupInput(windowsMenu, 0, press, release))
-                                        openAtEntry(fromKeyboard ? opener : null)
+                                        openAtEntry(fromKeyboard ? opener : null, anchor)
                                 }
                                 function openHeld(press) {
                                     if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry()
@@ -3585,7 +3629,15 @@ ApplicationWindow {
                                                 && desktop.windowMenuOpening(windowsMenu) === original) {
                                             if (dockRetry.visible && dockRetry.enabled) focusMenuControl(dockRetry)
                                             else if (showingDesktopActions) focusDesktopAction(0)
-                                            else choose(0)
+                                            else if (minimizedAnchor) {
+                                                for (let i = 0; i < windowItems.count; ++i) {
+                                                    if (windowItems.itemAt(i)?.windowTarget === minimizedAnchor.windowTarget) {
+                                                        choose(i)
+                                                        return
+                                                    }
+                                                }
+                                                close()
+                                            } else choose(0)
                                         }
                                     })
                                 }
@@ -3607,6 +3659,7 @@ ApplicationWindow {
                                     pendingAction = ""
                                 }
                                 onClosed: {
+                                    minimizedAnchor = null
                                     if (shellWindow.returningDockMenu === windowsMenu)
                                         Qt.callLater(shellWindow.restoreDockMenuOpener)
                                     else keyboardOpener = null

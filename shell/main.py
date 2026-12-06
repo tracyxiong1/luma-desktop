@@ -2542,7 +2542,8 @@ class Desktop(QObject):
         if self._separate_minimized:
             for app in self._applications.rows:
                 rows.extend(dict(id=w['id'], title=w.get('title') or app['name'], application=app['name'],
-                                 icon_url=app['icon_url'], workspace=w.get('workspace_label', ''))
+                                 dock_id=identity_string(app['id']), icon_url=app['icon_url'],
+                                 workspace=w.get('workspace_label', ''))
                             for w in app['windowsModel'].rows if w['minimized'])
         self._minimized_dock_windows.update(rows)
 
