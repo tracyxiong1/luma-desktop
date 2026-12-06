@@ -138,10 +138,10 @@ def exercise(home, desktop, desk, record, *, multi=False, files_focused_selectio
             assert window['id'] == files_window['id'] and window['active'], window
             assert not ICONS['pane'](desk)['active'] and not view['native_focused'], view
 
-        def modified_click(key, name, repeat=1):
+        def modified_click(key, name):
             desk.send('keydown', key)
             try:
-                DESKTOP.click_item(desk, name, repeat=repeat)
+                DESKTOP.click_item(desk, name, repeat=1)
             finally:
                 desk.send('keyup', key)
 
@@ -168,8 +168,14 @@ def exercise(home, desktop, desk, record, *, multi=False, files_focused_selectio
         expect_selection([album, alias, raw, stale])
         record('Shift click selects the visible range without borrowing Files keyboard focus')
 
-        modified_click('Control_L', alias.name, repeat=2)
-        expect_selection([album, raw, stale, alias])
+        desk.send('keydown', 'Control_L')
+        try:
+            DESKTOP.click_item(desk, alias.name, repeat=1)
+            expect_selection([album, raw, stale])
+            desk.send('click', 1)
+        finally:
+            desk.send('keyup', 'Control_L')
+        expect_selection([album, alias, raw, stale])
         APPLICATION['expect_tabs'](desk.run, [destination], 0)
         record('two rapid Control clicks remove and re-add the item without opening it')
 
