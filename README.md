@@ -534,6 +534,8 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 远程文件传输默认关闭。启动时合用 `--with-remote --with-remote-files`，连接后点工具栏的“文件”。上传进入 Files 的 **Remote Inbox**。要取回文件，先将文件放进 Files 的 **Remote Outbox**，再在浏览器刷新并点击文件名。单个文件上限 32 MiB，上传保留已有同名文件。[远程文件验证](docs/verification/2026-11-20-m4-remote-files.md) 可同时上传多个文件，或在发件箱勾选文件后下载一个 ZIP。每批最多 16 个文件、128 MiB。[批量传输验证](docs/verification/2026-11-20-m4-remote-file-batches.md)
 
+传输时限随数据量增加，便于在窄带上完成大文件上传或下载。连接中断时，原页面仍可按文件和版本续传。[窄带传输验收](docs/verification/2026-12-06-m4-file-transfer-budget-671c510.md)
+
 点击“选择文件夹”，再点“上传文件夹”，可把本机目录连同层级送入 **Remote Inbox**。要保留空目录，把整个文件夹拖入文件面板的拖放区。目录收齐后才出现在收件箱。断线后在原页面重连，点“继续上传文件夹”可补传。网关更换或桌面经过锁屏后从头上传。[目录上传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录上传)
 
 目录下载也从 **Remote Outbox** 发起。点击带“文件夹 · ZIP”标记的目录名，浏览器会保存保留层级的 ZIP。目录内可包含空文件夹，最多 256 个条目、8 层和 128 MiB 文件内容。[目录下载验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录下载)
