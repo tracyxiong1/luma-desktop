@@ -19,13 +19,18 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def sources():
-    paths = [Path(__file__).resolve(), ROOT/'Cargo.lock']
-    paths += [ROOT/'scripts'/name for name in ('run-session.py', 'session_profile.py', 'sessionctl.py',
-        'verify-session-profile.py', 'validation.py', 'validation_dock.py', 'validation_remote.py')]
-    paths += [ROOT/'shell'/name for name in ('Shell.qml', 'WorkspaceMenu.qml', 'main.py', 'workspace_actions.py')]
-    paths += list((ROOT/'crates/luma-compositor/src').rglob('*.rs'))
-    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
+def sources(product_root=ROOT):
+    runtime = [product_root/name for name in (
+        'Cargo.lock', 'scripts/run-session.py', 'scripts/session_profile.py', 'scripts/sessionctl.py',
+        'shell/Shell.qml', 'shell/WorkspaceMenu.qml', 'shell/main.py', 'shell/workspace_actions.py',
+    )]
+    runtime.extend((product_root/'crates/luma-compositor/src').rglob('*.rs'))
+    checks = [Path(__file__).resolve(), *(ROOT/'scripts'/name for name in (
+        'verify-session-profile.py', 'validation.py', 'validation_dock.py', 'validation_remote.py',
+    ))]
+    files = {str(path.relative_to(product_root)): path for path in runtime}
+    files.update({str(path.relative_to(ROOT)): path for path in checks})
+    return {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sorted(files.items())}
 
 
 def model(desk):

@@ -1052,7 +1052,15 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result, viewport
     page.on('pageerror', lambda error: errors.append(str(error)))
     viewport(1520, 1020, 1.25)
     url = (desk.run/'remote-url').read_text().strip()
-    page.goto(proxy.url(url) if proxy else url)
+    with page.expect_response(lambda response: urlsplit(response.url).path == '/viewer.js') as viewer, \
+            page.expect_response(lambda response: urlsplit(response.url).path == '/connection-health.js') as health:
+        page.goto(proxy.url(url) if proxy else url)
+    served = {}
+    for source, response in [('remote/viewer.js', viewer.value), ('remote/connection-health.js', health.value)]:
+        assert response.ok, (source, response.status)
+        served[source] = hashlib.sha256(response.body()).hexdigest()
+    result['served_source_sha256'] = served
+    assert all(digest == result['source_sha256'][name] for name, digest in served.items()), served
     canvas, left, right = wait_mode(desk, 1280, 800, 1.25, secondary_scale or 1.25)
     assert len(leases) == 1
     assert desk.control.request('configure_output', width=1280, height=800, scale=1)['status'] == 'rejected'
@@ -1473,14 +1481,7 @@ def main():
     mixed.wallpaper.write_image(config/f'wallpaper-output-{digest}.png', mixed.RIGHT)
     lease.close()
 
-    sources = dual.workspace.sources()
-    paths = ('scripts/verify-remote-dual-output.py', 'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py',
-             'scripts/verify-dual-wallpaper.py', 'scripts/verify-wallpaper.py', 'scripts/browser_fixture.py',
-             'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'remote/input_owner.py', 'remote/gateway.py',
-             'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js',
-             'dependencies/smithay/source.json', 'scripts/network_fault.py')
-    sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
-    result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
+    result = dict(passed=False, checks=[], fixed_secondary_scale=args.secondary_scale,
                   foreground_rotation_requested=args.foreground_rotation,
                   fullscreen_desktop_close=args.fullscreen_desktop_close,
                   keep_hotplug_lease=args.keep_hotplug_lease,
@@ -1507,6 +1508,17 @@ def main():
             checks = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             result['profile'] = bundle['profile']
+        sources = dual.workspace.sources(product)
+        sources.update({name: hashlib.sha256((product/name).read_bytes()).hexdigest() for name in (
+            'scripts/wallpaper.py', 'shell/WallpaperWindow.qml', 'remote/input_owner.py', 'remote/gateway.py',
+            'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js', 'dependencies/smithay/source.json',
+        )})
+        sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
+            'scripts/verify-remote-dual-output.py', 'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py',
+            'scripts/verify-dual-wallpaper.py', 'scripts/verify-wallpaper.py', 'scripts/browser_fixture.py',
+            'scripts/network_fault.py', 'scripts/verify-remote-release-bundle.py',
+        )})
+        result['source_sha256'] = sources
         flags = ['--profile', result['profile'], '--with-virtual-dual-output']
         if args.secondary_scale is not None:
             flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
