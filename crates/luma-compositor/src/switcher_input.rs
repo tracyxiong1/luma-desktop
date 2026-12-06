@@ -78,7 +78,7 @@ impl SystemKeys {
         self.physical.iter().any(|&key| shift(key))
     }
 
-    pub(crate) fn matches_hot_corner_modifier(&self, modifier: crate::hot_corners::Modifier) -> bool {
+    pub(crate) fn matches_physical_modifier(&self, modifier: crate::hot_corners::Modifier) -> bool {
         use crate::hot_corners::Modifier;
         if modifier == Modifier::None {
             return self.physical_idle();
@@ -223,6 +223,7 @@ impl Luma {
     }
 
     pub fn receive_key(&mut self, event: KeyEvent) {
+        let alt_tiling_was_active = self.alt_tiling_active();
         // A keysym-based RFB keyboard can restore Shift after translating V.
         // Shift itself leaves the caret and selection in place.
         if event.state == KeyState::Pressed && !shift(event.code) {
@@ -230,6 +231,9 @@ impl Luma {
         }
         if !self.system_key(event) {
             self.forward_ordinary_key(event);
+        }
+        if alt_tiling_was_active != self.alt_tiling_active() {
+            self.refresh_held_drag_preview();
         }
     }
 

@@ -215,7 +215,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileMarginsCheck,
+               menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileWithAltCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
@@ -309,6 +309,7 @@ ApplicationWindow {
             tile_margins: theme.tileMargins, tile_margins_control: box(tileMarginsCheck),
             tile_by_dragging: theme.tileByDragging, tile_by_dragging_control: box(tileByDraggingCheck),
             fill_by_dragging: theme.fillByDragging, fill_by_dragging_control: box(fillByDraggingCheck),
+            tile_with_alt: theme.tileWithAlt, tile_with_alt_control: box(tileWithAltCheck),
             hot_corners: hotCornerRows().map(row => ({key: row.modelData.key,
                 action: box(row.actionControl), modifier: box(row.modifierControl),
                 action_popup: row.actionControl.popup.visible, modifier_popup: row.modifierControl.popup.visible,
@@ -606,6 +607,8 @@ ApplicationWindow {
                     destination: tileByDraggingCheck, keywords: "window left right half quarter snap 拖动 侧边 平铺"},
                 {title: qsTr("Drag to top edge to fill"), section: "appearance", navigation: appearanceNavigation,
                     destination: fillByDraggingCheck, keywords: "window top menu bar maximize snap 拖动 顶部 填满"},
+                {title: tileWithAltCheck.text, section: "appearance", navigation: appearanceNavigation,
+                    destination: tileWithAltCheck, keywords: "window option Alt drag half quarter snap 拖动 平铺"},
                 {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
@@ -1052,6 +1055,15 @@ ApplicationWindow {
                     checked: theme.fillByDragging
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseFillByDragging(!theme.fillByDragging)
+                }
+                CheckBox {
+                    id: tileWithAltCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Hold Alt while dragging to tile")
+                    Accessible.description: qsTr("Hold the left Alt key to preview half and quarter tiles near an edge.")
+                    checked: theme.tileWithAlt
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseTileWithAlt(!theme.tileWithAlt)
                 }
                 CheckBox {
                     id: tileMarginsCheck

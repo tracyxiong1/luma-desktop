@@ -129,6 +129,25 @@ impl Luma {
         });
     }
 
+    pub(crate) fn refresh_held_drag_preview(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let position = pointer.current_location();
+        let target = pointer
+            .with_grab(|_, grab| {
+                let moving = grab.downcast_ref::<MoveSurfaceGrab>()?;
+                let window = moving.window.as_ref()?;
+                let start = moving.start_data.location + moving.pointer_remap.get().start_offset;
+                (position != start && !self.x11_title_clicks.holding(window))
+                    .then(|| window.clone())
+            })
+            .flatten();
+        if let Some(window) = target {
+            self.update_tile_preview(&window, position);
+        }
+    }
+
     pub(crate) fn move_window_from_title(
         &mut self,
         window: &Window,

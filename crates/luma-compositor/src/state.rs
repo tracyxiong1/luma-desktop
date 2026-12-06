@@ -106,6 +106,7 @@ pub struct Luma {
     pub(crate) tile_margins: bool,
     pub(crate) tile_by_dragging: bool,
     pub(crate) fill_by_dragging: bool,
+    pub(crate) tile_with_alt: bool,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
     pub restoring_windows: HashMap<Window, Point<i32, Logical>>,
@@ -305,6 +306,7 @@ impl Luma {
             tile_margins: false,
             tile_by_dragging: true,
             fill_by_dragging: false,
+            tile_with_alt: true,
             restoring_windows: HashMap::new(),
             pending_activation: None,
             pressed_pointer_buttons: HashSet::new(),

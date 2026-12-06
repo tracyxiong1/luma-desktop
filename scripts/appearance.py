@@ -111,6 +111,10 @@ class Appearance(QObject):
         return self._preference.fill_by_dragging
 
     @Property(bool, notify=changed)
+    def tileWithAlt(self):
+        return self._preference.tile_with_alt
+
+    @Property(bool, notify=changed)
     def translucentDock(self):
         return self._preference.translucent_dock
 
@@ -275,6 +279,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseFillByDragging(self, enabled):
         return self.save_preference(fill_by_dragging=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseTileWithAlt(self, enabled):
+        return self.save_preference(tile_with_alt=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):

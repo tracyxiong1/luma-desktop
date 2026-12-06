@@ -180,7 +180,7 @@ impl Luma {
             && self.touch_sequence.is_idle()
             && self
                 .system_keys
-                .matches_hot_corner_modifier(binding.modifier)
+                .matches_physical_modifier(binding.modifier)
     }
 
     fn finish_hot_corner_dwell(&mut self, origin: InputOrigin) {

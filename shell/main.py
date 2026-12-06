@@ -1126,10 +1126,10 @@ class Desktop(QObject):
         if tile_margins != self._tile_margins:
             self._tile_margins = tile_margins
             self.command("set_tile_margins", enabled=tile_margins)
-        drag_layout = self._appearance.tileByDragging, self._appearance.fillByDragging
+        drag_layout = self._appearance.tileByDragging, self._appearance.fillByDragging, self._appearance.tileWithAlt
         if drag_layout != self._drag_layout:
             self._drag_layout = drag_layout
-            self.command("set_drag_layout_preferences", tile=drag_layout[0], fill=drag_layout[1])
+            self.command("set_drag_layout_preferences", tile=drag_layout[0], fill=drag_layout[1], alt=drag_layout[2])
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled

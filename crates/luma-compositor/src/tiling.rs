@@ -13,6 +13,7 @@ use crate::Luma;
 
 const TILE_MARGIN: i32 = 8;
 const TOP_EDGE: f64 = 18.0;
+const ALT_TILE_DISTANCE: f64 = 96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +94,38 @@ impl Tile {
             (true, _, _) => Self::Left,
             (false, _, _) => Self::Right,
         })
+    }
+
+    fn at_alt_pointer(
+        output: Rectangle<i32, Logical>,
+        position: Point<f64, Logical>,
+    ) -> Option<Self> {
+        let bounds = output.to_f64();
+        if !bounds.contains(position) {
+            return None;
+        }
+        let offset = position - bounds.loc;
+        // Leave the middle of even a small display available for ordinary moves.
+        let horizontal = (bounds.size.w / 6.0).min(ALT_TILE_DISTANCE);
+        let vertical = (bounds.size.h / 6.0).min(ALT_TILE_DISTANCE);
+        let side = if offset.x < horizontal {
+            Some(Self::Left)
+        } else if offset.x >= bounds.size.w - horizontal {
+            Some(Self::Right)
+        } else {
+            None
+        };
+        let top = offset.y < vertical;
+        let bottom = offset.y >= bounds.size.h - vertical;
+        match (side, top, bottom) {
+            (Some(Self::Left), true, _) => Some(Self::TopLeft),
+            (Some(Self::Right), true, _) => Some(Self::TopRight),
+            (Some(Self::Left), _, true) => Some(Self::BottomLeft),
+            (Some(Self::Right), _, true) => Some(Self::BottomRight),
+            (None, true, _) => Some(Self::Top),
+            (None, _, true) => Some(Self::Bottom),
+            (side, _, _) => side,
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -225,13 +258,27 @@ impl Luma {
         &mut self,
         tile_by_dragging: bool,
         fill_by_dragging: bool,
+        tile_with_alt: bool,
     ) {
-        if (self.tile_by_dragging, self.fill_by_dragging) == (tile_by_dragging, fill_by_dragging) {
+        if (
+            self.tile_by_dragging,
+            self.fill_by_dragging,
+            self.tile_with_alt,
+        ) == (tile_by_dragging, fill_by_dragging, tile_with_alt)
+        {
             return;
         }
         self.tile_by_dragging = tile_by_dragging;
         self.fill_by_dragging = fill_by_dragging;
+        self.tile_with_alt = tile_with_alt;
         self.clear_tile_preview();
+    }
+
+    pub(crate) fn alt_tiling_active(&self) -> bool {
+        self.tile_with_alt
+            && self
+                .system_keys
+                .matches_physical_modifier(crate::hot_corners::Modifier::Alt)
     }
 
     pub(crate) fn tile_rect(
@@ -305,6 +352,9 @@ impl Luma {
         bounds: Rectangle<i32, Logical>,
         position: Point<f64, Logical>,
     ) -> Option<DragLayout> {
+        if self.alt_tiling_active() {
+            return Tile::at_alt_pointer(bounds, position).map(DragLayout::Tile);
+        }
         if self.tile_by_dragging {
             if let Some(tile) = Tile::at_pointer(bounds, position) {
                 return Some(DragLayout::Tile(tile));

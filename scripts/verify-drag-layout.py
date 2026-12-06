@@ -21,7 +21,8 @@ from x11_test_client import X11Windows
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 FRAME = ('x', 'y', 'width', 'height')
-LABELS = dict(tile_by_dragging='Drag to side edges to tile', fill_by_dragging='Drag to top edge to fill')
+LABELS = dict(tile_by_dragging='Drag to side edges to tile', fill_by_dragging='Drag to top edge to fill',
+              tile_with_alt='Hold Alt while dragging to tile')
 
 
 def exercise(desk, client, preference, restart, record):
@@ -66,6 +67,7 @@ def exercise(desk, client, preference, restart, record):
     top_center = output_width // 2, 2
     side = 3, primary['physical_height'] // 2
     corner = 3, 2
+    near_bottom = output_width // 2, primary['physical_height'] - 42
 
     def pixel(x, y):
         offset = 0
@@ -85,11 +87,13 @@ def exercise(desk, client, preference, restart, record):
         return pixel(row['x'] - offset['x'] + drag['x'] + min(50, drag['width'] / 2),
                      row['y'] - offset['y'] + drag['y'] + drag['height'] / 2)
 
-    def held_drag(identity, target):
+    def held_drag(identity, target, *, alt=False):
         activate(identity)
         x, y = title(identity)
         desk.send('mousemove', x, y)
         wait(lambda: metrics()['pointer_window'] == identity, 'the actual pointer hits the original title bar')
+        if alt:
+            desk.send('keydown', 'Alt_L')
         desk.send('mousedown', 1, 'mousemove', x + 24, y + 8)
         wait(lambda: metrics()['pointer_move_window'] == identity, 'the title activates the real compositor move grab')
         desk.send('mousemove', *target)
@@ -136,19 +140,27 @@ def exercise(desk, client, preference, restart, record):
     left = x + 8, y + 8, width // 2 - 16, height - 16
     quarter = x + 8, y + 8, width // 2 - 16, height // 2 - 16
     right = x + width // 2 + 8, y + 8, width - width // 2 - 16, height - 16
+    upper = x + 8, y + 8, width - 16, height // 2 - 16
+    lower = x + 8, y + height // 2 + 8, width - 16, height - height // 2 - 16
 
     if restart:
-        wait(lambda: state()['fill_by_dragging'] and not state()['tile_by_dragging'],
-             'the new Shell restores both independent preferences')
+        wait(lambda: state()['fill_by_dragging'] and not state()['tile_by_dragging']
+             and not state()['tile_with_alt'], 'the new Shell restores all three independent preferences')
+        held_drag(note_id, near_bottom, alt=True)
+        no_preview(note_id)
+        desk.send('key', 'Escape')
+        release()
+        desk.send('keyup', 'Alt_L')
+        floating(note_id, original)
         held_drag(note_id, top_center)
         preview(note_id, 'fill', work)
         release()
         filled(note_id, work)
         assert SESSION['read'](preference)['tile_margins'] is True
-        record('a new session restores both preferences and commits a real top-edge fill')
+        record('a new session keeps Alt tiling disabled and commits an ordinary top-edge fill')
         return
 
-    assert state()['tile_by_dragging'] and not state()['fill_by_dragging']
+    assert state()['tile_by_dragging'] and not state()['fill_by_dragging'] and state()['tile_with_alt']
     held_drag(note_id, top_center)
     no_preview(note_id)
     desk.send('key', 'Escape')
@@ -182,7 +194,7 @@ def exercise(desk, client, preference, restart, record):
         wait(lambda: ui()[key] is enabled and state()[key] is enabled,
              'Settings and compositor apply the same saved drag preference')
         saved = SESSION['read'](preference)
-        assert saved.get(key, key == 'tile_by_dragging') is enabled
+        assert saved.get(key, key in ('tile_by_dragging', 'tile_with_alt')) is enabled
         assert saved['reduce_motion'] and saved['tile_margins']
 
     choose('fill_by_dragging', True)
@@ -255,6 +267,45 @@ def exercise(desk, client, preference, restart, record):
     floating(blocked, before)
     record('a Motif maximize restriction renders a refused preview and returns the original floating rectangle')
 
+    before = frame(note_id)
+    held_drag(note_id, top_center)
+    preview(note_id, 'fill', work)
+    desk.send('keydown', 'Alt_L')
+    preview(note_id, 'tile', upper, 'top')
+    desk.send('keyup', 'Alt_L')
+    preview(note_id, 'fill', work)
+    desk.send('key', 'Escape')
+    release()
+    floating(note_id, before)
+    record('pressing and releasing left Alt under a stationary drag switches between the top half and ordinary fill')
+
+    held_drag(note_id, near_bottom)
+    no_preview(note_id)
+    desk.send('keydown', 'Alt_L')
+    preview(note_id, 'tile', lower, 'bottom')
+    desk.send('keydown', 'Control_L')
+    no_preview(note_id)
+    desk.send('keyup', 'Control_L')
+    preview(note_id, 'tile', lower, 'bottom')
+    release()
+    desk.send('keyup', 'Alt_L')
+    tiled(note_id, 'bottom', lower)
+    activate(note_id, 'untile')
+    floating(note_id, before)
+    record('left Alt previews and commits the lower half inside the edge while Control plus Alt leaves it unarmed')
+
+    ox, oy, ow, oh = x11_area
+    top_right = ox + ow // 2 + 8, oy + 8, ow - ow // 2 - 16, oh // 2 - 16
+    near_upper_right = pixel(target_output['x'] + target_output['width'] - 38, target_output['y'] + 40)
+    held_drag(xid, near_upper_right, alt=True)
+    preview(xid, 'tile', top_right, 'top_right')
+    release()
+    desk.send('keyup', 'Alt_L')
+    tiled(xid, 'top_right', top_right)
+    activate(xid, 'untile')
+    assert rect(floating(xid))[2:] == x11_original[2:]
+    record('left Alt held before dragging an XWayland caption commits the nearer quarter on the selected display')
+
     if desk.remote:
         before = frame(note_id)
         held_drag(note_id, top_center)
@@ -266,6 +317,28 @@ def exercise(desk, client, preference, restart, record):
         floating(note_id, before)
         desk.remote = RemoteInput(desk.session, desk.run, desk.control)
         record('retiring a pressed authenticated lease cancels the top preview and restores the same floating window')
+        held_drag(note_id, near_bottom, alt=True)
+        preview(note_id, 'tile', lower, 'bottom')
+        desk.remote.close(desk.control)
+        desk.remote = None
+        wait(lambda: not metrics()['pointer_buttons_pressed'] and not metrics()['system_keys']['physical_keys']
+             and state()['tile_preview'] is None, 'the retired lease discards the move and Alt state')
+        floating(note_id, before)
+        desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+        held_drag(note_id, near_bottom)
+        no_preview(note_id)
+        desk.send('key', 'Escape')
+        release()
+        floating(note_id, before)
+        record('the next RFB lease cannot inherit the previous Alt modifier or tile drop')
+
+    choose('tile_with_alt', False)
+    held_drag(note_id, near_bottom, alt=True)
+    no_preview(note_id)
+    desk.send('key', 'Escape')
+    release()
+    desk.send('keyup', 'Alt_L')
+    record('Settings search disables Alt tiling immediately with a real held key and drag')
 
 
 def main():

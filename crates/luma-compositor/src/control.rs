@@ -742,10 +742,12 @@ impl Control {
                         "set_drag_layout_preferences" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
-                            } else if let (Some(tile), Some(fill)) =
-                                (request["tile"].as_bool(), request["fill"].as_bool())
-                            {
-                                state.set_drag_layout_preferences(tile, fill);
+                            } else if let (Some(tile), Some(fill), Some(alt)) = (
+                                request["tile"].as_bool(),
+                                request["fill"].as_bool(),
+                                request.get("alt").map_or(Some(true), Value::as_bool),
+                            ) {
+                                state.set_drag_layout_preferences(tile, fill, alt);
                                 reply["status"] = json!("accepted");
                             } else {
                                 reply["reason"] = json!("invalid_drag_layout_preferences");
@@ -2067,6 +2069,7 @@ impl Luma {
             "tile_margins":self.tile_margins,
             "tile_by_dragging":self.tile_by_dragging,
             "fill_by_dragging":self.fill_by_dragging,
+            "tile_with_alt":self.tile_with_alt,
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
