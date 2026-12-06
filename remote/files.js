@@ -18,6 +18,13 @@ const messages = {
 };
 const DEFAULT_ERROR = '文件暂时无法传输，可以重试。';
 const CONTINUE_UPLOAD = new Set(['file_name', 'file_size', 'file_exists']);
+const progressNumber = new Intl.NumberFormat('zh-CN', {maximumFractionDigits: 2});
+
+function fileError(code) {
+  const error = new Error(messages[code] ?? DEFAULT_ERROR);
+  error.code = code;
+  return error;
+}
 
 function sameEntry(file, previous) {
   return previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
@@ -38,6 +45,9 @@ export class RemoteFiles {
     this.list = document.querySelector('#files-outbox');
     this.results = document.querySelector('#files-results');
     this.status = document.querySelector('#files-status');
+    this.transferProgress = document.querySelector('#files-transfer-progress');
+    this.progressBar = document.querySelector('#files-progress');
+    this.progressText = document.querySelector('#files-progress-text');
     this.limit = document.querySelector('#files-limit');
     this.lease = null;
     this.capability = null;
@@ -115,6 +125,7 @@ export class RemoteFiles {
     this.input.value = '';
     this.folderInput.value = '';
     this.status.textContent = '';
+    this.transferProgress.hidden = true;
     this.list.replaceChildren();
     this.results.replaceChildren();
     this.resultRows.clear();
@@ -165,6 +176,21 @@ export class RemoteFiles {
     return '';
   }
 
+  showProgress(value, total, direction) {
+    this.transferProgress.hidden = total === 0;
+    if (total === 0) return;
+    const divisor = total >= 1048576 ? 1048576 : total >= 1024 ? 1024 : 1;
+    const unit = divisor === 1048576 ? 'MiB' : divisor === 1024 ? 'KiB' : 'B';
+    const amount = `${progressNumber.format(value / divisor)} / ${progressNumber.format(total / divisor)} ${unit}`;
+    const label = direction === 'upload' && value === total ? '等待远端确认保存…' : amount;
+    this.progressBar.max = total;
+    this.progressBar.value = value;
+    if (this.progressText.textContent !== label) {
+      this.progressBar.setAttribute('aria-valuetext', label);
+      this.progressText.textContent = label;
+    }
+  }
+
   async perform(loading, work, bytes = 0) {
     if (!this.panel.open || !this.lease || !this.capability || this.request) return;
     const controller = new AbortController();
@@ -174,19 +200,17 @@ export class RemoteFiles {
     const budgetRate = this.capability.transfer_budget_bytes_per_second;
     const transferMs = Number.isSafeInteger(budgetRate) && budgetRate > 0 ? Math.ceil(1000 * bytes / budgetRate) : 0;
     const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), 95000 + transferMs);
-    const post = async (path, options) => {
-      const response = await fetch(path, { method: 'POST', ...options, signal: controller.signal });
+    const post = async (path, options, signal = controller.signal) => {
+      const response = await fetch(path, {method: 'POST', ...options, signal});
       if (!response.ok) {
         const {error} = await response.json();
-        const failure = new Error(messages[error] ?? DEFAULT_ERROR);
-        failure.code = error;
-        throw failure;
+        throw fileError(error);
       }
       return response;
     };
-    const json = (path, data = {}) => post(path, {
+    const json = (path, data = {}, signal = controller.signal) => post(path, {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease, ...data}),
-    });
+    }, signal);
     this.status.textContent = loading;
     let focusedControl = document.activeElement;
     this.render();
@@ -197,7 +221,7 @@ export class RemoteFiles {
     };
     if (focusedControl) this.panel.addEventListener('focusin', relinquishFocus);
     try {
-      await work({post, json, lease, current});
+      await work({post, json, lease, current, signal: controller.signal});
     } catch (error) {
       if (current()) this.status.textContent = this.errorText(error);
     } finally {
@@ -206,6 +230,7 @@ export class RemoteFiles {
       if (this.request === controller) {
         const restoreFocus = focusedControl && current();
         this.request = null;
+        this.transferProgress.hidden = true;
         this.render();
         if (restoreFocus && document.hasFocus() &&
             (document.activeElement === document.body || document.activeElement === focusedControl)) {
@@ -222,7 +247,8 @@ export class RemoteFiles {
 
   errorText(error) {
     if (error.name === 'TimeoutError') return messages.file_timeout;
-    return error instanceof TypeError ? '连接中断或文件已变化，可以重试。' : error.message;
+    return error instanceof TypeError || error.name === 'AbortError' ?
+      '连接中断或文件已变化，可以重试。' : error.message;
   }
 
   folderError({name, entries}) {
@@ -346,9 +372,8 @@ export class RemoteFiles {
   }
 
   async uploadBlob(name, body, ticket, retry, {post, json, lease, current}, manifest = {}) {
-    const progress = retry ? await (await json('/files/upload/progress', {
-      ticket, name, size: body.size, ...manifest,
-    })).json() : {offset: 0, complete: false};
+    const offer = {ticket, name, size: body.size, ...manifest};
+    const progress = retry ? await (await json('/files/upload/progress', offer)).json() : {offset: 0, complete: false};
     if (!current()) return false;
     const {offset, complete} = progress;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > body.size ||
@@ -363,9 +388,33 @@ export class RemoteFiles {
         headers['X-Luma-Manifest-Bytes'] = String(manifest.manifest_bytes);
         headers['X-Luma-Manifest-Revision'] = manifest.manifest_revision;
       }
-      const response = await post('/files/upload/resume', {headers, body: body.slice(offset)});
-      const saved = await response.json();
-      if (saved.complete !== true || saved.offset !== body.size) throw new Error('上传未完成，可以继续。');
+      const monitor = new AbortController();
+      let timer;
+      let observed = offset;
+      this.showProgress(observed, body.size, 'upload');
+      const observing = () => current() && !monitor.signal.aborted;
+      const poll = async () => {
+        if (!observing()) return;
+        try {
+          const response = await json('/files/upload/progress', {...offer, live: true}, monitor.signal);
+          const {offset: received} = await response.json();
+          if (observing() && Number.isSafeInteger(received) && received > observed && received <= body.size) {
+            observed = received;
+            this.showProgress(observed, body.size, 'upload');
+          }
+        } catch {
+          // The transfer itself decides whether the upload succeeded or needs a retry.
+        }
+        if (observing() && observed < body.size) timer = setTimeout(poll, 1000);
+      };
+      if (offset < body.size) timer = setTimeout(poll, 1000);
+      try {
+        const saved = await (await post('/files/upload/resume', {headers, body: body.slice(offset)})).json();
+        if (saved?.complete !== true || saved.offset !== body.size) throw new Error('上传未完成，可以继续。');
+      } finally {
+        clearTimeout(timer);
+        monitor.abort();
+      }
     }
     return current();
   }
@@ -380,6 +429,7 @@ export class RemoteFiles {
       let latest = '';
       for (let i = 0; i < files.length && current(); i++) {
         const file = files[i];
+        this.transferProgress.hidden = true;
         this.status.textContent = `正在上传 ${i + 1} / ${files.length}…`;
         try {
           const resuming = this.uploadAttempt?.file === file;
@@ -502,10 +552,10 @@ export class RemoteFiles {
     if (!this.capability || !Number.isSafeInteger(file.bytes) || file.bytes < 0 ||
         file.bytes > this.capability.max_bytes) return;
     const resume = sameEntry(file, this.partial?.file) && this.partial.received > 0;
-    await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current}) => {
+    await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
-        offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current);
+        offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current, signal);
     }, file.bytes);
   }
 
@@ -525,15 +575,15 @@ export class RemoteFiles {
   }
 
   async receiveZip(plan, path, offer, resume) {
-    await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current}) => {
+    await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       const revision = this.partial?.revision;
       await this.download({...plan, type: 'application/zip'},
-        offset => json(path, {...offer, offset, archive_revision: revision}), current);
+        offset => json(path, {...offer, offset, archive_revision: revision}), current, signal);
     }, this.capability?.archive_bytes ?? 0);
   }
 
-  async download(plan, request, current) {
+  async download(plan, request, current, signal) {
     const offset = this.partial?.received ?? 0;
     try {
       const response = await request(offset);
@@ -554,6 +604,7 @@ export class RemoteFiles {
         throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
       }
       const download = this.partial ??= {...plan, revision, buffer: new Uint8Array(size), received: 0};
+      this.showProgress(download.received, size, 'download');
       const reader = response.body.getReader();
       try {
         for (;;) {
@@ -566,6 +617,7 @@ export class RemoteFiles {
           }
           download.buffer.set(value, download.received);
           download.received += value.byteLength;
+          this.showProgress(download.received, size, 'download');
         }
       } finally {
         reader.releaseLock();
@@ -574,8 +626,9 @@ export class RemoteFiles {
       const blob = new Blob([download.buffer], {type: plan.type});
       this.partial = null;
       this.save(blob, plan.name);
-    } catch (error) {
+    } catch (failure) {
       if (!current()) return;
+      const error = signal.aborted ? signal.reason : failure;
       const partial = this.partial;
       if (error.code === 'file_changed' || error.code === 'file_offset' || error.code === 'archive_changed' ||
           !partial?.received || partial.received === partial.buffer.byteLength) {

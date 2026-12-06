@@ -233,6 +233,7 @@ class FileTransfer:
         self.path = Path(path)
         self.lock = threading.Lock()
         self.pending_upload = None
+        self.active_upload = None
 
     def prepare(self):
         self.path.mkdir(mode=0o700)
@@ -414,7 +415,24 @@ class FileTransfer:
         pending = self.find_upload(offer)
         return pending.reply() if pending else dict(offset=0, complete=False)
 
-    def resume_upload(self, offer, offset, length, lock_generation, read, authorize):
+    def active_upload_offset(self, lease, lock_generation, offer):
+        # The upload holds the store lock. Readers only inspect its current checkpoint.
+        active = self.active_upload
+        if active and active[0] == lease:
+            pending = active[1]
+            if pending.lock_generation == lock_generation and pending.offer == offer:
+                return pending.offset
+        return None
+
+    @contextmanager
+    def track_upload(self, lease, pending):
+        self.active_upload = (lease, pending)
+        try:
+            yield
+        finally:
+            self.active_upload = None
+
+    def resume_upload(self, offer, offset, length, lock_generation, read, authorize, *, lease):
         if not 0 <= offset <= offer.size or length > offer.size - offset or (not length and offset < offer.size):
             raise FileError('file_upload_offset', 400)
         pending = self.find_upload(offer)
@@ -435,7 +453,7 @@ class FileTransfer:
                     offer, lock_generation, temporary, time.monotonic() + UPLOAD_RESUME_SECONDS)
             fd = os.open(pending.temporary, os.O_RDWR | os.O_APPEND | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                          dir_fd=staging)
-            with os.fdopen(fd, 'r+b', buffering=0) as output:
+            with os.fdopen(fd, 'r+b', buffering=0) as output, self.track_upload(lease, pending):
                 info = os.fstat(output.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != pending.offset:
                     raise FileError('file_upload_identity')

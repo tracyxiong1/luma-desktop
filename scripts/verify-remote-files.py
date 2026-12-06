@@ -381,6 +381,10 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         wait(lambda: page.evaluate('() => window.downloadProbe.waiting'), 'browser holds further real download bytes')
         size = page.evaluate('() => window.downloadProbe.prefix')
         assert 0 < size < len(payload) and not saved.exists()
+        progress = desk.panel.get_by_role('progressbar', name='文件传输进度')
+        expect(progress).to_be_in_viewport()
+        expect(progress).to_have_attribute('max', str(len(payload)))
+        expect(progress).to_have_attribute('value', str(size))
         return size
 
     try:
@@ -403,6 +407,7 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         expect(desk.status).to_contain_text('继续下载')
         save()
         wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'the browser saves the assembled original bytes')
+        expect(page.locator('#files-progress')).to_be_hidden()
         requested = page.evaluate('() => window.downloadProbe.requests')
         assert requested == [dict(request, offset=0, lease=old_lease), dict(request, offset=retained, lease=fresh_lease)]
         record('the browser resumes the original bytes with the new authenticated lease after a disconnect')
@@ -799,7 +804,7 @@ def exercise_folder_upload(desk, inbox, staging, record, *, native_drop=True):
 def hold_upload_replies(page, prefix):
     page.evaluate("""prefix => {
         const send = window.fetch;
-        const probe = {requests: [], responses: [], restore: () => { window.fetch = send; }};
+        const probe = {requests: [], responses: [], startingOffsets: [], restore: () => { window.fetch = send; }};
         window.uploadProbe = probe;
         window.fetch = async (path, options) => {
             if (path !== '/files/upload/resume') return send(path, options);
@@ -813,6 +818,7 @@ def hold_upload_replies(page, prefix):
                 request.manifest_revision = options.headers['X-Luma-Manifest-Revision'];
                 request.total = Number(options.headers['X-Luma-Upload-Size']);
             }
+            probe.startingOffsets.push(document.querySelector('#files-progress').value);
             probe.requests.push(request);
             const response = await send(path, {...options, body});
             probe.responses.push({status: response.status, progress: await response.clone().json()});
@@ -827,7 +833,10 @@ def hold_upload_replies(page, prefix):
     }""", prefix)
 
 def upload_observation(page):
-    return page.evaluate('() => ({requests: window.uploadProbe.requests, responses: window.uploadProbe.responses})')
+    return page.evaluate("""() => {
+        const {requests, responses, startingOffsets} = window.uploadProbe;
+        return {requests, responses, startingOffsets};
+    }""")
 
 
 def reconnect_upload(desk):
@@ -884,6 +893,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         assert resumed == dict(ticket=ticket, lease=desk.leases[-1], offset=prefix, length=len(payload)-prefix)
         assert second['responses'][1] == dict(status=201, progress=dict(offset=len(payload), complete=True))
         assert target.read_bytes() == payload and not list(staging.glob('upload-*'))
+        assert second['startingOffsets'] == [0, prefix]
         record('the new authenticated browser lease resumes the exact staged byte offset and publishes a complete file')
 
         published = target.stat().st_ino
@@ -891,6 +901,7 @@ def exercise_resumable_upload(desk, inbox, staging, record):
         assert desk.post('/files/upload/progress',offer,lease=old) == (409, {'error':'stale_connection'})
         page.locator('#files-upload').click()
         expect(desk.status).to_contain_text('已存入远端 Remote Inbox')
+        expect(page.locator('#files-progress')).to_be_hidden()
         assert upload_observation(page) == second and target.stat().st_ino == published and target.read_bytes() == payload
         record('after a lost final reply the next lease confirms the original publication without uploading it twice')
         (desk.run/'file-upload-resume.json').write_text(json.dumps(dict(
@@ -950,6 +961,7 @@ def exercise_resumable_folder_upload(desk, inbox, staging, record):
         second = received(2)
         assert second['requests'][1] == dict(data,lease=desk.leases[-1],offset=prefix,length=total-prefix)
         assert second['responses'][1] == dict(status=201,progress=dict(offset=total,complete=True))
+        assert second['startingOffsets'] == [0, prefix]
         assert (target/'子目录/资料.bin').read_bytes()==payload and (target/'零字节.txt').stat().st_size==0
         assert not list(staging.iterdir())
         record('directory upload resumes only the missing tail and atomically publishes the complete tree')
@@ -1125,9 +1137,16 @@ def exercise(desk, commands, downloads, playwright, record):
         connection.endheaders(PAYLOAD[:4096])
         wait(lambda: any(p.stat().st_size == 4096 for p in staging.glob('upload-*')),
              'gateway records the actual bytes before the HTTP connection drops')
+        assert desk.post('/files/upload/progress', dict(offer, live=True)) == (200, {'offset':4096})
+        assert desk.post('/files/upload/progress', dict(offer, live=True, name='other.bin')) == (200, {'offset':None})
+        assert desk.post('/files/upload/progress', dict(offer, live=True), lease='stale') == (
+            409, {'error':'stale_connection'})
+        assert desk.post('/files/upload/progress', offer) == (409, {'error':'files_busy'})
     wait(lambda: desk.post('/files/upload/progress',offer) == (200, {'offset':4096,'complete':False}),
          'premature socket closure preserves only the received bytes')
+    assert desk.post('/files/upload/progress', dict(offer, live=True)) == (200, {'offset':None})
     assert not (inbox/offer['name']).exists()
+    record('only the active authenticated offer can read the live staged bytes while the transfer owns the store')
     record('a real truncated HTTP request retains exactly what the gateway received')
     with desk.raw() as (connection, headers):
         desk.upload_begin(connection,headers,'locked.bin',len(PAYLOAD),PAYLOAD[:4096])

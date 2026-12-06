@@ -113,17 +113,24 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .files-folder-drop[aria-disabled="true"] { opacity: .6; }
 .files-section { justify-content: space-between; margin-top: 18px; }
 .files-section h3 { margin: 0; font-size: 14px; }
-#files-limit, #files-status, #files-outbox span { color: #526079; font-size: 13px; }
+#files-limit, .files-feedback, #files-outbox span { color: #526079; font-size: 13px; }
 #files-outbox { max-height: 26vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; }
 #files-outbox li { padding: 4px 0; justify-content: space-between; }
 #files-outbox button { text-align: left; min-width: 0; flex: 1; overflow-wrap: anywhere; }
 #files-outbox span { white-space: nowrap; }
 #files-results { max-height: 18vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
-#files-status { min-height: 1.25em; margin-bottom: 0; }
+.files-feedback { flex: none; margin-top: 12px; overflow-wrap: anywhere; }
+#files-transfer-progress:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+#files-progress { flex: 1 1 80px; min-width: 0; height: 12px; accent-color: #3563ac; }
+#files-progress-text { font-variant-numeric: tabular-nums; }
+#files-status { min-height: 1.25em; margin: 4px 0 0; }
 @media (max-height: 320px) {
   dialog { max-height: calc(100% - 12px); padding: 10px; }
   .dialog-heading { margin-bottom: 8px; }
   #clipboard-text, #local-text { max-height: 35dvh; }
+  #files-outbox { max-height: none; overflow: visible; }
+  .files-feedback { margin-top: 8px; }
+  #files-status { max-height: 25dvh; overflow: auto; overscroll-behavior: contain; }
 }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
