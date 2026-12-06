@@ -255,22 +255,26 @@ ApplicationWindow {
         targetValue: shellWindow.selectedIndex >= 0
             ? (shellWindow.selectedIndex + 1) / shellWindow.switcherState.entries.length : 0
     }
+    function dockEntries() {
+        const entries = []
+        for (const repeater of [dockRepeater, minimizedRepeater]) {
+            for (let i = 0; i < repeater.count; ++i) {
+                const entry = repeater.itemAt(i)
+                if (entry) entries.push(entry)
+            }
+        }
+        return entries
+    }
     function dockControls() {
         const controls = [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
-        for (let i = 0; i < dockRepeater.count; ++i) {
-            const item = dockRepeater.itemAt(i)
-            if (item) controls.push(item.activationButton, item.chooserButton)
-        }
-        return controls.filter(control => control.visible && control.enabled)
+        for (const entry of dockEntries()) controls.push(entry.activationButton, entry.chooserButton)
+        return controls.filter(control => control && control.visible && control.enabled)
     }
     function cancelDockPresses() {
         launcherButton.cancelPopupPress()
-        for (let i = 0; i < dockRepeater.count; ++i) {
-            const item = dockRepeater.itemAt(i)
-            if (item) {
-                item.activationButton.cancelActivation()
-                item.chooserButton.cancelPopupPress()
-            }
+        for (const entry of dockEntries()) {
+            entry.activationButton.cancelActivation()
+            entry.chooserButton?.cancelPopupPress()
         }
     }
     function revealDockEntry(control) {
@@ -304,7 +308,8 @@ ApplicationWindow {
         const index = removedDockIndex
         clearRemovedDockFocus()
         if (switcherState.active || dockControls().some(control => control.activeFocus)) return
-        const entry = dockRepeater.count ? dockRepeater.itemAt(Math.min(index, dockRepeater.count - 1)) : null
+        const entries = dockEntries()
+        const entry = entries[Math.min(index, entries.length - 1)]
         const button = entry?.activationButton
         const next = button?.enabled && button.visible ? button : launcherButton
         next.forceActiveFocus(Qt.TabFocusReason)
@@ -405,26 +410,36 @@ ApplicationWindow {
     // and clear focus already assigned by the next physical pointer press.
     onActiveChanged: clearInactiveDockFocus()
     onActiveFocusItemChanged: Qt.callLater(shellWindow.recordDockKeyboardFocus)
+    function dockRowsAboutToBeRemoved(repeater, offset, first, last) {
+        // Earlier removals in the same model update shift the gap left.
+        const start = offset + first
+        if (removedDockIndex > start)
+            removedDockIndex -= Math.min(removedDockIndex - start, last - first + 1)
+        for (let i = first; i <= last; ++i) {
+            const entry = repeater.itemAt(i)
+            if (!entry) continue
+            const fromPinMenu = entry.applicationInfo
+                && pendingUnpinRow === String(entry.applicationInfo.id)
+            if (fromPinMenu) pendingUnpinRow = ""
+            const focused = desktop.rootFocused
+                && (entry.activationButton.activeFocus || entry.chooserButton?.activeFocus)
+            if (fromPinMenu || focused) {
+                removedDockIndex = start
+                removedFromPinMenu = !!fromPinMenu
+                Qt.callLater(shellWindow.restoreRemovedDockFocus)
+            }
+        }
+    }
     Connections {
         target: desktop.applications
         function onRowsAboutToBeRemoved(parent, first, last) {
-            // Earlier removals in the same model update shift the gap left.
-            if (shellWindow.removedDockIndex > first)
-                shellWindow.removedDockIndex -= Math.min(shellWindow.removedDockIndex - first, last - first + 1)
-            // Capture focus before the Repeater detaches the control.
-            for (let i = first; i <= last; ++i) {
-                const entry = dockRepeater.itemAt(i)
-                if (!entry) continue
-                const fromPinMenu = shellWindow.pendingUnpinRow === String(entry.applicationInfo.id)
-                if (fromPinMenu) shellWindow.pendingUnpinRow = ""
-                const focused = desktop.rootFocused
-                    && (entry.activationButton.activeFocus || entry.chooserButton.activeFocus)
-                if (fromPinMenu || focused) {
-                    shellWindow.removedDockIndex = first
-                    shellWindow.removedFromPinMenu = fromPinMenu
-                    Qt.callLater(shellWindow.restoreRemovedDockFocus)
-                }
-            }
+            shellWindow.dockRowsAboutToBeRemoved(dockRepeater, 0, first, last)
+        }
+    }
+    Connections {
+        target: desktop.minimizedDockWindows
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            shellWindow.dockRowsAboutToBeRemoved(minimizedRepeater, dockRepeater.count, first, last)
         }
     }
     Connections {
@@ -521,6 +536,7 @@ ApplicationWindow {
                 fits: workspaceButton.visible && workspaceButtonMetrics.advanceWidth <= workspaceButton.availableWidth},
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_magnification: theme.dockMagnification,
+            dock_separate_minimized: theme.dockSeparateMinimized,
             dock_controls: controls,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
@@ -662,6 +678,99 @@ ApplicationWindow {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
         DockFocusRing {}
+    }
+    component MinimizedDockEntry: Item {
+        id: minimizedEntry
+        required property var windowInfo
+        required property string windowTarget
+        readonly property alias activationButton: restoreButton
+        readonly property Item chooserButton: null
+        readonly property int normalHeight: shellWindow.dockMetric(54)
+        width: Math.min(shellWindow.dockMetric(shellWindow.verticalDock ? 120 : 104), dockApplications.width)
+        height: shellWindow.verticalDock ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
+        onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+        onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+
+        DockButton {
+            id: restoreButton
+            anchors.fill: parent
+            padding: theme.tokens.space.xxs
+            dockEntry: true
+            dockKey: "minimized:" + minimizedEntry.windowTarget
+            hoverEnabled: true
+            readonly property bool allowFeedback: visible && desktop.dockGeometry.visible && !dockApplications.moving
+                && !dockApplications.pinDragActive && !shellWindow.returningDockMenu && !shellWindow.switcherState.active
+            readonly property bool nameHintNeeded: !windowLabel.visible || windowLabel.truncated || windowInfo.workspace.length > 0
+            readonly property bool showNameHint: hovered && allowFeedback && nameHintNeeded
+                && !(desktop.rootFocused && desktop.dockKeyboard.active)
+            onHoveredChanged: {
+                if (hovered) dockHint.anchorItem = restoreButton
+                else if (dockHint.anchorItem === restoreButton) dockHint.anchorItem = null
+            }
+            text: windowInfo.workspace ? qsTr("%1 · %2").arg(windowInfo.title).arg(windowInfo.workspace) : windowInfo.title
+            Accessible.name: qsTr("Restore %1").arg(windowInfo.title)
+            Accessible.description: windowInfo.workspace
+                ? qsTr("%1 on %2").arg(windowInfo.application).arg(windowInfo.workspace) : windowInfo.application
+            property string restoreHandle: ""
+            cancelDockPress: function() { cancelActivation() }
+            function cancelActivation() {
+                if (restoreHandle.length) desktop.cancelDockActivation(restoreHandle)
+                restoreHandle = ""
+            }
+            Accessible.onPressAction: {
+                cancelActivation()
+                desktop.restoreDockWindowAccessible(minimizedEntry.windowTarget)
+            }
+            onPressed: {
+                cancelActivation()
+                restoreHandle = desktop.beginDockWindowRestore(minimizedEntry.windowTarget, desktop.captureInput())
+            }
+            onClicked: {
+                const handle = restoreHandle
+                restoreHandle = ""
+                if (handle.length) desktop.completeDockActivation(handle, desktop.captureInput())
+            }
+            onCanceled: cancelActivation()
+            onActiveFocusChanged: if (!activeFocus) cancelActivation()
+            onVisibleChanged: if (!visible) cancelActivation()
+            onEnabledChanged: if (!enabled) cancelActivation()
+            Component.onDestruction: cancelActivation()
+
+            contentItem: Item {
+                Column {
+                    anchors.centerIn: parent
+                    width: parent.width
+                    spacing: theme.tokens.space.xxs
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(parent.width, height * 1.4)
+                        height: Math.max(0, Math.min(shellWindow.dockMetric(23),
+                            restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
+                        radius: theme.tokens.radius.small
+                        color: "transparent"
+                        border.color: theme.tokens.colors.muted
+                        Accessible.ignored: true
+                        Luma.PlatformIcon {
+                            anchors.centerIn: parent
+                            width: Math.max(0, Math.min(parent.width, parent.height) - 6)
+                            height: width
+                            source: windowInfo.icon_url
+                        }
+                    }
+                    Label {
+                        id: windowLabel
+                        width: parent.width
+                        visible: restoreButton.availableHeight >= shellWindow.dockMetric(36)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: windowInfo.title
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
+                        Accessible.ignored: true
+                    }
+                }
+            }
+        }
     }
     component DockWorkspaceMenuButton: DockButton {
         id: utilityButton
@@ -3990,6 +4099,19 @@ ApplicationWindow {
                                 }
                             }
                         }
+                    }
+                    Rectangle {
+                        visible: minimizedRepeater.count > 0
+                        width: shellWindow.verticalDock ? dockApplications.width : theme.tokens.space.hairline
+                        height: shellWindow.verticalDock ? theme.tokens.space.hairline : shellWindow.dockMetric(54)
+                        color: theme.tokens.colors.muted
+                        Accessible.ignored: true
+                    }
+                    Repeater {
+                        id: minimizedRepeater
+                        model: desktop.minimizedDockWindows
+                        delegate: MinimizedDockEntry {}
+                        onCountChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     }
                 }
             }

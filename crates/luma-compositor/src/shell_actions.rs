@@ -71,6 +71,7 @@ enum Action {
     LockSession(LockEntry),
     NotificationQuiet(bool),
     ActivateApplication(u64),
+    RestoreMinimizedWindow(u64),
     ActivateWindow(u64),
     SetWindowState {
         window: u64,
@@ -363,6 +364,10 @@ impl Request {
             Some("activate_application") => {
                 fields(&value["action"], &["type", "application"])?;
                 Action::ActivateApplication(decimal(&value["action"]["application"])?)
+            }
+            Some("restore_minimized_window") => {
+                fields(&value["action"], &["type", "window"])?;
+                Action::RestoreMinimizedWindow(decimal(&value["action"]["window"])?)
             }
             Some("activate_window") => {
                 fields(&value["action"], &["type", "window"])?;
@@ -965,7 +970,7 @@ impl Luma {
             action => {
                 let id = match action {
                     Action::ActivateApplication(id) => self.applications.activation_target(*id),
-                    Action::ActivateWindow(id) => Some(*id),
+                    Action::ActivateWindow(id) | Action::RestoreMinimizedWindow(id) => Some(*id),
                     Action::SetWindowState { window, .. } => Some(*window),
                     Action::ConfirmSwitcher { window, .. } => Some(*window),
                     _ => unreachable!(),
@@ -980,6 +985,11 @@ impl Luma {
                 if !self.mapped_windows.contains(&w)
                     || self.is_shell(&w)
                     || w.x11_surface().is_some_and(|x| x.is_override_redirect())
+                {
+                    return Err("target_unavailable");
+                }
+                if matches!(action, Action::RestoreMinimizedWindow(_))
+                    && !self.minimized_windows.contains_key(&w)
                 {
                     return Err("target_unavailable");
                 }
@@ -1025,6 +1035,16 @@ impl Luma {
                     self.shell_input
                         .inspect_pair(press, release, origin, &self.seat)?
                 };
+                if matches!(request.action, Action::RestoreMinimizedWindow(_))
+                    && !self.space.elements().any(|window| {
+                        self.is_dock(window)
+                            && window
+                                .toplevel()
+                                .is_some_and(|top| top.wl_surface() == &p.surface)
+                    })
+                {
+                    return Err("dock_surface_required");
+                }
                 if matches!(request.action, Action::Overview { .. })
                     && !self.space.elements().any(|window| {
                         self.is_overview_status(window)

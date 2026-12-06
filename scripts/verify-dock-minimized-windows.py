@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Restore original minimized windows from real separate Dock items."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import signal
+import tempfile
+
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell, send_owned
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RECOVERY = runpy.run_path(str(ROOT / 'scripts/verify-notes-window-recovery.py'))
+SESSION, NOTES = RECOVERY['helpers'], RECOVERY['notes']
+ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
+SETTING = 'Show minimized windows separately'
+SETTINGS = 'org.luma.Settings'
+
+
+def exercise(desk, preference, record):
+    def shell():
+        return SESSION.read(desk.run / 'shell-state.json')
+
+    def ui():
+        return shell().get('switcher_ui', {})
+
+    def window(identity):
+        return next((w for w in desk.state()['windows'] if w['id'] == identity and w['mapped']), None)
+
+    def entries():
+        return {row['key']: row for row in ui().get('dock_controls', []) if row['key'].startswith('minimized:')}
+
+    def key(w):
+        return 'minimized:' + str(w['id'])
+
+    def settings():
+        return SESSION.read(desk.run / 'display-settings.json').get('ui', {})
+
+    def dock_window():
+        return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['visible']), None)
+
+    def menu(w, operation):
+        return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
+
+    def minimize(w):
+        menu(w, 'minimize')
+        return wait(lambda: (row := window(w['id'])) and row['minimized'] and not row['visible'] and row,
+                    'the original window is minimized')
+
+    def restore(w, action):
+        original = w['id']
+        previous = (shell()['dock_actions']['last'] or {}).get('action_id')
+        action()
+        restored = wait(lambda: (row := window(original)) and row['active'] and row['visible']
+                        and not row['minimized'] and row, 'the specific original window regains focus')
+        def reply_for_window():
+            reply = shell()['dock_actions']['last'] or {}
+            return reply if (reply.get('event') == 'reply' and reply.get('window') == str(original)
+                             and reply['action_id'] != previous and reply.get('consumed')) else None
+        reply = wait(reply_for_window, 'the restore consumes the original Dock gesture')
+        wait(lambda: key(w) not in entries(), 'the restored item leaves the minimized section')
+        assert all(restored[name] == w[name] for name in ('id', 'pid', 'backend', 'window_generation',
+                   'workspace', 'x', 'y', 'width', 'height', 'buffer', 'x11_id')), (w, restored)
+        return reply
+
+    def focus_dock(w):
+        desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        wait(lambda: shell().get('shell_root_focused') and desk.state()['dock_keyboard']['active'],
+             'a real Dock keyboard entry focuses the panel')
+        desk.send('key', 'End')
+        for _ in range(8):
+            focused = wait(lambda: next((row for row in entries().values() if row['focused']), None),
+                           'the focused minimized item is recorded')
+            if focused['key'] == key(w):
+                return wait(lambda: (row := entries().get(key(w))) and row['focused'] and row['in_view'] and row,
+                            'the exact Dock item scrolls into the viewport')
+            desk.send('key', 'Up' if desk.state()['dock_position'] != 'bottom' else 'Left')
+            wait(lambda: not entries().get(focused['key'], {}).get('focused'), 'the Dock focus moves one item')
+        raise AssertionError('the requested minimized item is unreachable')
+
+    def toggle_setting(w, enabled):
+        menu(w, 'activate')
+        desk.send('key', 'ctrl+f')
+        wait(lambda: settings().get('finder', {}).get('field', {}).get('focused'),
+             'the real setting finder is focused')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', SETTING)
+        wait(lambda: settings().get('finder', {}).get('names') == [SETTING], 'the new setting is discoverable')
+        desk.send('key', 'Return')
+        box = wait(lambda: (view := settings()).get('section') == 'appearance'
+                   and not view.get('scrolling') and not view['finder']['visible']
+                   and (control := view['dock_separate_minimized_control'])['focused'] and control,
+                   'search opens and scrolls to the actual Appearance checkbox')
+        desk.click(window(w['id']), box)
+        wait(lambda: settings().get('dock_separate_minimized') is enabled
+             and ui().get('dock_separate_minimized') is enabled, 'Settings and the separate Shell agree')
+        wait(lambda: SESSION.read(preference).get('dock_separate_minimized', False) is enabled,
+             'the profile persists the switch')
+
+    if desk.remote:
+        response = desk.remote.configure_output(800, 600, 1.5)
+        wait(lambda: (output := desk.state()['outputs'][0])['presented_configuration_id']
+             == response['configuration_id'] and output['scale'] == 1.5,
+             'the remote Dock renders against the 1.5x output')
+    wait(lambda: ui().get('dock_separate_minimized') is False, 'an older preference defaults to grouped mode')
+    first = desk.open_app('Luma Notes', NOTES.APP, desktop_id=NOTES.DESKTOP)
+    FOCUS_NOTES(desk, first, 1)
+    desk.send('type', '--clearmodifiers', '--', 'First dock draft')
+    NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+    NOTES.click_button(desk, first, 'newNoteWindow')
+    second = wait(lambda: next((w for w in ROOTS(desk.control) if w['id'] != first['id']), None),
+                  'the same application opens a second Notes window')
+    assert first['pid'] == second['pid'] and first['application'] == second['application']
+    FOCUS_NOTES(desk, second, 2)
+    desk.send('type', '--clearmodifiers', '--', 'Second dock draft')
+    NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+
+    first = minimize(first)
+    second = minimize(second)
+    assert not entries()
+    record('an older profile groups both minimized Notes windows with their application')
+
+    preferences = desk.open_app('System Settings', SETTINGS)
+    toggle_setting(preferences, True)
+    separate = wait(lambda: (rows := entries()) and set(rows) == {key(first), key(second)} and rows,
+                    'each minimized Notes window has its own accessible Dock item')
+    assert all(row['name'].startswith('Restore ') for row in separate.values()), separate
+    record('Appearance creates separate items for two windows in one application', controls=separate)
+
+    control = focus_dock(first)
+    panel = wait(dock_window, 'the actual Dock is visible for the click')
+    first_reply = restore(first, lambda: desk.click(panel, control['geometry']))
+    assert window(second['id'])['minimized'] and key(second) in entries()
+    NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+    record('clicking the first item restores exactly its original geometry and draft', reply=first_reply)
+
+    focus_dock(second)
+    old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'original Shell is ready')
+    desk.send('keydown', 'space')
+    try:
+        wait(lambda: shell()['dock_actions']['pending'] == 1, 'the original item holds a physical Space press')
+        send_owned(old['shell_pid'], signal.SIGKILL)
+        replacement, _, diagnostic, new_generation = wait(
+            lambda: presented_shell(desk.control, desk.run, previous=old['shell_pid']),
+            'the replacement Shell rebuilds the real Dock', 20)
+        assert int(new_generation) > int(generation) and replacement['compositor_pid'] == old['compositor_pid']
+        assert diagnostic['dock_actions']['pending'] == 0
+    finally:
+        desk.send('keyup', 'space')
+    wait(lambda: key(second) in entries() and window(second['id'])['minimized'],
+         'the saved preference exposes the same minimized window after restart')
+    record('the Dock rebuilds after Shell replacement without completing the older held restore',
+           old_generation=generation, new_generation=new_generation)
+    focus_dock(second)
+    reply = restore(second, lambda: desk.send('key', 'space'))
+    NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+    record('a new Space press restores the second Notes window and its draft', reply=reply)
+
+    x11 = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                            and w['visible'] and w['buffer']), None), 'the actual XWayland probe')
+    x11 = minimize(x11)
+    control = focus_dock(x11)
+    panel = wait(dock_window, 'the mapped Dock contains the XWayland item')
+    reply = restore(x11, lambda: desk.click(panel, control['geometry']))
+    record('the separate item restores the original XWayland client and buffer', reply=reply)
+
+    first = minimize(first)
+    wait(lambda: key(first) in entries(), 'the first minimized item appears again')
+    toggle_setting(preferences, False)
+    wait(lambda: not entries() and window(first['id'])['minimized'], 'grouping removes the separate item')
+    menu(first, 'activate')
+    NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+    record('turning off separate items keeps grouped restoration and the original draft')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
+    print(base, flush=True)
+    product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, bundle=manifest, remote=args.remote_input, checks=[],
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, flush=True)
+
+    home, profile, run = (base / name for name in ('home', 'profile', 'session'))
+    home.mkdir(mode=0o700)
+    SessionProfile(profile).close()
+    preference = profile / 'config/luma/appearance.json'
+    preference.parent.mkdir(mode=0o700)
+    write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True,
+                                        dock_position='right' if args.remote_input else 'bottom'))
+    try:
+        with launch(run, home, profile, demo=False, remote=args.remote_input,
+                    extra_args=('--with-x11',), extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (process, session):
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True).is_relative_to(product)
+            result['core_sha256'] = session['compositor_build']['sha256']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(SESSION.Desktop(run, session, control, remote), preference, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert process.returncode == 0
+        assert SESSION.installed_launch(*args.installed_bundle)[:2] == (product, manifest)
+        result['passed'] = True
+    finally:
+        (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()

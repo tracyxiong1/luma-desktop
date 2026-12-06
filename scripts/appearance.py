@@ -135,6 +135,10 @@ class Appearance(QObject):
         return self._preference.dock_magnification
 
     @Property(bool, notify=changed)
+    def dockSeparateMinimized(self):
+        return self._preference.dock_separate_minimized
+
+    @Property(bool, notify=changed)
     def translucentPopups(self):
         return self._preference.translucent_popups
 
@@ -303,6 +307,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseDockMagnification(self, enabled):
         return self.save_preference(dock_magnification=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseDockSeparateMinimized(self, enabled):
+        return self.save_preference(dock_separate_minimized=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentPopups(self, enabled):

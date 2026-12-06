@@ -217,7 +217,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileWithAltCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
+               dockMagnificationCheck, dockSeparateMinimizedCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -324,6 +324,8 @@ ApplicationWindow {
             dock_position_popup: dockPositionChoice.popup.visible, dock_position_highlighted: dockPositionChoice.highlightedIndex,
             dock_magnification: theme.dockMagnification,
             dock_magnification_control: box(dockMagnificationCheck),
+            dock_separate_minimized: theme.dockSeparateMinimized,
+            dock_separate_minimized_control: box(dockSeparateMinimizedCheck),
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -621,6 +623,8 @@ ApplicationWindow {
                     keywords: "dock left bottom right 程序坞 位置 左侧 底部 右侧"},
                 {title: "Magnify Dock icons", section: "appearance", navigation: appearanceNavigation,
                     destination: dockMagnificationCheck, keywords: "dock hover enlarge 程序坞 放大 悬停"},
+                {title: qsTr("Show minimized windows separately"), section: "appearance", navigation: appearanceNavigation,
+                    destination: dockSeparateMinimizedCheck, keywords: "dock minimized restore 程序坞 最小化 还原"},
                 {title: qsTr("Hot Corners"), section: "appearance", navigation: appearanceNavigation,
                     destination: hotCornerRepeater.itemAt(0)?.actionControl,
                     keywords: "corner dwell show desktop window application overview 热角 显示桌面 总览"},
@@ -1165,6 +1169,15 @@ ApplicationWindow {
                     checked: theme.dockMagnification
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseDockMagnification(!theme.dockMagnification)
+                }
+                CheckBox {
+                    id: dockSeparateMinimizedCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Show minimized windows separately")
+                    Accessible.description: qsTr("Restore each minimized window from its own Dock item.")
+                    checked: theme.dockSeparateMinimized
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseDockSeparateMinimized(!theme.dockSeparateMinimized)
                 }
                 Label {
                     Layout.leftMargin: theme.tokens.space.page

@@ -39,6 +39,7 @@ class DockPress:
     application: str
     receipt: str
     started: float
+    window: str = ''
 
 
 @dataclass(frozen=True)
@@ -51,12 +52,14 @@ class DockAction:
     press: str = ''
     release: str = ''
     invocation: str = ''
+    window: str = ''
 
     def message(self):
+        action = (dict(type='restore_minimized_window', window=self.window) if self.window
+                  else dict(type='activate_application', application=self.application))
         result = dict(command='shell_action', epoch=self.epoch,
                       action_id=self.action_id, shell_generation=self.generation,
-                      actor=self.actor,
-                      action=dict(type='activate_application', application=self.application))
+                      actor=self.actor, action=action)
         if self.actor == 'input':
             result['trigger'] = dict(press=self.press, release=self.release)
         else:
@@ -98,24 +101,24 @@ class DockActions:
     def reject(self, reason):
         self.last = dict(event='local_rejection', reason=str(reason), sent=False)
 
-    def _ready(self, application):
+    def _ready(self, application, window=''):
         if not self.epoch or not self.generation:
             raise ActionError('shell_unavailable')
-        if not canonical_u64(application):
+        if bool(application) == bool(window) or not canonical_u64(window or application):
             raise ActionError('target_unavailable')
         if len(self.inflight) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
 
-    def begin(self, application, receipt):
+    def begin(self, application, receipt, *, window=''):
         self.prune()
-        self._ready(application)
+        self._ready(application, window)
         if not canonical_u64(receipt):
             raise ActionError('receipt_unavailable')
         if len(self.presses) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
         handle = uuid.uuid4().hex
         self.presses[handle] = DockPress(handle, self.epoch, self.generation,
-                                        application, receipt, self.clock())
+                                        application, receipt, self.clock(), window)
         return handle
 
     def cancel(self, handle):
@@ -126,31 +129,33 @@ class DockActions:
         press = self.presses.pop(handle, None)
         if press is None:
             raise ActionError('press_unavailable')
-        self._ready(press.application)
+        self._ready(press.application, press.window)
         if (press.epoch, press.generation) != (self.epoch, self.generation):
             raise ActionError('shell_generation_mismatch')
         if not canonical_u64(release):
             raise ActionError('receipt_unavailable')
         return DockAction(press.action_id, press.epoch, press.generation,
-                          press.application, 'input', press.receipt, release)
+                          press.application, 'input', press.receipt, release, window=press.window)
 
-    def accessible(self, application):
-        self._ready(application)
+    def accessible(self, application, *, window=''):
+        self._ready(application, window)
         if not self.native_accessibility:
             raise ActionError('native_accessibility_unavailable')
         if self.invocation == U64_MAX:
             raise ActionError('invocation_exhausted')
         self.invocation += 1
         return DockAction(uuid.uuid4().hex, self.epoch, self.generation,
-                          application, 'native_accessibility', invocation=str(self.invocation))
+                          application, 'native_accessibility', invocation=str(self.invocation), window=window)
 
     def submitted(self, request_id, action):
-        self._ready(action.application)
+        self._ready(action.application, action.window)
         if (action.epoch, action.generation) != (self.epoch, self.generation):
             raise ActionError('shell_generation_mismatch')
         self.inflight[request_id] = action
         self.last = dict(event='submitted', action_id=action.action_id,
                          actor=action.actor, application=action.application)
+        if action.window:
+            self.last['window'] = action.window
 
     def reply(self, request_id, message):
         action = self.inflight.pop(request_id, None)
@@ -162,6 +167,8 @@ class DockActions:
                          application=action.application, status=message.get('status'),
                          action_state=message.get('action_state'), reason=message.get('reason'),
                          consumed=message.get('consumed'), replayed=message.get('replayed'))
+        if action.window:
+            self.last['window'] = action.window
 
     def snapshot(self):
         self.prune()

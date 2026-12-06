@@ -648,6 +648,8 @@ class Desktop(QObject):
         self._state_log_timer.setSingleShot(True)
         self._state_log_timer.timeout.connect(self.write_state_log)
         self._applications = ApplicationModel(self)
+        self._minimized_dock_windows = WindowModel(self)
+        self._separate_minimized = appearance.dockSeparateMinimized
         self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
         self._dock_pin_drag = None
         self._window_models = {}
@@ -747,6 +749,10 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def applications(self):
         return self._applications
+
+    @Property(QObject, constant=True)
+    def minimizedDockWindows(self):
+        return self._minimized_dock_windows
 
     @Property(QObject, constant=True)
     def directory(self):
@@ -1115,6 +1121,10 @@ class Desktop(QObject):
     def sync_preferences(self):
         if not self.ready:
             return
+        if self._separate_minimized != self._appearance.dockSeparateMinimized:
+            self._separate_minimized = self._appearance.dockSeparateMinimized
+            self.update_minimized_dock_windows()
+            self.record_state()
         dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize, self._appearance.dockPosition
         if dock_layout != self._dock_layout:
             self._dock_layout = dock_layout
@@ -1444,6 +1454,7 @@ class Desktop(QObject):
         self._registered = False
         self.last_snapshot = None
         self._applications.update([])
+        self._minimized_dock_windows.update([])
         for model in self._window_models.values():
             model.deleteLater()
         self._window_models.clear()
@@ -1557,6 +1568,24 @@ class Desktop(QObject):
             self.reject_dock_action(error)
             return ''
 
+    @Slot(str, str, result=str)
+    def beginDockWindowRestore(self, window, receipt):
+        try:
+            self.check_minimized_dock_window(window)
+            handle = self._dock_actions.begin('', receipt, window=window)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return ''
+
+    def check_minimized_dock_window(self, window):
+        if not self.ready:
+            raise ActionError('shell_unavailable')
+        if not self._separate_minimized or not any(
+                identity_string(row['id']) == window for row in self._minimized_dock_windows.rows):
+            raise ActionError('target_unavailable')
+
     @Slot(str)
     def cancelDockActivation(self, handle):
         self._dock_actions.cancel(handle)
@@ -1579,7 +1608,10 @@ class Desktop(QObject):
     @Slot(str, str, result=bool)
     def completeDockActivation(self, handle, receipt):
         try:
-            return self.send_dock_action(self._dock_actions.finish(handle, receipt))
+            action = self._dock_actions.finish(handle, receipt)
+            if action.window:
+                self.check_minimized_dock_window(action.window)
+            return self.send_dock_action(action)
         except ActionError as error:
             self.reject_dock_action(error)
             return False
@@ -1590,6 +1622,15 @@ class Desktop(QObject):
         # A clicked signal with no physical receipt never selects this actor.
         try:
             return self.send_dock_action(self._dock_actions.accessible(application))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
+
+    @Slot(str, result=bool)
+    def restoreDockWindowAccessible(self, window):
+        try:
+            self.check_minimized_dock_window(window)
+            return self.send_dock_action(self._dock_actions.accessible('', window=window))
         except ActionError as error:
             self.reject_dock_action(error)
             return False
@@ -2454,12 +2495,22 @@ class Desktop(QObject):
             model.update(members)
             row['windowsModel'] = model
         self._applications.update(rows)
+        self.update_minimized_dock_windows()
         drag = self._dock_pin_drag
         if drag and self.dock_drag_subject(drag['item'], drag['row_id'], drag['desktop_id']) != drag['subject']:
             self.abort_dock_pin_drag()
         for identity in list(self._window_models):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()
+
+    def update_minimized_dock_windows(self):
+        rows = []
+        if self._separate_minimized:
+            for app in self._applications.rows:
+                rows.extend(dict(id=w['id'], title=w.get('title') or app['name'], application=app['name'],
+                                 icon_url=app['icon_url'], workspace=w.get('workspace_label', ''))
+                            for w in app['windowsModel'].rows if w['minimized'])
+        self._minimized_dock_windows.update(rows)
 
     @Property(QObject, constant=True)
     def workspaceEntries(self):return self._workspaces_model
