@@ -5,7 +5,11 @@ use smithay::{
     xwayland::xwm::X11CaptionAction,
 };
 
-use crate::{remote_input::InputSource, Luma};
+use crate::{
+    grabs::{move_grab::TitleMove, WindowAlignment},
+    remote_input::InputSource,
+    Luma,
+};
 
 use super::X11MoveGeometry;
 
@@ -23,6 +27,7 @@ pub(crate) struct CaptionTouch {
     focus_epoch: u64,
     pub(super) armed: bool,
     drag: Option<X11MoveGeometry>,
+    alignment: WindowAlignment,
     moved: bool,
 }
 
@@ -76,6 +81,7 @@ impl Luma {
             focus_epoch: self.ime_gate.focus_epoch(),
             armed: true,
             drag,
+            alignment: WindowAlignment::default(),
             moved: false,
         });
         true
@@ -116,14 +122,27 @@ impl Luma {
                 touch.moved = true;
                 self.window_placements.cancel_secondary_restore(&window);
             }
+            let mut alignment = std::mem::take(&mut touch.alignment);
             self.move_window_from_title(
                 &window,
-                geometry.rect,
-                start,
-                geometry.anchor,
-                geometry.layout_drag,
+                TitleMove {
+                    rect: geometry.rect,
+                    start,
+                    anchor: geometry.anchor,
+                    layout_drag: geometry.layout_drag,
+                },
                 location,
+                &mut alignment,
+                true,
             );
+            if let Some(touch) = self
+                .touch_sequence
+                .caption
+                .as_mut()
+                .filter(|touch| touch.slot == slot)
+            {
+                touch.alignment = alignment;
+            }
         } else if distance > TAP_SLOP {
             touch.armed = false;
         }
@@ -158,7 +177,7 @@ impl Luma {
         }
     }
 
-    fn finish_caption_drag(&mut self, touch: CaptionTouch, released: bool) {
+    fn finish_caption_drag(&mut self, mut touch: CaptionTouch, released: bool) {
         let Some(geometry) = touch.drag.filter(|_| touch.moved) else {
             return;
         };
@@ -173,6 +192,20 @@ impl Luma {
         }
         let commit = released && mapped && self.tile_preview.is_none();
         self.clear_tile_preview();
+        if commit && touch.alignment.active() {
+            self.move_window_from_title(
+                window,
+                TitleMove {
+                    rect: geometry.rect,
+                    start: touch.start,
+                    anchor: geometry.anchor,
+                    layout_drag: geometry.layout_drag,
+                },
+                touch.current,
+                &mut touch.alignment,
+                false,
+            );
+        }
         if geometry.layout_drag.is_some() {
             self.finish_layout_drag(window, commit);
         } else if mapped {

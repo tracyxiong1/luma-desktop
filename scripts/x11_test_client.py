@@ -66,8 +66,8 @@ class X11Windows:
         self.protocols = self.x.XInternAtom(self.display, b'WM_PROTOCOLS', 0)
         self.delete_window = self.x.XInternAtom(self.display, b'WM_DELETE_WINDOW', 0)
 
-    def create(self, title):
-        window = self.x.XCreateSimpleWindow(self.display, self.root, 0, 0, 300, 200, 0, 0, 0x226699)
+    def create(self, title, *, size=(300, 200)):
+        window = self.x.XCreateSimpleWindow(self.display, self.root, 0, 0, *size, 0, 0, 0x226699)
         self.x.XStoreName(self.display, window, title.encode())
         self.x.XSelectInput(self.display, window, 1)  # KeyPressMask
         self.x.XSync(self.display, 0)

@@ -122,7 +122,7 @@ impl WindowFit {
         self
     }
 
-    fn projected_rect(self, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    pub(crate) fn projected_rect(self, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         Rectangle::from_extremities(
             self.project(rect.loc.to_f64()).to_i32_floor(),
             self.project((rect.loc + rect.size.to_point()).to_f64())

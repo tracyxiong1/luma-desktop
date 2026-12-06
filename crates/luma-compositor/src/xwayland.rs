@@ -410,6 +410,7 @@ impl Luma {
             start_data,
             initial_window_rect: geometry.rect,
             pointer_remap: Default::default(),
+            alignment: Default::default(),
             presentation_anchor: geometry.anchor,
             initial_output: self.window_output(&window).cloned(),
             initial_work_area: geometry.work_area,

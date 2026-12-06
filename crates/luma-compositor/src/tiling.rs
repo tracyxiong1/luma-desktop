@@ -366,6 +366,12 @@ impl Luma {
             .then_some(DragLayout::Fill)
     }
 
+    pub(crate) fn pointer_in_drag_layout_zone(&self, pointer: Point<f64, Logical>) -> bool {
+        self.output_at(pointer)
+            .and_then(|output| self.space.output_geometry(output))
+            .is_some_and(|bounds| self.drag_layout_at(bounds, pointer).is_some())
+    }
+
     fn drag_layout_rect(
         &self,
         window: &Window,

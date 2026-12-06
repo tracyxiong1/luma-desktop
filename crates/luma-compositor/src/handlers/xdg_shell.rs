@@ -197,6 +197,7 @@ impl XdgShellHandler for Luma {
                 start_data,
                 initial_window_rect,
                 pointer_remap: Default::default(),
+                alignment: Default::default(),
                 presentation_anchor,
                 initial_output: self.window_output(&window).cloned(),
                 initial_work_area: self.window_work_area(&window),

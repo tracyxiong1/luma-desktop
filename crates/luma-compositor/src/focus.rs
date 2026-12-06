@@ -821,6 +821,7 @@ impl Luma {
                     window: None,
                     initial_window_rect: Default::default(),
                     pointer_remap: Default::default(),
+                    alignment: Default::default(),
                     presentation_anchor: None,
                     initial_output: None,
                     initial_work_area: None,
