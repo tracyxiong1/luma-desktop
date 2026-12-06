@@ -303,7 +303,8 @@ def preview(request):
                                             height=size.height(), format=image_format)
                     elif is_pdf:
                         application = QCoreApplication([])
-                        result = pdf(bytes(data), width, height, int(request.get('page', 0)), password)
+                        page_height = MAX_RENDER if request.get('fit_pdf_width') is True else height
+                        result = pdf(bytes(data), width, page_height, int(request.get('page', 0)), password)
                     else:
                         application = QCoreApplication([])
                         if playing:

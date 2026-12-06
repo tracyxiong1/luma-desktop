@@ -267,7 +267,8 @@ def exercise_preview(desk, home, result, record):
 
     def shot(name):
         session = desk.session
-        capture(session['display'], session['xauthority'], desk.run/name, session['host_window'])
+        return capture(session['display'], session['xauthority'], desk.run/name if name else None,
+                       session['host_window'])
 
     def contained(box, area):
         return all(area[axis] <= box[axis] < box[axis] + box[extent] <= area[axis] + area[extent]
@@ -401,11 +402,55 @@ def exercise_preview(desk, home, result, record):
     ready('03-pages.pdf', 'pdf', page=1)
     desk.send('key', 'Page_Down')
     ready('03-pages.pdf', 'pdf', page=2)
-    wait(lambda: ui().get('previewImageStatus') == 1, 'the PDF has reached Qt')
-    shot('preview-pdf-short.png')
+    desk.send('key', 'ctrl+0')
+
+    def painted_pdf():
+        view = ui()
+        if view.get('previewZoom') != 1 or view.get('previewImageStatus') != 1:
+            return None
+        if state()['preview'].get('busy') or not view.get('previewImagePainted', {}).get('width'):
+            return None
+        return view
+
+    view = wait(painted_pdf, 'the fitted PDF has reached Qt')
+    result['short_pdf_fit'] = {key: view[key] for key in (
+        'previewViewport', 'previewImagePainted', 'previewImageSize', 'previewImageScroll')}
+    at_top = shot('preview-pdf-short.png')
+    assert abs(view['previewImagePainted']['width'] - view['previewViewport']['width']) <= 1, result['short_pdf_fit']
+    assert view['previewImageSize']['width'] >= view['previewViewport']['width'] - 1, result['short_pdf_fit']
+    assert view['previewImagePainted']['height'] > 2 * view['previewViewport']['height'], result['short_pdf_fit']
+    top = view['previewImageScroll']['y']
+    assert top == 0, result['short_pdf_fit']
+    desk.send('key', 'Down', 'Down')
+    wait(lambda: ui()['previewImageScroll']['y'] >= top + 80, 'the original PDF pans vertically at fit width')
+
+    window = desk.window(FILES)
+    viewport = view['previewViewport']
+    x = round(window['x'] - window['geometry_offset']['x'] + viewport['x'])
+    y = round(window['y'] - window['geometry_offset']['y'] + viewport['y'])
+    reading_area = (x + 3, y + 3, x + round(viewport['width']) - 3, y + round(viewport['height']) - 3)
+    before = at_top.crop(reading_area).tobytes()
+
+    def visible_text():
+        image = shot(None)
+        crop = image.crop(reading_area)
+        dark_pixels = sum(crop.convert('L').histogram()[:50])
+        return image if crop.tobytes() != before and dark_pixels > 25 else None
+
+    panned = wait(visible_text, 'the text painted farther down page two is readable in the output pixels')
+    panned.save(desk.run/'preview-pdf-panned.png')
+    result['short_pdf_fit']['panned_y'] = ui()['previewImageScroll']['y']
+    record('short PDF Fit renders to the viewport width and keeps the rest of the page reachable by panning')
+
     regular = resize(960, 720, short=False)
     fits(regular, 'previewViewport', 'previewPageNext', 'previewClose')
     ready('03-pages.pdf', 'pdf', page=2)
+
+    def whole_page_fits():
+        view = painted_pdf()
+        return view and view['previewImagePainted']['height'] <= view['previewViewport']['height'] + 1
+
+    wait(whole_page_fits, 'the regular preview restores PDF whole-page fit')
     desk.send('key', 'Page_Up')
     ready('03-pages.pdf', 'pdf', page=1)
     record('actual PDF retains its selected page and controls while restoring the regular layout')

@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject,Property,QProcess,QRegularExpression,Qt,QTime
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
-                            MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS,
+                            MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS, MAX_RENDER,
                             MIN_FRAME_DELAY, TEXT_CHARS, valid_pdf_password, valid_query)
 from scan import display
 
@@ -54,6 +54,7 @@ class Preview(QObject):
         self._find_scope = 0
         self._find_revision = 0
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
+        self._fit_pdf_width = False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
         self._animation_timer = QTimer(self)
         self._animation_timer.setSingleShot(True)
@@ -233,11 +234,13 @@ class Preview(QObject):
         self.reset_find_scope()
         self.changed.emit()
 
-    @Slot(int,int)
-    def viewport(self,width,height):
-        width=max(64,min(2048,width));height=max(64,min(2048,height))
-        if(width,height)==(self._width,self._height):return
-        self._width,self._height=width,height
+    @Slot(int, int, bool)
+    def viewport(self, width, height, fit_pdf_width):
+        width = max(64, min(MAX_RENDER, width))
+        height = max(64, min(MAX_RENDER, height))
+        if (width, height, fit_pdf_width) == (self._width, self._height, self._fit_pdf_width):
+            return
+        self._width, self._height, self._fit_pdf_width = width, height, fit_pdf_width
         if (self._opened and not self._copying and self.kind!='text' and not self.passwordRequired
                 and not self._result.get('target_changed')):
             self.pauseAnimation()
@@ -599,7 +602,7 @@ class Preview(QObject):
             self.resetAnimation()
             self._result={}
             self.clear_image()
-        viewport=(self._width,self._height)
+        viewport = (self._width, self._height, self._fit_pdf_width)
         attempting_password = self._password_needed
         process=QProcess(self);self._process=process
 
@@ -648,10 +651,12 @@ class Preview(QObject):
                         self.reset_find_scope()
             if not copy_image and self._result.get('status') != 'ready':
                 self._copy_message = ''
-            if (copy_image or attempting_password and not self.passwordRequired) and viewport!=(self._width,self._height):
+            if ((copy_image or attempting_password and not self.passwordRequired)
+                    and viewport != (self._width, self._height, self._fit_pdf_width)):
                 self._resize.start()
 
-        operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
+        operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image,
+                         fit_pdf_width=self._fit_pdf_width)
         if target := copy_target or preview_target:
             operation['target_identity'] = target
         if preview_target is not None and self._kind_hint == 'pdf':

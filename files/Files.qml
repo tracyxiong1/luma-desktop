@@ -518,6 +518,7 @@ ApplicationWindow {
         property bool textFindButtonLabel: false
         property bool textFindBarLabels: false
         readonly property bool paged: filePreview.kind === "pdf" || (filePreview.kind === "image" && filePreview.pages > 1)
+        readonly property bool fitPdfWidth: shortPanel && filePreview.kind === "pdf"
         readonly property string pageFormat: filePreview.kind === "pdf" ? "PDF" : "TIFF"
         // Keep the toolbar footprint stable while the current page is rerendered.
         readonly property bool showZoomTools: (filePreview.kind === "image" || filePreview.kind === "pdf")
@@ -547,7 +548,12 @@ ApplicationWindow {
         showShortHeading: !findReplacesHeading
         regularWidth: Math.max(0, Math.min(840, root.contentItem.width - 24))
         regularHeight: Math.max(0, Math.min(640, root.contentItem.height - 24))
-        onShortPanelChanged: if (!shortPanel && toolsOpen) setTools(false)
+        onShortPanelChanged: {
+            if (!shortPanel && toolsOpen)
+                setTools(false)
+            if (visible)
+                Qt.callLater(updatePreviewViewport)
+        }
         modal: false
         focus: true
         title: "Quick Preview"
@@ -654,7 +660,7 @@ ApplicationWindow {
         function updatePreviewViewport() {
             previewImageScroll.reframe()
             filePreview.viewport(Math.round(previewViewport.width * renderScale * zoom),
-                                 Math.round(previewViewport.height * renderScale * zoom))
+                                 Math.round(previewViewport.height * renderScale * zoom), shortPanel)
         }
         contentItem: GridLayout {
             id: previewPane
@@ -782,7 +788,17 @@ ApplicationWindow {
                     Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
                     Button { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                     Button { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
-                    Button { id: previewFit; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
+                    Button {
+                        id: previewFit
+                        visible: previewZoomOut.visible
+                        enabled: previewZoomOut.enabled
+                        text: "Fit"
+                        Accessible.name: previewDialog.fitPdfWidth ? "Fit PDF width" : text
+                        ToolTip.visible: hovered && previewDialog.fitPdfWidth
+                        ToolTip.text: "Fit PDF width"
+                        implicitWidth: 36
+                        onClicked: previewDialog.changeZoom(1)
+                    }
                     Item { Layout.fillWidth: true; visible: previewDialog.paged }
                 }
                 Button {
@@ -1134,7 +1150,9 @@ ApplicationWindow {
                         const w = previewViewport.width
                         const h = previewViewport.height
                         const zoom = previewDialog.zoom
-                        if (sameView && old.width === w && old.height === h && old.aspect === aspect && old.zoom === zoom)
+                        const fitWidth = previewDialog.fitPdfWidth
+                        if (sameView && old.width === w && old.height === h && old.aspect === aspect
+                                && old.zoom === zoom && old.fitWidth === fitWidth)
                             return
                         let centerX = 0.5
                         let centerY = previewDialog.paged ? 0 : 0.5
@@ -1144,13 +1162,13 @@ ApplicationWindow {
                             centerX = (contentX - originX + old.width / 2 - oldLeft) / old.imageWidth
                             centerY = (contentY - originY + old.height / 2 - oldTop) / old.imageHeight
                         }
-                        const imageWidth = Math.min(w, h * aspect) * zoom
-                        const imageHeight = Math.min(h, w / aspect) * zoom
+                        const imageWidth = (fitWidth ? w : Math.min(w, h * aspect)) * zoom
+                        const imageHeight = imageWidth / aspect
                         const nextWidth = Math.max(w, imageWidth)
                         const nextHeight = Math.max(h, imageHeight)
                         cancelFlick()
                         viewMetrics = {width: w, height: h, contentWidth: nextWidth, contentHeight: nextHeight,
-                                       imageWidth, imageHeight, aspect, zoom, revision}
+                                       imageWidth, imageHeight, aspect, zoom, fitWidth, revision}
                         positionWithinBounds(centerX * imageWidth + (nextWidth - imageWidth - w) / 2,
                                              centerY * imageHeight + (nextHeight - imageHeight - h) / 2)
                     }
