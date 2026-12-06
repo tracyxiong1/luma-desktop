@@ -1004,11 +1004,19 @@ ApplicationWindow {
                     readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
                     readonly property bool automationMode: desktop.directory.automationMode
                     readonly property var automation: desktop.directory.automation
+                    readonly property bool browsingHistory: automationMode && automation.status === "history"
                     onAutomationChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
                     function focusAfterSearch() {
                         if (reviewPlan.visible && reviewPlan.enabled) reviewPlan.forceActiveFocus()
+                        else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
+                        else if (newerPlan.visible && newerPlan.enabled) newerPlan.forceActiveFocus()
                         else if (applicationList.count > 0) applicationList.focusResult(applicationList.currentIndex)
                         else directoryClose.forceActiveFocus()
+                    }
+                    function browseHistory(offset, button) {
+                        desktop.directory.browseAutomationHistory(offset)
+                        planPreview.contentItem.contentY = 0
+                        if (!button.enabled) focusAfterSearch()
                     }
                     readonly property string fileSearchName: desktop.directory.contentSearch ? "Search document text" : "Search filenames"
                     readonly property string fileAnnouncement: opened && desktop.directory.fileMode && !desktop.directory.fileBusy
@@ -1050,6 +1058,10 @@ ApplicationWindow {
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
+                            older_plan: shellWindow.buttonGeometry(olderPlan, opened),
+                            newer_plan: shellWindow.buttonGeometry(newerPlan, opened),
+                            older_plan_focused: olderPlan.activeFocus,
+                            newer_plan_focused: newerPlan.activeFocus,
                             plan_preview: planSurface && planPreview.visible ? planPreview.snapshot(planSurface) : null,
                             search: shellWindow.buttonGeometry(applicationSearch, opened),
                             heading: headerSurface && opened ? {
@@ -1283,7 +1295,9 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                 }
                                 Keys.onBacktabPressed: {
-                                    if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
+                                    if (newerPlan.visible && newerPlan.enabled) newerPlan.forceActiveFocus()
+                                    else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
+                                    else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else applicationList.focusResult(applicationList.currentIndex)
                                 }
                             }
@@ -1300,9 +1314,11 @@ ApplicationWindow {
                                     : desktop.directory.fileMode ? applicationDirectory.fileSearchName
                                     : desktop.directory.systemMode ? qsTr("Search desktop actions") : "Search applications"
                                 Accessible.description: applicationDirectory.automationMode
-                                    ? (applicationDirectory.shortPlanLayout && planPreview.visible
+                                    ? (applicationDirectory.browsingHistory
+                                        ? "Type instructions to review a new plan. Tab to browse saved plans."
+                                        : applicationDirectory.shortPlanLayout && planPreview.visible
                                         ? "Edit the instructions to update the preview. Use Page Up and Page Down to scroll the steps."
-                                        : "Edit the instructions to update the preview.")
+                                        : "Edit the instructions to update the preview. Clear the instructions after the two greater-than signs to see saved plans.")
                                     : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
                                 readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
                                     && !desktop.directory.fileMode && !applicationDirectory.showingActions
@@ -1393,7 +1409,8 @@ ApplicationWindow {
                                     Math.max(0, view.contentY + direction * view.height))
                             }
                             function revealStep() {
-                                if (!applicationDirectory.shortPlanLayout || !visible || planStatus === "draft") return
+                                if (!applicationDirectory.shortPlanLayout || !visible
+                                        || planStatus === "draft" || planStatus === "history") return
                                 const terminal = planStatus === "canceled" || planStatus === "completed"
                                 const index = terminal ? Math.max(0, appliedSteps - 1) : appliedSteps
                                 const item = planSteps.itemAt(index)
@@ -1443,7 +1460,8 @@ ApplicationWindow {
                         RowLayout {
                             id: planControls
                             visible: applicationDirectory.automationMode
-                                && (applicationDirectory.automation.status === "draft" || applicationDirectory.automation.status === "ready")
+                                && (applicationDirectory.automation.status === "draft" || applicationDirectory.automation.status === "ready"
+                                    || (applicationDirectory.browsingHistory && applicationDirectory.automation.historyCount > 1))
                             Layout.row: applicationDirectory.shortPlanLayout ? 4 : 2
                             Layout.column: applicationDirectory.shortPlanLayout ? 1 : 0
                             Layout.columnSpan: applicationDirectory.shortPlanLayout ? 1 : 2
@@ -1482,6 +1500,40 @@ ApplicationWindow {
                                 }
                                 Keys.onTabPressed: directoryClose.forceActiveFocus()
                                 Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
+                            }
+                            Button {
+                                id: olderPlan
+                                visible: applicationDirectory.browsingHistory && applicationDirectory.automation.historyCount > 1
+                                enabled: visible && applicationDirectory.automation.historyIndex + 1 < applicationDirectory.automation.historyCount
+                                text: applicationDirectory.shortPlanLayout ? "‹" : qsTr("Older plan")
+                                Accessible.name: qsTr("Older plan")
+                                Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
+                                onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onClicked: applicationDirectory.browseHistory(1, olderPlan)
+                                Keys.onTabPressed: {
+                                    if (newerPlan.enabled) newerPlan.forceActiveFocus()
+                                    else directoryClose.forceActiveFocus()
+                                }
+                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
+                            }
+                            Button {
+                                id: newerPlan
+                                visible: olderPlan.visible
+                                enabled: visible && applicationDirectory.automation.historyIndex > 0
+                                text: applicationDirectory.shortPlanLayout ? "›" : qsTr("Newer plan")
+                                Accessible.name: qsTr("Newer plan")
+                                Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
+                                onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onClicked: applicationDirectory.browseHistory(-1, newerPlan)
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: {
+                                    if (olderPlan.enabled) olderPlan.forceActiveFocus()
+                                    else applicationSearch.forceActiveFocus()
+                                }
                             }
                         }
                         ListView {
@@ -1815,7 +1867,10 @@ ApplicationWindow {
                                         : desktop.directory.message || (applicationDirectory.showingActions
                                         ? (desktop.directory.count || catalogPinButton.visible ? "" : "No actions available") : desktop.directory.count === 0
                                         ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
-                                    wrapMode: Text.Wrap
+                                    wrapMode: applicationDirectory.shortPlanLayout && applicationDirectory.browsingHistory
+                                        ? Text.NoWrap : Text.Wrap
+                                    elide: applicationDirectory.shortPlanLayout && applicationDirectory.browsingHistory
+                                        ? Text.ElideRight : Text.ElideNone
                                     color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.focusable: false

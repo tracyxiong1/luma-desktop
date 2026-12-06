@@ -1,13 +1,17 @@
 """Review and track a bounded sequence of existing desktop actions."""
+from datetime import datetime
 import re
 
 from actions import canonical_u64
 from catalog_search import search_text
+from profile_record import read_private_json, write_private_json
 from system_actions import Choice, RESTORE, SHOW
 
 
 MAX_STEPS = 6
 MAX_INPUT = 512
+HISTORY_LIMIT = 20
+HISTORY_STATUSES = {'ready', 'running', 'completed', 'canceled', 'failed', 'interrupted'}
 SEPARATORS = re.compile(
     r'(?:\s*[,;]\s*|\s+)(?:and then|then)\s+'
     r'|(?:\s*[,;。]\s*)?\s*(?:然后|接着)\s*'
@@ -40,8 +44,32 @@ def parse_steps(text):
     return tuple(steps), ''
 
 
+def step_status(index, applied, status):
+    if index < applied:
+        return 'Applied'
+    if status == 'canceled':
+        return 'Canceled'
+    if index == applied:
+        return {'ready': 'Next', 'running': 'Running', 'failed': 'Failed',
+                'interrupted': 'Interrupted'}.get(status, 'Pending')
+    return 'Not run' if status in ('failed', 'interrupted') else 'Pending'
+
+
+def valid_history_entry(entry):
+    if not isinstance(entry, dict) or set(entry) != {'steps', 'status', 'applied', 'time', 'error'}:
+        return False
+    steps, status, applied = entry['steps'], entry['status'], entry['applied']
+    return (isinstance(steps, list) and 0 < len(steps) <= MAX_STEPS
+            and all(isinstance(step, str) and 0 < len(step) <= MAX_INPUT for step in steps)
+            and isinstance(status, str) and status in HISTORY_STATUSES
+            and type(applied) is int and 0 <= applied <= len(steps)
+            and (applied == len(steps)) == (status == 'completed')
+            and isinstance(entry['time'], str) and len(entry['time']) <= 32
+            and isinstance(entry['error'], str) and len(entry['error']) <= MAX_INPUT)
+
+
 class Automation:
-    def __init__(self):
+    def __init__(self, history_path=None):
         self.draft = None
         self.steps = ()
         self.error = ''
@@ -49,12 +77,45 @@ class Automation:
         self.index = 0
         self.status = 'draft'
         self.pending = ''
+        self.history_path = history_path
+        self.history = []
+        self.history_index = 0
+        self.history_error = ''
+        self.history_writable = True
+        if history_path is not None:
+            try:
+                value = read_private_json(history_path, 128 * 1024)
+                if (not isinstance(value, dict) or value.get('version') != 1
+                        or not isinstance(entries := value.get('entries'), list)
+                        or len(entries) > HISTORY_LIMIT or not all(map(valid_history_entry, entries))):
+                    raise ValueError('Invalid automation history')
+                self.history = entries
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, RecursionError):
+                self.history_error = 'Saved plan history could not be read.'
+                self.history_writable = False
+
+    def save_progress(self, *, new=False):
+        if new:
+            self.history.insert(0, dict(steps=[step.name for step in self.steps],
+                                        time=datetime.now().strftime('%Y-%m-%d %H:%M')))
+            del self.history[HISTORY_LIMIT:]
+        self.history[0].update(status=self.status, applied=self.index, error=self.error)
+        if self.history_path is not None and self.history_writable:
+            try:
+                write_private_json(self.history_path, dict(version=1, entries=self.history))
+                self.history_error = ''
+            except OSError:
+                self.history_error = 'Plan history could not be saved.'
 
     def edit(self, text):
         if self.pending or self.draft == text:
             return
+        self.cancel()
         self.draft = text
         self.steps, self.error = parse_steps(text)
+        self.history_index = 0
         self.status = 'draft'
         self.index = 0
         self.generation += 1
@@ -63,10 +124,12 @@ class Automation:
         if self.status != 'draft' or not self.steps or self.missing_workspace(state, self.steps):
             return
         self.status = 'ready'
+        self.save_progress(new=True)
 
     def cancel(self):
         if self.status == 'ready':
             self.status = 'canceled'
+            self.save_progress()
 
     def next_step(self):
         return self.steps[self.index] if self.status == 'ready' else None
@@ -74,6 +137,7 @@ class Automation:
     def submitted(self, action_id):
         self.pending = action_id
         self.status = 'running'
+        self.save_progress()
 
     def reply(self, action_id, accepted):
         if not self.pending or self.pending != action_id:
@@ -82,13 +146,15 @@ class Automation:
         if not accepted:
             self.status = 'failed'
             self.error = 'The current step failed.'
-            return
-        self.index += 1
-        self.status = 'completed' if self.index == len(self.steps) else 'ready'
+        else:
+            self.index += 1
+            self.status = 'completed' if self.index == len(self.steps) else 'ready'
+        self.save_progress()
 
     def disconnected(self):
         if self.status in ('ready', 'running'):
             self.status = 'interrupted'
+            self.save_progress()
         self.pending = ''
 
     @staticmethod
@@ -104,18 +170,37 @@ class Automation:
         if missing:
             self.status = 'failed'
             self.error = f'Desktop {missing} was closed.'
+            self.save_progress()
 
-    def step_status(self, index):
-        if index < self.index:
-            return 'Applied'
-        if self.status == 'canceled':
-            return 'Canceled'
-        if index == self.index:
-            return {'ready': 'Next', 'running': 'Running', 'failed': 'Failed',
-                    'interrupted': 'Interrupted'}.get(self.status, 'Pending')
-        return 'Not run' if self.status in ('failed', 'interrupted') else 'Pending'
+    def browse(self, offset):
+        if self.draft == '' and offset in (-1, 1):
+            self.history_index = max(0, min(self.history_index + offset, len(self.history) - 1))
+
+    def history_view(self):
+        index, total = self.history_index, len(self.history)
+        view = dict(status='history', canReview=False, applied=0, steps=[], historyIndex=index,
+                    historyCount=total, summary=self.history_error or 'Type instructions to review a new plan.')
+        if total:
+            record = self.history[index]
+            status, applied = record['status'], record['applied']
+            if status in ('ready', 'running'):
+                status = 'interrupted'
+            summary = (f'{index + 1}/{total} · {status.capitalize()} · '
+                       f'{applied} of {len(record["steps"])} applied')
+            detail = record['error'] or ('Check the desktop.' if status == 'interrupted' else '')
+            summary += f' · {record["time"]}'
+            if detail:
+                summary += ' · ' + detail
+            if self.history_error:
+                summary += ' · ' + self.history_error
+            view.update(summary=summary, applied=applied, historyStatus=status,
+                        steps=[dict(name=name, status=step_status(row, applied, status))
+                               for row, name in enumerate(record['steps'])])
+        return view
 
     def view(self, state):
+        if self.draft == '':
+            return self.history_view()
         error = self.error
         missing = self.missing_workspace(state, self.steps) if self.status == 'draft' else ''
         if missing:
@@ -134,6 +219,6 @@ class Automation:
         return {
             'status': self.status, 'summary': summary, 'applied': self.index,
             'canReview': self.status == 'draft' and bool(total) and not error,
-            'steps': [{'name': step.name, 'status': self.step_status(index)}
+            'steps': [{'name': step.name, 'status': step_status(index, self.index, self.status)}
                       for index, step in enumerate(self.steps)],
         }

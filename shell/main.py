@@ -305,6 +305,12 @@ class ApplicationDirectory(QObject):
             self.parent()._automation.cancel()
             self.search_changed()
 
+    @Slot(int)
+    def browseAutomationHistory(self, offset):
+        if self.automationMode and self.popup_visible:
+            self.parent()._automation.browse(offset)
+            self.changed.emit()
+
     @Property(str, notify=changed)
     def systemFeedback(self):
         return self.parent()._system_actions.feedback
@@ -639,7 +645,8 @@ class Desktop(QObject):
         self.notifications.quietChanged.connect(self.refresh_system_results)
         self.notifications.quietResult.connect(self.notification_action_reply)
         self._system_actions = SystemActions(self._dock_actions, self.notifications)
-        self._automation = Automation()
+        state_home = os.environ.get('XDG_STATE_HOME')
+        self._automation = Automation(Path(state_home) / 'automation-history.json' if state_home else None)
         self._workspaces_model = WorkspaceModel(self)
         self._launch_actions = LaunchActions(self._dock_actions)
         self.revision = -1

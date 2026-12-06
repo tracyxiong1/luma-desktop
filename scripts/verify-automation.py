@@ -5,21 +5,24 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import signal
 import tempfile
 import time
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import read_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell, send_owned
 
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, short_output=None):
+def exercise(desk, record, short_output=None, history_path=None):
     send = desk.send
 
     def shell():
@@ -267,10 +270,24 @@ def exercise(desk, record, short_output=None):
     def choose_desktop_action(label):
         top = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'real Desktops button')
         desk.click(wait(lambda: panel('menu_bar'), 'native menu bar'), top)
-        box = wait(lambda: next((row['geometry'] for row in shell()['top_panel']['menu']['actions']
-                                 if shell()['top_panel']['menu']['native_focused'] and row['name'] == label
-                                 and row['visible'] and row['enabled']), None), label)
-        desk.click(wait(lambda: panel('menu_bar'), 'menu bar popup owner'), box)
+
+        def positioned_action():
+            menu = shell()['top_panel']['menu']
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            owner = panel('menu_bar')
+            if not (menu['native_focused'] and menu['page'] == 'desktops' and popup and owner):
+                return None
+            for row in menu['actions']:
+                if row['name'] != label or not row['visible'] or not row['enabled']:
+                    continue
+                box = row['geometry']
+                x, y = owner['x'] + box['x'], owner['y'] + box['y']
+                if (popup['x'] <= x < x + box['width'] <= popup['x'] + popup['width']
+                        and popup['y'] <= y < y + box['height'] <= popup['y'] + popup['height']):
+                    return owner, box
+            return None
+
+        desk.click(*wait(positioned_action, f'{label} inside the presented menu bar popup'))
 
     choose_desktop_action('Switch to Desktop 7')
     wait(lambda: state()['active'] == '7', 'third workspace becomes active')
@@ -284,14 +301,96 @@ def exercise(desk, record, short_output=None):
     assert shell()['system_actions']['last'] == prev and not shell()['filtered_catalog']
     record('closing the next target marks the partly completed plan failed and leaves later work unexecuted')
 
+    if history_path is None:
+        return
+    destination = '4' if state()['active'] == '1' else '1'
+    edit(f'switch to desktop {destination} then show desktop then restore windows')
+    draft(f'Switch to Desktop {destination}', 'Show Desktop', 'Restore Windows')
+    review('Next', 'Pending', 'Pending')
+    step('switch', destination)
+    plan('ready', ['Applied', 'Next', 'Pending'], 1)
+    wait(lambda: state()['active'] == destination and not shell()['catalog_popup_visible'],
+         'the switch is applied before Shell interruption')
+    snapshot = read_private_json(history_path, 128 * 1024)
+    assert [entry['status'] for entry in snapshot['entries']] == [
+        'ready', 'failed', 'canceled', 'completed', 'canceled']
+    assert [entry['applied'] for entry in snapshot['entries']] == [1, 1, 1, 2, 0]
+    assert all(set(entry) == {'status', 'applied', 'steps', 'time', 'error'} for entry in snapshot['entries'])
+    original, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'current Shell is presented')
+    old_pid, epoch = original['shell_pid'], desk.control.epoch
+    send_owned(old_pid, signal.SIGKILL)
+    current, _, _, new_generation = wait(lambda: presented_shell(desk.control, desk.run, previous=old_pid),
+                                         'supervisor presents a new Shell without replacing the compositor')
+    assert new_generation > generation and desk.control.epoch == epoch
+    assert current['shell_last_exit']['pid'] == old_pid
+    assert current['shell_last_exit']['exit_code'] == -signal.SIGKILL
+    assert desk.window('org.luma.Probe')['id'] == notes['id']
+    record('applied outcomes are committed before an actual Shell kill and the original app survives replacement')
+
+    def history(status, index, *statuses):
+        view = plan('history', list(statuses), statuses.count('Applied'))
+        assert (view['historyStatus'], view['historyIndex'], view['historyCount']) == (status, index, 5)
+        return view
+
+    edit('')
+    history('interrupted', 0, 'Applied', 'Interrupted', 'Not run')
+    prev = shell()['system_actions']['last']
+    send('key', 'Return')
+    assert shell()['system_actions']['last'] == prev and not shell()['filtered_catalog']
+    assert state()['active'] == destination and not state()['desktop_shown']
+    record('history recovers partial progress after a kill and Enter does not resubmit any step')
+
+    width, height = (640, 480) if desk.remote else (320, 240)
+    if desk.remote:
+        desk.remote.configure_output(width, height, 1)
+    else:
+        send('windowsize', '--sync', desk.session['host_window'], width, height)
+
+    def narrow_history():
+        output, = desk.state()['outputs']
+        tray = panel('dock')
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        button = ui().get('older_plan')
+        if not (tray and popup and button and button['visible'] and button['enabled']):
+            return False
+        x, y = tray['x'] + button['x'], tray['y'] + button['y']
+        return ((output['width'], output['height']) == (width, height)
+                and output['configuration_id'] == output['presented_configuration_id']
+                and popup['x'] <= x < x + button['width'] <= popup['x'] + popup['width']
+                and popup['y'] <= y < y + button['height'] <= popup['y'] + popup['height'])
+
+    wait(narrow_history, 'the history navigation stays within the short Launcher popup')
+    send('key', 'Tab')
+    wait(lambda: ui().get('older_plan_focused'), 'Tab focuses Older plan')
+    send('key', 'space')
+    view = history('failed', 1, 'Applied', 'Failed', 'Not run')
+    assert 'Desktop 7 was closed.' in view['summary']
+    launcher_click('older_plan')
+    history('canceled', 2, 'Applied', 'Canceled')
+    launcher_click('older_plan')
+    history('completed', 3, 'Applied', 'Applied')
+    launcher_click('newer_plan')
+    history('canceled', 2, 'Applied', 'Canceled')
+    assert shell()['system_actions']['last'] == prev and not shell()['filtered_catalog']
+    record('keyboard and pointer browse saved failures, cancellations and completions in the short popup')
+
+    launcher_click('search')
+    edit('restore windows')
+    view = draft('Restore Windows')
+    assert view['canReview'] and read_private_json(history_path, 128 * 1024) == snapshot
+    record('entering a new draft after browsing leaves the saved history intact')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--short-output', action='store_true')
+    parser.add_argument('--history', action='store_true', help='verify persisted history after replacing the real Shell')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.short_output and args.history:
+        parser.error('choose either --short-output or --history')
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
     home, run, profile = base/'home', base/'session', base/'profile'
     home.mkdir(mode=0o700)
@@ -303,6 +402,7 @@ def main():
     paths = [Path(__file__).resolve(), *(ROOT/'shell'/name for name in
              ('automation.py', 'system_actions.py', 'main.py', 'Shell.qml', 'workspace_actions.py',
               'launch_owners.py', 'switcher_actions.py', 'catalog_search.py')),
+             ROOT/'scripts/profile_record.py', ROOT/'scripts/validation_shell_supervision.py',
              ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/workspaces.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   short_output={} if args.short_output else None, source_sha256={
@@ -327,7 +427,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS['Desktop'](run, session, control, remote), record, result['short_output'])
+                    history = profile/'state/automation-history.json' if args.history else None
+                    exercise(HELPERS['Desktop'](run, session, control, remote), record, result['short_output'], history)
                 finally:
                     if remote:
                         remote.close(control)
