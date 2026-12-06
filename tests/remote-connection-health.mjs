@@ -211,6 +211,26 @@ test('a delayed timer does not extend the hard graphics progress limit', () => {
   });
 });
 
+test('layout frames can progress past 12 seconds and still honor both graphics deadlines', () => {
+  for (const [fragmentAt, expiresAt] of [[12001, 15001], [23999, 24000]]) {
+    withSocket(({ socket, health, lost, at }) => {
+      health.limits = { ...limits, receipt_window_bytes: 256 * 1024, layout_frame_limit_s: 24 };
+      health.requestFrame = () => {};
+      health.framePending = 0;
+      assert.equal(health.startLayoutFrame(0), 24000);
+
+      at(fragmentAt);
+      socket.receive(new Uint8Array(1));
+      health.frameFragment();
+      assert.equal(health.check(), true);
+
+      at(expiresAt);
+      assert.equal(health.check(), false);
+      assert.deepEqual(lost, ['graphics_timeout']);
+    });
+  }
+});
+
 test('regular checks still enforce the ordinary probe and graphics deadlines', () => {
   for (const [pending, value, reason] of [
     ['pending', { nonce: 'luma-health:missing', started: 0 }, 'probe_timeout'],
