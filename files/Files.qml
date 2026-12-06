@@ -12,16 +12,27 @@ ApplicationWindow {
     width: 940
     height: 620
     minimumWidth: 320
-    minimumHeight: 300
+    minimumHeight: needsDialogHeight ? 300 : 88
     title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
     color: "transparent"
     readonly property bool compactHeight: height < 400
-    readonly property bool compactWidth: width < 540
+    readonly property bool shortBrowser: height < 262
+    readonly property bool compactWidth: width < 540 || shortBrowser
     property QtObject popupForAddress: null
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
-    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible || tabMenu.visible
+    readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
+        || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
+    readonly property bool needsDialogHeight: taskDialogOpen || previewDialog.visible
+    readonly property bool chromeBlocked: taskDialogOpen || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible }
+    header: Luma.WindowTitleBar {
+        id: chrome
+        targetWindow: root
+        appearance: theme
+        height: root.shortBrowser ? 28 : implicitHeight
+        modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible
+    }
+    onNeedsDialogHeightChanged: Qt.callLater(fitToOutput)
     onCompactWidthChanged: if (!compactWidth) {
         // Hand focus to the list before Qt restores the compact Places button.
         if (placesDrawer.activeFocus && !popupForAddress && !previewDialog.visible && !chromeBlocked)
@@ -35,7 +46,7 @@ ApplicationWindow {
         const area = current || outputs.workArea;
         if (!area.width || visibility !== Window.Windowed) return;
         width = Math.min(width, Math.max(minimumWidth, area.width));
-        height = Math.min(height, Math.max(minimumHeight, area.height));
+        height = Math.max(minimumHeight, Math.min(height, area.height));
     }
     Connections { target: outputs; function onWorkAreasChanged() { root.fitToOutput(); } }
     onScreenChanged: fitToOutput()
@@ -1745,6 +1756,14 @@ ApplicationWindow {
     Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
     Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
     Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
+    Action {
+        id: queueAction
+        text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : "")
+        onTriggered: {
+            fileTasks.reloadQueue()
+            queueDialog.open()
+        }
+    }
     Action { id: newFolderAction; text: "New Folder…"; enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
     Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
     Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
@@ -1828,17 +1847,18 @@ ApplicationWindow {
         spacing: 0
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: root.compactHeight ? 38 : 50
+            implicitHeight: root.shortBrowser ? 28 : root.compactHeight ? 38 : 50
             color: theme.tokens.colors.header
             RowLayout {
+                id: addressToolbar
                 anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 8
-                anchors.topMargin: root.compactHeight ? 4 : 8
+                anchors.leftMargin: root.shortBrowser ? 4 : 8
+                anchors.rightMargin: anchors.leftMargin
+                anchors.topMargin: root.shortBrowser ? 0 : root.compactHeight ? 4 : 8
                 anchors.bottomMargin: anchors.topMargin
-                spacing: 4
-                ToolButton { id: back; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
-                ToolButton { id: forward; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
+                spacing: root.shortBrowser ? 2 : 4
+                ToolButton { id: back; visible: !root.shortBrowser; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
+                ToolButton { id: forward; visible: !root.shortBrowser; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
                 ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 FolderAddress {
                     id: address
@@ -1847,14 +1867,16 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                     Keys.onEscapePressed: { address.resetDraft(); listing.forceActiveFocus(); }
                 }
-                ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
+                ToolButton { id: refresh; visible: !root.shortBrowser; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
             }
         }
         Rectangle {
             Layout.fillWidth: true
+            visible: !root.shortBrowser
             implicitHeight: root.compactHeight ? 32 : 40
             color: theme.tokens.colors.panel
             RowLayout {
+                id: tabToolbar
                 anchors.fill: parent
                 anchors.leftMargin: 8
                 anchors.rightMargin: 8
@@ -1909,7 +1931,8 @@ ApplicationWindow {
                     }
                     function activateTab(index) {
                         if (index < 0 || !root.active || root.chromeBlocked || previewDialog.visible) return
-                        focusTab(index)
+                        if (root.shortBrowser) root.focusFiles()
+                        else focusTab(index)
                         browser.switchTab(index)
                     }
                     function selectionChanged() {
@@ -2141,8 +2164,9 @@ ApplicationWindow {
                 ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton {
                     id: tabPicker
+                    parent: root.shortBrowser ? addressToolbar : tabToolbar
                     visible: tabButtons.count > 1
-                    text: "Tabs ▾"
+                    text: root.shortBrowser ? qsTr("Tabs") : qsTr("Tabs ▾")
                     Accessible.name: "Show folder tabs"
                     onClicked: {
                         if (!root.active || root.chromeBlocked || previewDialog.visible || listing.Drag.active) return
@@ -2157,8 +2181,8 @@ ApplicationWindow {
                         y: tabPicker.height
                         margins: 8
                         width: Math.min(416, root.width - 16)
-                        height: Math.min(implicitHeight, 360,
-                            root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
+                        height: Math.min(implicitHeight, 360, root.shortBrowser ? root.contentItem.height - 8
+                            : root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
                         property int requestedTab: 0
 
                         function focusEntry(index) {
@@ -2251,11 +2275,20 @@ ApplicationWindow {
             }
         }
         RowLayout {
+            id: taskToolbar
             Layout.fillWidth: true
             spacing: 2
-            ToolButton { id: placesButton; visible: root.compactWidth; text: "Places"; onClicked: placesDrawer.open() }
+            visible: !root.shortBrowser
+            ToolButton {
+                id: placesButton
+                parent: root.shortBrowser ? addressToolbar : taskToolbar
+                visible: root.compactWidth
+                text: "Places"
+                onClicked: placesDrawer.open()
+            }
             ToolButton {
                 id: actionsButton
+                parent: root.shortBrowser ? addressToolbar : taskToolbar
                 visible: root.compactWidth
                 text: "Actions ▾"
                 Accessible.name: "File actions"
@@ -2297,6 +2330,10 @@ ApplicationWindow {
                     }
                     CompactActionItem { objectName: "newFolderTask"; command: newFolderAction }
                     CompactActionItem { command: openWithAction }
+                    ContextAction { objectName: "shortQueue"; included: root.shortBrowser; action: queueAction }
+                    ContextAction { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
+                    ContextAction { included: root.shortBrowser && root.canReopenTab; text: qsTr("Reopen Closed Tab"); onTriggered: root.reopenTab(false) }
                     MenuSeparator {}
                     CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
                     CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
@@ -2308,6 +2345,16 @@ ApplicationWindow {
                     MenuSeparator {}
                     CompactActionItem { objectName: "undoTask"; command: undoAction }
                     CompactActionItem { objectName: "taskHistory"; command: historyAction }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
+                    ContextAction { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
+                    ContextAction { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
+                    ContextAction { included: root.shortBrowser; text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files"); onTriggered: browser.setHidden(!browser.showHidden) }
+                    MenuSeparator { visible: root.shortBrowser; height: visible ? implicitHeight : 0 }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Name"); onTriggered: browser.setSort(0) }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Size"); onTriggered: browser.setSort(1) }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Modified"); onTriggered: browser.setSort(2) }
+                    ContextAction { included: root.shortBrowser; text: qsTr("Sort by Kind"); onTriggered: browser.setSort(3) }
+                    ContextAction { included: root.shortBrowser; text: browser.descending ? qsTr("Ascending Order") : qsTr("Descending Order"); onTriggered: browser.setDescending(!browser.descending) }
                     CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
                 }
             }
@@ -2317,7 +2364,7 @@ ApplicationWindow {
             Button { id: trashTask; visible: !root.compactWidth; action: trashAction }
             Button { id: undoTask; visible: !root.compactWidth; action: undoAction }
             Item { Layout.fillWidth: true }
-            ToolButton { id: queueButton; text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : ""); onClicked: { fileTasks.reloadQueue(); queueDialog.open(); } }
+            ToolButton { id: queueButton; action: queueAction }
             ToolButton { id: taskHistory; visible: !root.compactWidth; action: historyAction }
         }
         RowLayout {
@@ -2676,6 +2723,7 @@ ApplicationWindow {
                 Flickable {
                     id: breadcrumbs
                     Layout.fillWidth: true
+                    visible: !root.shortBrowser
                     implicitHeight: 36
                     contentWidth: trail.implicitWidth
                     readonly property real endX: Math.max(0, contentWidth - width)
@@ -2788,6 +2836,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     Layout.fillWidth: true
+                    visible: !root.shortBrowser
                     Layout.leftMargin: 8
                     Layout.rightMargin: 8
                     Label { text: "Sort"; color: theme.tokens.colors.muted }
@@ -2816,7 +2865,7 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    readonly property int rowHeight: 48
+                    readonly property int rowHeight: root.shortBrowser ? 30 : 48
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         browser.stepModified(distance, modifiers)
@@ -3089,8 +3138,8 @@ ApplicationWindow {
                             // Text draws the metadata while the row publishes its accessible strings.
                             spacing: 10
                             Item {
-                                Layout.preferredWidth: 25
-                                Layout.preferredHeight: 29
+                                Layout.preferredWidth: root.shortBrowser ? 18 : 25
+                                Layout.preferredHeight: root.shortBrowser ? 20 : 29
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
@@ -3129,6 +3178,7 @@ ApplicationWindow {
                                     Accessible.ignored: true
                                 }
                                 Text {
+                                    visible: !root.shortBrowser
                                     text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible"
                                         : (row.entryInfo.read_only ? " · Read-only" : ""))
                                     font.family: row.font.family
@@ -3185,7 +3235,8 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
-            visible: root.compactHeight || root.compactWidth || hasTaskFeedback
+            visible: hasTaskFeedback || (root.compactWidth && !!fileOpener.message)
+                || (!root.shortBrowser && (root.compactHeight || root.compactWidth))
             columns: 3
             rowSpacing: 0
             columnSpacing: 8
@@ -3371,7 +3422,7 @@ ApplicationWindow {
                 const viewport = box(actionsMenu.contentItem)
                 for (let index = 0; index < actionsMenu.count; ++index) {
                     const item = actionsMenu.itemAt(index)
-                    if (item.objectName) {
+                    if (item.objectName && item.visible) {
                         const geometry = box(item)
                         compactActions.push({name: item.objectName, index: index, geometry: geometry,
                             inView: geometry.y >= viewport.y && geometry.y + geometry.height <= viewport.y + viewport.height})
@@ -3417,7 +3468,8 @@ ApplicationWindow {
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
             generation: browser.generation, path: browser.path, busy: browser.busy,
-            compactWidth: root.compactWidth, compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
+            compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
+            compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,

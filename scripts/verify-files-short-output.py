@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Verify Files browsing before and after resizing to a short work area."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+FILES = 'org.luma.Files'
+
+
+def exercise(desk, home, result, record):
+    def state():
+        return SESSION['read'](desk.run/'files-state.json')
+
+    def ui():
+        return state().get('ui', {})
+
+    def shot(name):
+        session = desk.session
+        capture(session['display'], session['xauthority'], desk.run/name, session['host_window'])
+
+    original = desk.open_app('Files', FILES)
+
+    def resize(width, height, *, compact):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def ready():
+            snapshot = desk.state()
+            output = snapshot['outputs'][0]
+            window = next((row for row in snapshot['windows'] if row['id'] == original['id']), None)
+            if ((output['width'], output['height']) != (width, height)
+                    or not window or not window['active'] or not window['buffer'] or window['layout_pending']
+                    or ui().get('shortBrowser') is not compact):
+                return None
+            area = output['work_area']
+            size = window['width'], window['height']
+            if compact and size != (area['width'], area['height']):
+                return None
+            if size != (window['buffer']['width'], window['buffer']['height']):
+                return None
+            return dict(work_area=area, width=window['width'], height=window['height'],
+                        buffer=window['buffer'], id=window['id'], pid=window['pid'])
+
+        key = f'{width}x{height}'
+        result[key] = wait(ready, f'the original Files presents an unscaled {key} layout')
+        assert result[key]['pid'] == original['pid']
+
+    def contained(box, area):
+        return all(area[axis] <= box[axis] < box[axis] + box[extent] <= area[axis] + area[extent]
+                   for axis, extent in (('x', 'width'), ('y', 'height')))
+
+    def check_toolbar(key):
+        client = dict(result[key], x=0, y=0)
+        controls = ('address', 'up', 'compactPlacesButton', 'compactActionsButton', 'listing')
+
+        def ready():
+            view = ui()
+            result[key]['controls'] = {control: view.get(control) for control in controls}
+            return (view.get('shortBrowser') and all(view.get(control) and contained(view[control], client)
+                                                   for control in controls)
+                    and view['listing']['height'] >= view['rowHeight'])
+
+        wait(ready, f'the Files toolbar and a complete row fit {key} after the Qt layout is drawn')
+
+    def go(folder):
+        return wait(lambda: state().get('path') == str(folder) and not state().get('busy'),
+                    f'Files finishes opening {folder.name}')
+
+    def click(control):
+        geometry = wait(lambda: ui().get(control), f'actual {control} geometry')
+        desk.click(desk.window(FILES), geometry)
+
+    go(home)
+    resize(320, 360, compact=True)
+    check_toolbar('320x360')
+    desk.send('key', 'ctrl+t')
+    wait(lambda: len(state().get('tabs', ())) == 2 and ui().get('tabPicker'), 'the short toolbar exposes both tabs')
+    desk.send('key', 'ctrl+l')
+    wait(lambda: ui()['address']['focused'], 'the actual folder address is focused')
+    target = home/'A-first'
+    desk.send('type', '--clearmodifiers', '--', str(target))
+    wait(lambda: ui().get('addressText') == str(target), 'the real address editor contains an unsubmitted path')
+    resize(320, 240, compact=True)
+    check_toolbar('320x240')
+    assert ui()['address']['focused'] and ui()['addressText'] == str(target)
+    desk.send('key', 'Return')
+    go(target)
+    wait(lambda: ui().get('listingFocused'), 'the file list regains focus after submitting the address')
+    shot('short-files.png')
+    record('the Files buffer fits both short work areas and the address draft survives resizing')
+
+    click('tabPicker')
+    wait(lambda: ui().get('tabMenuOpened') and len(ui()['tabChoices']) == 2, 'the short tab picker shows both folders')
+    desk.send('key', 'Home', 'Return')
+    go(home)
+    wait(lambda: ui().get('listingFocused'), 'the folder tab picker returns to its file list')
+    desk.send('key', 'End')
+    row = wait(lambda: next((entry['geometry'] for entry in ui().get('visibleRows', ())
+                            if entry['name'] == 'B-second' and contained(entry['geometry'], ui()['listing'])), None),
+               'the final folder row is wholly visible on the short output')
+    desk.click(desk.window(FILES), row)
+    desk.send('key', 'Return')
+    go(home/'B-second')
+    record('the short tab picker, keyboard scrolling and a real file row navigate in the original window')
+
+    click('compactActionsButton')
+    wait(lambda: ui().get('compactActionsOpen'), 'the Actions menu is available on the short toolbar')
+    desk.send('key', 'Home', 'Return')
+    wait(lambda: ui().get('operationVisible') and ui().get('operationKind') == 'mkdir',
+         'keyboard selection in the compact Actions menu opens New Folder')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui().get('operationVisible'), 'Escape closes the file operation')
+    resize(320, 240, compact=True)
+    check_toolbar('320x240')
+    click('compactActionsButton')
+    wait(lambda: ui().get('compactActionsOpen'), 'the short Actions menu reopens')
+    for _ in range(4):
+        view = ui()
+        queue = next(item for item in view['compactActions'] if item['name'] == 'shortQueue')
+        if queue['geometry']['focused']:
+            break
+        desk.send('key', 'Down')
+        wait(lambda: ui()['compactActionsIndex'] != view['compactActionsIndex'], 'the Actions highlight moves')
+    assert queue['geometry']['focused'] and queue['inView']
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('queueVisible'), 'the file Queue opens from the short Actions menu')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui().get('queueVisible'), 'Escape returns from the file Queue')
+    resize(320, 240, compact=True)
+    check_toolbar('320x240')
+    assert len(state()['tabs']) == 2
+    record('New Folder and Queue stay accessible, and closing them restores the unscaled short browser')
+
+    resize(960, 720, compact=False)
+    go(home/'B-second')
+    assert len(state()['tabs']) == 2
+    record('widening restores the regular Files layout with both original tabs')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    for name in ('A-first/Inside', 'B-second'):
+        (home/name).mkdir(parents=True, mode=0o700)
+    SessionProfile(profile).close()
+    product, bundle, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+    result = dict(passed=False, remote=args.remote_input, bundle=bundle, checks=[], layout={},
+                  files_qml_sha256=hashlib.sha256((product/'files/Files.qml').read_bytes()).hexdigest())
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in references]
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        options = ('--profile', bundle['profile']) if bundle else ()
+        with launch(run, home, profile, remote=args.remote_input, demo=False, extra_args=options) as (_, session):
+            with ControlClient(session['runtime']) as control:
+                client = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    desk = SESSION['Desktop'](run, session, control, client)
+                    exercise(desk, home, result['layout'], record)
+                finally:
+                    if client:
+                        client.close(control)
+        assert [path_identity(path) for path in references] == before
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()
