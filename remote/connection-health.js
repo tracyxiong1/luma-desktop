@@ -102,7 +102,8 @@ export class ConnectionHealth {
   check(recheckGap = null, responseCheck = null) {
     if (this.stopped) return false;
     const now = performance.now();
-    const sinceLastCheck = now - this.lastCheck;
+    const previousCheck = this.lastCheck;
+    const sinceLastCheck = now - previousCheck;
     this.lastCheck = now;
     if (!this.requestFrame && now - this.connectStarted >= this.limits.connect_timeout_s * 1000) {
       this.fail('connect_timeout');
@@ -161,8 +162,9 @@ export class ConnectionHealth {
     // responses already queued. Confirm once, keeping input checks strict.
     const withinFrameBudget = !graphicsExpired || now < frameDeadline;
     if (responseCheck !== null && withinFrameBudget) {
+      const responseDeadline = probeExpired ? this.pending.started + probeTimeout : this.framePending + frameTimeout;
       if (this.responseRecheck === null && recheckGap === null &&
-          sinceLastCheck >= (probeExpired ? probeTimeout : frameTimeout)) {
+          previousCheck < responseDeadline && sinceLastCheck >= 2 * CHECK_INTERVAL_MS) {
         this.responseRecheck = setTimeout(() => {
           this.responseRecheck = null;
           this.check(sinceLastCheck);

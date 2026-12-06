@@ -53,6 +53,8 @@ parser.add_argument('--encoding-preferences-reload', action='store_true',
                     help='verify the browser restores encoding choices after reloading and can return to automatic')
 parser.add_argument('--expect-desynchronized-canvas', action='store_true',
                     help='require an opaque low-latency context on the visible canvas')
+parser.add_argument('--renderer-task-stall', action='store_true',
+                    help='with --network, let real probe replies arrive while the browser main thread is busy')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
 parser.add_argument('--bundled-viewer', action='store_true',
@@ -67,6 +69,8 @@ if args.continuous_updates_control and not args.display:
     parser.error('--continuous-updates-control requires --display')
 if args.encoding_preferences_reload and not args.display:
     parser.error('--encoding-preferences-reload requires --display')
+if args.renderer_task_stall and not args.network:
+    parser.error('--renderer-task-stall requires --network')
 kind = ('remote-network' if args.network else 'remote-display' if args.display else
         'remote-follow-window' if args.follow_window else 'remote')
 run = args.report_dir.resolve() if args.report_dir else (
@@ -2591,6 +2595,87 @@ try:
             assert client_state()['text'] == expected
             record('static desktop stays connected with actual WebSocket echo and forced framebuffer requests',
                    probes=static_probes)
+
+            if args.renderer_task_stall:
+                result['stage'] = 'browser-task-delays-probe-dispatch'
+                blur_editor()
+                original_lease = leases[-1]
+                connection = fault_proxy.latest()
+                timeout = page.evaluate("fetch('/session').then(r => r.json()).then(s => s.transport.browser.probe_timeout_s)")
+                replies_before = health_frames['received']
+                try:
+                    connection['delay'] = .20
+                    observation = page.evaluate('''async probeTimeout => {
+                      const {ConnectionHealth} = await import('/connection-health.js');
+                      const socket = window.__lumaTestSockets.at(-1);
+                      const send = socket.send;
+                      const check = ConnectionHealth.prototype.check;
+                      const checks = [];
+                      let resumeAt = Infinity;
+                      ConnectionHealth.prototype.check = function (...args) {
+                        const now = performance.now();
+                        if (this.socket === socket && now >= resumeAt && checks.length < 12) {
+                          checks.push({purpose: args[1] ?? 'strict', gap_ms: now - this.lastCheck,
+                            probe_ms: this.pending ? now - this.pending.started : null,
+                            frame_ms: this.framePending === null ? null : now - this.framePending});
+                        }
+                        return check.apply(this, args);
+                      };
+                      window.finishRendererTaskStall = () => {
+                        ConnectionHealth.prototype.check = check;
+                        socket.send = send;
+                        delete window.finishRendererTaskStall;
+                        return checks;
+                      };
+                      return await new Promise((resolve, reject) => {
+                        const armed = setTimeout(() => {
+                          window.finishRendererTaskStall();
+                          reject(new Error('Browser did not send a health probe'));
+                        }, 5000);
+                        socket.send = function (packet) {
+                          if (typeof packet !== 'string' || !packet.startsWith('luma-health:')) {
+                            return send.call(this, packet);
+                          }
+                          socket.send = send;
+                          clearTimeout(armed);
+                          const requestedAt = performance.now();
+                          resumeAt = requestedAt + probeTimeout * 1000 + 35;
+                          setTimeout(() => {
+                            const stalledAt = performance.now();
+                            while (performance.now() < resumeAt) { /* Delay browser event dispatch only. */ }
+                            resolve({task_ms: performance.now() - stalledAt,
+                              age_ms: performance.now() - requestedAt});
+                          }, 150);
+                          return send.call(this, packet);
+                        };
+                      });
+                    }''', timeout)
+                    result['renderer_task_stall'] = observation
+                finally:
+                    connection['delay'] = 0
+
+                def task_outcome():
+                    state = page.evaluate('''() => ({state: document.body.dataset.state,
+                        reason: document.body.dataset.healthReason ?? null})''')
+                    if state['state'] != 'connected' or health_frames['received'] >= replies_before + 2:
+                        return state
+
+                try:
+                    observation.update(wait(task_outcome, 'the stalled browser processes its next live reply', 8))
+                finally:
+                    observation['checks'] = page.evaluate('window.finishRendererTaskStall?.() ?? []')
+                assert timeout * 1000 <= observation['age_ms'] and observation['task_ms'] > 2500, observation
+                assert observation['state'] == 'connected' and observation['reason'] is None, observation
+                assert fault_proxy.latest() is connection and leases[-1] == original_lease
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type('-task-resumed', delay=25)
+                expected += '-task-resumed'
+                wait(lambda: client_state()['text'] == expected, 'the original Notes accepts input after the browser task')
+                assert (window()['id'], window()['pid']) == identity
+                blur_editor()
+                record('a long browser task preserves the original lease and input while queued replies are dispatched',
+                       **observation)
 
             result['stage'] = 'automatic-bandwidth-recovery'
             bandwidth = page.locator('#bandwidth-saving')

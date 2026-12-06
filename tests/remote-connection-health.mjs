@@ -153,6 +153,8 @@ test('a delayed browser task can consume its pending probe and frame before expi
   withSocket(({ socket, health, lost, roundTrips, rechecks, at, nextTask }) => {
     health.pending = { nonce: 'luma-health:original', started: 0 };
     health.framePending = 0;
+    at(150);
+    assert.equal(health.check(), true);
     at(3050);
     health.tick();
     assert.deepEqual(lost, []);
@@ -174,6 +176,8 @@ test('a delayed browser task can consume its pending probe and frame before expi
 test('a missing response still expires on confirmation after a delayed browser task', () => {
   withSocket(({ health, lost, rechecks, at, nextTask }) => {
     health.pending = { nonce: 'luma-health:missing', started: 0 };
+    at(150);
+    assert.equal(health.check(), true);
     at(3050);
     health.tick();
     assert.deepEqual(lost, []);
