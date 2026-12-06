@@ -2126,8 +2126,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if args.duplicate:
                 source = fixture/'Duplicate inputs'
                 source.mkdir()
-                original = source/'报告.txt'
-                original.write_bytes(b'original bytes')
+                original_file = source/'报告.txt'
+                original_file.write_bytes(b'original bytes')
                 occupied = source/'报告 copy.txt'
                 occupied.write_bytes(b'keep existing bytes')
                 broken = source/'报告 copy (2).txt'
@@ -2136,7 +2136,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 folder.mkdir()
                 (folder/'child.txt').write_bytes(b'nested bytes')
                 show_folder(source)
-                originals = {path: path.lstat().st_ino for path in (original, occupied, broken, folder)}
+                originals = {path: path.lstat().st_ino for path in (original_file, occupied, broken, folder)}
+                shortcut = 'ctrl+shift+D' if remote else 'ctrl+shift+d'
 
                 def batch_ids():
                     return {batch['id'] for batch in files()['batches']}
@@ -2148,12 +2149,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert batch['operation'] == 'copy' and batch['counts'] == {'completed': count}, batch
                     wait(lambda: not files()['task_busy'], 'the duplicate worker is finished')
 
-                show_row_menu(original.name)
+                show_row_menu(original_file.name)
                 first = batch_ids()
                 choose_menu_item('Duplicate')
                 completed_copy(first, 1)
                 copy = source/'报告 copy (3).txt'
-                assert copy.read_bytes() == original.read_bytes() and copy.stat().st_ino != originals[original]
+                assert copy.read_bytes() == original_file.read_bytes() and copy.stat().st_ino != originals[original_file]
                 assert occupied.read_bytes() == b'keep existing bytes' and broken.readlink() == Path('missing target')
                 record('Duplicate creates the next numbered copy through the queue without overwriting files or symlinks')
 
@@ -2165,17 +2166,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 click_box(file_row(folder.name)['geometry'])
                 ev('keydown', 'Control_L')
                 try:
-                    click_box(file_row(original.name)['geometry'])
+                    click_box(file_row(original_file.name)['geometry'])
                 finally:
                     ev('keyup', 'Control_L')
-                wait(lambda: selected_names() == {folder.name, original.name}, 'the file and folder are selected together')
+                wait(lambda: selected_names() == {folder.name, original_file.name}, 'the file and folder are selected together')
                 ev('key', 'ctrl+c')
                 wait(lambda: files()['task_message'] == 'Copied 2 items.', 'an existing file clipboard offer')
                 previous_clipboard = control.request('metrics')['clipboard_generation']
                 second = batch_ids()
-                ev('key', 'ctrl+shift+d')
+                ev('key', shortcut)
                 completed_copy(second, 2)
-                assert copy.read_bytes() == original.read_bytes()
+                assert copy.read_bytes() == original_file.read_bytes()
                 assert (source/'Items copy/child.txt').read_bytes() == b'nested bytes'
                 assert control.request('metrics')['clipboard_generation'] == previous_clipboard
                 record('the Duplicate shortcut queues a file and a directory together and leaves the clipboard alone')
@@ -2184,8 +2185,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 show_row_menu('read.txt')
                 assert not menu_item('Duplicate')['enabled']
                 ev('key', 'Escape')
+                wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['contextVisible'],
+                     'the read-only list regains focus')
                 before = batch_ids()
-                ev('key', 'ctrl+shift+d')
+                ev('key', shortcut)
                 assert before == batch_ids() and not (fixture/'Readonly/read copy.txt').exists()
                 record('the context action and shortcut cannot duplicate into a read-only folder')
                 show_folder(fixture)
