@@ -219,7 +219,8 @@ def main():
                 assert reply['status']=='accepted'
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
                 for kind in cases:
-                    parent = wait(lambda: window('parent') and window('parent')['mapped'] and window('parent'), 'original parent mapped')
+                    parent = wait(lambda: (w := window('parent')) and w['mapped'] and w,
+                                  'original parent mapped')
                     activate('parent')
                     menu, opening = opened_menu(parent['id'])
                     keyboard_press = kind in ('unrelated', 'unrelated-activation')
@@ -244,7 +245,8 @@ def main():
                     result.setdefault('stages',[]).append(stage)
                     if keyboard_press or kind == 'unrelated-pointer':
                         command('hide',name='other')
-                        wait(lambda: by_id(other['id']) is None or not by_id(other['id'])['mapped'], 'unselected window withdrawn')
+                        wait(lambda: (w := by_id(other['id'])) is None or not w['mapped'],
+                             'unselected window withdrawn')
                         def remaining_menu():
                             current = menu()
                             if (current and current['opening'] == opening and current['native_focused']
@@ -271,20 +273,24 @@ def main():
                                 and last.get('status')=='accepted' and last.get('consumed') is True else None)
                         stage['original_reply']=wait(applied,'original held keyboard action accepted')
                         if operation == 'maximize':
-                            wait(lambda: by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'surviving original target filled')
+                            wait(lambda: (w := by_id(parent['id'])) and w['maximized'] and not w['layout_pending'],
+                                 'surviving original target filled')
                             stage['filled_original']=by_id(parent['id'])
                             activate_window_menu(control,run,parent['id'],ev,operation='unmaximize')
-                            wait(lambda: not by_id(parent['id'])['maximized'] and not by_id(parent['id'])['layout_pending'], 'original target restored')
+                            wait(lambda: (w := by_id(parent['id'])) and not w['maximized'] and not w['layout_pending'],
+                                 'original target restored')
                         else:
                             wait(lambda: by_id(parent['id'])['active'], 'surviving original target activated')
                         command('show',name='other')
-                        other=wait(lambda: window('other') and window('other')['mapped'] and window('other'), 'same unselected widget shown')
+                        other = wait(lambda: (w := window('other')) and w['mapped'] and w,
+                                     'same unselected widget shown')
                         stage['shown_other']=other
                         record(f'unselected row withdrawal at {scale}x preserves original keyboard {operation}')
                         continue
                     if kind=='hide':
                         command('hide',name='parent')
-                        wait(lambda: by_id(parent['id']) is None or not by_id(parent['id'])['mapped'], 'original actually withdrawn by hide')
+                        wait(lambda: (w := by_id(parent['id'])) is None or not w['mapped'],
+                             'original actually withdrawn by hide')
                     elif kind in ('destroy','replace'):
                         destroy('parent')
                         wait(lambda: by_id(parent['id']) is None, 'original Core identity retired')
@@ -341,17 +347,17 @@ def main():
                         ev('key','Escape')
                     if kind=='hide':
                         command('show',name='parent')
-                        wait(lambda: window('parent') and window('parent')['mapped'], 'same parent shown')
+                        shown = wait(lambda: (w := window('parent')) and w['mapped'] and w, 'same parent shown')
                         # Qt can destroy its Wayland role during QWidget.hide;
                         # showing that same widget then creates a new Core ID.
-                        stage['shown_parent'] = window('parent')
-                        assert window('parent')['pid']==parent['pid']
+                        stage['shown_parent'] = shown
+                        assert shown['pid']==parent['pid']
                     elif kind=='destroy':
                         replacement = create('parent',size=[600,400])
                         assert replacement['id']!=parent['id']
                     elif kind == 'unrelated-pointer':
                         command('show', name='other')
-                        other = wait(lambda: window('other') and window('other')['mapped'] and window('other'),
+                        other = wait(lambda: (w := window('other')) and w['mapped'] and w,
                                      'same unselected widget shown after the canceled pointer action')
                     # A fresh physical gesture must still apply to its exact
                     # target and the original independent editor must work.
@@ -359,9 +365,11 @@ def main():
                     capture(session['display'],session['xauthority'],run/f'{kind}-{scale}x-recovery-before.png',session['host_window'])
                     fresh = activate_window_menu(control,run,other['id'],ev,operation='maximize',pointer=True)
                     assert fresh['window_action']['action_state']=='submitted'
-                    wait(lambda: by_id(other['id'])['maximized'] and not by_id(other['id'])['layout_pending'], 'fresh original other Fill commits')
+                    wait(lambda: (w := by_id(other['id'])) and w['maximized'] and not w['layout_pending'],
+                         'fresh original other Fill commits')
                     restored = activate_window_menu(control,run,other['id'],ev,operation='unmaximize')
-                    wait(lambda: not by_id(other['id'])['maximized'] and not by_id(other['id'])['layout_pending'], 'fresh restore commits')
+                    wait(lambda: (w := by_id(other['id'])) and not w['maximized'] and not w['layout_pending'],
+                         'fresh restore commits')
                     stage['recovery_actions'] = [fresh,restored]
                     activate('other')
                     widget('other','entry',scale)
