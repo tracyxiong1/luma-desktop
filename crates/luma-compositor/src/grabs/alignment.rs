@@ -1,9 +1,12 @@
 use smithay::{
     desktop::Window,
+    output::Output,
     utils::{Logical, Point, Rectangle},
 };
 
 use crate::Luma;
+
+use super::resize_grab::ResizeEdge;
 
 const SNAP_DISTANCE: i64 = 8;
 const RELEASE_DISTANCE: i64 = 14;
@@ -35,6 +38,18 @@ impl WindowAlignment {
         self.edges = [None, None];
     }
 
+    pub(super) fn held_axes(&self) -> [bool; 2] {
+        self.edges.each_ref().map(Option::is_some)
+    }
+
+    pub(super) fn retain_axes(&mut self, keep: [bool; 2]) {
+        for (edge, keep) in self.edges.iter_mut().zip(keep) {
+            if !keep {
+                *edge = None;
+            }
+        }
+    }
+
     pub(crate) fn offset(
         &mut self,
         state: &Luma,
@@ -47,14 +62,41 @@ impl WindowAlignment {
             self.clear();
             return Point::default();
         };
+        self.edge_deltas(state, moving, output, proposed, None, acquire)
+    }
+
+    pub(super) fn resize_offset(
+        &mut self,
+        state: &Luma,
+        moving: &Window,
+        proposed: Rectangle<i32, Logical>,
+        moving_edges: ResizeEdge,
+        acquire: bool,
+    ) -> Point<i32, Logical> {
+        let Some(output) = state.resize_outputs.get(moving) else {
+            self.clear();
+            return Point::default();
+        };
+        self.edge_deltas(state, moving, output, proposed, Some(moving_edges), acquire)
+    }
+
+    fn edge_deltas(
+        &mut self,
+        state: &Luma,
+        moving: &Window,
+        output: &Output,
+        proposed: Rectangle<i32, Logical>,
+        resize: Option<ResizeEdge>,
+        acquire: bool,
+    ) -> Point<i32, Logical> {
         let Some(area) = state.output_work_area(output) else {
             self.clear();
             return Point::default();
         };
         if state.is_shell(moving)
             || state.window_parents.contains_key(moving)
-            || proposed.size.w > area.size.w
-            || proposed.size.h > area.size.h
+            || (resize.is_none()
+                && (proposed.size.w > area.size.w || proposed.size.h > area.size.h))
         {
             // An output-fit transaction can still replace the moving buffer.
             self.clear();
@@ -63,6 +105,10 @@ impl WindowAlignment {
 
         let bounds = edges(area);
         let moving_edges = edges(proposed);
+        let edge_flags = [
+            [ResizeEdge::LEFT, ResizeEdge::RIGHT],
+            [ResizeEdge::TOP, ResizeEdge::BOTTOM],
+        ];
         let workspace = state.window_workspace(moving);
         let fullscreen = state.foreground_fullscreen_on(output);
         let mut best: [Option<Candidate>; 2] = [None, None];
@@ -90,6 +136,9 @@ impl WindowAlignment {
             for (axis, best) in best.iter_mut().enumerate() {
                 let cross = 1 - axis;
                 for (moving_edge, from) in moving_edges[axis].into_iter().enumerate() {
+                    if resize.is_some_and(|sides| !sides.contains(edge_flags[axis][moving_edge])) {
+                        continue;
+                    }
                     for (neighbor_edge, to) in neighbor_edges[axis].into_iter().enumerate() {
                         let delta = to - from;
                         let retained = self.edges[axis].as_ref().is_some_and(|edge| {
@@ -102,12 +151,20 @@ impl WindowAlignment {
                         } else {
                             SNAP_DISTANCE
                         };
+                        let [mut lower, mut upper] = moving_edges[axis];
+                        if resize.is_none() || moving_edge == 0 {
+                            lower += delta;
+                        }
+                        if resize.is_none() || moving_edge == 1 {
+                            upper += delta;
+                        }
                         if (!acquire && !retained)
                             || delta.abs() > distance
                             || moving_edges[cross][1] + distance < neighbor_edges[cross][0]
                             || neighbor_edges[cross][1] + distance < moving_edges[cross][0]
-                            || moving_edges[axis][0] + delta < bounds[axis][0]
-                            || moving_edges[axis][1] + delta > bounds[axis][1]
+                            || lower < bounds[axis][0]
+                            || upper > bounds[axis][1]
+                            || lower >= upper
                         {
                             continue;
                         }

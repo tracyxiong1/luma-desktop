@@ -22,6 +22,8 @@ use smithay::{
 };
 use std::cell::{Cell, RefCell};
 
+use super::WindowAlignment;
+
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
     pub struct ResizeEdge: u32 {
@@ -70,6 +72,7 @@ pub struct ResizeSurfaceGrab {
     presentation_scale: f64,
     last_window_size: Size<i32, Logical>,
     initial_x11_work_area: Option<Rectangle<i32, Logical>>,
+    alignment: WindowAlignment,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -254,7 +257,7 @@ impl ResizeSurfaceGrab {
         )
     }
 
-    fn x11_rect(&self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
+    fn rect_for_size(&self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
         let mut location = self.initial_rect().loc;
         if self.edges.intersects(ResizeEdge::LEFT) {
             location.x += self.initial_rect.size.w - size.w;
@@ -306,6 +309,7 @@ impl ResizeSurfaceGrab {
             presentation_scale,
             last_window_size: initial_rect.size,
             initial_x11_work_area,
+            alignment: WindowAlignment::default(),
         };
         data.seat
             .get_pointer()
@@ -334,65 +338,69 @@ impl ResizeSurfaceGrab {
         }
         data.set_operation_cursor(Some(edges.cursor()));
     }
-}
-
-impl PointerGrab<Luma> for ResizeSurfaceGrab {
-    fn motion(
-        &mut self,
-        data: &mut Luma,
-        handle: &mut PointerInnerHandle<'_, Luma>,
-        _focus: Option<(PointerFocus, Point<f64, Logical>)>,
-        event: &MotionEvent,
-    ) {
-        // While the grab is active, no client has pointer focus
-        handle.motion(data, None, event);
+    fn resize_to_pointer(&mut self, data: &mut Luma, position: Point<f64, Logical>, acquire: bool) {
         if !data.mapped_windows.contains(&self.window) {
             return;
         }
 
-        let mut delta = self
+        let delta = self
             .motion
             .get()
-            .delta_at(event.location)
+            .delta_at(position)
             .downscale(self.presentation_scale);
-
-        let mut new_window_width = self.initial_rect.size.w;
-        let mut new_window_height = self.initial_rect.size.h;
-
-        if self.edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT) {
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                delta.x = -delta.x;
+        let edges = self.edges;
+        let horizontal = edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT);
+        let vertical = edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM);
+        let sign = |edge| if edges.contains(edge) { -1 } else { 1 };
+        let wanted_axis = |size, moving, delta, leading| {
+            if moving {
+                ((f64::from(size) + delta * f64::from(sign(leading))) as i32).max(1)
+            } else {
+                size
             }
-
-            new_window_width = (self.initial_rect.size.w as f64 + delta.x) as i32;
+        };
+        let wanted = Size::from((
+            wanted_axis(
+                self.initial_rect.size.w,
+                horizontal,
+                delta.x,
+                ResizeEdge::LEFT,
+            ),
+            wanted_axis(self.initial_rect.size.h, vertical, delta.y, ResizeEdge::TOP),
+        ));
+        let proposed = self.rect_for_size(wanted);
+        let mut correction = Point::default();
+        // Fitted windows retain their existing resize behavior while the
+        // visible size and requested client size use different scales.
+        if self.presentation_scale == 1.0 {
+            correction = self
+                .alignment
+                .resize_offset(data, &self.window, proposed, edges, acquire);
         }
+        let correction = [
+            correction.x * sign(ResizeEdge::LEFT),
+            correction.y * sign(ResizeEdge::TOP),
+        ];
+        let held = self.alignment.held_axes();
 
-        if self.edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM) {
-            if self.edges.intersects(ResizeEdge::TOP) {
-                delta.y = -delta.y;
-            }
-
-            new_window_height = (self.initial_rect.size.h as f64 + delta.y) as i32;
-        }
-
+        let previous = self.last_window_size;
         if let Some(x11) = self.window.x11_surface() {
-            let Some(size) = crate::x11_layout::constrain_x11_resize(
-                x11,
-                (new_window_width.max(1), new_window_height.max(1)).into(),
-                self.last_window_size,
-                self.edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT),
-                self.edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM),
-            ) else {
+            let Some((size, held)) = aligned_size(wanted, correction, held, |size| {
+                crate::x11_layout::constrain_x11_resize(x11, size, previous, horizontal, vertical)
+            }) else {
+                self.alignment.clear();
                 return;
             };
-            let rect = self.x11_rect(size);
+            let rect = self.rect_for_size(size);
             if x11.geometry() != rect {
                 if x11.configure(rect).is_err() {
+                    self.alignment.clear();
                     return;
                 }
                 data.map_window_with_scale(&self.window, rect.loc);
             }
             self.last_window_size = size;
+            self.alignment.retain_axes(held);
             return;
         }
         let xdg = self.window.toplevel().unwrap();
@@ -416,17 +424,64 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             max_size.h
         };
 
-        self.last_window_size = Size::from((
-            new_window_width.max(min_width).min(max_width),
-            new_window_height.max(min_height).min(max_height),
-        ));
-
-        xdg.with_pending_state(|state| {
-            state.states.set(xdg_toplevel::State::Resizing);
-            state.size = Some(self.last_window_size);
+        let result = aligned_size(wanted, correction, held, |size| {
+            Some(Size::from((
+                size.w.max(min_width).min(max_width),
+                size.h.max(min_height).min(max_height),
+            )))
         });
+        let (size, held) = result.expect("Wayland resize constraints always produce a size");
+        self.last_window_size = size;
+        self.alignment.retain_axes(held);
 
-        crate::gtk_shell::send_pending_configure(xdg);
+        if acquire {
+            xdg.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+                state.size = Some(self.last_window_size);
+            });
+            crate::gtk_shell::send_pending_configure(xdg);
+        }
+    }
+}
+
+fn aligned_size(
+    wanted: Size<i32, Logical>,
+    correction: [i32; 2],
+    [horizontal, vertical]: [bool; 2],
+    constrain: impl Fn(Size<i32, Logical>) -> Option<Size<i32, Logical>>,
+) -> Option<(Size<i32, Logical>, [bool; 2])> {
+    let use_edges = |[x, y]: [bool; 2]| {
+        let width = wanted.w.saturating_add(if x { correction[0] } else { 0 });
+        let height = wanted.h.saturating_add(if y { correction[1] } else { 0 });
+        let size = constrain((width, height).into())?;
+        ((!x || size.w == width) && (!y || size.h == height)).then_some((size, [x, y]))
+    };
+    if let Some(size) = use_edges([horizontal, vertical]) {
+        return Some(size);
+    }
+    if horizontal && vertical {
+        // Coupled X11 constraints can allow one of the two flush edges.
+        let first = correction[0].abs() <= correction[1].abs();
+        if let Some(size) = use_edges([first, !first]).or_else(|| use_edges([!first, first])) {
+            return Some(size);
+        }
+    }
+    (horizontal || vertical)
+        .then(|| use_edges([false; 2]))
+        .flatten()
+}
+
+impl PointerGrab<Luma> for ResizeSurfaceGrab {
+    fn motion(
+        &mut self,
+        data: &mut Luma,
+        handle: &mut PointerInnerHandle<'_, Luma>,
+        _focus: Option<(PointerFocus, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        // While the grab is active, no client has pointer focus.
+        handle.motion(data, None, event);
+        self.resize_to_pointer(data, event.location, true);
     }
 
     fn relative_motion(
@@ -452,6 +507,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
+            if self.alignment.active() {
+                self.resize_to_pointer(data, handle.current_location(), false);
+            }
             let output = data.resize_outputs.get(&self.window).cloned();
             let refit = data.window_work_area(&self.window) != self.initial_x11_work_area;
             let frame = self.window.toplevel().map_or_else(
@@ -466,7 +524,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 if resized {
                     data.finish_x11_resize(
                         &self.window,
-                        self.x11_rect(self.last_window_size),
+                        self.rect_for_size(self.last_window_size),
                         output,
                         false,
                         refit,
