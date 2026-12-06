@@ -234,14 +234,23 @@ class Preview(QObject):
         self.reset_find_scope()
         self.changed.emit()
 
+    def _render_size(self, viewport):
+        width, height, fit_pdf_width = viewport
+        kind = self.kind
+        if kind == 'pdf':
+            return width, MAX_RENDER if fit_pdf_width else height
+        if kind == 'image':
+            return width, height
+        # Before detection, a pending PDF may still need the fit mode.
+        return viewport
+
     @Slot(int, int, bool)
     def viewport(self, width, height, fit_pdf_width):
-        width = max(64, min(MAX_RENDER, width))
-        height = max(64, min(MAX_RENDER, height))
-        if (width, height, fit_pdf_width) == (self._width, self._height, self._fit_pdf_width):
-            return
-        self._width, self._height, self._fit_pdf_width = width, height, fit_pdf_width
-        if (self._opened and not self._copying and self.kind!='text' and not self.passwordRequired
+        previous = (self._width, self._height, self._fit_pdf_width)
+        current = (max(64, min(MAX_RENDER, width)), max(64, min(MAX_RENDER, height)), fit_pdf_width)
+        self._width, self._height, self._fit_pdf_width = current
+        if (self._render_size(current) != self._render_size(previous)
+                and self._opened and not self._copying and self.kind != 'text' and not self.passwordRequired
                 and not self._result.get('target_changed')):
             self.pauseAnimation()
             self._resize.start()
@@ -652,7 +661,8 @@ class Preview(QObject):
             if not copy_image and self._result.get('status') != 'ready':
                 self._copy_message = ''
             if ((copy_image or attempting_password and not self.passwordRequired)
-                    and viewport != (self._width, self._height, self._fit_pdf_width)):
+                    and self._render_size(viewport)
+                    != self._render_size((self._width, self._height, self._fit_pdf_width))):
                 self._resize.start()
 
         operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image,

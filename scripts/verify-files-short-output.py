@@ -442,6 +442,40 @@ def exercise_preview(desk, home, result, record):
     result['short_pdf_fit']['panned_y'] = ui()['previewImageScroll']['y']
     record('short PDF Fit renders to the viewport width and keeps the rest of the page reachable by panning')
 
+    def pdf_viewport_after(previous_height):
+        browser = state()
+        preview, view = browser['preview'], browser['ui']
+        if (preview['busy'] or preview['status'] != 'ready' or preview.get('page') != 2
+                or view['previewImageStatus'] != 1 or view['previewViewport']['height'] <= 64):
+            return None
+        height = round(view['previewViewport']['height'])
+        if preview['request_height'] != height or height == previous_height:
+            return None
+        return dict(height=height, width=round(view['previewViewport']['width']),
+                    generation=preview['generation'], image_url=preview['image_url'])
+
+    resize(320, 360, short=True)
+    original_page = wait(lambda: pdf_viewport_after(28), 'the resized reading area still fits the PDF to its width')
+    result['pdf_height_changes'] = [original_page]
+    desk.send('key', 'ctrl+f')
+    wait(lambda: ui().get('previewFindQuery', {}).get('focused'), 'the short PDF focuses its search field')
+    opened = wait(lambda: pdf_viewport_after(original_page['height']), 'Find changes only the PDF reading height')
+    result['pdf_height_changes'].append(opened)
+    assert opened == dict(original_page, height=opened['height']), result['pdf_height_changes']
+    desk.send('type', '--clearmodifiers', '--', 'PDF Page Two')
+    desk.send('key', 'Return')
+    wait(lambda: ui().get('previewFindStatus') == '1 of 1 matches', 'the PDF search finds the original page title')
+    resize(320, 380, short=True)
+    taller = wait(lambda: pdf_viewport_after(opened['height']), 'the search result survives a taller short output')
+    result['pdf_height_changes'].append(taller)
+    assert taller == dict(original_page, height=taller['height']), result['pdf_height_changes']
+    assert ui()['previewFindQuery']['focused'] and ui()['previewFindStatus'] == '1 of 1 matches'
+    desk.send('key', 'Escape')
+    closed = wait(lambda: pdf_viewport_after(taller['height']), 'dismissing Find restores the PDF reading height')
+    result['pdf_height_changes'].append(closed)
+    assert closed == dict(original_page, height=closed['height']), result['pdf_height_changes']
+    record('height changes during short PDF search keep the original rendered page and match')
+
     regular = resize(960, 720, short=False)
     fits(regular, 'previewViewport', 'previewPageNext', 'previewClose')
     ready('03-pages.pdf', 'pdf', page=2)
