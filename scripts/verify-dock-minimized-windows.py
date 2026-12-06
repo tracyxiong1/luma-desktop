@@ -52,9 +52,11 @@ def exercise(desk, preference, record):
         return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
 
     def minimize(w):
+        before = window(w['id'])
         menu(w, 'minimize')
-        return wait(lambda: (row := window(w['id'])) and row['minimized'] and not row['visible'] and row,
-                    'the original window is minimized')
+        wait(lambda: (row := window(w['id'])) and row['minimized'] and not row['visible'],
+             'the original window is minimized')
+        return before
 
     def restore(w, action):
         original = w['id']
@@ -74,8 +76,16 @@ def exercise(desk, preference, record):
 
     def focus_dock(w):
         desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-        wait(lambda: shell().get('shell_root_focused') and desk.state()['dock_keyboard']['active'],
-             'a real Dock keyboard entry focuses the panel')
+
+        def entered():
+            current = desk.state()['dock_keyboard']
+            diagnostic = shell()
+            notice = diagnostic.get('dock_entry', {}).get('last') or {}
+            return (current['active'] and diagnostic.get('shell_root_focused')
+                    and diagnostic['state']['dock_keyboard']['generation'] == current['generation']
+                    and notice.get('entry_generation') == current['generation'])
+
+        wait(entered, 'the real Dock keyboard entry is consumed and focused')
         desk.send('key', 'End')
         for _ in range(8):
             focused = wait(lambda: next((row for row in entries().values() if row['focused']), None),
@@ -119,7 +129,9 @@ def exercise(desk, preference, record):
     NOTES.click_button(desk, first, 'newNoteWindow')
     second = wait(lambda: next((w for w in ROOTS(desk.control) if w['id'] != first['id']), None),
                   'the same application opens a second Notes window')
-    assert first['pid'] == second['pid'] and first['application'] == second['application']
+    assert first['pid'] == second['pid']
+    wait(lambda: window(first['id'])['application'] == window(second['id'])['application'],
+         'both original windows obtain the same application identity')
     FOCUS_NOTES(desk, second, 2)
     desk.send('type', '--clearmodifiers', '--', 'Second dock draft')
     NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
@@ -175,6 +187,17 @@ def exercise(desk, preference, record):
 
     first = minimize(first)
     wait(lambda: key(first) in entries(), 'the first minimized item appears again')
+    if not desk.remote:
+        adapter = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+        accessibility = adapter(replacement, desk.run)
+        try:
+            control = focus_dock(first)
+            reply = restore(first, lambda: accessibility.press(control['name'], 'push button'))
+            assert reply['actor'] == 'native_accessibility'
+            record('native AT-SPI can press the separate restore button', reply=reply)
+        finally:
+            accessibility.close()
+        first = minimize(first)
     toggle_setting(preferences, False)
     wait(lambda: not entries() and window(first['id'])['minimized'], 'grouping removes the separate item')
     menu(first, 'activate')
@@ -205,8 +228,11 @@ def main():
     write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True,
                                         dock_position='right' if args.remote_input else 'bottom'))
     try:
+        environment = {'LUMA_VERIFY_NOTE_DIGEST': '1'}
+        if not args.remote_input:
+            environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with launch(run, home, profile, demo=False, remote=args.remote_input,
-                    extra_args=('--with-x11',), extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (process, session):
+                    extra_args=('--with-x11',), extra_env=environment) as (process, session):
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True).is_relative_to(product)
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
