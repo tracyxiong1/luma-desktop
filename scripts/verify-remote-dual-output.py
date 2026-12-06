@@ -248,6 +248,13 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
     rotations = (90, 180, 270, 0)
     colors = [list(mixed.LEFT), list(dual.COLOR)]
     records = result['churn_cycles'] = []
+    output_posts = []
+
+    def record_output_post(request):
+        if request.method == 'POST' and urlsplit(request.url).path == '/output':
+            body = request.post_data_json
+            output_posts.append(dict(at_ns=time.monotonic_ns(), width=body['width'], height=body['height'],
+                                     scale=body['scale'], sequence=body['sequence']))
 
     def rotate(degrees):
         before = canvas['configuration_id']
@@ -270,17 +277,27 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
         check['step'] = 'viewport'
         dpr = requested[2]
         old_serial = canvas['configuration_id']
-        viewport(*requested)
-        box = page.locator('#desktop').bounding_box()
-        assert box and page.evaluate('[innerWidth, innerHeight, devicePixelRatio]') == list(requested)
-        width = max(1280, int(box['width']) // 4 * 4)
-        height = max(480, int(box['height']) // 4 * 4)
-        canvas, left, right = wait_mode(desk, width, height, dpr, secondary_scale or dpr, target_rotation)
+        output_posts.clear()
+        check['previous_configuration_id'] = old_serial
+        page.on('request', record_output_post)
+        try:
+            viewport(*requested)
+            box = page.locator('#desktop').bounding_box()
+            assert box and page.evaluate('[innerWidth, innerHeight, devicePixelRatio]') == list(requested)
+            width = max(1280, int(box['width']) // 4 * 4)
+            height = max(480, int(box['height']) // 4 * 4)
+            canvas, left, right = wait_mode(desk, width, height, dpr, secondary_scale or dpr, target_rotation)
+        finally:
+            page.remove_listener('request', record_output_post)
+            check['output_posts'] = output_posts.copy()
         serial = canvas['configuration_id']
-        assert canvas['presented_configuration_id'] == serial == old_serial + 1
-        check.update(configuration_id=serial, canvas=[width, height, dpr],
+        presented = canvas['presented_configuration_id']
+        check.update(configuration_id=serial, presented_configuration_id=presented, canvas=[width, height, dpr],
                      physical=[canvas['physical_width'], canvas['physical_height']],
                      outputs=[dual.rect(left), dual.rect(right)])
+        assert presented == serial == old_serial + 1, (
+            f'viewport configuration {old_serial} -> {serial} (presented {presented}), posts: {output_posts}'
+        )
 
         check['step'] = 'layouts and pixels'
         qt = qt_output_geometry(report, left, right, window_dpr=right['scale'])
