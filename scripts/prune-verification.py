@@ -18,8 +18,27 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN_NAME = re.compile(rb"([a-z0-9][a-z0-9_-]+?)-(?:[0-9]{8}-[0-9]{6}-[0-9]+|[a-z0-9_]{8})")
 WORDS = re.compile(rb"[A-Za-z0-9_.-]+")
 TERMINAL = {"finished": "passed", "failed": "failed", "interrupted": "failed"}
+INPUT_ALIASES = {
+    "native": "native",
+    "native xtest": "native",
+    "xtest": "native",
+    "rfb": "rfb",
+    "authenticated rfb": "rfb",
+}
 GIB = 1024**3
 MAX_REFERENCE_BYTES = 16 * 1024**2
+
+
+def input_mode(report):
+    for field in ("input", "input_mode"):
+        value = report.get(field)
+        if isinstance(value, str) and (mode := INPUT_ALIASES.get(value.strip().casefold())):
+            return mode
+    for field in ("remote_input", "remote", "rfb"):
+        value = report.get(field)
+        if isinstance(value, bool):
+            return "rfb" if value else "native"
+    return None
 
 
 def runs(directory):
@@ -40,13 +59,7 @@ def runs(directory):
             if "status" not in value and isinstance(value.get("passed"), bool):
                 verdict = "passed" if value["passed"] else "failed"
             if verdict:
-                mode = value.get("input")
-                for flag in ("remote_input", "remote", "rfb"):
-                    if mode is None and isinstance(value.get(flag), bool):
-                        mode = "rfb" if value[flag] else "native"
-                if mode not in ("native", "rfb"):
-                    mode = None
-                yield entry, (match[1], mode, verdict), max(entry.stat().st_mtime, info.st_mtime)
+                yield entry, (match[1], input_mode(value), verdict), max(entry.stat().st_mtime, info.st_mtime)
 
 
 def referenced_names(data, names):

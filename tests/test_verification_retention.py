@@ -56,6 +56,23 @@ class VerificationRetentionTests(unittest.TestCase):
         self.run_fixture('old67890', {'status': None, 'passed': False})
         self.assertEqual(list(retention.runs(self.runs)), [])
 
+    def test_apply_keeps_latest_success_and_failure_for_each_input_path(self):
+        expired, retained = [], []
+        for passed, suffix in ((True, 'pass'), (False, 'fail')):
+            expired.append(self.run_fixture('oldn' + suffix, {'passed': passed, 'input': 'Native XTEST'}))
+            expired.append(self.run_fixture('oldr' + suffix, {'passed': passed, 'input': 'RFB'}, offset=1))
+            retained.append(self.run_fixture('newn' + suffix, {'passed': passed, 'input_mode': 'native XTEST'}, offset=2))
+            retained.append(self.run_fixture('newr' + suffix, {'passed': passed, 'input_mode': 'authenticated RFB'}, offset=3))
+
+        with patch.object(retention, 'tracked_references', return_value=set()), \
+                patch.object(retention, 'local_references', return_value=set()), \
+                patch.object(retention, 'mounted_runs', return_value=set()), \
+                patch.object(retention, 'process_references', return_value=set()):
+            report = retention.prune(self.runs, 72, retention.GIB, 500, True)
+
+        self.assertCountEqual(report['artifacts'], [run.name for run in expired])
+        self.assertTrue(all(run.is_dir() for run in retained))
+
     def test_apply_rechecks_nested_writes_after_it_selects_candidates(self):
         active = self.run_fixture('old12345')
         idle = self.run_fixture('old67890', offset=1)
