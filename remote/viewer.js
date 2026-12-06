@@ -326,6 +326,7 @@ class ClearRFB extends RFB {
   }
   _resize(width, height) {
     if (width !== this._fbWidth || height !== this._fbHeight) {
+      this.framebufferResizedAt = performance.now();
       this.invalidateFrameCoverage(width, height);
     }
     super._resize(width, height);
@@ -1169,6 +1170,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         capabilities.output.pending_configuration_id !== null;
     let refreshNeeded = client.initialPullDeferred || refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
         (samePhysicalSize && logicalChange);
+    const previousFramebufferResize = client.framebufferResizedAt;
     const applied = refreshOnForeground && unchangedOutput ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
@@ -1189,7 +1191,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       const hasPresentation = output.presented_configuration_id === applied.configuration_id;
       const now = performance.now();
       if (hasExpectedGeometry && secondaryReady && hasPresentation) {
-        frameDeadline ??= now + frameBudget;
+        if (frameDeadline === null) {
+          const resizedAt = client.framebufferResizedAt;
+          // A new framebuffer size already supplies the boundary for an ordinary resize.
+          const receivingResizedFrame = !refreshNeeded && !samePhysicalSize && !client.fullFrameReady &&
+            resizedAt != null && resizedAt !== previousFramebufferResize;
+          frameDeadline = receivingResizedFrame ? client.health.startLayoutFrame(resizedAt) : now + frameBudget;
+        }
         if (refreshNeeded && !refresh) {
           refresh = client.requestOutputFrame();
           if (refresh && !document.hidden) client.foregroundRefreshPending = false;

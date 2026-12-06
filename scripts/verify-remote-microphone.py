@@ -304,7 +304,7 @@ def degraded_desktop(desk, proxy, record):
 
 
 def impaired_link(desk, destination, proxy, log, firefox, result, record, *, expect_automatic=False,
-                  expect_bandwidth=False, interact=False, dpr=1):
+                  expect_bandwidth=False, interact=False, dpr=1, resize_bits_per_second=None):
     page = desk.page
     if not firefox:
         page.context.grant_permissions(['microphone'], origin=desk.base)
@@ -400,6 +400,9 @@ def impaired_link(desk, destination, proxy, log, firefox, result, record, *, exp
         check_desktop_input(desk, 'Reconnected input', dpr)
         record('a later reconnect selects Tight again and displays new input in the original Notes window')
         if interact and firefox and dpr == 2:
+            if resize_bits_per_second is not None:
+                proxy.set_shared_rate(resize_bits_per_second)
+                result['physical_resize_link_bits_per_second'] = resize_bits_per_second
             check_firefox_resize(desk, result, record, dpr)
 
 
@@ -421,6 +424,7 @@ def main():
     mode.add_argument('--expect-bandwidth', action='store_true', help='require Tight on slow startup downloads')
     parser.add_argument('--degrade-desktop', action='store_true', help='apply the profile after the direct desktop connects')
     parser.add_argument('--dpr', type=float, choices=(1,1.25,1.5,2), default=1)
+    parser.add_argument('--resize-bits-per-second', type=int, help='change the shared bit rate immediately before the Firefox 2x resize')
     args = parser.parse_args()
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
@@ -428,6 +432,11 @@ def main():
         parser.error('--shared-link requires --shape-desktop and --bits-per-second')
     if args.shared_link and args.degrade_desktop:
         parser.error('--shared-link starts with the impairment, while --degrade-desktop starts unshaped')
+    if args.resize_bits_per_second is not None and (
+        args.resize_bits_per_second <= 0 or not (args.shared_link and args.expect_bandwidth
+                                                and args.firefox_executable and args.dpr == 2)
+    ):
+        parser.error('--resize-bits-per-second must be positive and requires a shared link, slow startup and Firefox at 2x')
     session_root = args.session_root.resolve(strict=True)
     launcher = None
     check_release = None
@@ -627,7 +636,8 @@ def main():
                                 impaired_link(desk, destination, proxy, log, firefox, result, record,
                                               expect_automatic=args.expect_automatic,
                                               expect_bandwidth=args.expect_bandwidth,
-                                              interact=args.shape_desktop, dpr=args.dpr)
+                                              interact=args.shape_desktop, dpr=args.dpr,
+                                              resize_bits_per_second=args.resize_bits_per_second)
                         finally:
                             result['desktop'] = desk.status_snapshot()
                             result['desktop'].update(browser.page.evaluate('''() => ({
