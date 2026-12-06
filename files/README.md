@@ -85,6 +85,8 @@ python3 scripts/verify-files-reader.py
 
 ## 文件任务、队列与撤销
 
+选中文件或目录后，右键选择 **Duplicate** 或按 **Ctrl+Shift+D**，可在同一目录创建副本。窄窗口也可从 **Actions** 执行。已有同名项时使用下一编号，可在任务完成后撤销。[原地创建副本的实测记录](../docs/verification/2026-12-07-m2-files-duplicate-5cc766c.md)
+
 文件列表中的 **Copy Files** 或 Ctrl+C 将所选文件、文件夹和符号链接写入当前 Wayland 会话的剪贴板。**Cut Files** 或 Ctrl+X 将同一组项目标记为剪切。进入目标目录后使用 **Paste Files** 或 Ctrl+V。Files 接受 `text/uri-list` 和 GNOME 文件动作格式，每次最多 4,096 项，列表上限为 4 MiB。复制到同目录会建议以 `copy` 命名副本，剪切到原目录会保留此次剪切。已有同名项时使用普通冲突对话框。地址栏和文本预览保留各自的文本操作。
 
 同目录粘贴、复制对话框和 **Keep both** 生成名称时会遵守目标目录的文件名字节上限。空间允许时保留扩展名，超出上限时按完整字符缩短文件名。已有同名副本时，可用 **Keep both** 继续选取空闲编号。[长文件名验证](../docs/verification/2026-12-04-m2-files-generated-names.md)
