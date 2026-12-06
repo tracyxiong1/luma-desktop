@@ -1151,7 +1151,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     // the previous lease's output change has been presented.
     const pendingPresentation = target.presented_configuration_id !== target.configuration_id ||
         capabilities.output.pending_configuration_id !== null;
-    const refreshNeeded = refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
+    let refreshNeeded = refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
         (samePhysicalSize && logicalChange);
     const applied = refreshOnForeground && unchangedOutput ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1176,6 +1176,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         frameDeadline ??= now + frameBudget;
         if (refreshNeeded && !refresh) {
           refresh = client.requestOutputFrame();
+          if (refresh && !document.hidden) client.foregroundRefreshPending = false;
         }
       }
       // Keep the marker deadline short. Only a marker decoded within it
@@ -1187,6 +1188,14 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refresh) &&
           client.fullFrameReady &&
           !client._display.pending()) {
+        // Another tab switch can occur after this frame began. Keep the
+        // canvas inert until a refresh has also covered that return.
+        if (!document.hidden && client.foregroundRefreshPending) {
+          refreshNeeded = true;
+          refresh = null;
+          frameDeadline = null;
+          continue;
+        }
         client.framebufferScale = scale;
         client.updatePreviewRegions(primary, right);
         previewOutputControl.hidden = !right;
@@ -1676,13 +1685,13 @@ document.addEventListener('visibilitychange', () => {
   else focusReconnectOnReturn();
   const client = rfb;
   if (!client) return;
-  // A short background stay can end before a paused stream acknowledges
-  // the stop or a pull response arrives. The old canvas may already be stale.
-  if (hidden && connected) client.foregroundRefreshPending = true;
+  // A short background stay may end before the stream responds or while a
+  // previously shown canvas is still settling a layout update.
+  if (hidden && client.presentedSize) client.foregroundRefreshPending = true;
   client.setContinuousUpdates(client.wantsContinuousUpdates);
-  if (!hidden && client.foregroundRefreshPending) {
+  if (!hidden && connected && client.foregroundRefreshPending) {
     client.foregroundRefreshPending = false;
-    if (connected) updateOutput(client, lease, null, true);
+    updateOutput(client, lease, null, true);
   }
 }, true);
 // A browser can miss focus loss or the hardware release while another window

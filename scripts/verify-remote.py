@@ -1655,6 +1655,64 @@ try:
             assert leases[-1] == prior_lease and (window()['id'], window()['pid']) == identity
             record('a quick foreground return fences input even before any hidden-tab response')
 
+            output_poll = re.compile(r'/output\?lease=')
+            settlement = dict(requests=0, held=None)
+
+            def defer_first_refresh_settlement(route):
+                settlement['requests'] += 1
+                if settlement['requests'] == 3:
+                    # The first poll starts the refresh. Hold the next poll so
+                    # its decoded pixels cannot yet enable input.
+                    settlement['held'] = route
+                else:
+                    route.continue_()
+
+            other = context.new_page()
+            page.route(output_poll, defer_first_refresh_settlement)
+            try:
+                select_viewer_tab(other, hidden=True)
+                expected = edit_hidden_notes(expected, '-first-return')
+                select_viewer_tab(other, hidden=False)
+                wait(lambda: page.evaluate('document.hidden') is False and settlement['held'] is not None,
+                     'first foreground refresh waits to settle', 12)
+                wait(same_pixels, 'first foreground refresh decodes the first edit', 4)
+                connection['downstream_limit'] = connection['sent_down']
+                select_viewer_tab(other, hidden=True)
+                expected = edit_hidden_notes(expected, '-second-return')
+                select_viewer_tab(other, hidden=False)
+                settlement['held'].continue_()
+                settlement['held'] = None
+
+                def second_return():
+                    state = page.locator('body').get_attribute('data-state')
+                    return state if state != 'resizing' or settlement['requests'] > 3 else None
+
+                state = wait(second_return, 'second foreground refresh starts or the old frame reopens input', 5)
+                result['second_foreground_return'] = dict(state=state, output_requests=settlement['requests'])
+                assert state == 'resizing' and page.locator('#desktop').evaluate('node => node.inert'), (
+                    'the first foreground frame reopened input after another hidden-tab edit'
+                )
+                w = window()
+                click(w['x'] + 100, w['y'] + 180)
+                page.keyboard.press('z')
+                assert client_state()['text'] == expected
+            finally:
+                connection['downstream_limit'] = None
+                if settlement['held'] is not None:
+                    settlement['held'].continue_()
+                page.unroute(output_poll, defer_first_refresh_settlement)
+                other.close()
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            wait(same_pixels, 'the second foreground return presents the second edit', 15)
+            assert leases[-1] == prior_lease and (window()['id'], window()['pid']) == identity
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.press('r')
+            expected += 'r'
+            wait(lambda: client_state()['text'] == expected, 'the original Notes accepts input after the second refresh')
+            blur_editor()
+            record('a second foreground return waits for its own fresh pixels before reopening input')
+
         if args.continuous_updates_control:
             result['stage'] = 'continuous-updates-control'
             continuous = page.get_by_role('checkbox', name='连续更新')
