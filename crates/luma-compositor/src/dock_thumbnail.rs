@@ -79,7 +79,7 @@ impl Luma {
             }
             let strip = preview_rect(&request["strip"], 0, 640)?;
             if !Rectangle::from_size(bounds.size).contains_rect(strip) {
-                return Err("invalid_thumbnail_viewport");
+                return Err("thumbnail_strip_outside_dock");
             }
             let mut regions = Vec::with_capacity(tiles.len());
             for tile in tiles {
@@ -92,7 +92,7 @@ impl Luma {
                             *known == id || previous.overlaps(view)
                         })
                 {
-                    return Err("invalid_thumbnail_viewport");
+                    return Err("overlapping_or_outside_thumbnail_viewport");
                 }
                 regions.push((id, view));
             }
@@ -155,7 +155,7 @@ impl Luma {
                 }
                 viewport.loc += origin;
                 clip.loc += origin;
-                Some((target, viewport, clip))
+                Some((target, viewport, clip.intersection(previews.bounds)?))
             })
             .collect()
     }

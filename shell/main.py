@@ -1409,6 +1409,7 @@ class Desktop(QObject):
                     consumed=self._dock_entry_consumed, rejected=self._dock_entry_rejected,
                     last=self._dock_entry_last),
                 dock_actions=self._dock_actions.snapshot(),
+                minimized_dock_preview_request=self._minimized_preview_request,
                 preview_actions=self._preview_actions.snapshot(),
                 workspace_actions=self._workspace_actions.snapshot(),
                 dock_popup_layout_context=self._dock_popup_layout_context,
@@ -1867,6 +1868,8 @@ class Desktop(QObject):
             return
         if not self._separate_minimized:
             tiles = []
+        tiles = [dict(window=tile['window'], viewport=[round(value) for value in tile['viewport']])
+                 for tile in tiles]
         request = dict(tiles=tiles)
         if tiles:
             dock = next((w for w in self.last_snapshot['state']['windows']
@@ -1874,7 +1877,7 @@ class Desktop(QObject):
                          and w['mapped'] and w['visible']), None)
             if not dock or (dock['width'], dock['height']) != (width, height):
                 return
-            request.update(dock=identity_string(dock['id']), strip=strip,
+            request.update(dock=identity_string(dock['id']), strip=[round(value) for value in strip],
                            bounds=[dock[key] for key in ('x', 'y', 'width', 'height')])
         if request != self._minimized_preview_request:
             self._minimized_preview_request = request
