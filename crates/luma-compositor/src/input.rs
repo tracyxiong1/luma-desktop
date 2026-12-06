@@ -177,6 +177,7 @@ impl Luma {
                 self.x11_title_clicks.moved(position);
                 self.overview_motion(position);
                 self.update_dock_reveal(position);
+                self.update_menu_bar_reveal(position);
                 let Some(pos) = position else {
                     return;
                 };
@@ -382,6 +383,10 @@ impl Luma {
             && button == 0x110
             && (self.dock_auto_hide || self.fullscreen_dock_shown())
             && self.held_dock_press().is_some();
+        let release_held_bar = !pressed
+            && button == 0x110
+            && self.fullscreen_menu_bar_reveal.is_some()
+            && self.held_panel_press(Self::is_menu_bar).is_some();
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }
@@ -570,6 +575,9 @@ impl Luma {
         if release_held_dock {
             // Deliver the held Dock gesture before restoring pointer-only visibility.
             self.update_dock_reveal(self.cursor.inside.then(|| pointer.current_location()));
+        }
+        if release_held_bar {
+            self.update_menu_bar_reveal(self.cursor.inside.then(|| pointer.current_location()));
         }
         if button == 0x110 && !pressed {
             self.finish_x11_title_click(time, origin);

@@ -1659,6 +1659,7 @@ impl Luma {
                         })
                     });
             self.update_dock_reveal(None);
+            self.update_menu_bar_reveal(None);
             if preserve {
                 if let Some(key) = held_confirmation {
                     // Release may arrive before Shell sees the new dimensions.

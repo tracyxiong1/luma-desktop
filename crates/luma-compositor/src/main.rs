@@ -27,6 +27,7 @@ mod input;
 mod keyboard_layout;
 mod launch_intents;
 mod logind_lock;
+mod menu_bar_visibility;
 mod modal;
 mod native_host_keys;
 mod overview;

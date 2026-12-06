@@ -227,7 +227,7 @@ impl Luma {
         self.dock_pointer_revealed = revealed;
     }
 
-    fn primary_fullscreen_window(&self) -> Option<Window> {
+    pub(crate) fn primary_fullscreen_window(&self) -> Option<Window> {
         self.space
             .outputs()
             .next()
@@ -329,7 +329,7 @@ impl Luma {
         strip
     }
 
-    fn fullscreen_dock_can_dwell(&self, file_drag: bool) -> bool {
+    pub(crate) fn fullscreen_edge_input_ready(&self, file_drag: bool) -> bool {
         !self.session_locked()
             && self.remote_input.allows_input()
             && !self.switcher.active
@@ -357,7 +357,7 @@ impl Luma {
             let remains = if reveal.timer.is_some() {
                 reveal.file_drag == file_drag
                     && at_edge
-                    && self.fullscreen_dock_can_dwell(file_drag)
+                    && self.fullscreen_edge_input_ready(file_drag)
             } else {
                 (!reveal.file_drag || file_drag)
                     && (self
@@ -371,7 +371,7 @@ impl Luma {
             }
         }
         self.reset_fullscreen_dock_reveal();
-        if !at_edge || !self.fullscreen_dock_can_dwell(file_drag) {
+        if !at_edge || !self.fullscreen_edge_input_ready(file_drag) {
             return;
         }
         if let Ok(timer) = self.loop_handle.insert_source(
@@ -395,7 +395,7 @@ impl Luma {
         };
         if self.cursor.inside
             && reveal.file_drag == self.pointer_file_drag_active()
-            && self.fullscreen_dock_can_dwell(reveal.file_drag)
+            && self.fullscreen_edge_input_ready(reveal.file_drag)
             && self.primary_fullscreen_window().as_ref() == Some(&reveal.window)
             && self
                 .output_rect()
@@ -440,6 +440,13 @@ impl Luma {
     }
 
     pub(crate) fn held_dock_press(&self) -> Option<Window> {
+        self.held_panel_press(Self::is_dock)
+    }
+
+    pub(crate) fn held_panel_press(
+        &self,
+        is_panel: impl Fn(&Self, &Window) -> bool,
+    ) -> Option<Window> {
         if !self.pressed_pointer_buttons.contains(&0x110) {
             return None;
         }
@@ -458,7 +465,7 @@ impl Luma {
         self.space
             .elements()
             .find(|window| {
-                self.is_dock(window)
+                is_panel(self, window)
                     && window
                         .toplevel()
                         .is_some_and(|top| top.wl_surface() == &root)
@@ -467,6 +474,7 @@ impl Luma {
     }
 
     pub(crate) fn retire_dock_pointer(&mut self) {
+        self.update_menu_bar_reveal(None);
         if !self.cancel_held_dock_press(None) {
             self.update_dock_reveal(None);
         }
@@ -486,7 +494,7 @@ impl Luma {
         self.dock_pointer_revealed
             || self.switcher.active
             || self.dock_keyboard_active()
-            || self.dock_popup_open(window)
+            || self.shell_popup_open_for(window)
     }
 
     pub(crate) fn fullscreen_dock_admitted(
@@ -500,10 +508,10 @@ impl Luma {
                 .fullscreen_dock_reveal
                 .as_ref()
                 .is_some_and(|reveal| reveal.timer.is_none() && &reveal.window == fullscreen)
-                || self.dock_popup_open(dock))
+                || self.shell_popup_open_for(dock))
     }
 
-    fn dock_popup_open(&self, window: &Window) -> bool {
+    pub(crate) fn shell_popup_open_for(&self, window: &Window) -> bool {
         self.active_shell_popup().is_some_and(|(root, _)| {
             window
                 .toplevel()

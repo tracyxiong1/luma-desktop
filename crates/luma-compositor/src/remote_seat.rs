@@ -73,6 +73,7 @@ impl Luma {
         // Keep the original Dock drop site in hit testing until the X11
         // source has received its paired release through the existing grab.
         self.update_dock_reveal(None);
+        self.update_menu_bar_reveal(None);
         if remember_remote_focus {
             if let Some(target) = self.remote_focus_target() {
                 self.remote_return_target = Some(target);
