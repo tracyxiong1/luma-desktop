@@ -30,7 +30,7 @@ use smithay::{
     },
 };
 mod caption;
-pub(crate) use caption::{CaptionPress, TitleClicks};
+pub(crate) use caption::{CaptionPress, TitleBarDoubleClick, TitleClicks};
 mod caption_text;
 mod caption_touch;
 pub(crate) use caption_touch::CaptionTouch;

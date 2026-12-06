@@ -61,6 +61,16 @@ Rectangle {
         if (targetWindow.visibility === Window.Maximized) targetWindow.showNormal()
         else targetWindow.showMaximized()
     }
+    function doubleClickTitleBar() {
+        if (modalBlocked || targetWindow.visibility === Window.FullScreen) return
+        switch (appearance.titleBarDoubleClick) {
+        case "none": return
+        case "minimize":
+            if (canMinimize) targetWindow.showMinimized()
+            return
+        default: zoom()
+        }
+    }
     function fullscreen() {
         if (modalBlocked || !canFullscreen) return
         if (targetWindow.visibility === Window.FullScreen) {
@@ -182,7 +192,7 @@ Rectangle {
             enabled: chrome.targetWindow.visibility === Window.Windowed
             onActiveChanged: if (active) chrome.targetWindow.startSystemMove()
         }
-        TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.zoom() }
+        TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.doubleClickTitleBar() }
         TapHandler {
             acceptedButtons: Qt.RightButton
             onTapped: point => chrome.openWindowMenu(dragZone, point.position.x, point.position.y, false)

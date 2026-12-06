@@ -215,7 +215,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               menuBarAutoHideChoice, translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
+               menuBarAutoHideChoice, titleBarDoubleClickChoice, translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck].concat(
                    hotCornerRows().flatMap(row => [row.actionControl, row.modifierControl]))
             : (section === "applications" ? defaultApplicationsPage.focusControls
@@ -299,6 +299,9 @@ ApplicationWindow {
             menu_bar_auto_hide: theme.menuBarAutoHide, menu_bar_auto_hide_control: box(menuBarAutoHideChoice),
             menu_bar_auto_hide_popup: menuBarAutoHideChoice.popup.visible,
             menu_bar_auto_hide_highlighted: menuBarAutoHideChoice.highlightedIndex,
+            title_bar_double_click: theme.titleBarDoubleClick, title_bar_double_click_control: box(titleBarDoubleClickChoice),
+            title_bar_double_click_popup: titleBarDoubleClickChoice.popup.visible,
+            title_bar_double_click_highlighted: titleBarDoubleClickChoice.highlightedIndex,
             hot_corners: hotCornerRows().map(row => ({key: row.modelData.key,
                 action: box(row.actionControl), modifier: box(row.modifierControl),
                 action_popup: row.actionControl.popup.visible, modifier_popup: row.modifierControl.popup.visible,
@@ -588,6 +591,8 @@ ApplicationWindow {
                     keywords: "accessibility animation effects 动画 减少动态效果"},
                 {title: "Hide menu bar", section: "appearance", navigation: appearanceNavigation, destination: menuBarAutoHideChoice,
                     keywords: "menu bar visibility auto hide desktop fullscreen top edge 菜单栏 自动 隐藏 全屏"},
+                {title: qsTr("Double-click title bar"), section: "appearance", navigation: appearanceNavigation,
+                    destination: titleBarDoubleClickChoice, keywords: "window titlebar fill zoom minimize title bar 双击 标题栏 填满 最小化"},
                 {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
@@ -980,6 +985,38 @@ ApplicationWindow {
                         }
                         Connections {
                             target: menuBarAutoHideChoice.popup
+                            function onOpened() { window.record() }
+                            function onClosed() { window.record() }
+                        }
+                    }
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    columns: width >= titleBarDoubleClickLabel.implicitWidth + titleBarDoubleClickChoice.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: theme.tokens.space.md
+                    Label {
+                        id: titleBarDoubleClickLabel
+                        text: qsTr("Double-click title bar")
+                    }
+                    ComboBox {
+                        id: titleBarDoubleClickChoice
+                        model: [{text: qsTr("Fill work area"), value: "fill"},
+                                {text: qsTr("Minimize"), value: "minimize"},
+                                {text: qsTr("No action"), value: "none"}]
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: indexOfValue(theme.titleBarDoubleClick)
+                        Accessible.name: titleBarDoubleClickLabel.text
+                        Accessible.onPressAction: popup.open()
+                        onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                        onActivated: index => {
+                            if (!theme.chooseTitleBarDoubleClick(valueAt(index)))
+                                currentIndex = Qt.binding(() => indexOfValue(theme.titleBarDoubleClick))
+                        }
+                        Connections {
+                            target: titleBarDoubleClickChoice.popup
                             function onOpened() { window.record() }
                             function onClosed() { window.record() }
                         }

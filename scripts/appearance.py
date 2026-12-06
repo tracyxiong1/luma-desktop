@@ -13,7 +13,8 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, 
 from PySide6.QtGui import QColor, QPalette, QFont
 
 from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
-                                    MENU_BAR_AUTO_HIDE_MODES, MODES, TOKENS_PATH, WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
+                                    MENU_BAR_AUTO_HIDE_MODES, MODES, TITLE_BAR_DOUBLE_CLICK_ACTIONS, TOKENS_PATH,
+                                    WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
                                     palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
 from window_material import WindowMaterial
@@ -92,6 +93,10 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def wallpaperClick(self):
         return self._preference.wallpaper_click
+
+    @Property(str, notify=changed)
+    def titleBarDoubleClick(self):
+        return self._preference.title_bar_double_click
 
     @Property(bool, notify=changed)
     def translucentDock(self):
@@ -242,6 +247,10 @@ class Appearance(QObject):
     @Slot(str, result=bool)
     def chooseWallpaperClick(self, mode):
         return mode in WALLPAPER_CLICK_MODES and self.save_preference(wallpaper_click=mode)
+
+    @Slot(str, result=bool)
+    def chooseTitleBarDoubleClick(self, action):
+        return action in TITLE_BAR_DOUBLE_CLICK_ACTIONS and self.save_preference(title_bar_double_click=action)
 
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):

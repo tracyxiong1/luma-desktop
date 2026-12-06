@@ -1,0 +1,27 @@
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -374,6 +374,11 @@
+     /// Whether the frame reserves a resize affordance for this X11 client.
+     pub fn server_caption_can_resize(&self) -> bool {
+         self.state.lock().unwrap().caption.is_some_and(Caption::can_resize)
++    }
++
++    /// Whether the current server caption permits minimizing its window.
++    pub fn server_caption_can_minimize(&self) -> bool {
++        self.state.lock().unwrap().caption.is_some_and(Caption::can_minimize)
+     }
+
+     /// The server caption action at a position relative to the outer window.
+--- a/src/xwayland/xwm/frame.rs
++++ b/src/xwayland/xwm/frame.rs
+@@ -80,6 +80,10 @@
+
+     pub(super) fn can_maximize(self) -> bool {
+         self.maximize
++    }
++
++    pub(super) fn can_minimize(self) -> bool {
++        self.minimize
+     }
+
+     fn buttons(self, width: i32, height: i32) -> impl Iterator<Item = (i32, X11CaptionAction)> {

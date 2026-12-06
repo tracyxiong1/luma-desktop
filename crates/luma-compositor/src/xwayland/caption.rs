@@ -1,4 +1,5 @@
 use crate::{shell_input::InputOrigin, Luma};
+use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::ButtonState,
     desktop::Window,
@@ -16,6 +17,15 @@ pub(crate) struct CaptionPress {
 
 const TITLE_CLICK_MS: u32 = 400;
 const TITLE_CLICK_DISTANCE: f64 = 5.0;
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TitleBarDoubleClick {
+    #[default]
+    Fill,
+    Minimize,
+    None,
+}
 
 struct TitleClick {
     window: Window,
@@ -67,6 +77,13 @@ impl TitleClicks {
 }
 
 impl Luma {
+    pub(crate) fn set_title_bar_double_click(&mut self, action: TitleBarDoubleClick) {
+        if self.title_bar_double_click != action {
+            self.x11_title_clicks = TitleClicks::default();
+            self.title_bar_double_click = action;
+        }
+    }
+
     pub(crate) fn refresh_deferred_x11_captions(&mut self) {
         let ready: Vec<_> = self
             .deferred_x11_captions
@@ -263,20 +280,28 @@ impl Luma {
                 .is_some_and(|(window, action)| {
                     window == click.window && action == X11CaptionAction::Move
                 })
-            || !click
-                .window
-                .x11_surface()
-                .is_some_and(|surface| surface.server_caption_can_maximize())
         {
             return;
         }
+        let Some(surface) = click.window.x11_surface() else {
+            return;
+        };
+        let action = match self.title_bar_double_click {
+            TitleBarDoubleClick::Fill if surface.server_caption_can_maximize() => {
+                X11CaptionAction::Maximize
+            }
+            TitleBarDoubleClick::Minimize if surface.server_caption_can_minimize() => {
+                X11CaptionAction::Minimize
+            }
+            _ => return,
+        };
         if previous.is_some_and(|last| {
             last.window == click.window
                 && last.origin == origin
                 && time.wrapping_sub(last.time) <= TITLE_CLICK_MS
                 && last.near(click.position)
         }) {
-            self.activate_x11_caption(&click.window, X11CaptionAction::Maximize);
+            self.activate_x11_caption(&click.window, action);
         } else {
             self.x11_title_clicks.previous = Some(click);
         }

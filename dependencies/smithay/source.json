@@ -271,6 +271,10 @@
     {
       "path": "dependencies/smithay/0067-send-only-a-notification-when-acknowledging-x11-configure.patch",
       "sha256": "ea50dfc538063b00243097250b20cccfa314b6da8ecef7c821e9f2a48a6b0520"
+    },
+    {
+      "path": "dependencies/smithay/0068-expose-x11-caption-minimize-policy.patch",
+      "sha256": "dddaf88ff975a81c3bbcf04698f901bc9346fb6f739d04cf6da70f451b14d03b"
     }
   ]
 }

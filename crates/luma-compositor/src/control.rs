@@ -739,6 +739,18 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_auto_hide");
                             }
                         }
+                        "set_title_bar_double_click" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Ok(action) =
+                                serde_json::from_value(request["action"].clone())
+                            {
+                                state.set_title_bar_double_click(action);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_title_bar_double_click");
+                            }
+                        }
                         "set_wallpaper_click" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -2028,6 +2040,7 @@ impl Luma {
             "menu_bar_auto_hide":self.menu_bar_auto_hide.name(),
             "hot_corners":self.hot_corners.bindings,
             "wallpaper_click":self.wallpaper_click.mode,
+            "title_bar_double_click":self.title_bar_double_click,
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
