@@ -1,0 +1,83 @@
+--- a/src/request.c
++++ b/src/request.c
+@@ -100,6 +100,20 @@
+ G_LOCK_DEFINE (requests);
+ static GHashTable *requests;
+ 
++typedef struct
++{
++  GWeakRef request;
++  char *sender;
++} RequestEntry;
++
++static void
++request_entry_free (RequestEntry *entry)
++{
++  g_weak_ref_clear (&entry->request);
++  g_free (entry->sender);
++  g_free (entry);
++}
++
+ static void
+ request_init (Request *request)
+ {
+@@ -131,7 +145,7 @@
+   GObjectClass *gobject_class;
+ 
+   requests = g_hash_table_new_full (g_str_hash, g_str_equal,
+-                                    NULL, NULL);
++                                    NULL, (GDestroyNotify) request_entry_free);
+ 
+   gobject_class = G_OBJECT_CLASS (klass);
+   gobject_class->finalize  = request_finalize;
+@@ -378,6 +392,7 @@
+ request_init_invocation (GDBusMethodInvocation *invocation, XdpAppInfo *app_info)
+ {
+   Request *request;
++  RequestEntry *entry;
+   guint32 r;
+   char *id = NULL;
+   const char *token;
+@@ -408,7 +423,10 @@
+     }
+ 
+   request->id = id;
+-  g_hash_table_insert (requests, id, request);
++  entry = g_new (RequestEntry, 1);
++  g_weak_ref_init (&entry->request, G_OBJECT (request));
++  entry->sender = g_strdup (request->sender);
++  g_hash_table_insert (requests, id, entry);
+ 
+   G_UNLOCK (requests);
+ 
+@@ -480,16 +498,25 @@
+   GSList *list = NULL;
+   GSList *l;
+   GHashTableIter iter;
+-  Request *request;
++  gpointer value;
+ 
+   G_LOCK (requests);
+   if (requests)
+     {
+       g_hash_table_iter_init (&iter, requests);
+-      while (g_hash_table_iter_next (&iter, NULL, (gpointer *)&request))
+-        {
+-          if (strcmp (sender, request->sender) == 0)
+-            list = g_slist_prepend (list, g_object_ref (request));
++      while (g_hash_table_iter_next (&iter, NULL, &value))
++        {
++          RequestEntry *entry = value;
++          Request *request;
++
++          if (strcmp (sender, entry->sender) != 0)
++            continue;
++
++          /* A finishing request can still be registered while its finalizer
++           * waits for this lock. Only retain requests that are still alive. */
++          request = g_weak_ref_get (&entry->request);
++          if (request)
++            list = g_slist_prepend (list, request);
+         }
+     }
+   G_UNLOCK (requests);

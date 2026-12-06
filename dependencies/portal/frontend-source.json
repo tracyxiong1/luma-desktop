@@ -31,7 +31,8 @@
     "0007-file-chooser-report-document-export-failure.patch": "e5dec48b186fdda48e56cda04ddbad03d229b10f869a21b673cca681438dbad3",
     "0008-openfile-honor-current-folder.patch": "ddc8f9c97bdab8f79458e9d893e94df0f8ad8301ce2c4380397e584c0e299bb6",
     "0009-file-chooser-save-path-hints.patch": "842599119229cc4a5fdbe99fe6eb748a5e2913c9e688289b25b65472924afda7",
-    "0010-openuri-resolve-current-scheme-handlers.patch": "cfacf2855781b2eb3ec8c7abe087f260d5c4f3bc390b19b86964c25a7b14127d"
+    "0010-openuri-resolve-current-scheme-handlers.patch": "cfacf2855781b2eb3ec8c7abe087f260d5c4f3bc390b19b86964c25a7b14127d",
+    "0011-retain-live-requests-during-sender-cleanup.patch": "f119e448ea640d9f96b3225603f467dff60ea6a4d2494640f8a3ed89d2b2ce67"
   },
   "sdk_packages": [
     {
@@ -132,7 +133,7 @@
     }
   ],
   "binaries": {
-    "xdg-desktop-portal": "65531c62f78623dffcfeee1f341cdf08c1192453400a14094042a446defcc766",
+    "xdg-desktop-portal": "81d053bd00ed058c72c867999cb72c148b67bfb2535ef2bd4c5a12652ad9601e",
     "xdg-document-portal": "e314f5cc25d26274542fd5bf13da254239efb23a21e907ae84124925bfb32d31",
     "xdg-permission-store": "8bd21a13ea3e4e6c5fe298387a58b55f8d25b3d9dd5ef9f50d1ee1b2683e79c2"
   }
