@@ -6,6 +6,7 @@ use smithay::input::keyboard::Keycode;
 
 use crate::{
     profile_storage::{self, Writer},
+    tiling::Tile,
     Luma,
 };
 
@@ -186,18 +187,7 @@ impl Luma {
             {
                 return None;
             }
-            let keyboard = self.seat.get_keyboard()?;
-            let symbol = keyboard.with_xkb_state(self, |context| {
-                let xkb = context.xkb().lock().unwrap();
-                xkb.raw_syms_for_key_in_layout(code, xkb.active_layout())
-                    .first()
-                    .map(|sym| sym.raw())
-            })?;
-            let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
-            if !letter.is_ascii_lowercase() {
-                return None;
-            }
-            Key::Letter(letter)
+            Key::Letter(self.shortcut_letter(code)?)
         };
         let matched = self
             .shortcuts
@@ -211,5 +201,73 @@ impl Luma {
                 Action::StopSharing,
             ][matched],
         )
+    }
+
+    fn shortcut_letter(&mut self, code: Keycode) -> Option<u8> {
+        let keyboard = self.seat.get_keyboard()?;
+        let symbol = keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            xkb.raw_syms_for_key_in_layout(code, xkb.active_layout())
+                .first()
+                .map(|sym| sym.raw())
+        })?;
+        let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
+        letter.is_ascii_lowercase().then_some(letter)
+    }
+
+    pub(crate) fn apply_window_shortcut(&mut self, code: Keycode, paired: bool) -> bool {
+        // The active application may still be recorded while the Shell borrows focus.
+        if self.active_shell_popup().is_some()
+            || self
+                .popup_grab
+                .as_ref()
+                .is_some_and(|grab| !grab.has_ended())
+        {
+            return false;
+        }
+        let Some(window) = self.active_window.clone() else {
+            return false;
+        };
+        if !self.can_center_window(&window)
+            || self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .and_then(|focus| self.window_for_keyboard_focus(&focus))
+                .as_ref()
+                != Some(&window)
+        {
+            return false;
+        }
+        let tiles = match code.raw() {
+            113 => Some((Tile::Left, Tile::Right)),
+            114 => Some((Tile::Right, Tile::Left)),
+            111 => Some((Tile::Top, Tile::Bottom)),
+            116 => Some((Tile::Bottom, Tile::Top)),
+            _ => None,
+        };
+        if let Some((first, second)) = tiles {
+            return if paired {
+                self.arrange_window_pair(&window, first, second, None)
+            } else {
+                self.set_window_layout(&window, first.command())
+            };
+        }
+        if paired {
+            return false;
+        }
+        let operation = match self.shortcut_letter(code) {
+            Some(b'c') => "center",
+            Some(b'f') if !self.window_is_maximized(&window) => "maximize",
+            Some(b'r') if self.window_tile(&window).is_some() => "untile",
+            Some(b'r')
+                if self.window_is_maximized(&window)
+                    || self.x11_applied_layout(&window).0 != (false, false) =>
+            {
+                "unmaximize"
+            }
+            _ => return false,
+        };
+        self.set_window_layout(&window, operation)
     }
 }

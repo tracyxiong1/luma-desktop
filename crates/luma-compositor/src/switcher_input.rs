@@ -28,6 +28,9 @@ fn logo(key: Keycode) -> bool {
 fn shift(key: Keycode) -> bool {
     matches!(key.raw(), 50 | 62)
 }
+fn control(key: Keycode) -> bool {
+    matches!(key.raw(), 37 | 105)
+}
 fn prefix_modifier(key: Keycode) -> bool {
     logo(key) || shift(key)
 }
@@ -88,7 +91,7 @@ impl SystemKeys {
                 Modifier::None => false,
                 Modifier::Super => logo(key),
                 Modifier::Shift => shift(key),
-                Modifier::Control => matches!(key.raw(), 37 | 105),
+                Modifier::Control => control(key),
                 Modifier::Alt => key.raw() == LEFT_ALT,
             })
     }
@@ -176,6 +179,11 @@ impl SystemKeys {
     fn cancel_prefix(&mut self) {
         if !self.prefix.is_empty() {
             self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
+            for pending in &self.prefix {
+                if control(pending.code) && self.physical.contains(&pending.code) {
+                    self.consumed.insert(pending.code);
+                }
+            }
             self.clear_prefix();
         }
     }
@@ -468,7 +476,9 @@ impl Luma {
                 && logo(event.code)
                 && reverse
                 && self.system_keys.physical.iter().all(|key| {
-                    *key == event.code || self.system_keys.forwarded_shifts.contains(key)
+                    *key == event.code
+                        || control(*key)
+                        || self.system_keys.forwarded_shifts.contains(key)
                 })
                 && self.switcher_pointer_ready()
                 && self
@@ -553,9 +563,14 @@ impl Luma {
             }
         }
 
+        let control_down = self.system_keys.physical.iter().any(|&key| control(key));
         let fresh_logo = pressed
             && logo(event.code)
-            && self.system_keys.physical.iter().all(|key| logo(*key))
+            && self
+                .system_keys
+                .physical
+                .iter()
+                .all(|&key| logo(key) || (control_down && (control(key) || shift(key))))
             && self.switcher_pointer_ready();
         // A bare Shift pair can toggle an active IME. Delay it until its
         // shortcut is known, or flush it in order for ordinary keyboard/pointer input.
@@ -569,7 +584,8 @@ impl Luma {
                 .fresh_key_press(event, self.capture_shell_input_origin());
         if fresh_logo
             || fresh_ime_shift
-            || (!self.system_keys.prefix.is_empty() && prefix_modifier(event.code))
+            || (!self.system_keys.prefix.is_empty()
+                && (prefix_modifier(event.code) || (logo_down && control(event.code))))
         {
             self.system_keys.prefix.push(event);
             if self.system_keys.prefix.len() >= PREFIX_LIMIT
@@ -583,6 +599,38 @@ impl Luma {
             {
                 self.flush_system_prefix();
             }
+            return true;
+        }
+        let origin = self.capture_shell_input_origin();
+        if pressed
+            && logo_down
+            && control_down
+            && self.system_keys.held_logo_prefix().is_some()
+            && self.switcher_pointer_ready()
+            && self
+                .system_keys
+                .physical
+                .iter()
+                .all(|&key| prefix_modifier(key) || control(key) || key == event.code)
+            && self.shell_input.fresh_key_press(event, origin)
+            && self
+                .system_keys
+                .prefix
+                .iter()
+                .all(|prefix| self.shell_input.fresh_key_press(*prefix, origin))
+            && self.apply_window_shortcut(event.code, reverse)
+        {
+            // Ctrl pressed before Super has already reached the app. Only
+            // claim Ctrl releases for the presses still in the prefix queue.
+            for prefix in &self.system_keys.prefix {
+                if control(prefix.code) {
+                    self.system_keys.consumed.insert(prefix.code);
+                }
+            }
+            self.system_keys.clear_prefix();
+            self.system_keys.gesture = true;
+            self.system_keys.consumed.insert(event.code);
+            self.note_input_focus_choice(event.gesture);
             return true;
         }
         let show_desktop = configured == Some(Action::ShowDesktop);
@@ -721,6 +769,11 @@ impl Luma {
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()
+            && self
+                .system_keys
+                .prefix
+                .iter()
+                .all(|prefix| prefix_modifier(prefix.code))
             && matches!(event.code.raw(), 23 | 49)
             && ((!self.system_keys.shortcut_only_prefix && !self.system_keys.shift_first_prefix())
                 || (self

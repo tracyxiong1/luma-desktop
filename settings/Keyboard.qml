@@ -137,5 +137,31 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
         }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            spacing: theme.tokens.space.sm
+            Label {
+                text: qsTr("Window Layout Shortcuts")
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+            Repeater {
+                model: [
+                    qsTr("Ctrl+Super+Arrow  Tile the active window"),
+                    qsTr("Ctrl+Super+Shift+Arrow  Arrange two windows"),
+                    qsTr("Ctrl+Super+C  Center the active window"),
+                    qsTr("Ctrl+Super+F  Fill the work area"),
+                    qsTr("Ctrl+Super+R  Restore the window")
+                ]
+                Label {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    text: modelData
+                    wrapMode: Text.WordWrap
+                }
+            }
+        }
     }
 }

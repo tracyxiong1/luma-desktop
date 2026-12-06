@@ -1286,7 +1286,7 @@ impl Luma {
                             first,
                             second,
                             companion,
-                        } => self.arrange_window_pair(window, first, second, companion),
+                        } => self.arrange_window_pair(window, first, second, Some(companion)),
                         _ => self.set_window_layout(window, operation.command()),
                     };
                     if submitted {

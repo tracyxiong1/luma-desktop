@@ -706,7 +706,7 @@ impl Luma {
         window: &Window,
         first: Tile,
         second: Tile,
-        companion: u64,
+        companion: Option<u64>,
     ) -> bool {
         if !self.can_center_window(window) {
             return false;
@@ -725,7 +725,7 @@ impl Luma {
                     && self.window_workspace(candidate) == workspace
                     && self.window_output(candidate) == Some(&output)
             })
-            .filter(|other| self.window_ids.get(*other) == Some(&companion))
+            .filter(|other| companion.is_none_or(|expected| self.window_ids.get(*other) == Some(&expected)))
             .cloned()
         else {
             return false;
