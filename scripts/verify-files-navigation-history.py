@@ -92,7 +92,7 @@ def exercise(desk, home, record):
     assert state()['selected_rows'] == [0] and state()['rows'][0]['name'] == 'Keep.txt'
     record('right click exposes both same-name folders by path and restores selection after a direct jump')
 
-    desk.send('key', 'Alt_L+Shift_L+Right')
+    desk.send('key', 'alt+shift+Right')
     expect_menu(False, 2)
     path_entry(second)
     path_entry(latest)
