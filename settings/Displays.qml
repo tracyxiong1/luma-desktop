@@ -217,8 +217,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, titleBarDoubleClickChoice, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck].concat(
-                   hotCornerRows().flatMap(row => [row.actionControl, row.modifierControl]))
+               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -230,6 +229,10 @@ ApplicationWindow {
                 : section === "usage" ? usagePage.focusControls
                 : [...outputArrangement.screenItems(), desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale,
                    secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
+        if (section === "appearance") {
+            for (const row of hotCornerRows())
+                controls.push(row.actionControl, row.modifierControl)
+        }
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
