@@ -62,6 +62,7 @@ function startupDownloadRate() {
 }
 
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
+const FRAMEBUFFER_UPDATE = 0;
 const END_CONTINUOUS_UPDATES = 150;
 
 class BrowserGestures extends GestureHandler {
@@ -103,6 +104,7 @@ class ClearRFB extends RFB {
     installCanvasDamage(this._display);
     this.initialUpdateReceived = false;
     this.continuousStopPending = false;
+    this.backgroundPixelsPaused = false;
     this.pinchControlSent = null;
     this.previewView = 'all';
     this.previewRegions = {};
@@ -194,6 +196,7 @@ class ClearRFB extends RFB {
   get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
   get continuousUpdatesEnabled() { return this._enabledContinuousUpdates; }
   get wantsContinuousUpdates() { return Boolean(this.continuousUpdatesPreference && !document.hidden); }
+  get suspendDesktopPulls() { return document.hidden && !this.viewOnly; }
 
   setContinuousUpdates(enabled) {
     if (!this.transportConnected || !this.continuousUpdatesSupported ||
@@ -214,9 +217,17 @@ class ClearRFB extends RFB {
   }
 
   _normalMsg() {
-    if (this._FBU.rects > 0 || this._sock.rQpeek8() !== END_CONTINUOUS_UPDATES) {
-      return super._normalMsg();
+    const continuingFrame = this._FBU.rects > 0;
+    const type = continuingFrame ? FRAMEBUFFER_UPDATE : this._sock.rQpeek8();
+    if (type === FRAMEBUFFER_UPDATE && this.suspendDesktopPulls) {
+      // Decode outstanding updates and health probes without letting noVNC
+      // request the whole desktop again when the frame completes.
+      if (!continuingFrame) this._sock.rQshift8();
+      const complete = this._framebufferUpdate();
+      if (complete && !this._enabledContinuousUpdates) this.backgroundPixelsPaused = true;
+      return complete;
     }
+    if (type !== END_CONTINUOUS_UPDATES) return super._normalMsg();
     this._sock.rQshift8();
     const first = !this._supportsContinuousUpdates;
     const requestedStop = this.continuousStopPending;
@@ -228,7 +239,10 @@ class ClearRFB extends RFB {
     } else {
       // ServerInit already issued the initial request. A stopped stream needs
       // a fresh incremental request after the acknowledgement.
-      if (!first) RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      if (!first) {
+        if (this.suspendDesktopPulls) this.backgroundPixelsPaused = true;
+        else RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+      }
       this.dispatchEvent(new Event('continuousupdateschange'));
     }
     return true;
@@ -1046,7 +1060,7 @@ async function connect() {
   }
 }
 
-async function updateOutput(client, connectionLease, secondaryChange = null) {
+async function updateOutput(client, connectionLease, secondaryChange = null, refreshOnForeground = false) {
   if (rfb !== client || !client.transportConnected || !client.initialUpdateReceived) return;
   if (secondaryChange) {
     // A viewport update can be awaiting capabilities while the toolbar is still usable.
@@ -1060,6 +1074,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
   outputAbort?.abort();
   const controller = new AbortController();
   outputAbort = controller;
+  if (refreshOnForeground) {
+    client.outputFocus = document.activeElement;
+    client.viewOnly = true;
+    state('resizing', '正在恢复桌面画面…');
+    reconnect.disabled = true;
+  }
   const current = () => rfb === client && generation === outputGeneration;
   async function request(path, options = {}) {
     const response = await fetch(path, { ...options,
@@ -1093,12 +1113,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
     const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
     // A local fit can change even when the already presented output stays put.
-    if (connected && !secondaryChange && !logicalChange && samePhysicalSize &&
+    const unchangedOutput = !secondaryChange && !logicalChange && samePhysicalSize &&
         capabilities.output.pending_configuration_id === null &&
         client.outputConfigurationId === target.configuration_id &&
         target.presented_configuration_id === target.configuration_id &&
         client._fbWidth === target.physical_width && client._fbHeight === target.physical_height &&
-        client.fullFrameReady) {
+        client.fullFrameReady;
+    if (connected && unchangedOutput) {
       client._updateScale();
       return;
     }
@@ -1117,7 +1138,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     client.releaseInput();
     if (!current()) return;
     client.viewOnly = true;
-    state('resizing', '正在调整桌面…');
+    state('resizing', refreshOnForeground ? '正在恢复桌面画面…' : '正在调整桌面…');
     reconnect.disabled = true;
     client.framebufferScale = scale;
     client._updateScale();
@@ -1130,9 +1151,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     // the previous lease's output change has been presented.
     const pendingPresentation = target.presented_configuration_id !== target.configuration_id ||
         capabilities.output.pending_configuration_id !== null;
-    const refreshNeeded = secondaryChange || supersedesResize || pendingPresentation ||
+    const refreshNeeded = refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
         (samePhysicalSize && logicalChange);
-    const applied = await request(endpoint, {
+    const applied = refreshOnForeground && unchangedOutput ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: connectionLease, sequence: ++outputSequence, ...change }),
     });
@@ -1217,7 +1238,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     clearTimeout(outputTimer);
     outputTimer = null;
     stopClient(client);
-    state('failed', '无法调整桌面，请重新连接。');
+    state('failed', refreshOnForeground ? '无法恢复桌面画面，请重新连接。' : '无法调整桌面，请重新连接。');
     offerReconnect();
     void retireLease(connectionLease);
   } finally {
@@ -1652,7 +1673,13 @@ window.addEventListener('focus', focusReconnectOnReturn);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) release();
   else focusReconnectOnReturn();
-  if (rfb) rfb.setContinuousUpdates(rfb.wantsContinuousUpdates);
+  const client = rfb;
+  if (!client) return;
+  client.setContinuousUpdates(client.wantsContinuousUpdates);
+  if (!document.hidden && client.backgroundPixelsPaused) {
+    client.backgroundPixelsPaused = false;
+    if (connected) updateOutput(client, lease, null, true);
+  }
 }, true);
 // A browser can miss focus loss or the hardware release while another window
 // owns focus. Reconcile before noVNC handles the next trusted input. A wheel

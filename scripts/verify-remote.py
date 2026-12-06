@@ -1615,6 +1615,8 @@ try:
             def select_viewer_tab(other, hidden):
                 (other if hidden else page).bring_to_front()
                 page.wait_for_function('hidden => document.hidden === hidden', arg=hidden, polling=50, timeout=5000)
+                if not hidden:
+                    focus_browser('Luma Desktop')
 
             def has_frame(prefix):
                 return any(frame['hex'].startswith(prefix) for frame in input_diagnostics['frames'])
@@ -1628,14 +1630,60 @@ try:
                 select_viewer_tab(other, hidden=True)
                 wait(lambda: has_frame('9600'), 'hidden viewer stops continuous updates')
                 expect(continuous).not_to_be_checked()
-                wait(lambda: has_frame('0301'), 'hidden viewer falls back to incremental requests')
+                stopped_at = next(i for i, frame in enumerate(input_diagnostics['frames'])
+                                  if frame['hex'].startswith('9600'))
+
+                def hidden_frame_requests():
+                    page.evaluate('document.hidden')
+                    return [frame['hex'] for frame in input_diagnostics['frames'][stopped_at:]
+                            if frame['hex'].startswith('03')]
+
+                health_frame = '03000000000000010001'
+                wait(lambda: hidden_frame_requests().count(health_frame) >= 2,
+                     'the hidden viewer keeps making small graphics probes')
+                assert set(hidden_frame_requests()) == {health_frame}, hidden_frame_requests()
+
+                # Change the real desktop while the browser has no desktop-sized
+                # request in flight. Returning to the tab must present this edit
+                # before it can send input from the formerly hidden canvas.
+                w = window()
+                display = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+                subprocess.run(['xdotool', 'mousemove', '--window', str(session['host_window']),
+                                str(w['x']+100), str(w['y']+180), 'click', '1', 'key', 'ctrl+End',
+                                'type', '--clearmodifiers', '--', '-background'],
+                               env=display, check=True, timeout=5)
+                expected += '-background'
+                wait(lambda: client_state()['text'] == expected, 'local input changes Notes while the viewer is hidden')
+                output = control.state()['state']['outputs'][0]
+                subprocess.run(['xdotool', 'mousemove', '--window', str(session['host_window']),
+                                str(output['physical_width']-20), '100', 'click', '1'],
+                               env=display, check=True, timeout=5)
+                wait(lambda: not client_state().get('focused') and not window()['active'],
+                     'the modified desktop is static before restoring the viewer')
                 input_diagnostics['frames'].clear()
-                select_viewer_tab(other, hidden=False)
+                connection = fault_proxy.latest()
+                connection['downstream_limit'] = connection['sent_down']
+                try:
+                    select_viewer_tab(other, hidden=False)
+                    expect(page.locator('body')).to_have_attribute('data-state', 'resizing')
+                    assert page.locator('#desktop').evaluate('node => node.inert')
+                    click(w['x']+100, w['y']+180)
+                    page.keyboard.press('z')
+                    assert client_state()['text'] == expected
+                finally:
+                    connection['downstream_limit'] = None
+                page.locator('body[data-state="connected"]').wait_for(timeout=15000)
                 expect(continuous).to_be_checked()
                 wait(lambda: has_frame('9601'), 'foreground viewer restores continuous updates')
                 assert leases[-1] == prior_lease
                 assert page.evaluate("sessionStorage.getItem('luma.viewer.encoding')") == saved_encoding
-                record('a hidden tab uses pull and foreground restores the stream on the original lease')
+                wait(same_pixels, 'foreground viewer presents the desktop edited while hidden', 15)
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type('-foreground', delay=25)
+                expected += '-foreground'
+                wait(lambda: client_state()['text'] == expected, 'fresh pixels restore input to the original editor')
+                record('hidden tab only probes graphics and foreground presents fresh pixels before accepting input')
 
                 input_diagnostics['frames'].clear()
                 connection = fault_proxy.latest()
