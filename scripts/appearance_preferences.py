@@ -10,6 +10,7 @@ TOKENS_PATH = Path(__file__).resolve().parents[1] / 'ui/tokens.json'
 MODES = ('light', 'dark', 'auto')
 DOCK_SIZES = ('small', 'medium', 'large')
 DOCK_POSITIONS = ('bottom', 'left', 'right')
+MENU_BAR_AUTO_HIDE_MODES = ('always', 'desktop', 'fullscreen', 'never')
 
 
 def valid_schedule(light_at, dark_at):
@@ -34,6 +35,7 @@ class Preferences:
     dock_size: str = 'medium'
     dock_position: str = 'bottom'
     dock_magnification: bool = False
+    menu_bar_auto_hide: str = 'fullscreen'
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -65,6 +67,8 @@ class Preferences:
             value['dock_position'] = self.dock_position
         if self.dock_magnification:
             value['dock_magnification'] = True
+        if self.menu_bar_auto_hide != Preferences.menu_bar_auto_hide:
+            value['menu_bar_auto_hide'] = self.menu_bar_auto_hide
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
         if self.accent != Preferences.accent:
@@ -104,6 +108,7 @@ def read_preference(path, source):
     dock_size = preference.get('dock_size', Preferences.dock_size)
     dock_position = preference.get('dock_position', Preferences.dock_position)
     dock_magnification = preference.get('dock_magnification', False)
+    menu_bar_auto_hide = preference.get('menu_bar_auto_hide', Preferences.menu_bar_auto_hide)
     light_at = preference.get('light_at', Preferences.light_at)
     dark_at = preference.get('dark_at', Preferences.dark_at)
     accent = preference.get('accent', Preferences.accent)
@@ -113,9 +118,10 @@ def read_preference(path, source):
             or type(translucent_popups) is not bool or type(application_blur) is not bool
             or type(dock_auto_hide) is not bool or dock_size not in DOCK_SIZES
             or dock_position not in DOCK_POSITIONS or type(dock_magnification) is not bool
+            or menu_bar_auto_hide not in MENU_BAR_AUTO_HIDE_MODES
             or not valid_schedule(light_at, dark_at)
             or not isinstance(accent, str) or accent not in source['accents']):
         raise ValueError('Invalid appearance preference')
     return Preferences(scheme, reduced, contrast, light_at, dark_at, accent,
                        translucent_menu_bar, translucent_dock, translucent_popups, application_blur, dock_auto_hide,
-                       dock_size, dock_position, dock_magnification)
+                       dock_size, dock_position, dock_magnification, menu_bar_auto_hide)

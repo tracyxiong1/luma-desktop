@@ -170,9 +170,14 @@ impl Luma {
     }
 
     pub(crate) fn desktop_items_keyboard_active(&self) -> bool {
-        self.dock_keyboard.current.as_ref().is_some_and(|saved| {
-            saved.kind == ShellEntryTarget::DesktopItems && self.dock_context_valid(saved)
-        })
+        self.panel_keyboard_active(ShellEntryTarget::DesktopItems)
+    }
+
+    pub(crate) fn panel_keyboard_active(&self, target: ShellEntryTarget) -> bool {
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .is_some_and(|saved| saved.kind == target && self.dock_context_valid(saved))
     }
 
     pub(crate) fn enter_desktop_items_dialog(&mut self, window: &Window) -> bool {

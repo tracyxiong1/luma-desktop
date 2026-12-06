@@ -215,7 +215,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
+               menuBarAutoHideChoice, translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
@@ -287,6 +287,9 @@ ApplicationWindow {
             scrolling: activePage().contentItem.moving, content_y: activePage().contentItem.contentY,
             reduce_motion: theme.reduceMotion, theme_error: theme.error, motion_control: box(reduceMotionCheck),
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
+            menu_bar_auto_hide: theme.menuBarAutoHide, menu_bar_auto_hide_control: box(menuBarAutoHideChoice),
+            menu_bar_auto_hide_popup: menuBarAutoHideChoice.popup.visible,
+            menu_bar_auto_hide_highlighted: menuBarAutoHideChoice.highlightedIndex,
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
             dock_auto_hide: theme.dockAutoHide, dock_auto_hide_control: box(dockAutoHideCheck),
@@ -570,6 +573,8 @@ ApplicationWindow {
                     keywords: "accessibility high contrast 对比度 无障碍"},
                 {title: "Reduce motion", section: "appearance", navigation: appearanceNavigation, destination: reduceMotionCheck,
                     keywords: "accessibility animation effects 动画 减少动态效果"},
+                {title: "Hide menu bar", section: "appearance", navigation: appearanceNavigation, destination: menuBarAutoHideChoice,
+                    keywords: "menu bar visibility auto hide desktop fullscreen top edge 菜单栏 自动 隐藏 全屏"},
                 {title: "Translucent menu bar", section: "appearance", navigation: appearanceNavigation, destination: translucentMenuBarCheck,
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
@@ -927,6 +932,40 @@ ApplicationWindow {
                     // Keep the check mark tied to the saved setting on write failure.
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseReducedMotion(!theme.reduceMotion)
+                }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    columns: width >= menuBarAutoHideLabel.implicitWidth + menuBarAutoHideChoice.implicitWidth + columnSpacing ? 2 : 1
+                    columnSpacing: theme.tokens.space.md
+                    Label {
+                        id: menuBarAutoHideLabel
+                        text: qsTr("Hide menu bar")
+                    }
+                    ComboBox {
+                        id: menuBarAutoHideChoice
+                        model: [{text: qsTr("Always"), value: "always"},
+                                {text: qsTr("On Desktop"), value: "desktop"},
+                                {text: qsTr("In Full Screen"), value: "fullscreen"},
+                                {text: qsTr("Never"), value: "never"}]
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: indexOfValue(theme.menuBarAutoHide)
+                        Accessible.name: menuBarAutoHideLabel.text
+                        Accessible.description: qsTr("Move the pointer to the top edge or press Super+F2 to show the hidden menu bar.")
+                        Accessible.onPressAction: popup.open()
+                        onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                        onActivated: index => {
+                            if (!theme.chooseMenuBarAutoHide(valueAt(index)))
+                                currentIndex = Qt.binding(() => indexOfValue(theme.menuBarAutoHide))
+                        }
+                        Connections {
+                            target: menuBarAutoHideChoice.popup
+                            function onOpened() { window.record() }
+                            function onClosed() { window.record() }
+                        }
+                    }
                 }
                 CheckBox {
                     id: translucentMenuBarCheck

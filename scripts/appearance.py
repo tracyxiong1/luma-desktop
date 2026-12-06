@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
-from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, MODES, TOKENS_PATH, Preferences, palette_colors,
+from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, MENU_BAR_AUTO_HIDE_MODES, MODES, TOKENS_PATH, Preferences, palette_colors,
                                     preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
 from window_material import WindowMaterial
@@ -79,6 +79,10 @@ class Appearance(QObject):
     @Property(bool, notify=changed)
     def translucentMenuBar(self):
         return self._preference.translucent_menu_bar
+
+    @Property(str, notify=changed)
+    def menuBarAutoHide(self):
+        return self._preference.menu_bar_auto_hide
 
     @Property(bool, notify=changed)
     def translucentDock(self):
@@ -211,6 +215,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseTranslucentMenuBar(self, enabled):
         return self.save_preference(translucent_menu_bar=enabled)
+
+    @Slot(str, result=bool)
+    def chooseMenuBarAutoHide(self, mode):
+        return mode in MENU_BAR_AUTO_HIDE_MODES and self.save_preference(menu_bar_auto_hide=mode)
 
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):

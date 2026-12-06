@@ -385,7 +385,7 @@ impl Luma {
             && self.held_dock_press().is_some();
         let release_held_bar = !pressed
             && button == 0x110
-            && self.fullscreen_menu_bar_reveal.is_some()
+            && self.menu_bar_reveal.is_some()
             && self.held_panel_press(Self::is_menu_bar).is_some();
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);

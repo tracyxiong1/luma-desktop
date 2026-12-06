@@ -726,6 +726,19 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
+                        "set_menu_bar_auto_hide" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(mode) = request["mode"]
+                                .as_str()
+                                .and_then(crate::menu_bar_visibility::MenuBarAutoHide::parse)
+                            {
+                                state.set_menu_bar_auto_hide(mode);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_menu_bar_auto_hide");
+                            }
+                        }
                         "set_dock_auto_hide" | "set_dock_layout" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -1990,6 +2003,7 @@ impl Luma {
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "dock_auto_hide":self.dock_auto_hide,
+            "menu_bar_auto_hide":self.menu_bar_auto_hide.name(),
             "dock_size":self.dock_size.name(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),

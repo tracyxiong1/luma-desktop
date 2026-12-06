@@ -241,7 +241,7 @@ impl Luma {
 
     pub fn refresh_modal_pointer(&mut self) {
         self.discard_inactive_fullscreen_dock_reveal();
-        self.discard_inactive_fullscreen_menu_bar();
+        self.discard_inactive_menu_bar_reveal();
         if !self.remote_input.allows_input() {
             return;
         }

@@ -335,8 +335,9 @@ impl Luma {
     pub fn output_work_area(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
         let mut area = self.space.output_geometry(output)?;
         if self.space.outputs().next() == Some(output) {
-            area.loc.y += MENU_BAR_HEIGHT;
-            area.size.h = (area.size.h - MENU_BAR_HEIGHT).max(1);
+            let menu_bar = self.menu_bar_reservation();
+            area.loc.y += menu_bar;
+            area.size.h = (area.size.h - menu_bar).max(1);
             if !self.dock_auto_hide {
                 area.size.h = (area.size.h - self.bottom_dock_clearance()).max(1);
                 area = self.inset_dock_sides(area);
@@ -1647,8 +1648,11 @@ impl Luma {
         let fit = self.presentation_fit(window);
         let fullscreen_dock = self.is_dock(window)
             && fullscreen.is_some_and(|full| self.fullscreen_dock_admitted(window, output, full));
+        let menu_bar = self.is_menu_bar(window);
+        let exposed_menu_bar = menu_bar && self.menu_bar_admitted(window, output, fullscreen);
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
+            && (!menu_bar || exposed_menu_bar)
             && (!self.dock_auto_hide || !self.is_dock(window) || fullscreen_dock || self.dock_admitted(window))
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
             // A client can attach a wider buffer than the fullscreen configure.
@@ -1677,7 +1681,7 @@ impl Luma {
             && fullscreen.is_none_or(|full| {
                 self.is_window_descendant(window, full)
                     || fullscreen_dock
-                    || (self.is_menu_bar(window) && self.fullscreen_menu_bar_admitted(window, output, full))
+                    || exposed_menu_bar
                     || self.is_content_dialog(window)
                     || self.is_trusted_portal_window(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
