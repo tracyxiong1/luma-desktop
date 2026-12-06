@@ -12,8 +12,9 @@ import time
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
-from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, MENU_BAR_AUTO_HIDE_MODES, MODES, TOKENS_PATH, Preferences, palette_colors,
-                                    preference_path, read_preference, seconds_until_local_minute, valid_schedule)
+from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
+                                    MENU_BAR_AUTO_HIDE_MODES, MODES, TOKENS_PATH, Preferences, hot_corner_document,
+                                    palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
 from window_material import WindowMaterial
 
@@ -83,6 +84,10 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def menuBarAutoHide(self):
         return self._preference.menu_bar_auto_hide
+
+    @Property('QVariantMap', notify=changed)
+    def hotCorners(self):
+        return hot_corner_document(self._preference.hot_corners)
 
     @Property(bool, notify=changed)
     def translucentDock(self):
@@ -220,6 +225,16 @@ class Appearance(QObject):
     def chooseMenuBarAutoHide(self, mode):
         return mode in MENU_BAR_AUTO_HIDE_MODES and self.save_preference(menu_bar_auto_hide=mode)
 
+    @Slot(str, str, result=bool)
+    def chooseHotCornerAction(self, corner, action):
+        return corner in HOT_CORNER_NAMES and action in HOT_CORNER_ACTIONS and self.save_preference(
+            hot_corner_change=(corner, {'action': action}))
+
+    @Slot(str, str, result=bool)
+    def chooseHotCornerModifier(self, corner, modifier):
+        return corner in HOT_CORNER_NAMES and modifier in HOT_CORNER_MODIFIERS and self.save_preference(
+            hot_corner_change=(corner, {'modifier': modifier}))
+
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):
         return self.save_preference(translucent_dock=enabled)
@@ -267,7 +282,7 @@ class Appearance(QObject):
         self.record()
         return False
 
-    def save_preference(self, *, expected_schedule=None, **changes):
+    def save_preference(self, *, expected_schedule=None, hot_corner_change=None, **changes):
         temporary = None
         try:
             # A Settings window may be stale. Merge the individual change
@@ -282,6 +297,12 @@ class Appearance(QObject):
                 if expected_schedule is not None and (previous.light_at, previous.dark_at) != expected_schedule:
                     self.apply(previous, clear_error=False)
                     return self.report_error('The schedule changed elsewhere. Reset the fields and try again.')
+                if hot_corner_change is not None:
+                    corner, update = hot_corner_change
+                    index = HOT_CORNER_NAMES.index(corner)
+                    bindings = list(previous.hot_corners)
+                    bindings[index] = replace(bindings[index], **update)
+                    changes['hot_corners'] = tuple(bindings)
                 preference = replace(previous, **changes)
                 fd, temporary = tempfile.mkstemp(prefix='.appearance-', dir=self.path.parent)
                 with os.fdopen(fd, 'w') as output:

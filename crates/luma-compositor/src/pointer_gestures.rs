@@ -135,6 +135,7 @@ impl Luma {
             return;
         }
         if let Phase::Begin { fingers } = event.phase {
+            self.cancel_hot_corner_dwell();
             if !self.pressed_pointer_buttons.is_empty() {
                 return;
             }
@@ -331,6 +332,7 @@ impl Luma {
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
+        self.reset_hot_corner_visit();
         self.reset_fullscreen_dock_reveal();
         self.update_menu_bar_reveal(None);
         self.cancel_host_pointer_gesture();

@@ -22,6 +22,7 @@ mod handlers;
 mod content_input;
 mod grabs;
 mod gtk_shell;
+mod hot_corners;
 mod ime_gate;
 mod input;
 mod keyboard_layout;

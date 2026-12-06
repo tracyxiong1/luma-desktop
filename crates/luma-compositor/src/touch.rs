@@ -31,6 +31,12 @@ pub(crate) struct TouchSequence {
     pub(crate) workspace_swipe: Option<crate::touch_workspace::TouchWorkspaceSwipe>,
 }
 
+impl TouchSequence {
+    pub(crate) fn is_idle(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
 impl Luma {
     pub(crate) fn validate_touch_target(&mut self) {
         if !self.x11_caption_touch_valid()
@@ -53,6 +59,7 @@ impl Luma {
         position: Option<Point<f64, Logical>>,
         time: u32,
     ) {
+        self.cancel_hot_corner_dwell();
         self.validate_touch_target();
         let first = self.touch_sequence.slots.is_empty();
         if !self.touch_sequence.slots.insert(slot) {

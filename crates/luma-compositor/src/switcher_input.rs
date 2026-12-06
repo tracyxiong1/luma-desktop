@@ -78,6 +78,21 @@ impl SystemKeys {
         self.physical.iter().any(|&key| shift(key))
     }
 
+    pub(crate) fn matches_hot_corner_modifier(&self, modifier: crate::hot_corners::Modifier) -> bool {
+        use crate::hot_corners::Modifier;
+        if modifier == Modifier::None {
+            return self.physical_idle();
+        }
+        !self.physical_idle()
+            && self.physical.iter().all(|&key| match modifier {
+                Modifier::None => false,
+                Modifier::Super => logo(key),
+                Modifier::Shift => shift(key),
+                Modifier::Control => matches!(key.raw(), 37 | 105),
+                Modifier::Alt => key.raw() == LEFT_ALT,
+            })
+    }
+
     fn emergency_exit_chord(&self, key: Keycode) -> bool {
         !self.remote_input_cleanup
             && key.raw() == EMERGENCY_EXIT_KEY

@@ -216,7 +216,8 @@ ApplicationWindow {
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
+               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck].concat(
+                   hotCornerRows().flatMap(row => [row.actionControl, row.modifierControl]))
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -234,6 +235,14 @@ ApplicationWindow {
             return item === candidate
         })
         revealControl(section === "usage" ? usagePage.revealTarget(control) : control)
+    }
+    function hotCornerRows() {
+        const rows = []
+        for (let i = 0; i < hotCornerRepeater.count; ++i) {
+            const row = hotCornerRepeater.itemAt(i)
+            if (row) rows.push(row)
+        }
+        return rows
     }
     function focusedSidebarItem() {
         let item = activeFocusItem
@@ -290,6 +299,10 @@ ApplicationWindow {
             menu_bar_auto_hide: theme.menuBarAutoHide, menu_bar_auto_hide_control: box(menuBarAutoHideChoice),
             menu_bar_auto_hide_popup: menuBarAutoHideChoice.popup.visible,
             menu_bar_auto_hide_highlighted: menuBarAutoHideChoice.highlightedIndex,
+            hot_corners: hotCornerRows().map(row => ({key: row.modelData.key,
+                action: box(row.actionControl), modifier: box(row.modifierControl),
+                action_popup: row.actionControl.popup.visible, modifier_popup: row.modifierControl.popup.visible,
+                action_highlighted: row.actionControl.highlightedIndex, modifier_highlighted: row.modifierControl.highlightedIndex})),
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
             dock_auto_hide: theme.dockAutoHide, dock_auto_hide_control: box(dockAutoHideCheck),
@@ -587,6 +600,9 @@ ApplicationWindow {
                     keywords: "dock left bottom right 程序坞 位置 左侧 底部 右侧"},
                 {title: "Magnify Dock icons", section: "appearance", navigation: appearanceNavigation,
                     destination: dockMagnificationCheck, keywords: "dock hover enlarge 程序坞 放大 悬停"},
+                {title: qsTr("Hot Corners"), section: "appearance", navigation: appearanceNavigation,
+                    destination: hotCornerRepeater.itemAt(0)?.actionControl,
+                    keywords: "corner dwell show desktop window application overview 热角 显示桌面 总览"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
                     keywords: "transparency blur material 弹窗 透明"},
                 {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
@@ -1058,6 +1074,93 @@ ApplicationWindow {
                     checked: theme.dockMagnification
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseDockMagnification(!theme.dockMagnification)
+                }
+                Label {
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Hot Corners")
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    wrapMode: Text.WordWrap
+                    color: theme.tokens.colors.muted
+                    text: qsTr("Pause at a screen corner to run its action. Hold the selected key before entering the corner.")
+                }
+                Repeater {
+                    id: hotCornerRepeater
+                    model: [{key: "top_left", name: qsTr("Top left")},
+                            {key: "top_right", name: qsTr("Top right")},
+                            {key: "bottom_left", name: qsTr("Bottom left")},
+                            {key: "bottom_right", name: qsTr("Bottom right")}]
+                    delegate: GridLayout {
+                        id: cornerRow
+                        required property var modelData
+                        property alias actionControl: cornerActionChoice
+                        property alias modifierControl: cornerModifierChoice
+                        readonly property var binding: theme.hotCorners[modelData.key]
+                        Layout.fillWidth: true
+                        Layout.leftMargin: theme.tokens.space.page
+                        Layout.rightMargin: theme.tokens.space.page
+                        columns: width >= 420 ? 3 : 1
+                        columnSpacing: theme.tokens.space.md
+                        Label {
+                            text: cornerRow.modelData.name
+                            Layout.preferredWidth: 90
+                        }
+                        ComboBox {
+                            id: cornerActionChoice
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            model: [{text: qsTr("Off"), value: "off"},
+                                    {text: qsTr("Show Desktop"), value: "show_desktop"},
+                                    {text: qsTr("Window Overview"), value: "window_overview"},
+                                    {text: qsTr("Application Overview"), value: "application_overview"}]
+                            textRole: "text"
+                            valueRole: "value"
+                            currentIndex: indexOfValue(cornerRow.binding.action)
+                            Accessible.name: qsTr("%1 corner action").arg(cornerRow.modelData.name)
+                            Accessible.onPressAction: popup.open()
+                            onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                            onActivated: index => {
+                                if (!theme.chooseHotCornerAction(cornerRow.modelData.key, valueAt(index)))
+                                    currentIndex = Qt.binding(() => indexOfValue(cornerRow.binding.action))
+                            }
+                            Connections {
+                                target: cornerActionChoice.popup
+                                function onOpened() { window.record() }
+                                function onClosed() { window.record() }
+                            }
+                        }
+                        ComboBox {
+                            id: cornerModifierChoice
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            enabled: cornerRow.binding.action !== "off"
+                            model: [{text: qsTr("No modifier"), value: "none"},
+                                    {text: qsTr("Hold Super"), value: "super"},
+                                    {text: qsTr("Hold Ctrl"), value: "control"},
+                                    {text: qsTr("Hold Shift"), value: "shift"},
+                                    {text: qsTr("Hold Alt"), value: "alt"}]
+                            textRole: "text"
+                            valueRole: "value"
+                            currentIndex: indexOfValue(cornerRow.binding.modifier)
+                            Accessible.name: qsTr("%1 corner modifier").arg(cornerRow.modelData.name)
+                            Accessible.onPressAction: popup.open()
+                            onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                            onActivated: index => {
+                                if (!theme.chooseHotCornerModifier(cornerRow.modelData.key, valueAt(index)))
+                                    currentIndex = Qt.binding(() => indexOfValue(cornerRow.binding.modifier))
+                            }
+                            Connections {
+                                target: cornerModifierChoice.popup
+                                function onOpened() { window.record() }
+                                function onClosed() { window.record() }
+                            }
+                        }
+                    }
                 }
                 CheckBox {
                     id: translucentPopupsCheck

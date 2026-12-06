@@ -491,6 +491,7 @@ impl Luma {
         self.workspace_input_boundary();
     }
     pub(crate) fn workspace_input_boundary(&mut self) {
+        self.cancel_hot_corner_dwell();
         self.reset_fullscreen_dock_reveal();
         self.update_menu_bar_reveal(None);
         self.screen_keyboard.cancel_pointer();

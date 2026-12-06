@@ -629,6 +629,7 @@ class Desktop(QObject):
         self._appearance = appearance
         self._menu_bar_material = None
         self._menu_bar_auto_hide = None
+        self._hot_corners = None
         self._dock_material = None
         self._dock_layout = None
         self._popup_material = None
@@ -1105,6 +1106,10 @@ class Desktop(QObject):
         if mode != self._menu_bar_auto_hide:
             self._menu_bar_auto_hide = mode
             self.command("set_menu_bar_auto_hide", mode=mode)
+        bindings = self._appearance.hotCorners
+        if bindings != self._hot_corners:
+            self._hot_corners = bindings
+            self.command("set_hot_corners", bindings=bindings)
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1165,6 +1170,7 @@ class Desktop(QObject):
                     self._registered = True
                     self._menu_bar_material = None
                     self._menu_bar_auto_hide = None
+                    self._hot_corners = None
                     self._dock_material = None
                     self._dock_layout = None
                     self._popup_material = None

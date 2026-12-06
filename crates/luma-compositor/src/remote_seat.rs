@@ -32,6 +32,7 @@ impl Luma {
     }
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
+        self.reset_hot_corner_visit();
         self.clipboard_copy = None;
         self.protected_paste = None;
         self.clipboard_reads = Default::default();

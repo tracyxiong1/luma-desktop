@@ -1,5 +1,5 @@
 """Appearance preferences and palette shared by the desktop and Settings portal."""
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
@@ -11,12 +11,36 @@ MODES = ('light', 'dark', 'auto')
 DOCK_SIZES = ('small', 'medium', 'large')
 DOCK_POSITIONS = ('bottom', 'left', 'right')
 MENU_BAR_AUTO_HIDE_MODES = ('always', 'desktop', 'fullscreen', 'never')
+HOT_CORNER_NAMES = ('top_left', 'top_right', 'bottom_left', 'bottom_right')
+HOT_CORNER_ACTIONS = ('off', 'show_desktop', 'window_overview', 'application_overview')
+HOT_CORNER_MODIFIERS = ('none', 'super', 'control', 'shift', 'alt')
 
 
 def valid_schedule(light_at, dark_at):
     clock = r'(?:[01][0-9]|2[0-3]):[0-5][0-9]'
     return light_at != dark_at and all(isinstance(value, str) and re.fullmatch(clock, value)
                                        for value in (light_at, dark_at))
+
+
+@dataclass(frozen=True)
+class HotCorner:
+    action: str = 'off'
+    modifier: str = 'none'
+
+
+def hot_corner_document(bindings):
+    return {name: asdict(binding) for name, binding in zip(HOT_CORNER_NAMES, bindings, strict=True)}
+
+
+def read_hot_corners(value):
+    if not isinstance(value, dict) or any(name not in HOT_CORNER_NAMES for name in value):
+        raise ValueError('Invalid hot corners preference')
+    for binding in value.values():
+        if (not isinstance(binding, dict) or set(binding) != {'action', 'modifier'}
+                or binding['action'] not in HOT_CORNER_ACTIONS
+                or binding['modifier'] not in HOT_CORNER_MODIFIERS):
+            raise ValueError('Invalid hot corners preference')
+    return tuple(HotCorner(**value.get(name, {})) for name in HOT_CORNER_NAMES)
 
 
 @dataclass(frozen=True)
@@ -36,6 +60,7 @@ class Preferences:
     dock_position: str = 'bottom'
     dock_magnification: bool = False
     menu_bar_auto_hide: str = 'fullscreen'
+    hot_corners: tuple[HotCorner, ...] = (HotCorner(),) * len(HOT_CORNER_NAMES)
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -69,6 +94,10 @@ class Preferences:
             value['dock_magnification'] = True
         if self.menu_bar_auto_hide != Preferences.menu_bar_auto_hide:
             value['menu_bar_auto_hide'] = self.menu_bar_auto_hide
+        if self.hot_corners != Preferences.hot_corners:
+            value['hot_corners'] = {name: asdict(binding)
+                                    for name, binding in zip(HOT_CORNER_NAMES, self.hot_corners, strict=True)
+                                    if binding != HotCorner()}
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
         if self.accent != Preferences.accent:
@@ -124,4 +153,5 @@ def read_preference(path, source):
         raise ValueError('Invalid appearance preference')
     return Preferences(scheme, reduced, contrast, light_at, dark_at, accent,
                        translucent_menu_bar, translucent_dock, translucent_popups, application_blur, dock_auto_hide,
-                       dock_size, dock_position, dock_magnification, menu_bar_auto_hide)
+                       dock_size, dock_position, dock_magnification, menu_bar_auto_hide,
+                       read_hot_corners(preference.get('hot_corners', {})))

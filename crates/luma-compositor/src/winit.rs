@@ -1360,6 +1360,7 @@ pub fn init_winit(
                 }
                 WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event, host_scale),
                 WinitEvent::CursorLeft => {
+                    state.reset_hot_corner_visit();
                     state.retire_dock_pointer();
                     state.needs_redraw |= state.cursor.surface().is_some();
                     state.cursor.inside = false;
@@ -1370,6 +1371,7 @@ pub fn init_winit(
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
+                    state.reset_hot_corner_visit();
                     state.retire_dock_pointer();
                     state.screen_keyboard.cancel_pointer();
                     state.cancel_work_rail_keyboard();

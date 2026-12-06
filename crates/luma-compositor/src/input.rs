@@ -129,6 +129,7 @@ impl Luma {
         );
         match event {
             InputEvent::Keyboard { event, .. } => {
+                self.cancel_hot_corner_dwell();
                 let code = event.key_code().raw().saturating_sub(8);
                 let pressed = event.state() == KeyState::Pressed;
                 if code == 1 && pressed {
@@ -179,6 +180,7 @@ impl Luma {
                 self.update_dock_reveal(position);
                 self.update_menu_bar_reveal(position);
                 let Some(pos) = position else {
+                    self.reset_hot_corner_visit();
                     return;
                 };
                 self.cursor.inside = true;
@@ -206,6 +208,7 @@ impl Luma {
                     pointer.motion(self, under, &motion);
                     pointer.frame(self);
                 }
+                self.hot_corner_motion(position);
                 self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
             }
             InputEvent::PointerButton { event, .. } => {
@@ -222,6 +225,7 @@ impl Luma {
                 );
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.cancel_hot_corner_dwell();
                 self.finish_deferred_pointer_motion();
                 let source = event.source();
                 let finger = source == AxisSource::Finger;
@@ -365,6 +369,7 @@ impl Luma {
     ) {
         let pressed = button_state == ButtonState::Pressed;
         if pressed {
+            self.cancel_hot_corner_dwell();
             self.cancel_fullscreen_dock_dwell();
             self.clipboard_reads.end_menu_replay();
             self.cancel_host_pointer_gesture();

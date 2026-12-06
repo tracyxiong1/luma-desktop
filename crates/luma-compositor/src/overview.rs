@@ -443,6 +443,14 @@ impl Luma {
         self.overview.revision
     }
 
+    pub(crate) fn start_overview_from_corner(&mut self, scope: Scope) -> bool {
+        self.open_overview(
+            scope,
+            self.remote_focus_target(),
+            Some(self.start_time.elapsed().as_millis() as u32),
+        )
+    }
+
     pub(crate) fn start_overview_from_menu(
         &mut self,
         scope: Scope,
