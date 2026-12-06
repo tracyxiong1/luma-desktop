@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Drive the Files back and forward history popups in a real session."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import traceback
+
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+
+
+def exercise(desk, home, record):
+    first, second = (home/name/'Shared' for name in ('Source', 'Target'))
+    for path in (first, second):
+        path.mkdir(parents=True)
+    latest = home/'Current'
+    latest.mkdir()
+    (first/'Keep.txt').write_text('selected file')
+    extra = [home/f'Location {index:02d}' for index in range(12)]
+    for path in extra:
+        path.mkdir()
+    branch = home/'New branch'
+    branch.mkdir()
+    window = desk.open_app('Files', FILES)
+
+    def state():
+        return APP['files_state'](desk.run)
+
+    def ui():
+        return state().get('ui', {})
+
+    def menu():
+        return ui().get('navigationHistory')
+
+    def expect(path, *, active=0, tabs=None):
+        return APP['expect_tabs'](desk.run, tabs or [path], active)
+
+    def go(path):
+        APP['navigate'](desk, path)
+        expect(path)
+
+    def move_to(box):
+        current = desk.window(FILES)
+        scale = desk.state()['outputs'][0]['scale']
+        offset = current['geometry_offset']
+        desk.send('mousemove', round((current['x'] - offset['x'] + box['x'] + box['width']/2)*scale),
+                  round((current['y'] - offset['y'] + box['y'] + box['height']/2)*scale))
+
+    def back_menu(count):
+        button = wait(lambda: ui().get('back', {}).get('enabled') and ui()['back'],
+                      'Back button is ready')
+        move_to(button)
+        desk.send('click', 3)
+        return expect_menu(True, count)
+
+    def expect_menu(backwards, count):
+        return wait(lambda: (view := menu()) and view['backwards'] is backwards and view['count'] == count and view,
+                    f'{count} entries in the appropriate history menu')
+
+    def path_entry(path):
+        return wait(lambda: next((row['geometry'] for row in (menu() or {}).get('rows', ())
+                                  if row['path'] == str(path)), None), 'visible history entry '+str(path))
+
+    def choose(path):
+        desk.click(desk.window(FILES), path_entry(path))
+        expect(path)
+        wait(lambda: not menu() and ui()['listingFocused'], 'the history closes and Files list regains focus')
+
+    expect(home)
+    go(first)
+    row = wait(lambda: next((item['geometry'] for item in ui().get('visibleRows', ())
+                            if item['name'] == 'Keep.txt'), None), 'the file to retain is visible')
+    desk.click(desk.window(FILES), row)
+    wait(lambda: state()['selected_rows'] == [0], 'the file is selected before navigation')
+    go(second)
+    go(latest)
+    back_menu(3)
+    path_entry(second)
+    path_entry(first)
+    choose(first)
+    assert state()['selected_rows'] == [0] and state()['rows'][0]['name'] == 'Keep.txt'
+    record('right click exposes both same-name folders by path and restores selection after a direct jump')
+
+    desk.send('key', 'Alt_L+Shift_L+Right')
+    expect_menu(False, 2)
+    path_entry(second)
+    path_entry(latest)
+    desk.send('key', 'Down', 'Return')
+    expect(latest)
+    wait(lambda: not menu() and ui()['listingFocused'], 'the keyboard jump returns to the file list')
+    record('the Forward shortcut and keyboard choose a later entry without truncating history')
+
+    move_to(ui()['back'])
+    desk.send('mousedown', 1)
+    try:
+        expect_menu(True, 3)
+    finally:
+        desk.send('mouseup', 1)
+    expect_menu(True, 3)
+    expect(latest)
+    desk.send('key', 'Escape')
+    wait(lambda: not menu(), 'Escape closes the held-back popup')
+    expect(latest)
+    record('holding Back opens history without stepping and Escape leaves navigation unchanged')
+
+    back_menu(3)
+    desk.send('key', 'Escape')
+    wait(lambda: not menu(), 'the original tab menu closes')
+    desk.send('key', 'ctrl+t')
+    expect(latest, active=1, tabs=[latest, latest])
+    wait(lambda: not ui().get('back', {}).get('enabled', True), 'the fresh tab has no back history')
+    desk.send('key', 'ctrl+w')
+    expect(latest)
+    back_menu(3)
+    desk.send('key', 'Escape')
+    wait(lambda: not menu(), 'returning to the original tab restores its own history')
+    record('tabs with the same current path retain independent history')
+
+    desk.click(desk.window(FILES), ui()['back'])
+    expect(second)
+    wait(lambda: ui().get('forward', {}).get('enabled'), 'Forward is enabled after one Back step')
+    desk.click(desk.window(FILES), ui()['forward'])
+    expect(latest)
+    record('ordinary toolbar clicks still move by one location in either direction')
+
+    for path in extra:
+        go(path)
+    count = 3 + len(extra)
+    view = back_menu(count)
+    assert view['viewport']['height'] < 32 * count
+    desk.send('key', 'End')
+    wait(lambda: (view := menu()) and view['current'] == count - 1 and view['contentY'] > 0,
+         'End scrolls to the actual oldest item')
+    path_entry(home)
+    desk.send('key', 'Return')
+    expect(home)
+    record('a scrollable history keeps its oldest location reachable by keyboard')
+
+    # Resize only this test's isolated nested compositor window.
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: ui().get('shortBrowser') and desk.window(FILES)['id'] == window['id'],
+         'the same Files window reaches compact height')
+    desk.click(desk.window(FILES), ui()['compactActionsButton'])
+    for _ in range(35):
+        actions = ui().get('compactActions', ())
+        if any(item['name'] == 'forwardHistory' and item['geometry']['focused'] and item['inView']
+               for item in actions):
+            break
+        before = ui().get('compactActionsIndex')
+        desk.send('key', 'Down')
+        wait(lambda: ui().get('compactActionsIndex') != before, 'the compact Actions focus moves')
+    else:
+        raise AssertionError('Forward History… did not receive compact Actions focus')
+    desk.send('key', 'Return')
+    expect_menu(False, count)
+    choose(first)
+    record('compact Actions opens history and a visible history row stays clickable')
+
+    go(branch)
+    wait(lambda: not ui().get('forward', {}).get('enabled', True), 'the old forward branch is no longer available')
+    assert desk.window(FILES)['id'] == window['id']
+    record('new navigation branches from the selected location and drops the former forward path')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-navigation-history-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    paths = ((product, 'files/main.py'), (product, 'files/Files.qml'),
+             (ROOT, 'scripts/verify-files-navigation-history.py'))
+    result['sources'] = {path: hashlib.sha256((directory/path).read_bytes()).hexdigest()
+                         for directory, path in paths}
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

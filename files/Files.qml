@@ -23,7 +23,8 @@ ApplicationWindow {
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
         || batchRenameDialog.visible
-    readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible || tabMenu.visible
+    readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
+        || tabMenu.visible || navigationHistory.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
@@ -60,6 +61,7 @@ ApplicationWindow {
             popupForAddress = null
             fileMenu.close()
             tabMenu.close()
+            navigationHistory.close()
             actionsMenu.close()
             placesDrawer.close()
             filePreview.cancelCopy()
@@ -118,6 +120,156 @@ ApplicationWindow {
         required property bool included
         visible: included
         height: included ? implicitHeight : 0
+    }
+    component HistoryButton: ToolButton {
+        id: button
+        required property bool backwards
+        property string pressRevision: ""
+        visible: !root.shortBrowser
+        enabled: backwards ? browser.canBack : browser.canForward
+        text: backwards ? "‹" : "›"
+        Accessible.name: backwards ? qsTr("Back") : qsTr("Forward")
+        ToolTip.visible: hovered && !navigationHistory.visible
+        ToolTip.delay: 500
+        ToolTip.text: backwards ? qsTr("Back · Hold for history") : qsTr("Forward · Hold for history")
+        onPressed: pressRevision = browser.navigationRevision
+        onClicked: {
+            const current = !pressRevision || pressRevision === browser.navigationRevision
+            pressRevision = ""
+            if (!current) return
+            Qt.callLater(root.focusFiles)
+            if (backwards) browser.back()
+            else browser.forward()
+        }
+        onCanceled: pressRevision = ""
+        onPressAndHold: {
+            if (pressRevision === browser.navigationRevision) navigationHistory.openFor(backwards, button)
+        }
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Menu && (event.key !== Qt.Key_F10 || event.modifiers !== Qt.ShiftModifier)) return
+            if (!event.isAutoRepeat) navigationHistory.openFor(backwards, button)
+            event.accepted = true
+        }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            property string revision: ""
+            onPressedChanged: if (pressed) revision = browser.navigationRevision
+            onTapped: if (revision === browser.navigationRevision) navigationHistory.openFor(button.backwards, button)
+        }
+    }
+    Popup {
+        id: navigationHistory
+        parent: root.contentItem
+        popupType: Popup.Item
+        margins: 4
+        padding: 4
+        focus: true
+        modal: true
+        dim: false
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        width: Math.min(432, parent.width - 2 * margins)
+        height: Math.min(entries.length * entryHeight + 2 * padding, 320, parent.height - 2 * margins)
+        readonly property int entryHeight: 32
+        property var entries: []
+        property string revision: ""
+        property bool backwards: false
+        property bool visited: false
+
+        function openFor(back, anchor) {
+            if (!root.active || root.chromeBlocked || placesDrawer.visible || actionsMenu.visible
+                    || previewDialog.visible || listing.Drag.active || tabs.Drag.active) return
+            const choices = browser.historyEntries(back)
+            if (!choices.length) return
+            const point = anchor.mapToItem(parent, 0, anchor.height)
+            entries = choices
+            backwards = back
+            revision = browser.navigationRevision
+            visited = false
+            x = Math.max(margins, Math.min(point.x, parent.width - width - margins))
+            y = Math.max(margins, Math.min(point.y, parent.height - height - margins))
+            historyList.currentIndex = 0
+            open()
+        }
+        function visit(index) {
+            if (!opened || !root.active || revision !== browser.navigationRevision) return
+            const entry = entries[index]
+            if (!entry) return
+            visited = true
+            if (!browser.visitHistory(revision, entry.position)) visited = false
+            close()
+        }
+        onOpened: historyList.moveTo(0)
+        onClosed: {
+            entries = []
+            revision = ""
+            if (visited && root.active) Qt.callLater(root.focusFiles)
+        }
+        Connections {
+            target: browser
+            enabled: navigationHistory.visible
+            function onPathChanged() { navigationHistory.close() }
+        }
+        contentItem: ListView {
+            id: historyList
+            clip: true
+            focus: true
+            keyNavigationEnabled: false
+            model: navigationHistory.entries
+            boundsBehavior: Flickable.StopAtBounds
+            Accessible.role: Accessible.List
+            Accessible.name: navigationHistory.backwards ? qsTr("Back history") : qsTr("Forward history")
+            ScrollBar.vertical: ScrollBar {}
+            function moveTo(index) {
+                if (count === 0) return
+                currentIndex = Math.max(0, Math.min(index, count - 1))
+                positionViewAtIndex(currentIndex, ListView.Contain)
+                forceLayout()
+                if (currentItem) currentItem.forceActiveFocus(Qt.TabFocusReason)
+            }
+            Keys.onPressed: event => {
+                let index = currentIndex
+                const page = Math.max(1, Math.floor(height / navigationHistory.entryHeight))
+                switch (event.key) {
+                case Qt.Key_Up: index--; break
+                case Qt.Key_Down: index++; break
+                case Qt.Key_Home: index = 0; break
+                case Qt.Key_End: index = count - 1; break
+                case Qt.Key_PageUp: index -= page; break
+                case Qt.Key_PageDown: index += page; break
+                case Qt.Key_Return:
+                case Qt.Key_Enter:
+                    if (!event.isAutoRepeat) navigationHistory.visit(index)
+                    event.accepted = true
+                    return
+                default: return
+                }
+                event.accepted = true
+                moveTo(index)
+            }
+            delegate: ItemDelegate {
+                id: entry
+                required property int index
+                required property var modelData
+                width: historyList.width - (historyList.ScrollBar.vertical.visible ? historyList.ScrollBar.vertical.width : 0)
+                height: navigationHistory.entryHeight
+                text: modelData.path
+                highlighted: ListView.isCurrentItem
+                Accessible.role: Accessible.ListItem
+                Accessible.name: text
+                Accessible.selectable: true
+                Accessible.selected: highlighted
+                Accessible.onPressAction: navigationHistory.visit(index)
+                onClicked: navigationHistory.visit(index)
+                contentItem: Label {
+                    text: entry.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    verticalAlignment: Text.AlignVCenter
+                    color: entry.highlighted ? entry.palette.highlightedText : entry.palette.text
+                    Accessible.ignored: true
+                }
+            }
+        }
     }
     Menu {
         id: fileMenu
@@ -475,6 +627,18 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
     Shortcut { sequence: "Alt+Right"; onActivated: browser.forward() }
+    Shortcut {
+        sequence: "Alt+Shift+Left"
+        autoRepeat: false
+        enabled: browser.canBack
+        onActivated: navigationHistory.openFor(true, root.shortBrowser ? up : back)
+    }
+    Shortcut {
+        sequence: "Alt+Shift+Right"
+        autoRepeat: false
+        enabled: browser.canForward
+        onActivated: navigationHistory.openFor(false, root.shortBrowser ? up : forward)
+    }
     Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
@@ -2293,8 +2457,8 @@ ApplicationWindow {
                 anchors.topMargin: root.shortBrowser ? 0 : root.compactHeight ? 4 : 8
                 anchors.bottomMargin: anchors.topMargin
                 spacing: root.shortBrowser ? 2 : 4
-                ToolButton { id: back; visible: !root.shortBrowser; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
-                ToolButton { id: forward; visible: !root.shortBrowser; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
+                HistoryButton { id: back; backwards: true }
+                HistoryButton { id: forward; backwards: false }
                 ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 FolderAddress {
                     id: address
@@ -2737,6 +2901,7 @@ ApplicationWindow {
                     width: Math.min(256, root.width - 16)
                     height: Math.min(implicitHeight, root.contentItem.height - 16)
                     property bool returnFocusToList: false
+                    property int historyDirection: 0
                     function revealCurrent() {
                         if (!opened) return
                         const row = itemAt(currentIndex)
@@ -2765,6 +2930,12 @@ ApplicationWindow {
                     onClosed: {
                         const restoreList = returnFocusToList
                         returnFocusToList = false
+                        const direction = historyDirection
+                        historyDirection = 0
+                        if (direction) {
+                            Qt.callLater(navigationHistory.openFor, direction < 0, up)
+                            return
+                        }
                         if (root.finishPopupLocate(actionsMenu) || !restoreList) return
                         Qt.callLater(function() {
                             if (root.active && !root.compactWidth && !root.chromeBlocked)
@@ -2799,6 +2970,16 @@ ApplicationWindow {
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
+                    CompactMenuItem {
+                        objectName: "backHistory"
+                        included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back History…")
+                        onTriggered: actionsMenu.historyDirection = -1
+                    }
+                    CompactMenuItem {
+                        objectName: "forwardHistory"
+                        included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward History…")
+                        onTriggered: actionsMenu.historyDirection = 1
+                    }
                     CompactMenuItem { included: root.shortBrowser; text: browser.showHidden ? qsTr("Hide Hidden Files") : qsTr("Show Hidden Files"); onTriggered: browser.setHidden(!browser.showHidden) }
                     MenuSeparator { visible: root.shortBrowser; height: visible ? implicitHeight : 0 }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Sort by Name"); onTriggered: browser.setSort(0) }
@@ -3846,6 +4027,13 @@ ApplicationWindow {
                     tabChoices.push({name: item.text, checked: item.checked, geometry: box(item)});
                 }
             }
+            let navigationChoices = [];
+            if (navigationHistory.opened) {
+                for (let item of historyList.contentItem.children) {
+                    if (item.modelData && item.index >= 0)
+                        navigationChoices.push({index: item.index, path: item.modelData.path, geometry: box(item)});
+                }
+            }
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
@@ -3919,6 +4107,9 @@ ApplicationWindow {
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
             generation: browser.generation, path: browser.path, busy: browser.busy,
+            navigationHistory: navigationHistory.opened ? {backwards: navigationHistory.backwards,
+                count: historyList.count, current: historyList.currentIndex, contentY: historyList.contentY,
+                rows: navigationChoices, viewport: box(historyList)} : null,
             compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),

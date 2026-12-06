@@ -260,6 +260,7 @@ class Browser(QAbstractListModel):
                                      path.with_stem(f'{path.stem}-{window_slot}'))
         self.current.loading = True
         self._next_id, self._generation = len(self._tabs) + 1, 0
+        self._navigation_revision = 0
         self._selection_revision = 0
         self._renamed_entry = None
         self._process = None
@@ -404,6 +405,10 @@ class Browser(QAbstractListModel):
 
     @Property(bool, notify=changed)
     def canForward(self): return self.current.position + 1 < len(self.current.history)
+
+    @Property(str, notify=pathChanged)
+    def navigationRevision(self):
+        return str(self._navigation_revision)
 
     @Property('QVariantList', notify=placesChanged)
     def places(self):
@@ -552,6 +557,7 @@ class Browser(QAbstractListModel):
     def publish(self, path=False, tabs=False):
         self.events = self.events[-32:]
         if path:
+            self._navigation_revision += 1
             self._selection_revision += 1
             self.cancel_favorite_probe()
             self.save_tab_state()
@@ -1125,6 +1131,22 @@ class Browser(QAbstractListModel):
         if not self._closing and self.canForward:
             position = self.current.position + 1
             self.navigate(self.current.history[position], history_position=position)
+
+    @Slot(bool, result='QVariantList')
+    def historyEntries(self, backwards):
+        tab = self.current
+        positions = (range(tab.position - 1, -1, -1) if backwards
+                     else range(tab.position + 1, len(tab.history)))
+        return [dict(position=index, path=display(tab.history[index])) for index in positions]
+
+    @Slot(str, int, result=bool)
+    def visitHistory(self, revision, position):
+        tab = self.current
+        if (self._closing or revision != self.navigationRevision or position == tab.position
+                or not 0 <= position < len(tab.history)):
+            return False
+        self.navigate(tab.history[position], history_position=position)
+        return True
 
     @Slot()
     def up(self):
