@@ -988,6 +988,8 @@ Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` �
 窗口菜单现可操作Minimize、Fill、Restore from Fill、Full Screen、Exit Full Screen。选定窗口后点击按钮，或从窗口条目按Right进入操作区，再用方向键和Return/Space操作。
 [原输入窗口状态动作验证](docs/verification/2026-11-16-m1-window-state-actions.md)记录原生/RFB各7项布局、实际旧JSON退役和接受后commit、独立AT等79项GUI检查。使用 `/usr/bin/python3 scripts/verify-window-layout.py` 或加 `--remote-input` 分别复现原生与实际RFB布局。
 
+从菜单栏 **Window → Center Window** 或 Dock 的窗口操作区选择 **Center Window**，可在窗口所在屏幕的可用工作区居中。平铺或填满的窗口会先恢复该屏能容纳的浮动尺寸。工作区会为显示中的菜单栏和固定 Dock 留出空间。[窗口居中验收](docs/verification/2026-12-07-m2-window-centering-2ef14c9.md)
+
 窗口动作使用 Dock、窗口菜单和应用标题栏控件；诊断 CLI 只保留 snapshot、metrics 和输出比例操作。普通 control 的激活、最小化、填满/全屏及旧切换器命令现返回 shell_action_required，不能从无原输入的旧请求改变窗口。原生客户端自己的标准 Wayland/X11 请求继续受各自窗口策略处理。
 
 当前原生切换器和恢复检查已改用真实 Dock/F11、客户端最小化请求，入口为 scripts/verify-switcher-shell.py、scripts/verify-switcher-recovery.py。其他历史验证器中仍有旧 control 准备步骤，迁移前不计为当前构建通过；历史原结果保持。范围见[旧窗口命令退役验证](docs/verification/2026-11-16-m1-legacy-window-control.md)。
