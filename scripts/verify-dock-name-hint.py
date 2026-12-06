@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize):
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint):
     width, height = size
 
     def ui():
@@ -124,6 +124,9 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     desk.click(window, {'x': 96, 'y': 102, 'width': 8, 'height': 8})
     wait(lambda: desk.window(NOTES)['active'], 'the real click focuses the original Notes')
     assert not hint()
+    if expect_deferred_hint:
+        assert ui()['dock_name_hint_instantiated'] is False
+        record('the first painted Dock and Notes have no tooltip window yet')
     baseline = frame()
     hover(LONG[0])
     shown = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None, 'hover shows the full application name')
@@ -142,6 +145,8 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     image.save(report/'dock-name-hint.png')
     assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
     assert not desk.control.request('metrics')['pointer_grabbed']
+    if expect_deferred_hint:
+        assert ui()['dock_name_hint_instantiated'] is True
     record('the full name is painted beside the compact Dock with no pointer grab or focus change',
            geometry=shown, pixels=crop, changed_pixels_box=delta)
 
@@ -352,6 +357,8 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     wait(lambda: not ui()['root_focused'] and not hint() and desk.window(NOTES)['active'],
          'Escape clears the keyboard hint and returns to the original Notes')
     assert desk.window(NOTES)['id'] == window['id']
+    if expect_deferred_hint:
+        assert ui()['dock_name_hint_instantiated'] is True
     record('Escape clears the keyboard hint and returns to the original Notes window')
 
 
@@ -366,6 +373,7 @@ def main():
                         help='change both size and scale of a standard output while a Dock name is visible')
     parser.add_argument('--pointer-resize', action='store_true',
                         help='widen the output while the pointer stays over the same left Dock button')
+    parser.add_argument('--expect-deferred-hint', action='store_true', help='check first use creates the tooltip window')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.narrow and args.remote_input:
@@ -418,7 +426,7 @@ def main():
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
                              size, args.scale, base, record, cycle_output=args.cycle_output,
-                             pointer_resize=args.pointer_resize)
+                             pointer_resize=args.pointer_resize, expect_deferred_hint=args.expect_deferred_hint)
                 finally:
                     if remote:
                         remote.close(control)

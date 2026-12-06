@@ -118,11 +118,8 @@ ApplicationWindow {
             : dock.y - hintHeight - theme.tokens.space.md
         return dockPopupPosition(left, top, hintWidth)
     }
-    Window {
-        id: dockNameHint
-        transientParent: shellWindow
-        flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
-        color: theme.tokens.colors.transparent
+    QtObject {
+        id: dockHint
         property Item anchorItem: null
         readonly property Item pointerAnchor: anchorItem?.showNameHint ? anchorItem : null
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
@@ -153,66 +150,84 @@ ApplicationWindow {
         }
         readonly property Item hintAnchor: dragAnchor || keyboardAnchor || pointerAnchor
         readonly property string source: dragAnchor ? "drag" : keyboardAnchor ? "keyboard" : "pointer"
-        readonly property point anchorPosition: hintAnchor
-            ? shellWindow.dockNameHintPosition(hintAnchor, width, height) : Qt.point(0, 0)
-        visible: !resettingForOutput
+        readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || keyboardAnchor !== null || (pointerAnchor !== null && pointerReady))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
             : hintAnchor ? hintAnchor.text : ""
-        readonly property int horizontalPadding: theme.tokens.space.md
-        readonly property int verticalPadding: theme.tokens.space.xs
-        width: shellWindow.dockPopupWidth(Math.min(280,
-            Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
-        height: hintText.implicitHeight + 2 * verticalPadding
-        Timer {
-            id: pointerDelay
+        readonly property Timer pointerDelay: Timer {
             interval: 600
-            onTriggered: dockNameHint.pointerReady = true
+            onTriggered: dockHint.pointerReady = true
         }
         onPointerAnchorChanged: {
             pointerReady = false
             if (pointerAnchor) pointerDelay.restart()
             else pointerDelay.stop()
         }
-        TextMetrics {
-            id: nameMetrics
-            font: hintText.font
-            text: dockNameHint.text
+    }
+    DeferredWindow {
+        id: dockHintLoader
+        requested: dockHint.requested
+        sourceComponent: Window {
+            id: hintWindow
+            transientParent: shellWindow
+            flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
+            color: theme.tokens.colors.transparent
+            readonly property int horizontalPadding: theme.tokens.space.md
+            readonly property int verticalPadding: theme.tokens.space.xs
+            readonly property point anchorPosition: dockHint.hintAnchor
+                ? shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height) : Qt.point(0, 0)
+            visible: dockHint.requested
+            width: shellWindow.dockPopupWidth(Math.min(280,
+                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
+            height: hintText.implicitHeight + 2 * verticalPadding
+            function snapshot() {
+                return visible ? {text: dockHint.text, source: dockHint.source,
+                    x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
+                    lines: hintText.lineCount, truncated: hintText.truncated} : {}
+            }
+            TextMetrics {
+                id: nameMetrics
+                font: hintText.font
+                text: dockHint.text
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: shellWindow.palette.toolTipBase
+                border.color: theme.tokens.colors.border
+                border.width: 1
+                radius: theme.tokens.radius.medium
+            }
+            Text {
+                id: hintText
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: hintWindow.horizontalPadding
+                anchors.rightMargin: hintWindow.horizontalPadding
+                anchors.topMargin: hintWindow.verticalPadding
+                text: dockHint.text
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font.pixelSize: theme.tokens.font.small
+                color: shellWindow.palette.toolTipText
+                Accessible.ignored: true
+            }
+            onVisibleChanged: {
+                if (visible) desktop.positionDockToolTip(hintWindow, anchorPosition)
+                Qt.callLater(shellWindow.recordSwitcherUi)
+            }
+            onAnchorPositionChanged: {
+                if (dockHint.hintAnchor) desktop.positionDockToolTip(hintWindow, anchorPosition)
+                if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+            }
+            Connections {
+                target: dockHint
+                function onTextChanged() { if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi) }
+                function onSourceChanged() { if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi) }
+            }
         }
-        Rectangle {
-            anchors.fill: parent
-            color: shellWindow.palette.toolTipBase
-            border.color: theme.tokens.colors.border
-            border.width: 1
-            radius: theme.tokens.radius.medium
-        }
-        Text {
-            id: hintText
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.leftMargin: dockNameHint.horizontalPadding
-            anchors.rightMargin: dockNameHint.horizontalPadding
-            anchors.topMargin: dockNameHint.verticalPadding
-            text: dockNameHint.text
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            maximumLineCount: 3
-            elide: Text.ElideRight
-            font.pixelSize: theme.tokens.font.small
-            color: shellWindow.palette.toolTipText
-            Accessible.ignored: true
-        }
-        onVisibleChanged: {
-            if (visible) desktop.positionDockToolTip(dockNameHint, anchorPosition)
-            Qt.callLater(shellWindow.recordSwitcherUi)
-        }
-        onAnchorPositionChanged: {
-            if (hintAnchor) desktop.positionDockToolTip(dockNameHint, anchorPosition)
-            if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
-        }
-        onTextChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
-        onSourceChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
     }
     onVerticalDockChanged: if (dockApplications) {
         dockApplications.cancelFlick()
@@ -481,10 +496,8 @@ ApplicationWindow {
             active: switcherState.active, instantiated: preview !== null,
             mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
             generation: switcherState.generation, selected: switcherState.selected,
-            dock_name_hint: dockNameHint.visible ? {text: dockNameHint.text, source: dockNameHint.source,
-                x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
-                width: dockNameHint.width, height: dockNameHint.height,
-                lines: hintText.lineCount, truncated: hintText.truncated} : {},
+            dock_name_hint_instantiated: dockHintLoader.item !== null,
+            dock_name_hint: dockHintLoader.item?.snapshot() ?? {},
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
             motion: {reduced: theme.reduceMotion, progress: switcherProgress.value,
@@ -2371,8 +2384,8 @@ ApplicationWindow {
                                     ? shellWindow.dockMetric(10) : 0
                                 readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
                                 onHoveredChanged: {
-                                    if (hovered) dockNameHint.anchorItem = applicationButton
-                                    else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
+                                    if (hovered) dockHint.anchorItem = applicationButton
+                                    else if (dockHint.anchorItem === applicationButton) dockHint.anchorItem = null
                                 }
                                 cancelDockPress: function() { cancelActivation() }
                                 HoverHandler {
