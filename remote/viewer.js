@@ -193,9 +193,17 @@ class ClearRFB extends RFB {
     return false;
   }
 
+  _requestInitialUpdate() {
+    // Confirm SetEncodings on the old framebuffer before laying out the new one.
+    this.initialPullDeferred = true;
+    this.requestHealthFrame();
+  }
+
   get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
   get continuousUpdatesEnabled() { return this._enabledContinuousUpdates; }
-  get wantsContinuousUpdates() { return Boolean(this.continuousUpdatesPreference && !document.hidden); }
+  get wantsContinuousUpdates() {
+    return Boolean(this.continuousUpdatesPreference && !this.initialPullDeferred && !document.hidden);
+  }
   get suspendDesktopPulls() { return document.hidden && !this.viewOnly; }
 
   setContinuousUpdates(enabled) {
@@ -219,12 +227,11 @@ class ClearRFB extends RFB {
   _normalMsg() {
     const continuingFrame = this._FBU.rects > 0;
     const type = continuingFrame ? FRAMEBUFFER_UPDATE : this._sock.rQpeek8();
-    if (type === FRAMEBUFFER_UPDATE && this.suspendDesktopPulls) {
-      // Decode outstanding updates and health probes without letting noVNC
-      // request the whole desktop again when the frame completes.
+    if (type === FRAMEBUFFER_UPDATE && (this.suspendDesktopPulls || this.initialPullDeferred)) {
+      // Decode probes without asking for the whole desktop before layout or in a hidden tab.
       if (!continuingFrame) this._sock.rQshift8();
       const complete = this._framebufferUpdate();
-      if (complete && !this._enabledContinuousUpdates) this.foregroundRefreshPending = true;
+      if (complete && this.suspendDesktopPulls && !this._enabledContinuousUpdates) this.foregroundRefreshPending = true;
       return complete;
     }
     if (type !== END_CONTINUOUS_UPDATES) return super._normalMsg();
@@ -239,7 +246,7 @@ class ClearRFB extends RFB {
     } else {
       // ServerInit already issued the initial request. A stopped stream needs
       // a fresh incremental request after the acknowledgement.
-      if (!first) {
+      if (!first && !this.initialPullDeferred) {
         if (this.suspendDesktopPulls) this.foregroundRefreshPending = true;
         else RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
       }
@@ -265,6 +272,7 @@ class ClearRFB extends RFB {
           this._sendEncodings();
         }
         this.invalidateFrameCoverage(this._fbWidth, this._fbHeight);
+        this.initialPullDeferred = false;
         RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
       }
       if (!this.initialUpdateReceived) {
@@ -1157,7 +1165,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     // the previous lease's output change has been presented.
     const pendingPresentation = target.presented_configuration_id !== target.configuration_id ||
         capabilities.output.pending_configuration_id !== null;
-    let refreshNeeded = refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
+    let refreshNeeded = client.initialPullDeferred || refreshOnForeground || secondaryChange || supersedesResize || pendingPresentation ||
         (samePhysicalSize && logicalChange);
     const applied = refreshOnForeground && unchangedOutput ? { configuration_id: target.configuration_id } : await request(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1222,6 +1230,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
+        client.setContinuousUpdates(client.wantsContinuousUpdates);
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
         const targetFocus = client.outputFocus ?? null;

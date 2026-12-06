@@ -476,6 +476,10 @@ def prepare_remote(candidate, work, source=None):
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
                     raise ValueError(f'Remote package differs from the selected revision lock: {name}')
             work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
+    novnc_patch = candidate/'dependencies/novnc-initial-update-hook.patch'
+    if novnc_patch.is_file():
+        work.run(['/usr/bin/patch', '--batch', '--forward', '-p1', '-i', str(novnc_patch)],
+                 cwd=remote/'usr/share/novnc', stdout=sys.stderr, check=True)
     relocate_remote_audio(remote)
     return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 

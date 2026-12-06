@@ -470,6 +470,8 @@ try:
         rfb_sockets = []
         health_frames = {'sent': 0, 'received': 0, 'requests': 0}
         output_requests = []
+        initial_updates = []
+        watching_initial_updates = True
         input_diagnostics = {'active': False, 'frames': [], 'requests': []}
         def output_requested(request):
             if input_diagnostics['active'] and request.method == 'POST':
@@ -489,6 +491,8 @@ try:
                     health_frames['sent'] += 1
                 if isinstance(frame, bytes) and frame == b'\x03\x00\x00\x00\x00\x00\x00\x01\x00\x01':
                     health_frames['requests'] += 1
+                if watching_initial_updates and isinstance(frame, bytes) and len(frame) == 10 and frame[0] == 3:
+                    initial_updates.append((bool(frame[1]), *struct.unpack('>HH', frame[6:])))
                 if input_diagnostics['active'] and isinstance(frame, bytes):
                     input_diagnostics['frames'].append({'time': time.monotonic(), 'hex': frame.hex()})
                 if isinstance(frame, bytes) and len(frame) >= 4 and frame[0] == 2:
@@ -503,6 +507,15 @@ try:
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
         page.locator('canvas').wait_for()
+        watching_initial_updates = False
+        novnc_rfb = product_root/'.local/remote/usr/share/novnc/core/rfb.js'
+        if b'this._requestInitialUpdate();' in novnc_rfb.read_bytes():
+            geometry = page.locator('canvas').evaluate('(canvas) => [canvas.width, canvas.height]')
+            assert initial_updates[0] == (False, 1, 1), initial_updates
+            assert [(w, h) for incremental, w, h in initial_updates
+                    if not incremental and (w, h) != (1, 1)] == [tuple(geometry)], initial_updates
+            record('initial RFB setup requests only one full frame at the presented output size',
+                   geometry=geometry, requests=initial_updates)
         assert page.locator('#secondary-display').is_hidden()
         assert page.locator('#secondary-rotation').is_hidden()
         assert page.locator('#resize').is_checked() is args.follow_window
