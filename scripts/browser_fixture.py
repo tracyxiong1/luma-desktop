@@ -55,9 +55,8 @@ def return_from_window_menu(page, shell_state, editor_focused):
 
 
 def dialog_action_layout(action):
-    return action.evaluate("""action => {
-        const dialog = action.closest('dialog');
-        const close = dialog.querySelector('.dialog-heading button');
+    close = action.locator('xpath=ancestor::dialog[1]').get_by_role('button', name='关闭', exact=True)
+    return action.evaluate("""(action, close) => {
         function hit(control) {
             const {left, top, width, height} = control.getBoundingClientRect();
             return control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
@@ -65,7 +64,7 @@ def dialog_action_layout(action):
         return { actionHit: hit(action), closeHit: hit(close),
                  actionTop: Math.round(action.getBoundingClientRect().top),
                  closeTop: Math.round(close.getBoundingClientRect().top) };
-    }""")
+    }""", close.element_handle())
 
 
 def apply_short_preview_size(page, width, height):
