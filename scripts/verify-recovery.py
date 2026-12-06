@@ -116,6 +116,8 @@ def main():
                         help='check that all three workspace popups are still lazy after Shell startup')
     parser.add_argument('--expect-deferred-application-menu', action='store_true',
                         help='check that the application popup is absent after Shell startup')
+    parser.add_argument('--expect-deferred-switcher', action='store_true',
+                        help='check that the switcher controls are created on first use')
     parser.add_argument('--idle-at-clock-rollover', action='store_true',
                         help='keep sampling the recovered idle desktop across the next real minute')
     args = parser.parse_args()
@@ -123,6 +125,8 @@ def main():
         parser.error('cycles must be positive')
     if args.unfocused and not args.pointer_menu_held_key:
         parser.error('--unfocused requires --pointer-menu-held-key')
+    if args.expect_deferred_switcher and not args.large_snapshot:
+        parser.error('--expect-deferred-switcher requires --large-snapshot')
     run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
                     *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
@@ -240,6 +244,23 @@ def main():
                 result['initial_application_menu_instantiated'] = application_menu_instance(initial[2])
                 record('the original Shell presents both panels before creating the application menu popup')
 
+            def switcher_layout_absent(diagnostic):
+                dock = diagnostic['switcher_ui']
+                assert dock['instantiated'] is False and not dock['active'], dock
+                assert all(not dock['buttons'][key]['visible'] for key in ('previous', 'next', 'confirm', 'cancel'))
+                return dock['instantiated']
+
+            def presented_switcher():
+                dock = json.loads((run/'shell-state.json').read_text())['switcher_ui']
+                confirm = dock['buttons']['confirm']
+                if dock['active'] and dock['instantiated'] and confirm['visible'] and confirm['width'] > 0:
+                    return dock['generation']
+                return None
+
+            if args.expect_deferred_switcher:
+                result['initial_switcher_instantiated'] = switcher_layout_absent(initial[2])
+                record('the original Shell presents both panels before creating the window switcher controls')
+
             def long_windows(snapshot):
                 return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
                         and w['role'] == 'application' and w['mapped'] and w['buffer']}
@@ -332,6 +353,9 @@ def main():
                     selected = next(w['window'] for w in preview['entries'] if w['id'] == preview['selected'])
                     assert selected != note['id']
                     result['interrupted_switcher'] = dict(generation=preview['generation'], selected=selected)
+                    if args.expect_deferred_switcher:
+                        generation = wait(presented_switcher, 'a first real keyboard switcher presents its controls')
+                        assert str(generation) == str(preview['generation'])
                 if args.dock_held_key:
                     borrowed_surface = 'dock' if cycle % 2 else 'window_menu'
                     if borrowed_surface == 'dock':
@@ -428,6 +452,8 @@ def main():
                     result['cycles'][-1]['workspace_menus'] = workspace_menu_instances(ui)
                 if args.expect_deferred_application_menu:
                     result['cycles'][-1]['application_menu_instantiated'] = application_menu_instance(ui)
+                if args.expect_deferred_switcher:
+                    result['cycles'][-1]['switcher_instantiated'] = switcher_layout_absent(ui)
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
                     image.save(run/'over-budget.png')
@@ -452,6 +478,17 @@ def main():
                     assert not renewed['switcher']['active']
                     assert next(w['id'] for w in renewed['windows'] if w['active']) == note['id']
                     record('releasing the old Super after replacement keeps focus on the original Notes')
+                    if args.expect_deferred_switcher:
+                        send('keydown', 'Super_L', 'key', 'Tab')
+                        held_switcher = True
+                        generation = wait(presented_switcher, 'a fresh switcher presents controls after Shell replacement')
+                        assert str(generation) != str(result['interrupted_switcher']['generation'])
+                        send('key', 'Escape', 'keyup', 'Super_L')
+                        held_switcher = False
+                        wait(released_system_keys, 'the new switcher drains its real keys')
+                        assert not state()['switcher']['active']
+                        assert next(w['id'] for w in state()['windows'] if w['active']) == note['id']
+                        record('the replacement creates a fresh switcher on demand and cancels to the original Notes')
                 if held_dock_key:
                     metrics = control.request('metrics')
                     active = next((w['id'] for w in state()['windows'] if w['active']), None)

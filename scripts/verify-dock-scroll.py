@@ -434,9 +434,26 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                     'the Dock presents at the new dimensions')
 
     def click(name):
-        box = wait(lambda: box if (box := view().get('buttons', {}).get(name))
-                   and box['visible'] and box['enabled'] else None, 'the actual ' + name + ' button is available')
-        desk.click(dock_frame(), box)
+        preview = switcher() if name in ('previous', 'next', 'confirm', 'cancel') else None
+
+        def target():
+            layout = view()
+            box = layout.get('buttons', {}).get(name)
+            dock = dock_frame()
+            if not dock or not box or not box['visible'] or not box['enabled']:
+                return None
+            if preview is not None:
+                if (not layout['active'] or layout['generation'] != preview['generation']
+                        or layout['selected'] != preview['selected']):
+                    return None
+                # The current generation can appear in diagnostics before the
+                # compact grid has finished positioning its action row.
+                track = layout['motion']['track']
+                if dock['width'] < 400 and (not track['visible'] or track['y'] + track['height'] > box['y']):
+                    return None
+            return dock, box
+
+        desk.click(*wait(target, 'the actual ' + name + ' button is available'))
 
     def switcher():
         return desk.state()['switcher']

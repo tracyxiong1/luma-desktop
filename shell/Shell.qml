@@ -439,11 +439,13 @@ ApplicationWindow {
         }
     }
     function buttonGeometry(button, shown, reference = shellWindow.contentItem) {
+        if (!button) return {x: 0, y: 0, width: 0, height: 0, visible: false, enabled: false}
         const point = button.mapToItem(reference, 0, 0)
         return {x: point.x, y: point.y, width: button.width, height: button.height,
                 visible: shown && button.visible, enabled: button.enabled}
     }
     function recordSwitcherUi() {
+        const preview = switcherLoader.item
         const dockButtons = []
         const windowMenus = []
         for (let i = 0; i < dockRepeater.count; ++i) {
@@ -476,7 +478,8 @@ ApplicationWindow {
                 geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
-            active: switcherState.active, mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
+            active: switcherState.active, instantiated: preview !== null,
+            mode: switcherState.mode, catalog_actions: launcherPopup?.actionSnapshot() ?? {},
             generation: switcherState.generation, selected: switcherState.selected,
             dock_name_hint: dockNameHint.visible ? {text: dockNameHint.text, source: dockNameHint.source,
                 x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
@@ -487,15 +490,13 @@ ApplicationWindow {
             motion: {reduced: theme.reduceMotion, progress: switcherProgress.value,
                 target: switcherProgress.targetValue, running: switcherProgress.running,
                 start: switcherProgress.startValue,
-                track: buttonGeometry(switcherTrack, switcherState.active)},
-            scopeText: switcherScope.text, scopeTruncated: switcherScope.truncated,
-            scopePosition: switcherPosition.visible ? switcherPosition.text : "",
-            scopePositionFits: switcherPosition.visible && !switcherPosition.truncated
-                && switcherPosition.contentWidth <= switcherPosition.width,
-            scopePositionGeometry: buttonGeometry(switcherPosition, switcherState.active),
-            workspaceLabel: switcherScope.workspaceName,
-            confirmLabelFits: switchConfirm.implicitContentWidth > 0
-                && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth,
+                track: buttonGeometry(preview?.track, switcherState.active)},
+            scopeText: preview?.scopeText ?? "", scopeTruncated: preview?.scopeTruncated ?? false,
+            scopePosition: preview?.position.visible ? preview.position.text : "",
+            scopePositionFits: preview?.positionFits ?? false,
+            scopePositionGeometry: buttonGeometry(preview?.position, switcherState.active),
+            workspaceLabel: preview?.workspaceLabel ?? "",
+            confirmLabelFits: preview?.confirmLabelFits ?? false,
             dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             top_menu: topMenusButton.menuSnapshot(),
@@ -517,10 +518,10 @@ ApplicationWindow {
             buttons: {desktops: buttonGeometry(workspaceButton, true), launcher: buttonGeometry(launcherButton, true),
                 apps: buttonGeometry(switchApps, !switcherState.active),
                 windows: buttonGeometry(switchWindows, !switcherState.active),
-                previous: buttonGeometry(switchPrevious, switcherState.active),
-                next: buttonGeometry(switchNext, switcherState.active),
-                confirm: buttonGeometry(switchConfirm, switcherState.active),
-                cancel: buttonGeometry(switchCancel, switcherState.active)}})
+                previous: buttonGeometry(preview?.previousButton, switcherState.active),
+                next: buttonGeometry(preview?.nextButton, switcherState.active),
+                confirm: buttonGeometry(preview?.confirmButton, switcherState.active),
+                cancel: buttonGeometry(preview?.cancelButton, switcherState.active)}})
     }
     onSwitcherStateChanged: {
         if (switcherState.active) launcherPopup?.close()
@@ -853,6 +854,7 @@ ApplicationWindow {
                        theme.translucentDock && !theme.highContrast ? theme.tokens.material.dockTintAlpha : 1)
         border.color: theme.tokens.colors.border
         GridLayout {
+            id: dockLayout
             anchors.fill: parent
             columns: shellWindow.verticalDock ? 1 : 5
             anchors.leftMargin: shellWindow.dockSpacing
@@ -3904,13 +3906,33 @@ ApplicationWindow {
                     }
                 }
             }
-            GridLayout {
-                id: switcherLayout
+            Loader {
+                id: switcherLoader
+                property bool loadedOnce: false
                 visible: shellWindow.switcherState.active
+                active: visible || loadedOnce
+                onLoaded: loadedOnce = true
+                sourceComponent: dockLayout.switcherContent
                 Layout.fillWidth: true
                 Layout.preferredHeight: shellWindow.dockMetric(shellWindow.verticalDock
                     ? (shellWindow.shortSidebar ? 128 : 184)
                     : shellWindow.compactSwitcher ? 72 : 54)
+            }
+            property Component switcherContent: GridLayout {
+                id: switcherLayout
+                readonly property alias track: switcherTrack
+                readonly property alias position: switcherPosition
+                readonly property alias previousButton: switchPrevious
+                readonly property alias nextButton: switchNext
+                readonly property alias confirmButton: switchConfirm
+                readonly property alias cancelButton: switchCancel
+                readonly property alias scopeText: switcherScope.text
+                readonly property alias scopeTruncated: switcherScope.truncated
+                readonly property alias workspaceLabel: switcherScope.workspaceName
+                readonly property bool positionFits: switcherPosition.visible && !switcherPosition.truncated
+                    && switcherPosition.contentWidth <= switcherPosition.width
+                readonly property bool confirmLabelFits: switchConfirm.implicitContentWidth > 0
+                    && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth
                 columns: shellWindow.verticalDock ? (shellWindow.shortSidebar ? 2 : 1)
                     : shellWindow.compactSwitcher ? 4 : 5
                 columnSpacing: shellWindow.dockMetric(theme.tokens.space.sm)
