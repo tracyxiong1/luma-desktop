@@ -1606,17 +1606,60 @@ try:
             assert not attributes['alpha'] and attributes['desynchronized'], attributes
             record('the visible canvas uses an opaque low-latency context', attributes=attributes)
 
+        def select_viewer_tab(other, hidden):
+            (other if hidden else page).bring_to_front()
+            page.wait_for_function('hidden => document.hidden === hidden', arg=hidden, polling=50, timeout=5000)
+            if not hidden:
+                focus_browser('Luma Desktop')
+
+        def edit_hidden_notes(expected, suffix):
+            w = window()
+            display = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+            host = ['xdotool', 'mousemove', '--window', str(session['host_window'])]
+            subprocess.run([*host, str(w['x'] + 100), str(w['y'] + 180), 'click', '1', 'key', 'ctrl+End',
+                            'type', '--clearmodifiers', '--', suffix], env=display, check=True, timeout=5)
+            expected += suffix
+            wait(lambda: client_state()['text'] == expected, 'local input changes Notes while the viewer is hidden')
+            output = control.state()['state']['outputs'][0]
+            subprocess.run([*host, str(output['physical_width'] - 20), '100', 'click', '1'],
+                           env=display, check=True, timeout=5)
+            wait(lambda: not client_state().get('focused') and not window()['active'],
+                 'the modified desktop is static before restoring the viewer')
+            return expected
+
+        if args.display:
+            prior_lease = leases[-1]
+            connection = fault_proxy.latest()
+            connection['downstream_limit'] = connection['sent_down']
+            other = context.new_page()
+            try:
+                select_viewer_tab(other, hidden=True)
+                expected = edit_hidden_notes(expected, '-quick-tab')
+                select_viewer_tab(other, hidden=False)
+                w = window()
+                click(w['x'] + 100, w['y'] + 180)
+                page.keyboard.press('Control+End')
+                page.keyboard.press('z')
+                try:
+                    expect(page.locator('body')).to_have_attribute('data-state', 'resizing', timeout=2000)
+                except AssertionError:
+                    result['foreground_without_reply'] = {'notes': client_state()['text'], 'expected': expected}
+                    raise
+                assert page.locator('#desktop').evaluate('node => node.inert')
+                assert client_state()['text'] == expected
+            finally:
+                connection['downstream_limit'] = None
+                other.close()
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            wait(same_pixels, 'quick foreground return presents the edited desktop', 15)
+            assert leases[-1] == prior_lease and (window()['id'], window()['pid']) == identity
+            record('a quick foreground return fences input even before any hidden-tab response')
+
         if args.continuous_updates_control:
             result['stage'] = 'continuous-updates-control'
             continuous = page.get_by_role('checkbox', name='连续更新')
             expect(continuous).to_be_checked()
             expect(continuous).to_be_enabled()
-
-            def select_viewer_tab(other, hidden):
-                (other if hidden else page).bring_to_front()
-                page.wait_for_function('hidden => document.hidden === hidden', arg=hidden, polling=50, timeout=5000)
-                if not hidden:
-                    focus_browser('Luma Desktop')
 
             def has_frame(prefix):
                 return any(frame['hex'].startswith(prefix) for frame in input_diagnostics['frames'])
@@ -1646,20 +1689,8 @@ try:
                 # Change the real desktop while the browser has no desktop-sized
                 # request in flight. Returning to the tab must present this edit
                 # before it can send input from the formerly hidden canvas.
+                expected = edit_hidden_notes(expected, '-background')
                 w = window()
-                display = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
-                subprocess.run(['xdotool', 'mousemove', '--window', str(session['host_window']),
-                                str(w['x']+100), str(w['y']+180), 'click', '1', 'key', 'ctrl+End',
-                                'type', '--clearmodifiers', '--', '-background'],
-                               env=display, check=True, timeout=5)
-                expected += '-background'
-                wait(lambda: client_state()['text'] == expected, 'local input changes Notes while the viewer is hidden')
-                output = control.state()['state']['outputs'][0]
-                subprocess.run(['xdotool', 'mousemove', '--window', str(session['host_window']),
-                                str(output['physical_width']-20), '100', 'click', '1'],
-                               env=display, check=True, timeout=5)
-                wait(lambda: not client_state().get('focused') and not window()['active'],
-                     'the modified desktop is static before restoring the viewer')
                 input_diagnostics['frames'].clear()
                 connection = fault_proxy.latest()
                 connection['downstream_limit'] = connection['sent_down']

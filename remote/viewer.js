@@ -104,7 +104,7 @@ class ClearRFB extends RFB {
     installCanvasDamage(this._display);
     this.initialUpdateReceived = false;
     this.continuousStopPending = false;
-    this.backgroundPixelsPaused = false;
+    this.foregroundRefreshPending = false;
     this.pinchControlSent = null;
     this.previewView = 'all';
     this.previewRegions = {};
@@ -224,7 +224,7 @@ class ClearRFB extends RFB {
       // request the whole desktop again when the frame completes.
       if (!continuingFrame) this._sock.rQshift8();
       const complete = this._framebufferUpdate();
-      if (complete && !this._enabledContinuousUpdates) this.backgroundPixelsPaused = true;
+      if (complete && !this._enabledContinuousUpdates) this.foregroundRefreshPending = true;
       return complete;
     }
     if (type !== END_CONTINUOUS_UPDATES) return super._normalMsg();
@@ -240,7 +240,7 @@ class ClearRFB extends RFB {
       // ServerInit already issued the initial request. A stopped stream needs
       // a fresh incremental request after the acknowledgement.
       if (!first) {
-        if (this.suspendDesktopPulls) this.backgroundPixelsPaused = true;
+        if (this.suspendDesktopPulls) this.foregroundRefreshPending = true;
         else RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
       }
       this.dispatchEvent(new Event('continuousupdateschange'));
@@ -1671,13 +1671,17 @@ for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
 window.addEventListener('blur', event => release(event.target === window || event.target === rfb?._canvas), true);
 window.addEventListener('focus', focusReconnectOnReturn);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) release();
+  const hidden = document.hidden;
+  if (hidden) release();
   else focusReconnectOnReturn();
   const client = rfb;
   if (!client) return;
+  // A short background stay can end before a paused stream acknowledges
+  // the stop or a pull response arrives. The old canvas may already be stale.
+  if (hidden && connected) client.foregroundRefreshPending = true;
   client.setContinuousUpdates(client.wantsContinuousUpdates);
-  if (!document.hidden && client.backgroundPixelsPaused) {
-    client.backgroundPixelsPaused = false;
+  if (!hidden && client.foregroundRefreshPending) {
+    client.foregroundRefreshPending = false;
     if (connected) updateOutput(client, lease, null, true);
   }
 }, true);
