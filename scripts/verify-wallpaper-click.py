@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Check wallpaper click policy through Settings and a real desktop seat."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import time
+
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
+MODES = ('off', 'always', 'grouped_work')
+FRAME = ('workspace', 'x', 'y', 'width', 'height', 'tile', 'fullscreen', 'minimized')
+LABEL = 'Click wallpaper to show desktop'
+
+
+def exercise(desk, preference, restart, record):
+    def state():
+        return desk.state()
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    def grouped_work():
+        return state().get('grouped_work')
+
+    def shown():
+        return state()['workspaces']['desktop_shown']
+
+    def wait_shown(value):
+        return wait(lambda: shown() is value, 'desktop visibility changes to ' + str(value))
+
+    def stays_visible(label):
+        end = time.monotonic() + .25
+        while time.monotonic() < end:
+            assert not shown(), label
+            time.sleep(.04)
+
+    def window(identity):
+        return next(w for w in state()['windows'] if w['id'] == identity)
+
+    def active(identity):
+        return window(identity)['active']
+
+    def geometry(identity):
+        return tuple(window(identity)[key] for key in FRAME)
+
+    def blank():
+        outputs = state()['outputs']
+        offset = sum(o['physical_width'] for o in outputs[:-1])
+        x, y = offset + 18, round(64 * outputs[-1]['scale'])
+        desk.send('mousemove', x, y)
+        wait(lambda: metrics()['pointer_window'] is None, 'the pointer is over an unclaimed output region')
+        return x, y
+
+    def press_blank():
+        point = blank()
+        desk.send('mousedown', 1)
+        wait(lambda: metrics()['pointer_buttons_pressed'] == 1, 'the real primary press is held')
+        return point
+
+    def release_blank():
+        desk.send('mouseup', 1)
+        wait(lambda: metrics()['pointer_buttons_pressed'] == 0, 'the real primary press drains')
+
+    def click_blank():
+        press_blank()
+        release_blank()
+
+    def hotkey(key):
+        desk.send('key', 'Super_L+' + key)
+
+    note = wait(lambda: next((w for w in state()['windows'] if w['pid'] == desk.session['demo_pid']
+                              and w['visible'] and w['buffer']), None), 'the same real Notes demo window')
+    note_id = note['id']
+    if restart:
+        wait(lambda: state().get('wallpaper_click') == 'always', 'Shell reapplies the saved wallpaper click mode')
+        click_blank()
+        wait_shown(True)
+        click_blank()
+        wait(lambda: not shown() and note_id in metrics()['presented_windows'],
+             'a new session uses the setting to hide and restore the actual window')
+        assert SESSION['read'](preference)['reduce_motion'] is True
+        record('the next session restores both the saved mode and the click behavior')
+        return
+
+    click_blank()
+    stays_visible('legacy profiles keep wallpaper clicks off')
+    assert 'wallpaper_click' not in SESSION['read'](preference)
+    record('a legacy profile preserves ordinary empty-desktop clicks')
+
+    settings = desk.open_app('System Settings', 'org.luma.Settings')
+    settings_id = settings['id']
+    def ui():
+        return SESSION['read'](desk.run / 'display-settings.json')['ui']
+
+    def wallpaper():
+        return ui()['wallpaper']
+
+    def activate(identity, operation='activate'):
+        activate_window_menu(desk.control, desk.run, identity, desk.send, operation=operation)
+        if state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+            wait(lambda: not state()['dock_keyboard']['active'], 'Dock focus is released after the action')
+
+    def choose(mode):
+        if not active(settings_id):
+            activate(settings_id)
+        desk.send('key', 'ctrl+f')
+        wait(lambda: ui()['finder']['field']['focused'], 'Settings search receives focus')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', 'click wallpaper')
+        wait(lambda: ui()['finder']['names'][:1] == [LABEL], 'Settings finds the wallpaper click preference')
+        desk.send('key', 'Return')
+        wait(lambda: ui()['section'] == 'wallpaper' and wallpaper()['wallpaper_click_control']['focused'],
+             'the search result focuses the real control')
+        desk.send('key', 'space')
+        wait(lambda: wallpaper()['wallpaper_click_popup'], 'the real policy popup opens')
+        target = MODES.index(mode)
+        for _ in MODES:
+            previous = wallpaper()['wallpaper_click_highlighted']
+            if previous == target:
+                break
+            desk.send('key', 'Down' if previous < target else 'Up')
+            wait(lambda: wallpaper()['wallpaper_click_highlighted'] != previous, 'the keyboard advances the selection')
+        assert wallpaper()['wallpaper_click_highlighted'] == target
+        desk.send('key', 'Return')
+        wait(lambda: wallpaper()['wallpaper_click'] == mode and state()['wallpaper_click'] == mode,
+             'Settings and compositor apply the same saved mode')
+        saved = SESSION['read'](preference)
+        assert saved.get('wallpaper_click', 'off') == mode and saved['reduce_motion'] is True
+
+    choose('always')
+    assert desk.control.request('set_wallpaper_click', mode='off')['reason'] == 'shell_registration_required'
+    activate(note_id)
+    wait(lambda: active(note_id), 'the original Notes window has keyboard focus')
+    layouts = {identity: geometry(identity) for identity in (note_id, settings_id)}
+    press_blank()
+    stays_visible('wallpaper press alone must leave the desktop scene')
+    release_blank()
+    wait_shown(True)
+    wait(lambda: not {note_id, settings_id} & set(metrics()['presented_windows']),
+         'the displayed frame omits both live app windows')
+    click_blank()
+    wait(lambda: not shown() and active(note_id), 'a second complete click restores the same Notes focus')
+    assert layouts == {identity: geometry(identity) for identity in layouts}
+    record('an empty wallpaper release hides both windows and the next click restores their geometry and focus')
+
+    for button in (3, 4):
+        desk.send('mousemove', *blank(), 'click', button)
+        stays_visible('right click and scroll must preserve the desktop scene')
+    x, y = press_blank()
+    desk.send('mousemove', x + 50, y, 'sleep', .18, 'mousemove', x, y)
+    release_blank()
+    stays_visible('a drag that returns to the press coordinate must remain cancelled')
+    desk.send('keydown', 'Shift_L')
+    click_blank()
+    desk.send('keyup', 'Shift_L')
+    stays_visible('a modified click must preserve the desktop scene')
+    record('the desktop keeps its windows after right click, scroll, drag and a modified primary click')
+
+    desk.click(window(note_id), dict(x=92, y=170, width=2, height=2))
+    desk.send('type', '--clearmodifiers', '--', 'paper')
+    wait(lambda: SESSION['read'](desk.run / 'qt-ime.json').get('text') == 'paper',
+         'the original Notes editor receives a real click and text')
+    assert not shown()
+
+    def desktop_item():
+        data = SESSION['read'](desk.run / 'shell-state.json').get('desktop_items_ui', {})
+        row = next((row for row in data.get('rows', []) if row['name'] == 'Wallpaper Probe.txt'), None)
+        panel = next((w for w in state()['windows'] if w['shell_panel'] == 'desktop_items' and w['visible']), None)
+        return (panel, row) if row and panel else None
+
+    hotkey('d')
+    wait_shown(True)
+    panel, row = wait(desktop_item, 'the live desktop item is laid out on the revealed desktop')
+    desk.click(panel, row)
+    wait(lambda: SESSION['read'](desk.run / 'shell-state.json')['desktop_items_ui']['selected'].endswith('Wallpaper%20Probe.txt'),
+         'the desktop item receives the click and is selected')
+    assert shown() and metrics()['pointer_window'] == panel['id']
+    click_blank()
+    wait(lambda: not shown() and active(note_id), 'empty space restores Notes after selecting an item')
+    record('application input and real desktop-item selection take priority over the wallpaper')
+
+    desk.send('key', 'F11')
+    wait(lambda: window(note_id)['fullscreen'] and not window(note_id)['layout_pending'],
+         'Notes presents a fullscreen surface on the primary output')
+    desk.send('mousemove', 18, round(64 * state()['outputs'][0]['scale']), 'click', 1)
+    stays_visible('clicking the fullscreen output must leave its application visible')
+    assert window(note_id)['fullscreen'] and note_id in metrics()['presented_windows']
+    desk.send('key', 'F11')
+    wait(lambda: not window(note_id)['fullscreen'] and not window(note_id)['layout_pending'],
+         'Notes returns to its original layout after fullscreen')
+    record('an ordinary click on the fullscreen output preserves the fullscreen window')
+
+    choose('grouped_work')
+    click_blank()
+    stays_visible('Grouped Work policy is inactive in ordinary desktop mode')
+    activate(note_id)
+    hotkey('F12')
+    wait(lambda: grouped_work() and active(note_id), 'Grouped Work presents the original Notes group')
+    click_blank()
+    wait_shown(True)
+    assert grouped_work()['cards'] == []
+    click_blank()
+    wait(lambda: not shown() and active(note_id) and grouped_work() and grouped_work()['cards'],
+         'the same foreground group and its side rail return')
+    hotkey('F12')
+    wait(lambda: grouped_work() is None, 'the ordinary window scene returns')
+    record('the Grouped Work policy activates only in that mode and restores the same group and rail')
+
+    choose('off')
+    click_blank()
+    stays_visible('explicitly turning the mode off disables wallpaper clicks')
+    record('changing back to Off disables the action immediately')
+    choose('always')
+
+    if desk.remote:
+        press_blank()
+        desk.remote.close(desk.control)
+        desk.remote = None
+        wait(lambda: metrics()['pointer_buttons_pressed'] == 0, 'retiring the lease clears the captured press')
+        assert not shown()
+        desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+        click_blank()
+        wait_shown(True)
+        click_blank()
+        wait_shown(False)
+        record('an input lease can retire mid-click and a fresh authenticated lease starts a new click')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    args = parser.parse_args()
+    target = Path(tempfile.mkdtemp(prefix='wallpaper-click-', dir=ROOT / '.local/verification'))
+    print(target, flush=True)
+    home, profile = target / 'home', target / 'profile'
+    home.mkdir(mode=0o700)
+    desktop = home / 'Desktop'
+    desktop.mkdir()
+    (desktop / 'Wallpaper Probe.txt').write_text('desktop item fixture\n')
+    SessionProfile(profile).close()
+    preference = profile / 'config/luma/appearance.json'
+    preference.parent.mkdir(mode=0o700)
+    (profile / 'config/show-desktop-items').write_text('1\n')
+    write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True))
+    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
+                  bundle=manifest, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), checks=[])
+    flags = ['--profile', 'release']
+    if args.dual_output:
+        flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+
+    def record(label):
+        result['checks'].append(label)
+        print(label, flush=True)
+
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in references]
+    try:
+        for phase in ('change', 'restart'):
+            run = target / phase
+            with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (_, session):
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    try:
+                        if remote and not args.dual_output:
+                            remote.configure_output(1080, 720, 1.5)
+                            wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'the primary commits 1.5×')
+                        exercise(desk, preference, phase == 'restart', record)
+                    finally:
+                        if desk.remote:
+                            desk.remote.close(control)
+        assert [path_identity(path) for path in references] == before
+        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
+        result['passed'] = True
+    finally:
+        (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+
+
+if __name__ == '__main__':
+    main()
