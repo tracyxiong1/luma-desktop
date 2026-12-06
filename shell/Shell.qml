@@ -62,6 +62,9 @@ ApplicationWindow {
     }
     function dockAxis(point) { return verticalDock ? point.y : point.x }
     function dockExtent(item) { return verticalDock ? item.height : item.width }
+    function offersDockFiles(drag) {
+        return drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
+    }
     readonly property bool narrowDock: width < dockMetric(400)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool shortSidebar: verticalDock && height < 280
@@ -523,7 +526,8 @@ ApplicationWindow {
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
                 content_height: dockApplications.contentHeight, viewport_height: dockApplications.height,
-                dragging: dockApplications.dragging, moving: dockApplications.moving},
+                dragging: dockApplications.dragging, moving: dockApplications.moving,
+                file_direction: dockFileScrollStart.containsDrag ? -1 : dockFileScrollEnd.containsDrag ? 1 : 0},
             dock_pin_drag: {active: dockApplications.pinDragActive, source: dockApplications.pinDragSource,
                 anchor: dockApplications.pinDrop ? dockApplications.pinDrop.anchor : "",
                 after: dockApplications.pinDrop ? dockApplications.pinDrop.after : false,
@@ -569,6 +573,63 @@ ApplicationWindow {
             color: theme.tokens.colors.transparent
             border.width: 1
             border.color: theme.tokens.colors.focusContrast
+        }
+    }
+    component DockFileScrollArea: DropArea {
+        id: edge
+        required property int direction
+        readonly property bool vertical: shellWindow.verticalDock
+        readonly property real extent: Math.min(shellWindow.dockMetric(20), dockApplications.viewportExtent / 4)
+        readonly property real end: Math.max(0, dockApplications.contentExtent - dockApplications.viewportExtent)
+        readonly property bool canScroll: direction < 0 ? dockApplications.scrollPosition > 0
+            : dockApplications.scrollPosition < end
+        property bool repeated: false
+        parent: dockApplications
+        z: theme.tokens.layer.overlay
+        x: !vertical && direction > 0 ? dockApplications.width - width : 0
+        y: vertical && direction > 0 ? dockApplications.height - height : 0
+        width: vertical ? dockApplications.width : extent
+        height: vertical ? extent : dockApplications.height
+        enabled: dockApplications.visible && end > 0 && (canScroll || containsDrag)
+        onEntered: drag => {
+            if (!shellWindow.offersDockFiles(drag)) {
+                drag.accepted = false
+                return
+            }
+            dockApplications.cancelFlick()
+            drag.accept(Qt.CopyAction)
+        }
+        onContainsDragChanged: {
+            if (!containsDrag) repeated = false
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
+        onDropped: drop => { drop.accepted = false }
+        Timer {
+            interval: edge.repeated ? 25 : 240
+            repeat: true
+            running: edge.enabled && edge.containsDrag && edge.canScroll
+            onTriggered: {
+                edge.repeated = true
+                dockApplications.scrollTo(dockApplications.scrollPosition + edge.direction * 12)
+            }
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: edge.containsDrag
+            clip: true
+            color: theme.tokens.colors.surface
+            border.color: theme.tokens.colors.focus
+            border.width: 1
+            radius: theme.tokens.radius.small
+            Accessible.ignored: true
+            Label {
+                anchors.centerIn: parent
+                text: edge.vertical ? (edge.direction < 0 ? "↑" : "↓") : (edge.direction < 0 ? "←" : "→")
+                color: theme.tokens.colors.text
+                font.pixelSize: Math.max(1, Math.min(theme.tokens.font.caption, edge.extent - 2))
+                opacity: edge.canScroll ? 1 : 0.6
+                Accessible.ignored: true
+            }
         }
     }
     component PopupPress: QtObject {
@@ -2255,6 +2316,8 @@ ApplicationWindow {
                 // A stationary release can finish scrolling without another frame swap.
                 onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
                 onVisibleChanged: if (!visible) cancelPinDrag()
+                DockFileScrollArea { id: dockFileScrollStart; direction: -1 }
+                DockFileScrollArea { id: dockFileScrollEnd; direction: 1 }
                 Rectangle {
                     parent: dockApplications.contentItem
                     z: theme.tokens.layer.overlay
@@ -2591,12 +2654,8 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     enabled: applicationButton.enabled && !shellWindow.switcherState.active
                                     property string dropOwner: ""
-                                    function offersFiles(drag) {
-                                        return drag.formats.indexOf("text/uri-list") >= 0
-                                            && (drag.supportedActions & Qt.CopyAction)
-                                    }
                                     onEntered: drag => {
-                                        if (!offersFiles(drag)) { drag.accepted = false; return }
+                                        if (!shellWindow.offersDockFiles(drag)) { drag.accepted = false; return }
                                         dropOwner = applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
                                         drag.accept(Qt.CopyAction)
                                     }
@@ -2607,7 +2666,7 @@ ApplicationWindow {
                                         dropOwner = ""
                                         const bindingFormat = "application/x-luma-desktop-file-copy+json"
                                         const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
-                                        if (offersFiles(drop)
+                                        if (shellWindow.offersDockFiles(drop)
                                                 && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
                                                     applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,

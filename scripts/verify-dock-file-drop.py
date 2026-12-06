@@ -13,6 +13,7 @@ import time
 from PIL import Image
 
 from application_content import FOLDER_HANDLER
+from application_model import install_fixture_entry
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from releasectl import Releases
@@ -30,8 +31,9 @@ application, helpers = documents.recovery, documents.helpers
 
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
-             fullscreen_source=False):
+             fullscreen_source=False, scroll_overflow=False, position='bottom'):
     run, control = desk.run, desk.control
+    axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
     def shell():
         return helpers.read(run/'shell-state.json')
@@ -53,8 +55,13 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     def move_to_edge():
         output = desk.state()['outputs'][0]
         scale = output['scale']
-        desk.send('mousemove', round((output['x'] + output['width']/2)*scale),
-                  round((output['y'] + output['height'])*scale) - 2)
+        if position == 'bottom':
+            x = round((output['x'] + output['width']/2)*scale)
+            y = round((output['y'] + output['height'])*scale) - 2
+        else:
+            x = round(output['x']*scale) + 2 if position == 'left' else round((output['x'] + output['width'])*scale) - 2
+            y = round((output['y'] + (output['height'] + 28)/2)*scale)
+        desk.send('mousemove', x, y)
 
     def reveal_dock(*, fullscreen=False):
         if (auto_hide or fullscreen) and not dock_surface().get('visible'):
@@ -146,8 +153,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             if active and not row['drop_active']:
                 continue
             box = drop_box(row)
-            center = box['x']+box['width']/2
-            if box['visible'] and area['x'] <= center < area['x']+area['width']:
+            center = box[axis] + box[extent]/2
+            if box['visible'] and area[axis] <= center < area[axis] + area[extent]:
                 return row
 
     def reveal_drop_target(dock, desktop_id):
@@ -162,20 +169,46 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             ui, row = wait(current, 'the original Dock entry appears')
             area = ui['dock_area']
             box = drop_box(row)
-            center = box['x'] + box['width']/2
-            if area['x'] <= center < area['x'] + area['width']:
+            center = box[axis] + box[extent]/2
+            if area[axis] <= center < area[axis] + area[extent]:
                 return wait(lambda: dock_button(desktop_id), 'the original Dock entry becomes visible')
-            direction = 4 if center < area['x'] else 5
+            direction = 4 if center < area[axis] else 5
             before = ui['dock_scroll']['position']
             desk.send('mousemove', *point(dock, area), 'click', direction)
             wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] != before,
                  'a real wheel step moves the requested Dock entry toward the viewport')
         raise AssertionError('Could not reveal the original Dock entry: '+desktop_id)
 
-    def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False):
+    def scroll_drag(dock, direction):
+        ui = shell()['switcher_ui']
+        scroll = ui['dock_scroll']
+        before = scroll['position']
+        limit = (scroll['content_'+extent] - scroll['viewport_'+extent]) if direction > 0 else 0
+        assert (limit - before) * direction > 24
+        zone = dict(ui['dock_area'])
+        inset = min(zone[extent] / 8, 6)
+        zone[axis] += inset if direction < 0 else zone[extent] - inset
+        zone[extent] = 0
+        desk.send('mousemove', *point(dock, zone))
+        wait(lambda: (shell()['switcher_ui']['dock_scroll']['position'] - before) * direction > 24,
+             'stationary file drag scrolls the Dock')
+        wait(lambda: abs(shell()['switcher_ui']['dock_scroll']['position'] - limit) < 1,
+             'the stationary drag reaches the end of the scroll range')
+        assert control.request('metrics')['pointer_internal_pressed_count'] == 1
+        assert shell()['switcher_ui']['dock_scroll'].get('file_direction') == direction
+        assert not any(row['drop_active'] for row in shell()['switcher_ui']['dock_buttons'])
+
+    def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False,
+             scroll=0, scroll_only=False):
         if x11_payload is None:
-            origin = (wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
-                      if fullscreen else activate_source())
+            if fullscreen:
+                origin = wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
+            elif scroll:
+                origin = wait(lambda: next((window for window in desk.state()['windows']
+                                             if window['id'] == files_id and window['active']), None),
+                              'Files keeps focus without scrolling its Dock entry into view')
+            else:
+                origin = activate_source()
             row = wait(lambda: next((x for x in application.files_state(run)['ui']['visibleRows']
                                      if x['name'] == paths[0].name), None), 'visible source file row')
             source_box = row['geometry']
@@ -197,8 +230,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             source_box = dict(zip(('x','y','width','height'), box))
             previous = x11_state()
         sx, sy = point(origin, source_box)
-        button = dock_button(desktop_id) if fullscreen else None
-        if button is not None:
+        button = dock_button(desktop_id) if fullscreen and not scroll else None
+        if fullscreen and (button is not None or scroll):
             dock = dock_surface()
         else:
             if fullscreen:
@@ -206,10 +239,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 # real Dock wheel before starting the drag, then leave its edge.
                 desk.send('mousemove', sx, sy)
             dock = reveal_dock(fullscreen=fullscreen)
-            button = reveal_drop_target(dock, desktop_id)
-        target = drop_box(button)
-        assert target['visible']
-        tx, ty = point(dock, target)
+            if not scroll:
+                button = reveal_drop_target(dock, desktop_id)
         desk.send('mousemove', sx, sy)
         if auto_hide or fullscreen:
             wait(lambda: dock_surface().get('visible') is False, 'moving to the drag source hides the Dock')
@@ -232,6 +263,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 assert not application.files_state(run)['ui']['fileDragActive']
             else:
                 desk.send('sleep', .08, 'mousemove', sx+24, sy)
+                if scroll:
+                    wait(lambda: application.files_state(run)['ui']['fileDragActive'],
+                         'the original Files drag is active before reaching the Dock')
         else:
             wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
                  'the compositor has routed the physical press')
@@ -250,6 +284,14 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             assert time.monotonic() - started >= .30
         elif auto_hide:
             assert reveal_dock()['id'] == dock['id']
+        if scroll:
+            scroll_drag(dock, scroll)
+            if scroll_only:
+                return previous
+            button = wait(lambda: dock_button(desktop_id), 'the original clipped application is now reachable')
+        target = drop_box(button)
+        assert target['visible']
+        tx, ty = point(dock, target)
         desk.send('sleep', .10, 'mousemove', tx, ty)
         if previous is None:
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
@@ -351,6 +393,51 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         wait(lambda: fullscreen_window(fullscreen_id, desired), 'the original drag source commits its layout')
         if desired:
             wait(lambda: dock_surface().get('visible') is False, 'fullscreen starts with the Dock hidden')
+
+    if scroll_overflow:
+        if fullscreen_source:
+            set_fullscreen(True)
+            area = reveal_dock(fullscreen=True)
+        else:
+            area = reveal_dock()
+        tray = shell()['switcher_ui']['dock_area']
+        for _ in range(24):
+            before = shell()['switcher_ui']['dock_scroll']['position']
+            if before <= 0:
+                break
+            desk.send('mousemove', *point(area, tray), 'click', 4)
+            wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] < before, 'the tray moves toward its start')
+        assert shell()['switcher_ui']['dock_scroll']['position'] == 0
+        assert not dock_button(documents.DESKTOP)
+
+        previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source,
+                        scroll=1, scroll_only=True)
+        desk.send('mouseup', 1)
+        check_source(previous, False)
+        wait(lambda: not shell()['switcher_ui']['dock_scroll']['file_direction'], 'release clears the scroll region')
+        assert not review().get('request') and launches() == original_count
+        record('a held file drag scrolls forward and releasing in the scroll area never dispatches files')
+
+        previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source,
+                        scroll=-1, scroll_only=True)
+        desk.send('key', 'Escape', 'mouseup', 1)
+        check_source(previous, False)
+        wait(lambda: not shell()['switcher_ui']['dock_scroll']['file_direction'], 'Escape clears the scroll region')
+        assert shell()['switcher_ui']['dock_scroll']['position'] == 0 and not review().get('request')
+        record('a held file drag scrolls backward and Escape withdraws the offer')
+
+        previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source, scroll=1)
+        desk.send('mouseup', 1)
+        window, value = visible_review(documents.DESKTOP, True)
+        check_source(previous, True)
+        assert value['files'].splitlines() == [str(first), str(second)]
+        assert [row['desktop_id'] for row in value['handlers']] == [documents.DESKTOP]
+        desk.click(window, value['ui']['open'])
+        opened = wait(copied_doc, 'the previously clipped application opens both real files')
+        assert opened['pid'] != reader['pid'] and launches() == original_count+1
+        assert not shell()['switcher_ui']['dock_scroll']['file_direction']
+        record('the same held drag leaves the scroll region and delivers both files only to the original clipped target')
+        return
 
     if fullscreen_source:
         set_fullscreen(True)
@@ -578,20 +665,29 @@ def main():
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
+    parser.add_argument('--scroll-overflow', action='store_true', help='expose a clipped target during an actual file drag')
+    parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    if args.pinned or args.auto_hide:
+    if args.pinned or args.auto_hide or args.scroll_overflow or args.dock_position != 'bottom':
         SessionProfile(base/'profile').close()
         config = base/'profile/config/luma'
         config.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if args.pinned:
+        if args.scroll_overflow:
+            fillers = [f'org.luma.DockScrollFixture{i}.desktop' for i in range(12)]
+            for i, entry in enumerate(fillers):
+                install_fixture_entry(base/'profile/data', entry, f'Scroll Fixture {i}', ['/usr/bin/true'])
+            write_private_json(config/'dock-pins.json',
+                               dict(version=1, entries=[FOLDER_HANDLER, *fillers, documents.DESKTOP]))
+        elif args.pinned:
             write_private_json(config/'dock-pins.json', dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
-        if args.auto_hide:
-            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_auto_hide=True))
+        if args.auto_hide or args.dock_position != 'bottom':
+            write_private_json(config/'appearance.json', dict(version=1, scheme='light',
+                dock_auto_hide=args.auto_hide, dock_position=args.dock_position))
     x11_payload = base/'xdnd-uri-list' if args.xwayland_source else None
     (home/'Incoming').mkdir()
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
@@ -608,6 +704,7 @@ def main():
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
     result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
+                  scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -643,7 +740,8 @@ def main():
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
                     exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
-                             auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source)
+                             auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
+                             scroll_overflow=args.scroll_overflow, position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
