@@ -302,7 +302,7 @@ def exercise_panel_reopen(desk, inbox, outbox, record):
         draft.unlink(missing_ok=True)
 
 
-def hold_download_prefix(page, endpoint, limit=None):
+def hold_download_prefix(page, endpoint, limit=64 * 1024):
     page.evaluate("""([endpoint, limit]) => {
         const fetchFile = window.fetch;
         const probe = {requests: [], interrupt: false, waiting: false, prefix: 0,
@@ -317,12 +317,18 @@ def hold_download_prefix(page, endpoint, limit=None):
             const body = response.body.getReader();
             let first = true;
             let held = false;
+            let remainder;
             return {ok: true, headers: response.headers, body: {getReader: () => ({
                 async read() {
                     if (first) {
                         first = false;
                         const chunk = await body.read();
-                        if (limit !== null) chunk.value = chunk.value.subarray(0, limit);
+                        if (chunk.done) return chunk;
+                        // The browser can deliver the entire file in its first read.
+                        if (chunk.value.byteLength > limit) {
+                            remainder = chunk.value.subarray(limit);
+                            chunk.value = chunk.value.subarray(0, limit);
+                        }
                         probe.prefix = chunk.value.byteLength;
                         return chunk;
                     }
@@ -342,6 +348,11 @@ def hold_download_prefix(page, endpoint, limit=None):
                             else options.signal.addEventListener('abort', interrupt, {once: true});
                             probe.waiting = true;
                         });
+                    }
+                    if (remainder) {
+                        const value = remainder;
+                        remainder = undefined;
+                        return {done: false, value};
                     }
                     return body.read();
                 },
