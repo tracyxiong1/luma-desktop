@@ -750,9 +750,10 @@ ApplicationWindow {
                 else if (dockHint.anchorItem === restoreButton) dockHint.anchorItem = null
             }
             text: windowInfo.workspace ? qsTr("%1 · %2").arg(windowInfo.title).arg(windowInfo.workspace) : windowInfo.title
-            Accessible.name: qsTr("Restore %1").arg(windowInfo.title)
-            Accessible.description: windowInfo.workspace
-                ? qsTr("%1 on %2").arg(windowInfo.application).arg(windowInfo.workspace) : windowInfo.application
+            Accessible.name: windowInfo.workspace
+                ? qsTr("Restore %1 on %2").arg(windowInfo.title).arg(windowInfo.workspace)
+                : qsTr("Restore %1").arg(windowInfo.title)
+            Accessible.description: windowInfo.application
             property string restoreHandle: ""
             PopupPress { id: menuPress }
             keyboardMenu: function() {

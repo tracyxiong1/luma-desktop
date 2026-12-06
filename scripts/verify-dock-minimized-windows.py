@@ -26,7 +26,7 @@ SETTING = 'Show minimized windows separately'
 SETTINGS = 'org.luma.Settings'
 
 
-def exercise(desk, preference, record, card_menu=False):
+def exercise(desk, preference, record, card_menu=False, cross_workspace=False):
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
 
@@ -47,6 +47,13 @@ def exercise(desk, preference, record, card_menu=False):
 
     def dock_window():
         return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['visible']), None)
+
+    def spaces():
+        return desk.state()['workspaces']
+
+    def switch_workspace(direction, destination):
+        desk.send('keydown', 'Super_L', 'key', direction, 'keyup', 'Super_L')
+        wait(lambda: spaces()['active'] == destination, 'the real workspace shortcut reaches the expected desktop')
 
     def menu(w, operation):
         return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
@@ -151,7 +158,25 @@ def exercise(desk, preference, record, card_menu=False):
     NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
 
     first = minimize(first)
+    if cross_workspace:
+        origin = spaces()['active']
+        panel = wait(dock_window, 'the workspace menu button is mapped')
+        desk.click(panel, ui()['buttons']['desktops'])
+        wait(lambda: (popup := ui()['workspace_menu'])['native_focused']
+             and popup['focused_action'] == 'New Desktop' and popup['focused_visible'],
+             'the real desktop menu selects New Desktop')
+        desk.send('key', 'Return')
+        destination = wait(lambda: (space := spaces()['active']) != origin and space,
+                           'the desktop menu creates an actual second workspace')
+        switch_workspace('Left', origin)
+        menu(second, 'activate')
+        desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
+        wait(lambda: window(second['id'])['workspace'] == destination and spaces()['active'] == origin,
+             'the second Notes window moves to the other workspace without following it')
+        switch_workspace('Right', destination)
     second = minimize(second)
+    if cross_workspace:
+        switch_workspace('Left', origin)
     assert not entries()
     record('an older profile groups both minimized Notes windows with their application')
 
@@ -161,6 +186,48 @@ def exercise(desk, preference, record, card_menu=False):
                     'each minimized Notes window has its own accessible Dock item')
     assert all(row['name'].startswith('Restore ') for row in separate.values()), separate
     record('Appearance creates separate items for two windows in one application', controls=separate)
+
+    if cross_workspace:
+        labels = {item['id']: item['name'] for item in spaces()['entries']}
+        assert first['title'] == second['title'] and first['workspace'] != second['workspace']
+        names = {key(w): f"Restore {w['title']} on {labels[w['workspace']]}" for w in (first, second)}
+        wait(lambda: all(entries().get(key, {}).get('name') == name for key, name in names.items()),
+             'both same-title minimized cards have a distinct accessible desktop name')
+        control = focus_dock(second)
+        hint = wait(lambda: (value := ui()['dock_name_hint']).get('source') == 'keyboard'
+                    and value.get('text') == f"{second['title']} · {labels[destination]}" and value,
+                    'the off-desktop card displays its original desktop in the keyboard hint')
+        context = open_card_menu(second, lambda: desk.send('key', 'Shift_L+F10'))
+        assert spaces()['active'] == origin and window(second['id'])['minimized']
+        desk.send('key', 'Escape')
+        wait(lambda: (row := entries().get(key(second))) and row['focused']
+             and not any(item['visible'] for item in ui().get('window_menus', [])),
+             'Escape keeps the current workspace and returns to the same thumbnail')
+        assert spaces()['active'] == origin
+        record('same-title cards identify both desktops and the remote-workspace menu preserves focus',
+               names=names, hint=hint, opening=context['opening'])
+
+        if desk.remote:
+            reply = restore(second, lambda: desk.send('key', 'space'))
+        else:
+            adapter = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+            current, _, _, _ = wait(lambda: presented_shell(desk.control, desk.run), 'the original Shell is ready')
+            actor = adapter(current, desk.run)
+            try:
+                node = actor.node(control['name'], 'push button', focused=True)
+                assert node['name'] == names[key(second)]
+                reply = restore(second, lambda: actor.press(control['name'], 'push button'))
+                assert reply['actor'] == 'native_accessibility'
+            finally:
+                actor.close()
+        assert spaces()['active'] == destination and window(first['id'])['minimized'] and key(first) in entries()
+        NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+        record('restoring the named original window enters its desktop and preserves both drafts',
+               workspace=destination, reply=reply)
+        desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Left', 'keyup', 'Shift_L', 'keyup', 'Super_L')
+        wait(lambda: window(second['id'])['workspace'] == origin, 'the actual shortcut moves Notes back')
+        switch_workspace('Left', origin)
+        second = minimize(second)
 
     if card_menu:
         control = focus_dock(second)
@@ -258,12 +325,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--card-menu', action='store_true')
+    parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu, checks=[],
+    result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu,
+                  cross_workspace=args.cross_workspace, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
     def record(name, **details):
@@ -288,7 +357,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run, session, control, remote), preference, record, args.card_menu)
+                    exercise(SESSION.Desktop(run, session, control, remote), preference, record,
+                             args.card_menu, args.cross_workspace)
                 finally:
                     if remote:
                         remote.close(control)
