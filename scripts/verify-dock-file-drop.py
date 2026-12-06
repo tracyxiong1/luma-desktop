@@ -259,7 +259,35 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         return wait(ready, 'visible confirmation for the original Dock target')
 
     def close_review(window, value):
-        desk.click(window, value['ui']['cancel'])
+        request, window_id = value['request'], window['id']
+        moved_to = None
+
+        def cancel_presented():
+            nonlocal moved_to
+            current = review()
+            ui = current.get('ui', {})
+            if current.get('request') != request or ui.get('request') != request or not ui.get('visible'):
+                return False
+            surface = next((w for w in desk.state()['windows']
+                            if w['id'] == window_id and w['mapped'] and w['visible'] and w['buffer']), None)
+            if surface is None:
+                return False
+            box, offset = ui['cancel'], surface['geometry_offset']
+            # Qt can still be publishing the button bounds from the preceding configure.
+            x, y = box['x'] - offset['x'], box['y'] - offset['y']
+            if not (0 <= x < x + box['width'] <= surface['width']
+                    and 0 <= y < y + box['height'] <= surface['height']):
+                return False
+            position = point(surface, box)
+            if position != moved_to:
+                desk.send('mousemove', *position)
+                moved_to = position
+                return False
+            metrics = control.request('metrics')
+            return window_id in metrics['presented_windows'] and metrics['pointer_window'] == window_id
+
+        wait(cancel_presented, 'the pointer reaches Cancel in the presented content review')
+        desk.send('click', 1)
         wait(lambda: not review().get('request'), 'request closed through actual Cancel')
 
     folder = home/'Incoming'
