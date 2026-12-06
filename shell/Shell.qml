@@ -1008,6 +1008,7 @@ ApplicationWindow {
                     onAutomationChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
                     function focusAfterSearch() {
                         if (reviewPlan.visible && reviewPlan.enabled) reviewPlan.forceActiveFocus()
+                        else if (assistantDraft.visible) assistantDraft.forceActiveFocus()
                         else if (olderPlan.visible && olderPlan.enabled) olderPlan.forceActiveFocus()
                         else if (newerPlan.visible && newerPlan.enabled) newerPlan.forceActiveFocus()
                         else if (applicationList.count > 0) applicationList.focusResult(applicationList.currentIndex)
@@ -1058,6 +1059,8 @@ ApplicationWindow {
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
+                            assistant_draft: shellWindow.buttonGeometry(assistantDraft, opened),
+                            assistant_draft_focused: assistantDraft.activeFocus,
                             older_plan: shellWindow.buttonGeometry(olderPlan, opened),
                             newer_plan: shellWindow.buttonGeometry(newerPlan, opened),
                             older_plan_focused: olderPlan.activeFocus,
@@ -1906,6 +1909,29 @@ ApplicationWindow {
                                     sourceVisible: applicationDirectory.opened
                                     announcement: catalogFeedback.speechText
                                 }
+                            }
+                            Button {
+                                id: assistantDraft
+                                visible: applicationDirectory.searchMode === "app" && !applicationDirectory.showingActions
+                                    && desktop.directory.assistantDraftAvailable
+                                text: applicationDirectory.compactLayout ? qsTr("Review draft") : qsTr("Review assistant draft")
+                                Accessible.name: qsTr("Review assistant draft")
+                                Layout.preferredHeight: applicationDirectory.shortLayout ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortLayout ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
+                                onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onClicked: {
+                                    const draft = desktop.directory.openAssistantDraft()
+                                    if (draft.length) {
+                                        applicationSearch.text = draft
+                                        applicationSearch.forceActiveFocus()
+                                    }
+                                }
+                                Keys.onTabPressed: {
+                                    if (applicationList.count > 0) applicationList.focusResult(applicationList.currentIndex)
+                                    else directoryClose.forceActiveFocus()
+                                }
+                                Keys.onBacktabPressed: applicationSearch.forceActiveFocus()
                             }
                             ToolButton {
                                 id: catalogPinButton

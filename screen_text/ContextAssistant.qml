@@ -251,6 +251,12 @@ ApplicationWindow {
                     enabled: !!question.text.trim() && !reader.waiting
                     onClicked: assistant.ask(question.text)
                 }
+                Button {
+                    text: root.compact ? qsTr("Plan") : qsTr("Send Plan")
+                    Accessible.name: qsTr("Send plan to Launcher")
+                    enabled: !!question.text.trim() && !reader.waiting
+                    onClicked: assistant.sendPlan(question.text)
+                }
             }
             Label {
                 Layout.fillWidth: true

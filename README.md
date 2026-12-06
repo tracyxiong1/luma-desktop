@@ -42,7 +42,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 在同一应用选择 **Read Window…** 可以预览并识别一个窗口。即使窗口被其他应用盖住，预览也只绘制所选窗口。源窗口关闭时撤回预览和已显示结果。[窗口捕获与撤销验证](docs/verification/2026-11-20-m5-screen-text-windows.md)
 
-用 `--with-context-assistant` 启动后，可在 **Context Assistant** 中添加文本文件或粘贴文字，并按问题或关键词检索带来源的原文。配合 `--with-screen-text`，还可用经过授权的屏幕区域或窗口文字作为来源。排除、移除或撤回来源后会清除旧摘录。[上下文助手用法与验证](docs/verification/2026-11-20-m5-context-assistant.md)
+用 `--with-context-assistant` 启动后，可在 **Context Assistant** 中添加文本文件或粘贴文字，并按问题或关键词检索带来源的原文。配合 `--with-screen-text`，还可用经过授权的屏幕区域或窗口文字作为来源。排除、移除或撤回来源后会清除旧摘录。在问题框输入桌面指令后，可通过 **Send Plan** 送出草稿，再从 Launcher 的 **Review assistant draft** 载入并逐步确认。[上下文助手用法与验证](docs/verification/2026-11-20-m5-context-assistant.md) · [计划交接验收](docs/verification/2026-12-06-m5-assistant-plan-handoff.md)
 
 在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。计划也支持新建和切换工作区、设置勿扰和锁屏。选择 **Review plan** 后逐步确认，也可取消尚未提交的步骤。解锁后可重开 Launcher，继续确认剩余步骤。只输入 `>>` 可查看当前配置最近审阅的 20 份计划。通过 **Older plan** 和 **Newer plan** 翻阅。Shell 重启后仍可查看确认过的步骤和中断位置。在 320×240 下，输入框内按 Page Up 或 Page Down 可滚动步骤。[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md) · [新建桌面验收](docs/verification/2026-12-06-m5-automation-create-desktop.md) · [锁屏验收](docs/verification/2026-12-06-m5-automation-lock-steps.md) · [勿扰操作验收](docs/verification/2026-12-06-m5-automation-notification-steps.md) · [历史记录验收](docs/verification/2026-12-06-m5-automation-history.md)
 

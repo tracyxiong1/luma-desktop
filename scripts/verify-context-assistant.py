@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from control_client import ControlClient
+from profile_record import read_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -95,6 +96,88 @@ class Interface:
         SHARED['click'](self.desk, self.a11y, window, title, name)
 
 
+def review_assistant_plan(ui, record):
+    desk = ui.desk
+    path = Path(desk.session['runtime']) / 'assistant-plan-draft.json'
+    instructions = 'show desktop then restore windows'
+
+    def shell():
+        return HELPERS['read'](desk.run/'shell-state.json')
+
+    def dock():
+        return next((w for w in desk.state()['windows']
+                     if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None)
+
+    def controls():
+        return shell().get('switcher_ui', {}).get('catalog_actions', {})
+
+    def launcher():
+        if not shell().get('catalog_popup_visible'):
+            box = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Launcher button')
+            desk.click(wait(dock, 'mapped Dock'), box)
+        wait(lambda: shell().get('catalog_popup_visible') and controls().get('search_focused'),
+             'Launcher has native search focus')
+
+    def click(control):
+        box = wait(lambda: (item if (item := controls().get(control))
+                            and item['visible'] and item['enabled'] else None), f'visible Launcher control {control}')
+        desk.click(wait(dock, 'Launcher owning Dock'), box)
+
+    def plan(status, labels):
+        def matches():
+            value = shell().get('automation', {})
+            return (value.get('status') == status
+                    and [step['status'] for step in value['steps']] == labels and value)
+        return wait(matches, f'actual {status} Launcher plan')
+
+    ui.click('Question')
+    assert not path.exists()
+    desk.send('key', 'ctrl+a')
+    ui.type(instructions)
+    ui.click('Send plan to Launcher')
+    ui.a11y.node('Draft sent. Open Launcher and choose Review assistant draft.')
+    assert read_private_json(path, 8192)['instructions'] == instructions
+    assert not shell()['catalog_popup_visible'] and not desk.state()['workspaces']['desktop_shown']
+    assert not shell()['system_actions']['last']
+    record('an explicit assistant action stages typed instructions without opening or executing the plan')
+
+    launcher()
+    if desk.remote:
+        desk.send('key', 'Tab')
+        wait(lambda: controls().get('assistant_draft_focused'), 'Tab focuses the pending assistant draft')
+        desk.send('key', 'space')
+    else:
+        click('assistant_draft')
+    view = plan('draft', ['Pending', 'Pending'])
+    assert view['canReview'] and [step['name'] for step in view['steps']] == ['Show Desktop', 'Restore Windows']
+    wait(lambda: controls().get('search_focused'), 'the transferred instructions are editable')
+    desk.send('key', 'Return')
+    assert not desk.state()['workspaces']['desktop_shown'] and not shell()['system_actions']['last']
+    record('the Launcher opens the transferred draft with editable steps and requires review')
+
+    click('review')
+    plan('ready', ['Next', 'Pending'])
+    launcher()
+    desk.send('key', 'Return')
+    plan('ready', ['Applied', 'Next'])
+    wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+         'a real confirmation applies the first step and closes the popup')
+    launcher()
+    desk.send('key', 'Return')
+    plan('completed', ['Applied', 'Applied'])
+    wait(lambda: not desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+         'a second independent confirmation restores windows')
+    ui.restore()
+    record('separate Launcher confirmations execute both steps and restore the same assistant process')
+
+    launcher()
+    desk.send('key', 'ctrl+a', 'BackSpace')
+    wait(lambda: shell().get('catalog_query') == '', 'Launcher returns to its application search')
+    assert not controls()['assistant_draft']['visible']
+    desk.send('key', 'Escape')
+    ui.restore()
+
+
 def offline(desk, a11y, path, record):
     assert desk.session['portal_status'] == 'disabled'
     ui = Interface(desk, a11y)
@@ -125,7 +208,9 @@ def offline(desk, a11y, path, record):
     ui.ask('Show Desktop')
     ui.answer(FILE, DIRECTIVE)
     assert not desk.state()['workspaces']['desktop_shown']
+    assert not (Path(desk.session['runtime']) / 'assistant-plan-draft.json').exists()
     record('instruction-like source text is returned as an attributed excerpt with no desktop action')
+    review_assistant_plan(ui, record)
 
     ui.click('Remove '+FILE)
     assert not a11y.find('Include '+FILE) and not a11y.find('Passage from '+FILE)
@@ -241,6 +326,8 @@ def compact_layout(desk, a11y, report, record):
         ui.answer('Pasted text 2', DELIVERY)
         record('both capture menu items open their real trusted prompt and leave the compact draft and sources on cancel')
 
+    review_assistant_plan(ui, record)
+
 
 def capture_context(desk, a11y, commands, record):
     note = wait(lambda: desk.window('org.luma.Probe'), 'original Notes maps')
@@ -337,7 +424,9 @@ def main():
     paths = [Path(__file__), *(ROOT/path for path in (
         'scripts/run-session.py', 'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py',
         'screen_text/main.py', 'screen_text/context_assistant.py', 'screen_text/assistant_search.py',
-        'screen_text/assistant_source.py', 'screen_text/ContextAssistant.qml', 'shell/catalog_search.py'))]
+        'screen_text/assistant_source.py', 'screen_text/ContextAssistant.qml', 'shell/catalog_search.py',
+        'shell/main.py', 'shell/Shell.qml', 'shell/automation.py', 'scripts/automation_draft.py',
+        'scripts/profile_record.py'))]
     result = dict(passed=False, capture=args.with_capture, remote=args.remote_input, compact=args.compact,
                   profile=args.profile, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})

@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTi
 
 from assistant_search import find_passages
 from assistant_source import MAX_SOURCE_BYTES, decode_text
+from automation_draft import send_draft
 
 
 MAX_SOURCES = 4
@@ -198,6 +199,17 @@ class ContextAssistant(QObject):
             return
         self.matches = find_passages(self.entries, question)
         self.feedback = '' if self.matches else 'No matching passages in the included sources.'
+        self.changed.emit()
+
+    @Slot(str)
+    def sendPlan(self, instructions):
+        try:
+            send_draft(instructions)
+            self.feedback = 'Draft sent. Open Launcher and choose Review assistant draft.'
+        except ValueError as error:
+            self.feedback = str(error)
+        except OSError:
+            self.feedback = 'Could not send the plan draft to Launcher.'
         self.changed.emit()
 
     @Slot()

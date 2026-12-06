@@ -39,6 +39,7 @@ from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from automation import Automation
+from automation_draft import read_draft
 from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from clipboard_history import ClipboardHistory
@@ -232,6 +233,8 @@ class ApplicationDirectory(QObject):
         self.query = self.error = ''
         self.action_desktop_id = ''
         self.popup_visible = False
+        self.assistant_draft = None
+        self.seen_assistant_draft = ''
         self.catalog_errors = []
         self._ready = False
         self._model = CatalogModel(self)
@@ -286,6 +289,19 @@ class ApplicationDirectory(QObject):
     @Property(bool, notify=changed)
     def automationMode(self):
         return self.query.lstrip().startswith('>>')
+
+    @Property(bool, notify=changed)
+    def assistantDraftAvailable(self):
+        return bool(self.popup_visible and self.assistant_draft
+                    and self.assistant_draft[0] != self.seen_assistant_draft)
+
+    @Slot(result=str)
+    def openAssistantDraft(self):
+        if not self.assistantDraftAvailable or self.systemMode or self.fileMode or self.action_desktop_id:
+            return ''
+        self.seen_assistant_draft, instructions = self.assistant_draft
+        self.changed.emit()
+        return '>> ' + instructions
 
     @Property('QVariantMap', notify=changed)
     def automation(self):
@@ -409,6 +425,7 @@ class ApplicationDirectory(QObject):
     @Slot(bool)
     def popup(self, visible):
         self.popup_visible = visible
+        self.assistant_draft = read_draft() if visible else None
         self.sync_search()
 
     def sync_search(self):
