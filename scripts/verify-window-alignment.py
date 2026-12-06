@@ -67,7 +67,7 @@ def exercise(desk, client, record):
         dock(desk, identity, 'activate')
         w = window(identity)
         if w['x11_id']:
-            dx, dy = min(w['width']//2, 110), 15
+            dx, dy = min(w['width']//3, 42), 15
         else:
             drag = wait(lambda: SESSION['read'](desk.run / 'qt-ime.json')
                         .get('chrome', {}).get('chrome', {}).get('drag'), 'rendered Notes title target')
@@ -96,6 +96,10 @@ def exercise(desk, client, record):
     note = wait(lambda: next((w for w in desk.state()['windows'] if w['pid'] == desk.session['demo_pid']
                              and w['visible'] and w['buffer']), None), 'the real Wayland Notes window maps')
     identity = note['id']
+    probe = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                              and w['visible'] and w['buffer']), None), 'the built-in X11 demo is present')
+    dock(desk, probe['id'], 'minimize')
+    wait(lambda: window(probe['id']) is None, 'the built-in demo does not supply alignment edges')
     native_x, native_y = frame(primary['work_area'])[:2]
     peer = create('Luma vertical alignment anchor')
     peer = place(peer['id'], native_x+55, native_y+44)
@@ -131,6 +135,8 @@ def exercise(desk, client, record):
     release()
     resolved = at(identity, x, shared_y+5)
     record('releasing after the neighbor disappears uses the raw pointer location', window=resolved)
+    dock(desk, identity, 'minimize')
+    wait(lambda: window(identity) is None, 'the Wayland window no longer supplies horizontal alignment edges')
 
     anchor = create('Luma horizontal alignment anchor', (148, 129))
     mover = create('Luma horizontal alignment mover', (177, 122))
@@ -141,7 +147,7 @@ def exercise(desk, client, record):
             wait(lambda: (row := window(w['id'])) and row['arrange_output'] == side['name']
                  and not row['layout_pending'], 'actual XWayland window transfers to the second output')
     side_x, side_y = frame(side['work_area'])[:2]
-    anchor = place(anchor['id'], side_x+34, side_y+68)
+    anchor = place(anchor['id'], side_x+(34 if desk.remote else 90), side_y+68)
     seam = anchor['x'] + anchor['width']
     level = anchor['y']
     offset = begin(mover['id'])
@@ -170,7 +176,11 @@ def exercise(desk, client, record):
         return w and w['tile'] is None and not w['layout_pending'] and frame(w)[2:] == frame(mover)[2:]
     wait(restored, 'dragging the tiled caption restores the original XWayland buffer')
     raw_dx = offset[0] / tiled['width'] * (mover['width']-1)
-    aim(seam+4, level+4, (raw_dx, offset[1]))
+    far = (seam+30+raw_dx, level+37+offset[1])
+    desk.send('mousemove', *pixel(*far))
+    moved = wait(lambda: (w := restored()) and w['x'] >= seam+20 and w['y'] >= level+20 and w,
+                 'the detached pointer anchor is measured away from alignment')
+    aim(seam+4, level+4, (far[0]-moved['x'], far[1]-moved['y']))
     attached = at(mover['id'], seam, level)
     assert attached['tile'] is None
     release()

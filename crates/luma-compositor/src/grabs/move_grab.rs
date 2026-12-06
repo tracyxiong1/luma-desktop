@@ -181,11 +181,11 @@ impl Luma {
         if let Some(mut drag) = motion.layout_drag {
             if self.active_layout_drag(window) {
                 let mut adjusted = location;
+                // Use the presented mode. XWayland may still have a position-only
+                // configure pending after the original floating buffer arrives.
                 if !tile_zone
-                    && self
-                        .window_layouts
-                        .get(window)
-                        .is_some_and(|layout| !layout.is_pending())
+                    && self.window_tile(window).is_none()
+                    && !self.window_is_maximized(window)
                 {
                     drag.pointer = location;
                     let size = window.geometry().size;
