@@ -671,6 +671,8 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 在 **System Settings → Appearance** 打开 **Show minimized windows separately**，可在 Dock 应用条末端看到每扇最小化窗口的独立入口。点击或用方向键选中后按空格即可还原原窗口。设置默认关闭，并随会话配置保存。[独立最小化窗口验收](docs/verification/2026-12-07-m2-dock-minimized-bbaa71d.md)
 
+独立入口显示最小化窗口的缩略图。画面暂时不可用时显示应用图标，滚动停稳后预览随入口位置更新。[Dock 缩略图验收](docs/verification/2026-12-07-m2-dock-minimized-previews-1be78c4.md)
+
 右键点按 Dock 应用，选择 **Pin to Dock** 可保留启动入口。键盘用 **Super+F6** 进入 Dock。在侧边 Dock 用 ↑、↓ 逐行移动，Tab 可进入同一行的菜单按钮。选中应用后可按 **Shift+F10** 或 **Menu** 打开菜单。底部 Dock 也可按 ↓ 打开。固定入口按固定顺序排在运行中应用之前，应用退出后可从原入口重新打开。选择 **Remove from Dock** 可移除固定状态，已打开的窗口继续运行。使用同一个 `--session-profile` 启动时会恢复固定顺序。
 用键盘打开应用菜单后，按 **Esc** 可回到原按钮。如果只剩一个窗口，窗口数量按钮随之隐藏，焦点会回到同一应用的主按钮。此时按空格可激活剩下的窗口。[Dock 菜单焦点验证](docs/verification/2026-12-02-m1-dock-menu-return.md)
 也可以用六点手柄把运行中的应用拖入固定区，看到插入线和 **Pin to Dock** 后松手。固定区为空时，拖到应用条的起点即可添加第一个固定项。
