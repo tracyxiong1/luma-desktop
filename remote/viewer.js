@@ -1179,8 +1179,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
     const frameBudget = 1000 * (client.health.limits.graphics_progress_limit_s ?? client.health.limits.graphics_timeout_s);
     let frameDeadline = null;
     let refresh = null;
+    let presentedWhileDecoding = null;
     while (current()) {
-      const { canvas, output: primary, outputs, secondary_connected: secondary } = await request(path);
+      const snapshot = presentedWhileDecoding ?? await request(path);
+      const { canvas, output: primary, outputs, secondary_connected: secondary } = snapshot;
       const output = canvas ?? primary;
       const right = outputs.find(candidate => !candidate.primary);
       const hasExpectedGeometry = output.configuration_id === applied.configuration_id && output.scale === scale &&
@@ -1209,9 +1211,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
       const deadline = startedAt != null && startedAt < frameDeadline
         ? refresh.deadline : frameDeadline ?? geometryDeadline;
       if (now >= deadline) throw new Error('Output did not settle');
-      if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refresh) &&
-          client.fullFrameReady &&
-          !client._display.pending()) {
+      const layoutReady = hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refresh);
+      if (layoutReady && client.fullFrameReady && !client._display.pending()) {
+        // Confirm the configuration again after decoding before enabling input.
+        if (presentedWhileDecoding) {
+          presentedWhileDecoding = null;
+          continue;
+        }
         // Another tab switch can occur after this frame began. Keep the
         // canvas inert until a refresh has also covered that return.
         if (!document.hidden && client.foregroundRefreshPending) {
@@ -1265,6 +1271,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null, ref
         if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[client.previewView]);
         return;
       }
+      // Once the geometry is confirmed, leave the shared link to framebuffer data.
+      presentedWhileDecoding = layoutReady ? snapshot : null;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   } catch {
