@@ -171,9 +171,9 @@ class UsageStore:
 
     def launch_limits(self, today=None, *, only_app=None):
         today = (today or date.today()).isoformat()
-        return {app: dict(name=name, minutes=minutes, blocked=bool(blocked))
-                for app, name, minutes, blocked in self.db.execute("""
-                    SELECT rule.app, rule.name, rule.minutes,
+        return {app: dict(name=name, minutes=minutes, exception=bool(exception), blocked=bool(blocked))
+                for app, name, minutes, exception, blocked in self.db.execute("""
+                    SELECT rule.app, rule.name, rule.minutes, rule.allowed_on >= :day,
                            rule.allowed_on < :day AND COALESCE(usage.milliseconds, 0) >= rule.minutes * 60000
                                AND (SELECT enabled FROM consent WHERE id = 1)
                     FROM usage_launch_limits AS rule
@@ -200,11 +200,14 @@ class UsageStore:
                 ON CONFLICT(app) DO UPDATE SET name = excluded.name, minutes = excluded.minutes
             """, (app, row[0], minutes))
 
-    def allow_launches_today(self, app, today=None):
+    def set_launch_exception(self, app, allowed, today=None):
         day = (today or date.today()).isoformat()
         with self.db:
-            self.db.execute('UPDATE usage_launch_limits SET allowed_on = ? WHERE app = ? AND allowed_on < ?',
-                            (day, app, day))
+            if allowed:
+                self.db.execute('UPDATE usage_launch_limits SET allowed_on = ? WHERE app = ? AND allowed_on < ?',
+                                (day, app, day))
+            else:
+                self.db.execute("UPDATE usage_launch_limits SET allowed_on = '' WHERE app = ?", (app,))
 
     def launch_blocked(self, app, today=None):
         return self.launch_limits(today, only_app=app).get(app, {}).get('blocked', False)

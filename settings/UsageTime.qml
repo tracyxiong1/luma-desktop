@@ -7,7 +7,8 @@ ScrollView {
     required property var settingsWindow
     readonly property var usage: usageTime.model
     readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory,
-                                          reminderMinutes, saveReminder, launchLimitMinutes, saveLaunchLimit, allowLaunchToday]
+                                          reminderMinutes, saveReminder, launchLimitMinutes, saveLaunchLimit,
+                                          allowLaunchToday, endLaunchException]
     property bool confirming: false
     property string selectedApplication: ""
     readonly property int selectedIndex: usage.rows.findIndex(row => row.id === selectedApplication)
@@ -44,7 +45,8 @@ ScrollView {
                 reminderMinutes: controlBox(reminderMinutes), saveReminder: controlBox(saveReminder),
                 savedReminder: savedReminder,
                 launchLimitMinutes: controlBox(launchLimitMinutes), saveLaunchLimit: controlBox(saveLaunchLimit),
-                allowLaunchToday: controlBox(allowLaunchToday), savedLaunchLimit: savedLaunchLimit,
+                allowLaunchToday: controlBox(allowLaunchToday), endLaunchException: controlBox(endLaunchException),
+                savedLaunchLimit: savedLaunchLimit,
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
                 ready: usage.ready, confirming: confirming}
@@ -320,11 +322,21 @@ ScrollView {
             }
             Button {
                 id: allowLaunchToday
-                visible: !!root.selectedUsage && root.selectedUsage.launchBlocked
+                visible: root.selectedUsage?.launchBlocked ?? false
                 text: qsTr("Allow launches today")
                 onClicked: {
-                    launchLimitMinutes.forceActiveFocus()
-                    usageTime.allowLaunchesToday(root.selectedApplication)
+                    usageTime.setLaunchException(root.selectedApplication, true)
+                    if (endLaunchException.visible) endLaunchException.forceActiveFocus()
+                }
+            }
+            Button {
+                id: endLaunchException
+                visible: root.selectedUsage?.launchException ?? false
+                text: qsTr("End today's exception")
+                onClicked: {
+                    usageTime.setLaunchException(root.selectedApplication, false)
+                    if (allowLaunchToday.visible) allowLaunchToday.forceActiveFocus()
+                    else if (!visible) launchLimitMinutes.forceActiveFocus()
                 }
             }
         }

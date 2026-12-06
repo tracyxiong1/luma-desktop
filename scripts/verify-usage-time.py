@@ -111,11 +111,15 @@ def store_cases(base, record, *, reminders=False, launch_limits=False):
             assert not collector_store.launch_blocked(FILES, today)
             reader.enable(True)
             assert collector_store.launch_blocked(FILES, today)
-            reader.allow_launches_today(FILES, today)
+            reader.set_launch_exception(FILES, True, today)
             collector_store.record(reader.mode()[1], [(tomorrow.isoformat(), FILES, 'Files', 60000)])
             with closing(UsageStore(state)) as reopened:
+                assert reopened.launch_limits(today)[FILES]['exception']
                 assert not reopened.launch_blocked(FILES, today)
+                assert not reopened.launch_limits(tomorrow)[FILES]['exception']
                 assert reopened.launch_blocked(FILES, tomorrow)
+                reopened.set_launch_exception(FILES, False, today)
+            assert not reader.launch_limits(today)[FILES]['exception'] and reader.launch_blocked(FILES, today)
             try:
                 reader.set_launch_limit(SETTINGS, 1)
             except ValueError:
@@ -365,6 +369,11 @@ def usage_launch_limit(desk, store, record):
                 break
         assert current_usage(desk)[key]['focused'], f'Tab did not reach {key}'
 
+    def request_blocked_launch():
+        desk.request_app(FILES)
+        wait(lambda: HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('catalog_actions', {})
+             .get('error', '').startswith('Daily launch limit reached.'), 'the real Launcher explains the denied launch')
+
     select_usage_application(desk, FILES)
     tab_to('launchLimitMinutes', 4)
     desk.send('key', 'Up', 'Tab')
@@ -380,9 +389,7 @@ def usage_launch_limit(desk, store, record):
     store.record(store.mode()[1], [(today, FILES, 'Files', 60000 - total)])
     wait(lambda: store.launch_blocked(FILES) and current_usage(desk)['allowLaunchToday']['visible'],
          'the same profile reaches the saved limit')
-    desk.request_app(FILES)
-    wait(lambda: HELPERS['read'](desk.run/'shell-state.json').get('switcher_ui', {}).get('catalog_actions', {})
-         .get('error', '').startswith('Daily launch limit reached.'), 'the real Launcher explains the denied launch')
+    request_blocked_launch()
     assert not desk.window('org.luma.Files')
     record('a real Launcher activation at the limit is denied with the Usage Time recovery message')
 
@@ -391,13 +398,25 @@ def usage_launch_limit(desk, store, record):
     select_usage_application(desk, FILES)
     tab_to('allowLaunchToday', 5)
     desk.send('key', 'space')
-    wait(lambda: not store.launch_blocked(FILES) and not current_usage(desk)['allowLaunchToday']['visible']
-         and current_usage(desk)['launchLimitMinutes']['focused'], 'today’s exception keeps keyboard focus in Settings')
-    desk.open_app('Files', 'org.luma.Files')
+    wait(lambda: not store.launch_blocked(FILES) and current_usage(desk)['endLaunchException']['focused'],
+         'granting today’s exception focuses the real revoke control')
+    opened = desk.open_app('Files', 'org.luma.Files')
     observed_app(desk, FILES)
     record('a real same-day exception restores Files launch without reducing the stored usage total')
     assert next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES) >= 60000
     settings_page(desk)
+
+    select_usage_application(desk, FILES)
+    tab_to('endLaunchException', 5)
+    desk.send('key', 'space')
+    wait(lambda: store.launch_blocked(FILES) and current_usage(desk)['allowLaunchToday']['focused'],
+         'revoking today’s exception restores the same limit and focuses Allow launches today')
+    assert store.launch_limits()[FILES]['minutes'] == 1
+    request_blocked_launch()
+    assert desk.window('org.luma.Files')['id'] == opened['id']
+    desk.send('key', 'Escape')
+    observed_app(desk, SETTINGS)
+    record('ending the exception restores denial of managed launch and leaves the existing Files window intact')
 
 
 def second_session(desk, store, before, record, *, atspi_result=None, reminders=False, launch_limits=False):
