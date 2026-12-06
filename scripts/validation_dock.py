@@ -264,7 +264,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     A caller testing deferred activation can inspect the accepted action before it focuses.
     """
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-                         'move_to_other_display', 'close',
+                         'center', 'move_to_other_display', 'close',
                          'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
                          'tile_bottom_left', 'tile_bottom_right', 'untile')
     expected = window_id if expected_window_id is None else expected_window_id

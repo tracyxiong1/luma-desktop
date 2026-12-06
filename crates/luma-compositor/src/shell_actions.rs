@@ -101,6 +101,7 @@ enum WindowOperation {
     Unmaximize,
     Fullscreen,
     Unfullscreen,
+    Center,
     MoveToOtherDisplay,
     Tile(Tile),
     Untile,
@@ -114,6 +115,7 @@ impl WindowOperation {
             Some("unmaximize") => Ok(Self::Unmaximize),
             Some("fullscreen") => Ok(Self::Fullscreen),
             Some("unfullscreen") => Ok(Self::Unfullscreen),
+            Some("center") => Ok(Self::Center),
             Some("move_to_other_display") => Ok(Self::MoveToOtherDisplay),
             Some("untile") => Ok(Self::Untile),
             _ => value
@@ -131,6 +133,7 @@ impl WindowOperation {
             Self::Unmaximize => "unmaximize",
             Self::Fullscreen => "fullscreen",
             Self::Unfullscreen => "unfullscreen",
+            Self::Center => "center",
             Self::MoveToOtherDisplay => "move_to_other_display",
             Self::Tile(tile) => tile.command(),
             Self::Untile => "untile",

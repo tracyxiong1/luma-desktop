@@ -1946,6 +1946,7 @@ impl Luma {
                 "fullscreen":fullscreen,
                 "tile":self.window_tile(window).map(|tile| tile.name()),
                 "can_tile":self.can_tile(window),
+                "can_center":self.can_center_window(window),
                 "can_move_to_other_display": self.other_display(window).is_some(),
                 "can_close": self.can_request_window_close(window),
                 "tile_left_refusal": tile_refusals["left"],

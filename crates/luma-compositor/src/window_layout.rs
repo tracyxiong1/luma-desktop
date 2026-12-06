@@ -201,6 +201,7 @@ pub struct WindowLayout {
     waiting_for_tile_buffer: bool,
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     pub(crate) drag_restore: Option<LayoutDrag>,
+    pub(crate) center_on_commit: bool,
     pub(crate) save_on_commit: bool,
     pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
@@ -668,6 +669,50 @@ impl Luma {
         true
     }
 
+    pub(crate) fn can_center_window(&self, window: &Window) -> bool {
+        self.can_tile(window)
+            && self.supports_floating_fit(window)
+            && !self.window_is_fullscreen(window)
+            && !self
+                .window_layouts
+                .get(window)
+                .is_some_and(|layout| layout.is_pending() || layout.drag_restore.is_some())
+            && self.window_work_area(window).is_some()
+    }
+
+    fn center_window(&mut self, window: &Window) -> bool {
+        if !self.can_center_window(window) {
+            return false;
+        }
+        let Some(current) = self.retained_geometry(window) else {
+            return false;
+        };
+        let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        layout.retain_floating_preference(Some(current));
+        layout.floating.get_or_insert(current);
+        layout.output = self.window_output(window).cloned();
+        layout.maximized = (false, false);
+        layout.tile = None;
+        layout.center_on_commit = true;
+        layout.save_on_commit = true;
+        self.cancel_window_interactions(window);
+        self.remember_floating_position(window, None);
+        self.window_layouts.insert(window.clone(), layout);
+        self.configure_window_layout(window);
+        true
+    }
+
+    pub(crate) fn centered_window_origin(
+        window: &Window,
+        size: Size<i32, Logical>,
+        area: Rectangle<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let rect = Rectangle::new(area.loc, size);
+        let displayed = WindowFit::floating(window, rect, area)
+            .map_or(size, |fit| size.to_f64().upscale(fit.scale).to_i32_ceil());
+        area.loc + ((area.size - displayed).clamp((0, 0), area.size) / 2).to_point()
+    }
+
     pub(crate) fn begin_display_transfer(
         &mut self,
         window: &Window,
@@ -1052,6 +1097,7 @@ impl Luma {
         };
         layout.tile = tile;
         layout.drag_restore = None;
+        layout.center_on_commit = false;
         layout.maximized = maximized;
         layout.save_on_commit = true;
         self.configure_window_layout(window);
@@ -1071,6 +1117,9 @@ impl Luma {
         if command == "move_to_other_display" {
             return self.move_to_other_display(window);
         }
+        if command == "center" {
+            return self.center_window(window);
+        }
         if window
             .x11_surface()
             .is_some_and(|x| x.is_override_redirect())
@@ -1085,6 +1134,7 @@ impl Luma {
             .is_some_and(|top| !top.is_initial_configure_sent());
         layout.retain_floating_preference(self.retained_geometry(window));
         layout.drag_restore = None;
+        layout.center_on_commit = false;
         if let Some(tile) = Tile::from_command(command) {
             if !self.can_tile(window)
                 || layout.fullscreen
@@ -1309,7 +1359,10 @@ impl Luma {
         layout.configured_tile = configured_tile;
         layout.configured_floating_fit = configured_floating_fit;
         layout.waiting_for_tile_buffer = false;
-        let checkpoint = if layout.save_on_commit && self.owns_window_placement(window) {
+        let checkpoint = if layout.save_on_commit
+            && !layout.center_on_commit
+            && self.owns_window_placement(window)
+        {
             LayoutCheckpoint::for_layout(&layout)
         } else {
             None
@@ -1501,6 +1554,11 @@ impl Luma {
                 .or_else(|| latest_committed.then(|| drag.location(size)))
         } else if let Some((_, rect)) = layout.applied_tile {
             has_tiled_edge(&top.current_state().states).then_some(rect.loc)
+        } else if layout.center_on_commit {
+            latest_committed
+                .then(|| self.window_work_area(window))
+                .flatten()
+                .map(|area| Self::centered_window_origin(window, size, area))
         } else if !latest_committed && layout.configured_tile.is_some() {
             // An older floating commit must not move a dragged window back
             // to its original location before the tile configure is applied.
@@ -1551,7 +1609,18 @@ impl Luma {
             }
             if latest_committed {
                 layout.finish_released_drag(location);
+                if layout.center_on_commit {
+                    if let Some(floating) = layout.floating.as_mut() {
+                        floating.loc = location;
+                    }
+                    if let Some(fitted) = layout.configured_floating_fit.as_mut() {
+                        fitted.loc = location;
+                    }
+                }
             }
+        }
+        if latest_committed {
+            layout.center_on_commit = false;
         }
         if remember {
             self.save_committed_window_layout(window, &layout);

@@ -20,7 +20,7 @@ TILE_LABELS = {
     'untile': 'Restore from Tile',
 }
 OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-              'move_to_other_display', 'close') + tuple(TILE_LABELS)
+              'center', 'move_to_other_display', 'close') + tuple(TILE_LABELS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',
@@ -78,6 +78,8 @@ def menu_window_operations(window, tile_restrictions):
         return enabled
     if not pending:
         enabled.append('minimize')
+        if window.get('can_center'):
+            enabled.append('center')
         if window.get('can_move_to_other_display'):
             enabled.append('move_to_other_display')
     if mode['fullscreen']:

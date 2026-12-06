@@ -223,6 +223,7 @@ impl Luma {
         layout.retain_floating_preference(self.retained_geometry(window));
         layout.maximized = axes;
         layout.drag_restore = None;
+        layout.center_on_commit = false;
         if axes != (false, false) {
             layout.tile = None;
         }
@@ -271,6 +272,14 @@ impl Luma {
                     .flatten()
                     .filter(|&size| size != rect.size);
                 rect.size = fitted.unwrap_or(rect.size);
+                if layout.center_on_commit {
+                    rect.loc = Self::centered_window_origin(window, rect.size, work);
+                    return Some(X11LayoutTarget {
+                        rect,
+                        fitted: fitted.is_some(),
+                        clamped_offset: None,
+                    });
+                }
                 if layout.drag_restore.is_none() && layout.transfer_output.is_none() {
                     let position = self.fit_floating_position(window, rect, work, work.loc);
                     return Some(X11LayoutTarget {
@@ -554,6 +563,11 @@ impl Luma {
         if layout.before_output_fit == Some(rect.size) {
             self.finish_floating_position(window, rect.loc);
         }
+        if layout.center_on_commit {
+            if let Some(floating) = layout.floating.as_mut() {
+                floating.loc = rect.loc;
+            }
+        }
         if !follow_pointer {
             layout.finish_released_drag(rect.loc);
         }
@@ -569,6 +583,10 @@ impl Luma {
             self.window_layouts.remove(window);
         } else {
             let current = self.window_layouts.get_mut(window).unwrap();
+            current.center_on_commit = false;
+            if layout.center_on_commit {
+                current.floating = layout.floating;
+            }
             if !follow_pointer {
                 current.finish_released_drag(rect.loc);
                 current.commit_floating_fit();
