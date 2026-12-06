@@ -93,22 +93,27 @@ if args.bundled_viewer:
     viewer_executable = product_root/CHROMIUM_RUNTIME/'chrome'
 result['reference_processes'] = _transport.reference_processes()
 result['remote_directory_files'] = sorted(path.name for path in (product_root/'remote').iterdir() if path.is_file())
-source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
-                ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
-                ROOT / 'scripts/browser_fixture.py',
-                ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
-                ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
-                ROOT / 'scripts/verify-x11vnc-reconnect.py',
-                ROOT / 'scripts/run-session.py', ROOT / 'scripts/application_model.py',
-                ROOT / 'scripts/remote_exporter.py', ROOT / 'scripts/control_client.py',
-                ROOT / 'dependencies/remote-exporter/source.json',
-                ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'dependencies/smithay/source.json',
-                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
-source_paths += [path for name in ('desktop_catalog.py', 'application_service.py')
-                 if (path := ROOT / 'scripts' / name).exists()]
-source_paths += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
-source_files = {str(path.relative_to(ROOT)): product_root/path.relative_to(ROOT) for path in source_paths}
-source_files[str(Path(__file__).relative_to(ROOT))] = Path(__file__)
+# Enumerate product sources within the selected checkout or sealed release.
+# The current verifier checkout can have a different dependency patch set.
+product_paths = [*sorted((product_root / 'remote').glob('*.py')),
+                 *sorted((product_root / 'remote').glob('*.js')),
+                 *sorted((product_root / 'dependencies/smithay').glob('*.patch')),
+                 *sorted((product_root / 'crates/luma-compositor/src').rglob('*.rs'))]
+product_paths.extend(product_root / name for name in (
+    'remote/index.html', 'remote/style.css', 'scripts/run-session.py', 'scripts/application_model.py',
+    'scripts/remote_exporter.py', 'dependencies/remote-exporter/source.json',
+    'shell/main.py', 'shell/Shell.qml', 'dependencies/smithay/source.json',
+))
+product_paths.extend(path for name in ('desktop_catalog.py', 'application_service.py')
+                     if (path := product_root / 'scripts' / name).is_file())
+source_files = {str(path.relative_to(product_root)): path for path in product_paths}
+source_files.update({name: ROOT / name for name in (
+    'scripts/browser_fixture.py', 'scripts/capture.py', 'scripts/control_client.py',
+    'scripts/network_fault.py', 'scripts/releasectl.py', 'scripts/validation.py',
+    'scripts/validation_remote.py', 'scripts/verify-transport.py',
+    'scripts/verify-remote-input-integration.py', 'scripts/verify-x11vnc-reconnect.py',
+)})
+source_files[str(Path(__file__).resolve().relative_to(ROOT))] = Path(__file__).resolve()
 result['sources'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()}
 result['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 result['command'] = ['.local/venv/bin/python', 'scripts/verify-remote.py', *sys.argv[1:]]
