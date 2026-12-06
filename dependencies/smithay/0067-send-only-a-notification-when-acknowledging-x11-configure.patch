@@ -1,0 +1,22 @@
+diff --git a/src/xwayland/xwm/surface.rs b/src/xwayland/xwm/surface.rs
+index ec3de2d..883d13d 100644
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -417,7 +417,16 @@ impl X11Surface {
+         if let Some(conn) = self.conn.upgrade() {
+             let mut state = self.state.lock().unwrap();
+             let client_scale = self.client_scale();
+-            let logical_rect = rect.unwrap_or(state.geometry);
++            let Some(logical_rect) = rect else {
++                // Acknowledging a configure request should not submit a second
++                // geometry change after the client has applied or withdrawn it.
++                let mut geometry = state.geometry.to_client_precise_round(client_scale);
++                if let Some(top) = state.caption_pixels {
++                    geometry.loc.y += top;
++                    geometry.size.h -= top;
++                }
++                return Ok(send_configure_notify(&conn, &self.window, geometry, state.override_redirect)?);
++            };
+             let rect = logical_rect.to_client_precise_round(client_scale);
+             let aux = ConfigureWindowAux::default()
+                 .x(rect.loc.x)

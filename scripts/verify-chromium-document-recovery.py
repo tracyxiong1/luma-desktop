@@ -75,6 +75,8 @@ def browser_window(control, title):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug',
+                        help='compositor build profile for a source checkout')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     session_flags = ('--with-x11',) if args.backend == 'x11' else ()
@@ -85,6 +87,8 @@ def main():
         product, bundle = releases.validate(name)
         launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
+    else:
+        session_flags = (*session_flags, '--profile', args.profile)
     session_options = dict(restore_documents=True, demo=False, extra_args=session_flags,
                            session_root=product, launcher=launcher)
     chromium = shutil.which('chromium')
