@@ -4,7 +4,7 @@ Luma 是一个独立的 Linux 桌面环境项目，目标是在统一的视觉�
 
 ## 当前阶段
 
-项目仍处于 **M0 技术验证**，已并行实现部分 M1–M3 功能，各阶段出口尚未通过。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。具体交付与未决范围见[持续进度](docs/progress/status.md)。
+M1 核心桌面、M2 视觉与基础应用和 M3 原生桌面已有整版软件回归通过记录。正式验收还需要实体触控板、参考 GPU 等硬件实测。当前技术主线是 Wayland、Rust/Smithay 合成器、独立 Qt Quick Shell，以及配套 UI SDK 和系统应用。具体交付与未决范围见[持续进度](docs/progress/status.md)。
 
 Luma 自有 Qt 应用使用项目锁定的开放字体和共享 UI/editor/code 字体角色。默认构建准备独立字体 profile，不修改宿主或第三方应用字体；安装、来源和降级行为见[字体依赖](dependencies/fonts/README.md)。字体与文本的实际混排、彩色 emoji、组合字符选区及缩放验证见[字体记录](docs/verification/2026-11-16-m1-typography.md)。[加载成本与编辑记录](docs/verification/2026-11-16-m1-text-editing.md)补充可变字重、RTL/双向选区、换行滚动及局部资源对照。
 
@@ -662,6 +662,8 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 
 在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏时，指针在该边缘中段停留约 0.4 秒可唤出 Dock。设置随会话配置保存。[全屏 Dock 验收](docs/verification/2026-12-06-m1-fullscreen-dock-fae11c0.md)
 从已唤出的 Dock 拖动固定项时，Dock 会保持可见，松手后恢复自动隐藏。
+
+从全屏应用拖出文件时，在 Dock 所在边缘中段停留约 0.4 秒可唤出 Dock。继续拖到目标应用并松手，可以在确认窗打开文件。按 Escape 可取消拖放。[全屏拖放验收](docs/verification/2026-12-06-m2-fullscreen-dock-drop-3bb18d4.md)
 
 同一页面的 **Dock size** 可选 **Small、Medium、Large**，会调整 Dock 面板、图标和按钮。底部 Dock 的宽度与侧边 Dock 的高度会随可用空间收缩。更改立即生效，并随会话配置保存。
 
