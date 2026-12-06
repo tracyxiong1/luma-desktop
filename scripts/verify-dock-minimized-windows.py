@@ -107,10 +107,13 @@ def exercise(desk, preference, record):
         wait(lambda: settings().get('finder', {}).get('names') == [SETTING], 'the new setting is discoverable')
         desk.send('key', 'Return')
         box = wait(lambda: (view := settings()).get('section') == 'appearance'
-                   and not view.get('scrolling') and not view['finder']['visible']
+                   and view.get('native_focused') and not view.get('scrolling') and not view['finder']['visible']
                    and (control := view['dock_separate_minimized_control'])['focused'] and control,
                    'search opens and scrolls to the actual Appearance checkbox')
-        desk.click(window(w['id']), box)
+        if desk.remote:
+            desk.send('key', 'space')
+        else:
+            desk.click(window(w['id']), box)
         wait(lambda: settings().get('dock_separate_minimized') is enabled
              and ui().get('dock_separate_minimized') is enabled, 'Settings and the separate Shell agree')
         wait(lambda: SESSION.read(preference).get('dock_separate_minimized', False) is enabled,
