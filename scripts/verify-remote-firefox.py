@@ -1051,8 +1051,44 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
             (directory/'switcher-focus.json').write_text(json.dumps(samples,ensure_ascii=False,indent=2)+'\n')
 
 
+def standalone_background(run, control, directory, environment, xdotool, wid, record):
+    def owner():
+        status = control.request('remote_input_status')['remote_input']
+        assert status['phase'] == 'active', status
+        return status['source_epoch'], status['browser_lease']
+
+    def notes_identity():
+        notes = next(window for window in control.state()['state']['windows'] if window['app_id'] == APP)
+        return notes['id'], notes['pid']
+
+    def bidi_address():
+        log = (directory/'firefox.log').read_text(errors='replace')
+        found = re.search(r'WebDriver BiDi listening on (ws://127\.0\.0\.1:\d+)', log)
+        return found.group(1) if found else None
+
+    initial_owner = owner()
+    original_window = notes_identity()
+    before = READ(run/'qt-ime.json')['text']
+    address = wait(bidi_address, 'standalone Firefox announces its private loopback endpoint')
+    probe = ROOT/'scripts/verify-native-firefox-background.mjs'
+    completed = subprocess.run(['node', str(probe), address, wid], env=environment,
+                               text=True, capture_output=True, timeout=32)
+    (directory/'background-bidi.log').write_text(completed.stdout + completed.stderr)
+    assert completed.returncode == 0, completed.stderr
+    states = json.loads(completed.stdout)
+    assert owner() == initial_owner and notes_identity() == original_window
+    record('native Firefox suspends hidden continuous frames, resumes in front and keeps manual pull',
+           states=states, same_input_owner=True)
+
+    xdotool('mousemove','--window',wid,410,400,'click',1,'key','z')
+    wait(lambda:READ(run/'qt-ime.json').get('text') == before + 'z',
+         'native Firefox returns input to the original editor')
+    assert owner() == initial_owner and notes_identity() == original_window
+    record('native Firefox returns keyboard input to the same Notes window and lease')
+
+
 def standalone_focus(run, control, environment, directory, binary, record, recover_missed_focus=False,
-                     *, switcher_focus=False, expect_blur=None):
+                     *, switcher_focus=False, expect_blur=None, background_updates=False):
     profile = directory/'profile'
     profile.mkdir(mode=0o700)
     (profile/'user.js').write_text(
@@ -1087,9 +1123,10 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
             wait(lambda:'_NET_SUPPORTING_WM_CHECK(WINDOW)' in subprocess.check_output(
                 ['xprop','-root','_NET_SUPPORTING_WM_CHECK'],env=environment,text=True,timeout=3),
                 'private X11 window manager')
+            remote_agent = ('--remote-debugging-port','0') if background_updates else ()
             with (directory/'firefox.log').open('wb') as log, owned_process(
                     [str(binary),'--no-remote','--new-instance','--profile',str(profile),
-                     '--width','1440','--height','1040',connection.as_uri()],environment,log) as firefox:
+                     '--width','1440','--height','1040',*remote_agent,connection.as_uri()],environment,log) as firefox:
                 wid = wait(lambda:window(firefox,'^Luma Desktop'),'standalone Firefox window')
                 wait(lambda:control.request('remote_input_status')['remote_input']['phase']=='active',
                      'standalone Firefox owns a real remote lease')
@@ -1108,6 +1145,9 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
                     return False
 
                 wait(notes_input,'standalone viewer has enabled actual Notes input')
+                if background_updates:
+                    standalone_background(run,control,directory,environment,xdotool,wid,record)
+                    return
                 if switcher_focus:
                     standalone_switcher(run, control, directory, environment, xdotool, wid, record, expect_blur)
                     return
@@ -1155,7 +1195,7 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
         connection.unlink(missing_ok=True)
 
 
-def native_switcher_focus(run, control, directory, binary, record, expect_blur):
+def native_firefox_display(run, control, directory, binary, record, expect_blur, *, background_updates=False):
     config = directory/'browser-config'
     shortcuts = config/'xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml'
     shortcuts.parent.mkdir(parents=True)
@@ -1175,6 +1215,8 @@ def native_switcher_focus(run, control, directory, binary, record, expect_blur):
                            MOZ_ENABLE_WAYLAND='0', GDK_BACKEND='x11',
                            XDG_CONFIG_HOME=str(config),
                            XDG_CACHE_HOME=str(directory/'browser-cache'))
+        if background_updates:
+            environment['HOME'] = str(directory)
         subprocess.run(['xauth','-f',environment['XAUTHORITY'],'add',environment['DISPLAY'],
                         '.',secrets.token_hex(16)], env=environment, check=True, capture_output=True)
         with (directory/'browser-xvfb.log').open('wb') as log, owned_process(
@@ -1182,7 +1224,8 @@ def native_switcher_focus(run, control, directory, binary, record, expect_blur):
                  '-auth',environment['XAUTHORITY']],environment,log,pass_fds=(lease.fd,)) as xvfb:
             wait_xserver(xvfb, lease.number)
             standalone_focus(run, control, environment, directory, binary, record,
-                             switcher_focus=True, expect_blur=expect_blur)
+                             switcher_focus=not background_updates, expect_blur=expect_blur,
+                             background_updates=background_updates)
         assert not Path(f'/tmp/.X11-unix/X{lease.number}').exists()
         assert not Path(f'/tmp/.X{lease.number}-lock').exists()
 
@@ -1196,6 +1239,8 @@ def main():
                        help='validate return input after a standalone browser misses native blur')
     modes.add_argument('--native-switcher-focus',action='store_true',
                        help='verify a held window switcher across an external X11 focus change')
+    modes.add_argument('--native-background-updates',action='store_true',
+                       help='verify continuous updates across real standalone Firefox tabs')
     parser.add_argument('--expect-switcher-blur', choices=('delivered', 'missed'),
                         help='require either immediate cancellation or recovery after a missed blur')
     parser.add_argument('--profile', choices=('debug', 'release'))
@@ -1205,11 +1250,12 @@ def main():
     args=parser.parse_args()
     if args.recover_missed_focus and not args.native_firefox:
         parser.error('--recover-missed-focus requires --native-firefox')
-    if args.native_switcher_focus and not args.native_firefox:
-        parser.error('--native-switcher-focus requires --native-firefox')
+    native_only = args.native_switcher_focus or args.native_background_updates
+    if native_only and not args.native_firefox:
+        parser.error('the standalone Firefox check requires --native-firefox')
     if args.expect_switcher_blur and not args.native_switcher_focus:
         parser.error('--expect-switcher-blur requires --native-switcher-focus')
-    if args.encoding_preferences_reload and args.native_switcher_focus:
+    if args.encoding_preferences_reload and native_only:
         parser.error('--encoding-preferences-reload requires the viewer exercise')
     verification = ROOT / '.local/verification'
     verification.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1220,7 +1266,7 @@ def main():
     for directory in (home,browser_home,chrome_home):
         directory.mkdir(mode=0o700)
     result={'passed':False,'checks':[]}
-    if args.native_switcher_focus:
+    if native_only:
         references = _transport.reference_processes()
     launch = LAUNCH
     product_root = ROOT
@@ -1242,21 +1288,28 @@ def main():
         print(name,flush=True)
     try:
         profile_args = ['--profile', args.profile] if args.profile else []
-        if args.native_switcher_focus:
+        if native_only:
             flags = [*profile_args, '--with-gtk']
         else:
             flags = [*profile_args, '--with-ime', '--with-remote-clipboard', '--with-remote-files']
             if supports_remote_fixed_size(product_root):
                 flags.append('--remote-fixed-size')
         trace = {'WAYLAND_DEBUG': 'client'} if args.expect_switcher_blur == 'missed' else None
+        if args.native_background_updates:
+            trace = {'LUMA_RFB_CONTINUOUS_UPDATES': '1'}
         with launch(run,home,None,remote=True,extra_args=flags,extra_env=trace) as (_,session), \
                 ControlClient(session['runtime']) as control:
-            if args.native_switcher_focus:
+            if native_only:
                 binary = args.native_firefox.resolve(strict=True)
                 result['firefox_version'] = subprocess.check_output([binary,'--version'],text=True,timeout=5).strip()
                 result['firefox_executable_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-                result['expected_switcher_blur'] = args.expect_switcher_blur
-                native_switcher_focus(run, control, browser_home, binary, record, args.expect_switcher_blur)
+                if args.native_switcher_focus:
+                    result['expected_switcher_blur'] = args.expect_switcher_blur
+                else:
+                    probe = ROOT/'scripts/verify-native-firefox-background.mjs'
+                    result['background_probe_sha256'] = hashlib.sha256(probe.read_bytes()).hexdigest()
+                native_firefox_display(run,control,browser_home,binary,record,args.expect_switcher_blur,
+                                       background_updates=args.native_background_updates)
             else:
                 with sync_playwright() as p:
                     executable = args.firefox_executable or Path(p.firefox.executable_path)
@@ -1295,7 +1348,7 @@ def main():
         if args.installed_bundle:
             assert releases.validate(bundle_name) == (product_root, bundle)
             result['installed_bundle']['sealed_after_run'] = True
-        if args.native_switcher_focus:
+        if native_only:
             assert READ(run/'session.json')['session_status'] == 'stopped'
             assert all((_transport.identity(int(pid)) or {}).get('start_ticks') == value['start_ticks']
                        for pid, value in references.items())
