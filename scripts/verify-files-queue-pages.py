@@ -481,10 +481,111 @@ def exercise(desk, batch_id, database, record, result, compact):
         record('a deliberate page change discards the previous reading position')
 
 
+def exercise_short_dialogs(desk, batch_id, record, result):
+    original = desk.open_app('Files', FILES)
+
+    def inside(box, bounds):
+        return all(bounds[axis] <= box[axis] < box[axis]+box[extent] <= bounds[axis]+bounds[extent]
+                   for axis, extent in (('x', 'width'), ('y', 'height')))
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def presented():
+            state = desk.state()
+            output = state['outputs'][0]
+            window = next((row for row in state['windows'] if row['id'] == original['id']), None)
+            if ((output['width'], output['height']) != (width, height) or not window or not window['buffer']
+                    or window['layout_pending'] or not window['visible']):
+                return None
+            area = output['work_area']
+            if height == 240 and (window['width'], window['height']) != (area['width'], area['height']):
+                return None
+            if (window['width'], window['height']) != (window['buffer']['width'], window['buffer']['height']):
+                return None
+            return window
+
+        window = wait(presented, f'the original Files presents an unscaled buffer at {width}×{height}')
+        assert window['pid'] == original['pid']
+        return window
+
+    ready = wait(lambda: REOPEN['reporting'](desk.run), 'the Files toolbar is ready')
+    desk.click(desk.window(FILES), ready['ui']['queueButton'])
+    wait(lambda: REOPEN['queue_button'](desk.run, 'details-batch-'+batch_id), 'the real batch is visible')
+    short = resize(320, 240)
+    client = dict(x=0, y=0, width=short['width'], height=short['height'])
+
+    def queue_details():
+        view = STATE(desk.run)['ui']
+        frame = view['queueFrame']
+        button = REOPEN['queue_button'](desk.run, 'details-batch-'+batch_id)
+        if frame and button and inside(frame, client) and inside(view['queueClose'], frame) and inside(button, frame):
+            return button
+
+    desk.click(short, wait(queue_details, 'Queue, Close and Details fit the real short buffer'))
+
+    def details_page(page, *, fitted):
+        view = STATE(desk.run)['ui']
+        navigation = view.get('batchDetailsNavigation', {})
+        if navigation.get('page') != page or view['batchDetailsCount'] != PAGE:
+            return None
+        if fitted:
+            frame = view['batchDetailsFrame']
+            if (not inside(frame, client) or not inside(view['batchDetailsClose'], frame)
+                    or not all(inside(navigation[key], frame) for key in ('first', 'previous', 'next', 'last', 'label'))):
+                return None
+        return view
+
+    first = wait(lambda: details_page(0, fitted=True), 'Details pagination and Close fit at 320×240')
+    assert first['batchDetailsNavigation']['firstPosition'] == 0
+    screenshot = desk.run/'short-batch-results.png'
+    capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+    result['short_task_dialogs'] = dict(window={key: short[key] for key in ('id', 'pid', 'width', 'height', 'buffer')},
+                                        details=first['batchDetailsFrame'], navigation=first['batchDetailsNavigation'],
+                                        screenshot=str(screenshot.relative_to(ROOT)))
+
+    def focus():
+        view = STATE(desk.run)['ui']
+        navigation = view['batchDetailsNavigation']
+        return (view['batchDetailsScroll']['focused'], view['batchDetailsClose']['focused'],
+                *(navigation[key]['focused'] for key in ('first', 'previous', 'next', 'last')))
+
+    for _ in range(5):
+        before = focus()
+        if before[0]:
+            break
+        desk.send('key', 'Tab')
+        wait(lambda: focus() != before, 'Tab advances focus in short Details')
+    assert focus()[0]
+    desk.send('key', 'Page_Down')
+    wait(lambda: STATE(desk.run)['ui']['batchDetailsScroll']['y'] > 0, 'the keyboard scrolls the short results list')
+    desk.click(desk.window(FILES), first['batchDetailsNavigation']['next'])
+    second = wait(lambda: details_page(1, fitted=True), 'the real Next button opens page two')
+    assert second['batchDetailsNavigation']['firstPosition'] == PAGE
+    record('unscaled Queue and Details support keyboard scrolling and can open the next 64 results')
+
+    resize(960, 720)
+    expanded = wait(lambda: details_page(1, fitted=False), 'the open Details keeps its page on the expanded output')
+    assert expanded['batchDetailsNavigation']['firstPosition'] == PAGE
+    resize(320, 240)
+    tiny = wait(lambda: details_page(1, fitted=True), 'the same batch stays on page two after shrinking again')
+    assert tiny['batchDetailsNavigation']['firstPosition'] == PAGE
+    desk.click(desk.window(FILES), tiny['batchDetailsClose'])
+    wait(lambda: not STATE(desk.run)['ui']['batchDetailsVisible'] and STATE(desk.run)['ui']['queueVisible'],
+         'clicking the short Close button returns to Queue')
+    wait(queue_details, 'the original Queue still fits after closing Details')
+    desk.click(desk.window(FILES), STATE(desk.run)['ui']['queueClose'])
+    wait(lambda: not STATE(desk.run)['ui']['queueVisible'], 'the original Files closes the short Queue by pointer')
+    record('open Details preserves its page through both resizes and both short dialogs close by pointer')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--compact-primary', action='store_true')
+    layout = parser.add_mutually_exclusive_group()
+    layout.add_argument('--compact-primary', action='store_true')
+    layout.add_argument('--short-output', action='store_true', help='verify the actual task dialogs at 320×240')
     parser.add_argument('--task-list-reflow', action='store_true',
                         help='exercise Queue and History reflow on a compact primary output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -500,6 +601,7 @@ def main():
                'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py',
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
     result = dict(passed=False, remote_input=args.remote_input, compact_primary=args.compact_primary,
+                  short_output=args.short_output,
                   task_list_reflow=args.task_list_reflow,
                   checks=[], item_count=ITEMS,
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
@@ -552,6 +654,8 @@ def main():
                     desk = HELPERS.Desktop(run, session, control, remote)
                     if args.task_list_reflow:
                         exercise_task_lists(desk, record, result)
+                    elif args.short_output:
+                        exercise_short_dialogs(desk, batch_id, record, result)
                     else:
                         exercise(desk, batch_id, database, record, result, args.compact_primary)
                     if bundle:

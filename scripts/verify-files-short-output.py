@@ -116,15 +116,44 @@ def exercise(desk, home, result, record):
     go(home/'B-second')
     record('the short tab picker, keyboard scrolling and a real file row navigate in the original window')
 
+    resize(320, 360, compact=True)
     click('compactActionsButton')
     wait(lambda: ui().get('compactActionsOpen'), 'the Actions menu is available on the short toolbar')
     desk.send('key', 'Home', 'Return')
     wait(lambda: ui().get('operationVisible') and ui().get('operationKind') == 'mkdir',
          'keyboard selection in the compact Actions menu opens New Folder')
-    desk.send('key', 'Escape')
-    wait(lambda: not ui().get('operationVisible'), 'Escape closes the file operation')
+    wait(lambda: ui().get('destination', {}).get('focused'), 'the actual folder name field is focused')
+    desk.send('type', '--clearmodifiers', '--', 'Short Folder')
+    wait(lambda: ui().get('destinationText') == 'Short Folder', 'the real dialog holds the pending folder name')
     resize(320, 240, compact=True)
-    check_toolbar('320x240')
+    client = dict(x=0, y=0, width=320, height=92)
+
+    def operation_fits():
+        view = ui()
+        frame = view.get('operationFrame')
+        return (frame and contained(frame, client) and view['destination']['focused']
+                and view['destinationText'] == 'Short Folder'
+                and all(contained(view[key], frame) for key in ('destination', 'operationAccept', 'operationCancel')))
+
+    wait(operation_fits, 'the edited name and both file operation buttons fit the short output without scaling')
+    shot('short-operation.png')
+    click('operationAccept')
+    wait(lambda: (home/'B-second/Short Folder').is_dir() and not ui().get('operationVisible'),
+         'clicking the real Create button writes the folder')
+    record('New Folder preserves its draft and focus when shortened, then creates the folder through the visible button')
+
+    desk.send('key', 'ctrl+l', 'Return')
+    wait(lambda: ui().get('listingFocused'), 'the original file list is ready for another operation')
+    desk.send('key', 'Home', 'F2')
+    wait(lambda: ui().get('operationKind') == 'rename' and ui().get('destination', {}).get('focused')
+         and 'Short Folder' in ui().get('operationHeading', ''), 'short Rename identifies the original folder')
+    desk.send('type', '--clearmodifiers', '--', 'Renamed Folder')
+    wait(lambda: ui().get('destinationText') == 'Renamed Folder', 'the new folder name reaches the actual editor')
+    click('operationAccept')
+    wait(lambda: (home/'B-second/Renamed Folder').is_dir() and not (home/'B-second/Short Folder').exists()
+         and not ui().get('operationVisible'), 'short Rename changes the original folder on disk')
+    record('the short Rename heading identifies the original folder and the visible confirmation renames it')
+
     click('compactActionsButton')
     wait(lambda: ui().get('compactActionsOpen'), 'the short Actions menu reopens')
     for _ in range(4):
@@ -137,12 +166,13 @@ def exercise(desk, home, result, record):
     assert queue['geometry']['focused'] and queue['inView']
     desk.send('key', 'Return')
     wait(lambda: ui().get('queueVisible'), 'the file Queue opens from the short Actions menu')
+    wait(lambda: (frame := ui().get('queueFrame')) and contained(frame, client)
+         and contained(ui()['queueClose'], frame), 'Queue and its Close button fit the short output at original scale')
     desk.send('key', 'Escape')
     wait(lambda: not ui().get('queueVisible'), 'Escape returns from the file Queue')
     resize(320, 240, compact=True)
-    check_toolbar('320x240')
     assert len(state()['tabs']) == 2
-    record('New Folder and Queue stay accessible, and closing them restores the unscaled short browser')
+    record('Queue stays accessible and closing it restores the unscaled short browser')
 
     resize(960, 720, compact=False)
     go(home/'B-second')

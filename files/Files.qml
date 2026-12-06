@@ -22,7 +22,7 @@ ApplicationWindow {
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-    readonly property bool needsDialogHeight: taskDialogOpen || previewDialog.visible
+    readonly property bool needsDialogHeight: conflictDialog.visible || closeTask.visible || previewDialog.visible
     readonly property bool chromeBlocked: taskDialogOpen || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
@@ -1246,6 +1246,44 @@ ApplicationWindow {
         }
     }
     property int operationOpening: 0
+    component FileTaskDialog: Dialog {
+        id: taskPanel
+        readonly property bool shortPanel: root.height < 180
+        property real regularWidth: Math.min(650, root.width - 24)
+        property real regularHeight: Math.min(430, root.contentItem.height - 24)
+        property string shortHeading: title
+        readonly property alias shortPager: shortPagerSlot
+
+        parent: shortPanel ? Overlay.overlay : root.contentItem
+        anchors.centerIn: parent
+        width: shortPanel ? parent.width - 4 : regularWidth
+        height: shortPanel ? parent.height - 4 : regularHeight
+        modal: true
+
+        Binding { target: taskPanel; property: "padding"; value: 3; when: taskPanel.shortPanel }
+        Binding { target: taskPanel.footer; property: "padding"; value: 2; when: taskPanel.shortPanel && !!taskPanel.footer }
+        Binding { target: taskPanel; property: "header"; value: shortTitle; when: taskPanel.shortPanel }
+        RowLayout {
+            id: shortTitle
+            parent: null
+            spacing: 4
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: 5
+                topPadding: 2
+                bottomPadding: 2
+                text: taskPanel.shortHeading
+                textFormat: Text.PlainText
+                font.bold: true
+                elide: Text.ElideRight
+            }
+            RowLayout {
+                id: shortPagerSlot
+                Layout.rightMargin: 4
+            }
+        }
+    }
+
     function taskDialog(operation) {
         if (operationDialog.visible || !fileTasks.prepare(operation)) return;
         operationOpening += 1;
@@ -1266,19 +1304,20 @@ ApplicationWindow {
         enabled: browser.canCreateFolder && !root.chromeBlocked && !previewDialog.visible
         onActivated: root.taskDialog("mkdir")
     }
-    Dialog {
+    FileTaskDialog {
         id: operationDialog
-        height: Math.min(230, root.height - 24)
+        regularHeight: Math.min(230, root.height - 24)
+        regularWidth: Math.min(500, root.width - 24)
         property string operation: "copy"
         readonly property bool creatingFolder: operation === "mkdir"
         readonly property bool renaming: operation === "rename"
         readonly property bool validName: (!creatingFolder && !renaming) || fileTasks.validEntryName(destination.text)
         readonly property bool validDestination: validName && (!renaming || destination.text !== fileTasks.suggestion)
-        anchors.centerIn: parent
-        width: Math.min(500, root.width - 24)
-        modal: true
+        readonly property string nameError: creatingFolder ? qsTr("Enter a folder name without a slash.")
+            : qsTr("Enter a name without a slash.")
         title: creatingFolder ? "New Folder" : (operation === "trash" ? "Move to Trash"
             : operation.charAt(0).toUpperCase() + operation.slice(1))
+        shortHeading: creatingFolder || !fileTasks.draftName ? title : qsTr("%1 · %2").arg(title).arg(fileTasks.draftName)
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             const button = standardButton(Dialog.Ok)
@@ -1286,15 +1325,29 @@ ApplicationWindow {
             button.text = creatingFolder ? "Create" : qsTr("OK")
         }
         onAccepted: fileTasks.submit(destination.text)
-        contentItem: ColumnLayout {
-            Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideMiddle }
+        contentItem: GridLayout {
+            columns: operationDialog.shortPanel && operationDialog.operation !== "trash" ? 2 : 1
+            rowSpacing: operationDialog.shortPanel ? 2 : 5
             Label {
                 Layout.fillWidth: true
-                text: operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
+                visible: !operationDialog.shortPanel
+                text: fileTasks.draftName
+                textFormat: Text.PlainText
+                wrapMode: operationDialog.shortPanel ? Text.NoWrap : Text.WrapAnywhere
+                maximumLineCount: operationDialog.shortPanel ? 1 : 3
+                elide: Text.ElideMiddle
+            }
+            Label {
+                Layout.fillWidth: !operationDialog.shortPanel || operationDialog.operation === "trash"
+                Layout.maximumWidth: operationDialog.shortPanel && operationDialog.operation !== "trash" ? 124 : Infinity
+                text: operationDialog.shortPanel && !operationDialog.validName ? operationDialog.nameError
+                    : operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
                     ? "You can undo this task from its history." : operationDialog.renaming
                     ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items"
                     : "Destination path, including the file name")
-                wrapMode: Text.WordWrap
+                color: operationDialog.shortPanel && !operationDialog.validName ? theme.tokens.colors.errorStrong : palette.windowText
+                wrapMode: operationDialog.shortPanel ? Text.NoWrap : Text.WordWrap
+                elide: Text.ElideRight
             }
             TextField {
                 id: destination
@@ -1302,14 +1355,15 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 visible: operationDialog.operation !== "trash"
                 Accessible.name: operationDialog.creatingFolder ? "Folder name" : (operationDialog.renaming ? "New name" : "Task destination")
+                Accessible.description: operationDialog.validName ? fileTasks.draftName : operationDialog.nameError
                 selectByMouse: true
                 onTextEdited: taskNotice.destinationEdited()
                 onAccepted: if (operationDialog.validDestination) operationDialog.accept()
             }
             Label {
                 Layout.fillWidth: true
-                visible: !operationDialog.validName
-                text: operationDialog.creatingFolder ? "Enter a folder name without a slash." : "Enter a name without a slash."
+                visible: !operationDialog.shortPanel && !operationDialog.validName
+                text: operationDialog.nameError
                 color: theme.tokens.colors.errorStrong
                 wrapMode: Text.WordWrap
                 Accessible.role: Accessible.AlertMessage
@@ -1396,12 +1450,9 @@ ApplicationWindow {
         contentItem: Label { text: "Files will wait for the worker to stop safely. A task already being committed may finish."; wrapMode: Text.WordWrap }
         onAccepted: browser.shutdown()
     }
-    Dialog {
+    FileTaskDialog {
         id: historyDialog
-        anchors.centerIn: parent
-        width: Math.min(650, root.width - 24)
-        height: Math.min(450, root.contentItem.height - 24)
-        modal: true
+        regularHeight: Math.min(450, root.contentItem.height - 24)
         title: "File task history"
         standardButtons: Dialog.Close
         readonly property var view: fileTasks.historyView
@@ -1411,6 +1462,7 @@ ApplicationWindow {
         onClosed: fileTasks.dismissHistory()
         contentItem: ColumnLayout {
             RowLayout {
+                parent: historyDialog.shortPanel ? historyDialog.shortPager : historyDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
                 visible: historyDialog.view.pages > 1
                 PageButton {
@@ -1451,12 +1503,9 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    FileTaskDialog {
         id: recoveryDialog
-        anchors.centerIn: parent
-        width: Math.min(650, root.width - 24)
-        height: Math.min(430, root.height - 24)
-        modal: true
+        regularHeight: Math.min(430, root.height - 24)
         title: "Review file task recovery"
         standardButtons: fileTasks.recoveryPlan.can_apply ? Dialog.Ok | Dialog.Cancel : Dialog.Close
         onAccepted: fileTasks.applyRecovery()
@@ -1478,12 +1527,8 @@ ApplicationWindow {
         if (fileTasks.recoveryPlan.target_id && !fileTasks.busy) recoveryDialog.open();
         else recoveryDialog.close();
     } }
-    Dialog {
+    FileTaskDialog {
         id: queueDialog
-        anchors.centerIn: parent
-        width: Math.min(650, root.width - 24)
-        height: Math.min(430, root.contentItem.height - 24)
-        modal: true
         title: "File task queue"
         standardButtons: Dialog.Close
         onOpened: queueViewport.view.positionViewAtBeginning()
@@ -1493,6 +1538,7 @@ ApplicationWindow {
         onPageChanged: Qt.callLater(queueViewport.view.positionViewAtBeginning)
         contentItem: ColumnLayout {
             RowLayout {
+                parent: queueDialog.shortPanel ? queueDialog.shortPager : queueDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
                 visible: queueDialog.view.pages > 1
                 PageButton {
@@ -1518,10 +1564,11 @@ ApplicationWindow {
                 readingContext: queueDialog.visible ? "queue:" + queueDialog.page : ""
                 view.spacing: 10
                 model: queueDialog.visible ? queueDialog.view.batches : []
-                delegate: ColumnLayout {
+                delegate: GridLayout {
                     required property var modelData
                     width: ListView.view.width
                     objectName: "queue-row-" + modelData.id
+                    columns: queueDialog.shortPanel ? 2 : 1
                     Label {
                         Layout.fillWidth: true
                         text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"
@@ -1542,8 +1589,8 @@ ApplicationWindow {
                         Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
                         Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }
                     }
-                    Label { Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                    Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; text: "Completed " + (modelData.counts.completed || 0) + " · Skipped " + (modelData.counts.skipped || 0) + " · Failed " + (modelData.counts.failed || 0) + " · Cancelled " + (modelData.counts.cancelled || 0) + " · Undone " + (modelData.counts.undone || 0) + " · Recovered " + (modelData.counts.recovered || 0) + " · Needs attention " + (modelData.counts.needs_attention || 0); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.columnSpan: queueDialog.shortPanel ? 2 : 1; Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
                 }
             }
         }
@@ -1661,18 +1708,15 @@ ApplicationWindow {
         required property string label
         required property string symbol
         text: root.compactWidth ? symbol : label
-        Layout.preferredWidth: root.compactWidth ? 40 : implicitWidth
+        Layout.preferredWidth: root.height < 180 ? 30 : root.compactWidth ? 40 : implicitWidth
         Accessible.name: label + " page"
         ToolTip.text: Accessible.name
         ToolTip.visible: root.compactWidth && hovered && enabled
     }
-    Dialog {
+    FileTaskDialog {
         id: batchDetailsDialog
-        anchors.centerIn: parent
-        width: Math.min(650, root.width - 24)
-        height: Math.min(430, root.contentItem.height - 24)
-        modal: true
         title: "Batch item results"
+        shortHeading: qsTr("Results")
         standardButtons: Dialog.Close
         readonly property int currentPage: fileTasks.batchDetails.page || 0
         readonly property int pageCount: fileTasks.batchDetails.pages || 1
@@ -1681,8 +1725,9 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             RowLayout {
                 id: pageControls
+                parent: batchDetailsDialog.shortPanel ? batchDetailsDialog.shortPager : batchDetailsDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
-                Layout.fillWidth: root.compactWidth
+                Layout.fillWidth: root.compactWidth && !batchDetailsDialog.shortPanel
                 visible: batchDetailsDialog.pageCount > 1
                 PageButton {
                     id: detailsFirst
@@ -3538,6 +3583,9 @@ ApplicationWindow {
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            operationFrame: operationDialog.visible ? box(operationDialog.background) : ({}),
+            operationCancel: operationDialog.visible ? box(operationDialog.standardButton(Dialog.Cancel)) : ({}),
+            operationHeading: operationDialog.shortPanel ? operationDialog.shortHeading : operationDialog.title,
             destinationSelection: destination.selectedText,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             conflictOpened: conflictDialog.opened,
