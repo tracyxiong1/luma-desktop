@@ -542,6 +542,8 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 调整远端桌面尺寸时，下载会显示「等待画面」，画面恢复后自动继续。[窄带扩屏与续传](docs/verification/2026-12-06-m4-resize-download-3ada93d.md)
 
+传输期间也可在文件面板点「暂停」。继续上传时点原上传按钮，继续下载时点原文件、文件夹或「下载 ZIP」。[暂停及续传实测](docs/verification/2026-12-06-m4-file-pause-bc94cef.md)
+
 点击“选择文件夹”，再点“上传文件夹”，可把本机目录连同层级送入 **Remote Inbox**。要保留空目录，把整个文件夹拖入文件面板的拖放区。目录收齐后才出现在收件箱。断线后在原页面重连，点“继续上传文件夹”可补传。网关更换或桌面经过锁屏后从头上传。[目录上传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录上传)
 
 目录下载也从 **Remote Outbox** 发起。点击带“文件夹 · ZIP”标记的目录名，浏览器会保存保留层级的 ZIP。目录内可包含空文件夹，最多 256 个条目、8 层和 128 MiB 文件内容。[目录下载验证](docs/verification/2026-11-20-m4-remote-file-batches.md#目录下载)
