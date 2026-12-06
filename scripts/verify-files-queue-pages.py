@@ -279,7 +279,7 @@ def exercise(desk, batch_id, database, record, result, compact):
                  'the worker finishes the first Details request')
     assert start['ui']['batchDetailsVisible'], start['task_message']
 
-    def page(number):
+    def page_snapshot(number, *, scrolled_to_end=False):
         def current():
             value = STATE(run)
             ui = value['ui']
@@ -287,9 +287,17 @@ def exercise(desk, batch_id, database, record, result, compact):
             if (not value['task_busy'] and navigation.get('page') == number
                     and ui['batchDetailsCount'] == PAGE
                     and navigation['previous']['enabled'] == (number > 0)
-                    and navigation['next']['enabled'] == (number < ITEMS//PAGE-1)):
-                return navigation
-        return wait(current, f'page {number + 1} is visible and its controls are ready')
+                    and navigation['next']['enabled'] == (number < ITEMS//PAGE-1)
+                    and (not scrolled_to_end or
+                         (ui['compactWidth'] and ui['batchDetailsScroll']['atEnd']))):
+                return ui
+        description = f'page {number + 1} is visible and its controls are ready'
+        if scrolled_to_end:
+            description += ' in the compact layout scrolled to the end'
+        return wait(current, description)
+
+    def page(number):
+        return page_snapshot(number)['batchDetailsNavigation']
 
     def positions(value, start_index):
         assert value['firstPosition'] == start_index and value['lastPosition'] == start_index+PAGE-1
@@ -297,6 +305,8 @@ def exercise(desk, batch_id, database, record, result, compact):
 
     initial = page(0)
     positions(initial, 0)
+    if compact:
+        result['opening_pagination'] = initial
     record('the real Files dialog opens 4096 long-path items using only its first 64 rows')
 
     def scroll():
@@ -333,13 +343,14 @@ def exercise(desk, batch_id, database, record, result, compact):
     record('the read-only results scroll with Tab, arrows, Page Up, Page Down, Home and End')
 
     if compact:
-        view = STATE(run)['ui']
+        view = page_snapshot(0, scrolled_to_end=True)
         frame, close = view['batchDetailsFrame'], view['batchDetailsClose']
-        assert inside(frame, client) and inside(close, frame)
+        pagination = view['batchDetailsNavigation']
         result['details_geometry'] = dict(frame=frame, close=close)
-        result['compact_pagination'] = initial
+        result['compact_pagination'] = pagination
+        assert inside(frame, client) and inside(close, frame)
         for name in ('controls', 'first', 'previous', 'label', 'next', 'last'):
-            box = initial[name]
+            box = pagination[name]
             assert inside(box, frame), (name, box, frame)
         record('the Queue and Details frames, Close buttons and all pagination controls fit the compact client')
         if not desk.remote:
