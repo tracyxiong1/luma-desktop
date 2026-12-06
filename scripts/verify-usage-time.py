@@ -31,7 +31,7 @@ SETTINGS = 'org.luma.Settings.desktop'
 FILES = 'org.luma.Files.desktop'
 
 
-def store_cases(base, record):
+def store_cases(base, record, *, reminders=False):
     state = base/'storage-check'
     reader = UsageStore(state)
     collector_store = UsageStore(state)
@@ -80,6 +80,21 @@ def store_cases(base, record):
         collector.flush(22000)
         assert reader.report(1)[0]['milliseconds'] == 1000
         record('the five-minute boundary drops idle samples and the next real session activity starts a new interval')
+        if reminders:
+            today = date.today()
+            tomorrow = today + timedelta(days=1)
+            generation = reader.mode()[1]
+            reader.set_reminder(FILES, 1)
+            collector_store.record(generation, [(today.isoformat(), FILES, 'Files', 60000)])
+            assert collector_store.claim_reminder(generation, today) == (FILES, 'Files', 1)
+            assert reader.claim_reminder(generation, today) is None
+            collector_store.record(generation, [(tomorrow.isoformat(), FILES, 'Files', 60000)])
+            reader.enable(False)
+            assert collector_store.claim_reminder(generation, tomorrow) is None
+            reader.enable(True)
+            assert reader.claim_reminder(reader.mode()[1], tomorrow) == (FILES, 'Files', 1)
+            assert collector_store.claim_reminder(reader.mode()[1], today) is None
+            record('a reminder is claimed once across connections and respects date rollover, clock rollback and consent')
     finally:
         collector_store.close()
         reader.close()
@@ -254,7 +269,58 @@ def usage_list_navigation(desk, store, record, accessibility, atspi_result):
     record('keyboard navigation exposes all usage rows and keeps the same app selected across an actual ranking change')
 
 
-def second_session(desk, store, before, record, *, atspi_result=None):
+def usage_reminder(desk, store, record):
+    settings_click(desk, 'period')
+    wait(lambda: current_usage(desk)['periodOpen'], 'period menu opens')
+    desk.send('key', 'Escape')
+    wait(lambda: not current_usage(desk)['periodOpen'] and current_usage(desk)['period']['focused'],
+         'the period field retains focus when its popup closes')
+    desk.send('key', 'Tab', 'Home')
+    wait(lambda: current_usage(desk)['applications']['focused'] and current_usage(desk)['selectedIndex'] == 0,
+         'the application list is focused at its first row')
+    for _ in range(3):
+        if current_usage(desk)['selectedApplication'] == FILES:
+            break
+        index = current_usage(desk)['selectedIndex']
+        desk.send('key', 'Down')
+        wait(lambda: current_usage(desk)['selectedIndex'] != index, 'the next application is selected')
+    assert current_usage(desk)['selectedApplication'] == FILES
+    desk.send('key', 'Tab')
+    wait(lambda: current_usage(desk)['clear']['focused'], 'Clear follows the list')
+    desk.send('key', 'Tab')
+    wait(lambda: current_usage(desk)['reminderMinutes']['focused'], 'daily reminder input follows Clear')
+    desk.send('key', 'Up', 'Tab')
+    wait(lambda: current_usage(desk)['saveReminder']['focused'], 'the reminder can be saved with the keyboard')
+    desk.send('key', 'space')
+    wait(lambda: current_usage(desk)['savedReminder'] == 1 and store.reminders().get(FILES, {}).get('minutes') == 1,
+         'one minute is persisted for the selected application')
+    record('the actual Settings control saves a daily reminder for the selected Files application')
+
+    today = date.today().isoformat()
+    total = next(row['milliseconds'] for row in store.report(1) if row['id'] == FILES)
+    assert total < 55000
+    store.record(store.mode()[1], [(today, FILES, 'Files', 55000 - total)])
+    assert not store.reminders()[FILES]['notified_on']
+    desk.open_app('Files', 'org.luma.Files')
+    observed_app(desk, FILES)
+    Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    accessibility = Accessibility(desk.session, desk.run)
+    try:
+        accessibility.node('Daily usage reminder', 'label')
+        accessibility.node('1 min of foreground use for Files.', 'label')
+        assert store.reminders()[FILES]['notified_on'] == today
+        assert durations(store)[FILES] >= 60000
+        wait(lambda: not any(w['visible'] and w.get('shell_panel') == 'notification' for w in desk.state()['windows']),
+             'the real reminder banner expires')
+        settle()
+        assert not any(w['visible'] and w.get('shell_panel') == 'notification' for w in desk.state()['windows'])
+    finally:
+        accessibility.close()
+    record('real foreground time crosses the saved threshold and displays a single session notification')
+    settings_page(desk)
+
+
+def second_session(desk, store, before, record, *, atspi_result=None, reminders=False):
     settings_page(desk)
     assert current_usage(desk)['tracking'] and durations(store)[FILES] == before[FILES]
     assert current_usage(desk)['total'] >= sum(before.values())
@@ -276,6 +342,8 @@ def second_session(desk, store, before, record, *, atspi_result=None):
             atspi_result['registration'] = wait(lambda: accessibility.request('retarget', pid=window['pid']),
                                                 'the real Settings process registers with AT-SPI')
         usage_list_navigation(desk, store, record, accessibility, atspi_result)
+    if reminders:
+        usage_reminder(desk, store, record)
 
     settings_click(desk, 'track')
     wait(lambda: not store.mode()[0] and not current_usage(desk)['tracking'], 'recording disabled')
@@ -290,6 +358,9 @@ def second_session(desk, store, before, record, *, atspi_result=None):
     settle()
     assert not durations(store)
     record('disable preserves saved readings and confirmed clear removes the history without replay')
+    if reminders:
+        assert store.reminders()[FILES]['minutes'] == 1
+        record('clearing the measured history preserves the separate daily reminder rule')
 
 
 def fresh_session(desk, profile, original, record):
@@ -321,6 +392,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--atspi-list', action='store_true', help='check the real accessible usage list')
+    parser.add_argument('--reminders', action='store_true', help='verify a daily usage reminder in the real desktop')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='usage-time-', dir=ROOT/'.local/verification'))
     home, profile, locker = base/'home', base/'profile', base/'lock-commands'
@@ -355,14 +427,15 @@ def main():
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             flags.extend(['--profile', bundle['profile']])
         result['source_sha256'].update({name: sha256((product/name).read_bytes()).hexdigest() for name in sources})
-        if args.atspi_list:
-            result['atspi'] = {}
+        if args.atspi_list or args.reminders:
+            if args.atspi_list:
+                result['atspi'] = {}
             for name in ('scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'):
                 result['source_sha256'][name] = sha256((ROOT/name).read_bytes()).hexdigest()
-        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.atspi_list else None
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.atspi_list or args.reminders else None
         open_desktop = partial(desktop, remote=args.remote_input, options=flags,
                                launch=launch, product=product, bundle=bundle, environment=environment)
-        store_cases(base, record)
+        store_cases(base, record, reminders=args.reminders)
         with open_desktop(base/'live', home, profile) as desk:
             result['compositor_sha256'] = desk.session['compositor_build']['sha256']
             store = UsageStore(profile/'state')
@@ -375,7 +448,7 @@ def main():
             fresh_session(desk, independent, store, record)
         with open_desktop(base/'reopen', home, profile) as desk:
             assert desk.session['compositor_build']['sha256'] == result['compositor_sha256']
-            second_session(desk, store, before, record, atspi_result=result.get('atspi'))
+            second_session(desk, store, before, record, atspi_result=result.get('atspi'), reminders=args.reminders)
         assert [path_identity(path) for path in refs] == reference
         record('all three actual isolated sessions retire with the reference display untouched')
         result['passed'] = True

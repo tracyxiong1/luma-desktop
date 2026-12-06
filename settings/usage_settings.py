@@ -5,7 +5,7 @@ import sqlite3
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, QTimer, Qt, Signal, Slot
 
-from usage_store import UsageStore
+from usage_store import MAX_REMINDER_MINUTES, UsageStore
 
 
 class UsageRows(QAbstractListModel):
@@ -78,6 +78,10 @@ class UsageTime(QObject):
     def rows(self):
         return self._rows
 
+    @Property(int, constant=True)
+    def maximumReminderMinutes(self):
+        return MAX_REMINDER_MINUTES
+
     def view(self, enabled=False, rows=(), ready=False, usable=False, message=''):
         return dict(enabled=enabled, rows=list(rows), total=sum(row['milliseconds'] for row in rows),
                     ready=ready, usable=usable, days=self.days, message=message)
@@ -98,6 +102,11 @@ class UsageTime(QObject):
             store = self.open()
             enabled, _ = store.mode()
             rows = store.report(self.days)
+            reminders = store.reminders()
+            for row in rows:
+                row['reminderMinutes'] = reminders.pop(row['id'], {}).get('minutes', 0)
+            rows.extend(dict(id=app, name=rule['name'], milliseconds=0, reminderMinutes=rule['minutes'])
+                        for app, rule in reminders.items())
             ready = (Path(os.environ['XDG_RUNTIME_DIR'])/'usage-time.ready').exists()
             self.publish(self.view(enabled, rows, ready, True,
                                    '' if ready else 'The usage collector is unavailable.'))
@@ -135,6 +144,10 @@ class UsageTime(QObject):
     @Slot()
     def clearHistory(self):
         self.update(UsageStore.clear)
+
+    @Slot(str, int)
+    def setReminder(self, app, minutes):
+        self.update(UsageStore.set_reminder, app, minutes)
 
     def close(self):
         self.timer.stop()

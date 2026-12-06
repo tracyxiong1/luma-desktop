@@ -6,10 +6,12 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property var usage: usageTime.model
-    readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory]
+    readonly property var focusControls: [track, period, applications, clear, confirm, keepHistory, reminderMinutes, saveReminder]
     property bool confirming: false
     property string selectedApplication: ""
     readonly property int selectedIndex: usage.rows.findIndex(row => row.id === selectedApplication)
+    readonly property var selectedUsage: selectedIndex >= 0 ? usage.rows[selectedIndex] : null
+    readonly property int savedReminder: selectedUsage ? selectedUsage.reminderMinutes : 0
     contentWidth: availableWidth
     clip: true
 
@@ -37,11 +39,18 @@ ScrollView {
                 applications: controlBox(applications), listCount: applications.count,
                 selectedApplication: selectedApplication, selectedIndex: selectedIndex,
                 selectedRow: row ? controlBox(row) : {},
+                reminderMinutes: controlBox(reminderMinutes), saveReminder: controlBox(saveReminder),
+                savedReminder: savedReminder,
                 clear: controlBox(clear), confirm: controlBox(confirm),
                 tracking: usage.enabled, total: usage.total, days: usage.days,
                 ready: usage.ready, confirming: confirming}
     }
     onSelectedIndexChanged: Qt.callLater(applications.restoreSelection)
+    onSelectedApplicationChanged: Qt.callLater(resetReminder)
+    onSavedReminderChanged: Qt.callLater(resetReminder)
+    function resetReminder() {
+        reminderMinutes.value = savedReminder
+    }
     Connections {
         target: usageTime
         function onChanged() { settingsWindow.record() }
@@ -226,6 +235,42 @@ ScrollView {
                 visible: root.confirming
                 text: "Clear all usage"
                 onClicked: { usageTime.clearHistory(); root.confirming = false; clear.forceActiveFocus() }
+            }
+        }
+        ColumnLayout {
+            visible: root.usage.usable && !!root.selectedUsage && root.selectedUsage.id.endsWith(".desktop")
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            Label {
+                Layout.fillWidth: true
+                text: root.selectedUsage
+                    ? qsTr("Daily reminder for %1").arg(root.selectedUsage.name) : ""
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Minutes (0 to disable)")
+                    wrapMode: Text.WordWrap
+                    Accessible.ignored: true
+                }
+                SpinBox {
+                    id: reminderMinutes
+                    from: 0
+                    to: usageTime.maximumReminderMinutes
+                    editable: true
+                    Accessible.name: qsTr("Daily reminder minutes (0 to disable)")
+                }
+                Button {
+                    id: saveReminder
+                    text: qsTr("Save")
+                    Accessible.name: qsTr("Save usage reminder")
+                    enabled: !!root.selectedUsage && reminderMinutes.value !== root.savedReminder
+                    onClicked: usageTime.setReminder(root.selectedApplication, reminderMinutes.value)
+                }
             }
         }
         Label {

@@ -10,6 +10,7 @@ from session_profile import DIRECTORY_FLAGS, check_directory
 
 UNIDENTIFIED = 'unidentified'
 RETENTION_DAYS = 30
+MAX_REMINDER_MINUTES = 24 * 60
 
 
 class UsageStore:
@@ -39,6 +40,16 @@ class UsageStore:
                 self.initialize()
             elif version != 1:
                 raise ValueError('Unsupported application usage store')
+            # This auxiliary table leaves the version-one history layout readable by older bundles.
+            if self.db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'usage_reminders'").fetchone() is None:
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS usage_reminders (
+                        app TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 1440),
+                        notified_on TEXT NOT NULL DEFAULT ''
+                    ) WITHOUT ROWID
+                """)
         except BaseException:
             self.db.close()
             raise
@@ -103,3 +114,43 @@ class UsageStore:
                     FROM durations WHERE day BETWEEN ? AND ? GROUP BY app
                     ORDER BY total DESC, app
                 """, (since, today.isoformat()))]
+
+    def reminders(self):
+        return {app: dict(name=name, minutes=minutes, notified_on=notified_on)
+                for app, name, minutes, notified_on in self.db.execute(
+                    'SELECT app, name, minutes, notified_on FROM usage_reminders ORDER BY app')}
+
+    def set_reminder(self, app, minutes):
+        if (app == UNIDENTIFIED or not app.endswith('.desktop') or type(minutes) is not int
+                or not 0 <= minutes <= MAX_REMINDER_MINUTES):
+            raise ValueError('Invalid application usage reminder')
+        with self.db:
+            if not minutes:
+                self.db.execute('DELETE FROM usage_reminders WHERE app = ?', (app,))
+                return
+            row = self.db.execute('SELECT name FROM durations WHERE app = ? ORDER BY day DESC LIMIT 1',
+                                  (app,)).fetchone()
+            if row is None:
+                row = self.db.execute('SELECT name FROM usage_reminders WHERE app = ?', (app,)).fetchone()
+            if row is None:
+                raise ValueError('Unknown application')
+            self.db.execute("""
+                INSERT INTO usage_reminders (app, name, minutes) VALUES (?, ?, ?)
+                ON CONFLICT(app) DO UPDATE SET name = excluded.name, minutes = excluded.minutes
+            """, (app, row[0], minutes))
+
+    def claim_reminder(self, generation, today):
+        with self.db:
+            return self.db.execute("""
+                UPDATE usage_reminders SET notified_on = :day
+                WHERE app = (
+                    SELECT r.app
+                    FROM usage_reminders AS r
+                    JOIN durations AS d ON d.app = r.app AND d.day = :day
+                    WHERE r.notified_on < :day AND d.milliseconds >= r.minutes * 60000
+                      AND EXISTS (SELECT 1 FROM consent WHERE id = 1 AND enabled = 1 AND generation = :generation)
+                    ORDER BY r.app
+                    LIMIT 1
+                )
+                RETURNING app, name, minutes
+            """, dict(day=today.isoformat(), generation=generation)).fetchone()

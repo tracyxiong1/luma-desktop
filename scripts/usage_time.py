@@ -9,13 +9,17 @@ import sqlite3
 import threading
 import time
 
+from application_dbus import bus_call, bus_command
 from control_client import ControlClient
+from desktop_catalog import EntryError
 from usage_store import UNIDENTIFIED, UsageStore
 
 
 POLL_SECONDS = 0.5
 FLUSH_MS = 4000
 IDLE_LIMIT_MS = 5 * 60 * 1000
+NOTIFICATIONS = ('org.freedesktop.Notifications', '/org/freedesktop/Notifications',
+                 'org.freedesktop.Notifications')
 
 
 def split_days(start, end, duration):
@@ -82,6 +86,8 @@ class Collector:
                     self.names[app[0]] = app[1]
         if monotonic >= self.last_write + FLUSH_MS:
             self.flush(monotonic)
+            return True
+        return False
 
     def flush(self, monotonic):
         if self.pending:
@@ -90,6 +96,24 @@ class Collector:
             self.pending.clear()
             self.names.clear()
         self.last_write = monotonic
+
+
+def notify_reminder(store, generation, today):
+    try:
+        command = bus_command(os.environ)
+    except EntryError:
+        return
+    reminder = store.claim_reminder(generation, today)
+    if reminder is None:
+        return
+    _, name, minutes = reminder
+    try:
+        bus_call(command, time.monotonic() + 1, NOTIFICATIONS, 'Notify', 'susssasa{sv}i',
+                 'Usage Time', '0', '', 'Daily usage reminder',
+                 f'{minutes} min of foreground use for {name[:160]}.', '0', '0', '6000')
+    except (EntryError, OSError):
+        # Keep the claim if delivery is uncertain, so a restart cannot repeat it.
+        pass
 
 
 def main():
@@ -114,7 +138,9 @@ def main():
                     if client is None:
                         client = ControlClient(runtime)
                     app = foreground(client)
-                    collector.sample(app, time.monotonic_ns() // 1_000_000, time.time_ns() // 1_000_000)
+                    flushed = collector.sample(app, time.monotonic_ns() // 1_000_000, time.time_ns() // 1_000_000)
+                    if flushed and app is not None:
+                        notify_reminder(store, collector.generation, today)
                 elif client is not None:
                     client.close()
                     client = None
