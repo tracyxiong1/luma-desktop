@@ -2882,7 +2882,7 @@ def main():
         wallpapers = Wallpapers(desktop)
         desktop.changed.connect(lambda: wallpapers.update(
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
-        desktop_items = DesktopItems(desktop)
+        desktop_items = DesktopItems(desktop, appearance)
         desktop_calendar = DesktopCalendar(desktop)
         notifications = desktop.notifications
         engine.rootContext().setContextProperty('desktopItems', desktop_items)

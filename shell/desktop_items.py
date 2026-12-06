@@ -18,9 +18,12 @@ from filename_jump import find_name_prefix
 class DesktopItems(QObject):
     changed = Signal()
 
-    def __init__(self, desktop):
+    def __init__(self, desktop, appearance):
         super().__init__(desktop)
         self.desktop = desktop
+        self.appearance = appearance
+        self.order = appearance.desktopItemOrder
+        self.scan_retired = False
         self.preference = DesktopVisibilityPreference(self, 'items')
         self.preference.changed.connect(self.preference_changed)
         self.path = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
@@ -33,6 +36,7 @@ class DesktopItems(QObject):
         self.rescan.timeout.connect(self.refresh)
         self.deadline = QTimer(self, interval=5000, singleShot=True)
         self.deadline.timeout.connect(self.stop_scan)
+        self.appearance.changed.connect(self.order_changed)
         QCoreApplication.instance().aboutToQuit.connect(self.close)
         self.preference_changed()
 
@@ -76,6 +80,20 @@ class DesktopItems(QObject):
             if self.desktop.contentOpen.item_origin == 'desktop':
                 self.desktop.contentOpen.cancel()
 
+    def order_changed(self):
+        order = self.appearance.desktopItemOrder
+        if order == self.order:
+            return
+        self.order = order
+        if not self.preference.shown:
+            return
+        self.rescan.stop()
+        if self.process:
+            self.scan_retired = True
+            self.stop_scan()
+        else:
+            self.preference_changed()
+
     def stop_scan(self):
         if self.process:
             self.process.kill()
@@ -97,12 +115,13 @@ class DesktopItems(QObject):
         process.errorOccurred.connect(lambda error: self.finish(process, False) if error == QProcess.FailedToStart else None)
         self.process = process
         self.complete = False
+        self.scan_retired = False
         self.deadline.start()
         worker = Path(__file__).resolve().parents[1]/'scripts/desktop_items_scan.py'
-        process.start(sys.executable, [str(worker), str(os.getpid()), self.path])
+        process.start(sys.executable, [str(worker), str(os.getpid()), self.path, self.order])
 
     def receive(self, process):
-        if process is not self.process or self.complete or not self.preference.shown:
+        if process is not self.process or self.complete or self.scan_retired or not self.preference.shown:
             return
         if process.bytesAvailable() > 1024 * 1024:
             process.kill()
@@ -129,13 +148,17 @@ class DesktopItems(QObject):
         self.process = None
         process.deleteLater()
         if self.preference.shown:
+            if self.scan_retired:
+                self.rescan.start(0)
+                return
             if not self.complete:
                 self.publish({}, 'Could not read the desktop folder.')
             self.rescan.start(200 if changed else 2500)
 
     def publish(self, items, message):
-        if (items, message) != (self.items, self.error):
-            if items != self.items:
+        changed = items != self.items or tuple(items) != tuple(self.items)
+        if changed or message != self.error:
+            if changed:
                 self.generation += 1
             self.items, self.error = items, message
             self.changed.emit()

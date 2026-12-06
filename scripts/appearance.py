@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
-from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
+from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
                                     MENU_BAR_AUTO_HIDE_MODES, MODES, TITLE_BAR_DOUBLE_CLICK_ACTIONS, TOKENS_PATH,
                                     WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
                                     palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
@@ -93,6 +93,10 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def wallpaperClick(self):
         return self._preference.wallpaper_click
+
+    @Property(str, notify=changed)
+    def desktopItemOrder(self):
+        return self._preference.desktop_item_order
 
     @Property(str, notify=changed)
     def titleBarDoubleClick(self):
@@ -267,6 +271,10 @@ class Appearance(QObject):
     @Slot(str, result=bool)
     def chooseWallpaperClick(self, mode):
         return mode in WALLPAPER_CLICK_MODES and self.save_preference(wallpaper_click=mode)
+
+    @Slot(str, result=bool)
+    def chooseDesktopItemOrder(self, order):
+        return order in DESKTOP_ITEM_ORDERS and self.save_preference(desktop_item_order=order)
 
     @Slot(str, result=bool)
     def chooseTitleBarDoubleClick(self, action):

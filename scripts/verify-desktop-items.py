@@ -82,6 +82,85 @@ def directory_watcher(session, product=ROOT):
     return None
 
 
+def grid_order(desk):
+    rows = shell(desk).get('desktop_items_ui', {}).get('rows', [])
+    return [item['name'] for item in sorted(rows, key=lambda item: (item['y'], -item['x']))]
+
+
+def sort_desktop(desk, order):
+    choices = ('name', 'modified', 'size', 'extension')
+    label = 'Sort Desktop Items'
+    wallpaper.settings_page(desk)
+    desk.send('key', 'ctrl+f')
+    wait(lambda: wallpaper.ui(desk)['finder']['field']['focused'], 'the actual Settings search has focus')
+    desk.send('key', 'ctrl+a')
+    desk.send('type', '--clearmodifiers', '--', 'sort desktop items')
+    wait(lambda: wallpaper.ui(desk)['finder']['names'][:1] == [label], 'Settings finds the Desktop sort control')
+    desk.send('key', 'Return')
+
+    def controls():
+        return wallpaper.ui(desk).get('wallpaper', {})
+
+    wait(lambda: controls()['desktop_item_order_control']['focused'], 'the search result focuses the real sort control')
+    desk.send('key', 'space')
+    wait(lambda: controls()['desktop_item_order_popup'], 'the Desktop sort popup opens')
+    target = choices.index(order)
+    for _ in range(len(choices) + 1):
+        current = controls()['desktop_item_order_highlighted']
+        if current == target:
+            break
+        desk.send('key', 'Down' if current < target else 'Up')
+        wait(lambda: controls()['desktop_item_order_highlighted'] != current, 'the selected sort option changes')
+    assert controls()['desktop_item_order_highlighted'] == target
+    desk.send('key', 'Return')
+    wait(lambda: controls()['desktop_item_order'] == order and not controls()['desktop_item_order_popup'],
+         'the actual Settings control saves the order')
+
+
+def exercise_sort(desk, directory, folder, document, preference, record):
+    small, image, large = [directory / name for name in ('A-small.log', 'M-sample.png', 'Z-large.log')]
+    for path, length, modified in ((small, 3, 1400), (image, 1024, 1100),
+                                   (large, 4096, 1500), (document, None, 1000)):
+        if length is not None:
+            path.write_bytes(b'x' * length)
+        os.utime(path, (modified, modified))
+
+    wait(lambda: grid_order(desk) == [folder.name, document.name, small.name, image.name, large.name],
+         'the legacy default renders folders first and file names in order')
+    if not workspace.model(desk)['desktop_shown']:
+        wallpaper.key(desk, 'd')
+        wait(lambda: workspace.model(desk)['desktop_shown'], 'the real desktop is shown')
+    click_item(desk, document.name, repeat=1)
+    expected_uri = document.as_uri()
+    wait(lambda: shell(desk)['desktop_items_ui']['selected'] == expected_uri, 'the original file icon is selected')
+    panel_identity = panel(desk, 'desktop_items')['id']
+    for order, expected in (
+        ('modified', [folder.name, large.name, small.name, image.name, document.name]),
+        ('extension', [folder.name, small.name, large.name, image.name, document.name]),
+        ('size', [folder.name, large.name, image.name, document.name, small.name]),
+        ('name', [folder.name, document.name, small.name, image.name, large.name]),
+    ):
+        sort_desktop(desk, order)
+        wait(lambda: grid_order(desk) == expected, 'the painted Desktop icons use ' + order)
+        saved = helpers.read(preference)
+        assert saved.get('desktop_item_order', 'name') == order
+        assert shell(desk)['desktop_items_ui']['selected'] == expected_uri
+        assert panel(desk, 'desktop_items')['id'] == panel_identity
+    record('Settings changes the actual desktop order and keeps the original selected item and panel')
+
+    sort_desktop(desk, 'size')
+    wait(lambda: grid_order(desk)[-1:] == [small.name], 'size sorting places the small file last')
+    small.write_bytes(b'grown' * 2000)
+    wait(lambda: grid_order(desk) == [folder.name, small.name, large.name, image.name, document.name],
+         'an actual file change recomputes the live size order')
+    assert shell(desk)['desktop_items_ui']['selected'] == expected_uri
+    record('editing an ordinary file updates its desktop position without changing the selected item')
+    if not workspace.model(desk)['desktop_shown']:
+        wallpaper.key(desk, 'd')
+        wait(lambda: workspace.model(desk)['desktop_shown'], 'Show Desktop returns for the remaining tests')
+    return [folder.name, small.name, large.name, image.name]
+
+
 def chooser(desk, path, handler):
     def ready():
         state = shell(desk).get('content_open', {})
@@ -101,6 +180,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--item-order', action='store_true', help='verify live and persisted Desktop sort preferences')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'desktop-items-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -119,6 +199,7 @@ def main():
     (config/'user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/LumaDesk"\n')
     lease.close()
     pref = config/'show-desktop-items'
+    appearance = config/'luma/appearance.json'
     sources = workspace.sources()
     paths = list((ROOT/'shell').glob('*.py')) + list((ROOT/'shell').glob('*.qml'))
     paths += [ROOT/'scripts'/name for name in ('application_content.py', 'application_model.py',
@@ -127,7 +208,8 @@ def main():
               'verify-document-recovery.py', 'verify-desktop-items.py', 'capture.py')]
     paths += [ROOT/'files/scan.py', ROOT/'files/main.py', ROOT/'settings/Wallpaper.qml', ROOT/'settings/main.py']
     sources.update({str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
-    result = dict(passed=False, remote=args.remote_input, checks=[], core_builds=[], source_sha256=sources)
+    result = dict(passed=False, remote=args.remote_input, item_order=args.item_order,
+                  checks=[], core_builds=[], source_sha256=sources)
     product, launch = ROOT, helpers.launch
     if args.installed_bundle:
         product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
@@ -162,6 +244,9 @@ def main():
                     assert pref.read_text() == '1\n'
                     capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
+
+                    if args.item_order:
+                        sort_prefix = exercise_sort(desk, directory, folder, document, appearance, record)
 
                     watcher = wait(lambda: directory_watcher(session, product), 'Shell child with a live inotify descriptor')
                     # Cross the old 2.5-second retry interval with an unchanged directory.
@@ -291,6 +376,11 @@ def main():
                 try:
                     desk = helpers.Desktop(second, session, control, client)
                     wait(lambda: row(desk, renamed.name), 'saved enable shows actual items after restart')
+                    if args.item_order:
+                        wait(lambda: grid_order(desk) == [*sort_prefix, renamed.name],
+                             'the reopened desktop renders the saved sort order')
+                        assert helpers.read(appearance)['desktop_item_order'] == 'size'
+                        record('the saved Desktop item order takes effect in a fresh session')
                     wait(lambda: directory_watcher(session, product), 'reopened desktop starts a watcher')
                     toggled(desk, False)
                     wait(lambda: not panel(desk, 'desktop_items'), 'real checkbox withdraws desktop item surface')

@@ -12,6 +12,7 @@ DOCK_SIZES = ('small', 'medium', 'large')
 DOCK_POSITIONS = ('bottom', 'left', 'right')
 MENU_BAR_AUTO_HIDE_MODES = ('always', 'desktop', 'fullscreen', 'never')
 WALLPAPER_CLICK_MODES = ('off', 'always', 'grouped_work')
+DESKTOP_ITEM_ORDERS = ('name', 'modified', 'size', 'extension')
 TITLE_BAR_DOUBLE_CLICK_ACTIONS = ('fill', 'minimize', 'none')
 HOT_CORNER_NAMES = ('top_left', 'top_right', 'bottom_left', 'bottom_right')
 HOT_CORNER_ACTIONS = ('off', 'show_desktop', 'window_overview', 'application_overview')
@@ -70,6 +71,7 @@ class Preferences:
     fill_by_dragging: bool = False
     tile_with_alt: bool = True
     dock_separate_minimized: bool = False
+    desktop_item_order: str = 'name'
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -111,6 +113,8 @@ class Preferences:
                                     if binding != HotCorner()}
         if self.wallpaper_click != Preferences.wallpaper_click:
             value['wallpaper_click'] = self.wallpaper_click
+        if self.desktop_item_order != Preferences.desktop_item_order:
+            value['desktop_item_order'] = self.desktop_item_order
         if self.title_bar_double_click != Preferences.title_bar_double_click:
             value['title_bar_double_click'] = self.title_bar_double_click
         if self.tile_margins:
@@ -163,6 +167,7 @@ def read_preference(path, source):
     dock_separate_minimized = preference.get('dock_separate_minimized', False)
     menu_bar_auto_hide = preference.get('menu_bar_auto_hide', Preferences.menu_bar_auto_hide)
     wallpaper_click = preference.get('wallpaper_click', Preferences.wallpaper_click)
+    desktop_item_order = preference.get('desktop_item_order', Preferences.desktop_item_order)
     title_bar_double_click = preference.get('title_bar_double_click', Preferences.title_bar_double_click)
     tile_margins = preference.get('tile_margins', False)
     tile_by_dragging = preference.get('tile_by_dragging', True)
@@ -180,6 +185,7 @@ def read_preference(path, source):
             or type(dock_separate_minimized) is not bool
             or menu_bar_auto_hide not in MENU_BAR_AUTO_HIDE_MODES
             or wallpaper_click not in WALLPAPER_CLICK_MODES
+            or desktop_item_order not in DESKTOP_ITEM_ORDERS
             or title_bar_double_click not in TITLE_BAR_DOUBLE_CLICK_ACTIONS
             or type(tile_margins) is not bool
             or type(tile_by_dragging) is not bool or type(fill_by_dragging) is not bool
@@ -191,4 +197,5 @@ def read_preference(path, source):
                        translucent_menu_bar, translucent_dock, translucent_popups, application_blur, dock_auto_hide,
                        dock_size, dock_position, dock_magnification, menu_bar_auto_hide,
                        read_hot_corners(preference.get('hot_corners', {})), wallpaper_click, title_bar_double_click,
-                       tile_margins, tile_by_dragging, fill_by_dragging, tile_with_alt, dock_separate_minimized)
+                       tile_margins, tile_by_dragging, fill_by_dragging, tile_with_alt, dock_separate_minimized,
+                       desktop_item_order)

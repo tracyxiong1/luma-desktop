@@ -195,6 +195,7 @@ Window {
             itemMenu.close()
             root.clearNamePrefix()
             Qt.callLater(root.focusSelected)
+            Qt.callLater(root.record)
         }
     }
     GridView {

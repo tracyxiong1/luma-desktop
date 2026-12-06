@@ -7,9 +7,11 @@ import "../ui/Luma" as Luma
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice, wallpaperClick, showItems, showCalendar]
+    readonly property var focusControls: [outputChoice, chooseButton, clearButton, fitChoice,
+                                          wallpaperClick, showItems, itemOrder, showCalendar]
     property alias chooseImage: chooseButton
     property alias desktopItems: showItems
+    property alias desktopItemOrder: itemOrder
     property alias calendar: showCalendar
     property alias wallpaperClickControl: wallpaperClick
     readonly property var wallpaper: {
@@ -32,6 +34,8 @@ ScrollView {
                 wallpaper_click_popup: wallpaperClick.popup.visible, wallpaper_click_highlighted: wallpaperClick.highlightedIndex,
                 preview: settingsWindow.box(previewFrame),
                 chooser_visible: chooser.visible, desktop_items: settingsWindow.box(showItems),
+                desktop_item_order: theme.desktopItemOrder, desktop_item_order_control: settingsWindow.box(itemOrder),
+                desktop_item_order_popup: itemOrder.popup.visible, desktop_item_order_highlighted: itemOrder.highlightedIndex,
                 items_shown: desktopItemsPreference.shown, desktop_calendar: settingsWindow.box(showCalendar),
                 calendar_shown: desktopCalendarPreference.shown}
     }
@@ -203,6 +207,40 @@ ScrollView {
             nextCheckState: function() {
                 desktopItemsPreference.setShown(!desktopItemsPreference.shown)
                 return desktopItemsPreference.shown ? Qt.Checked : Qt.Unchecked
+            }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
+            columns: width >= itemOrderLabel.implicitWidth + itemOrder.implicitWidth + columnSpacing ? 2 : 1
+            columnSpacing: theme.tokens.space.sm
+            Label { id: itemOrderLabel; text: qsTr("Sort Desktop Items") }
+            ComboBox {
+                id: itemOrder
+                model: [{text: qsTr("Name"), value: "name"},
+                        {text: qsTr("Newest first"), value: "modified"},
+                        {text: qsTr("Largest first"), value: "size"},
+                        {text: qsTr("File extension"), value: "extension"}]
+                textRole: "text"
+                valueRole: "value"
+                currentIndex: indexOfValue(theme.desktopItemOrder)
+                Accessible.name: itemOrderLabel.text
+                Accessible.onPressAction: popup.open()
+                onHighlightedIndexChanged: if (popup.visible) Qt.callLater(root.settingsWindow.record)
+                onActivated: index => {
+                    if (!theme.chooseDesktopItemOrder(valueAt(index)))
+                        currentIndex = Qt.binding(() => indexOfValue(theme.desktopItemOrder))
+                }
+                Connections {
+                    target: itemOrder.popup
+                    function onOpened() { root.settingsWindow.record() }
+                    function onClosed() { root.settingsWindow.record() }
+                }
+                Connections {
+                    target: theme
+                    function onChanged() { Qt.callLater(root.settingsWindow.record) }
+                }
             }
         }
         Label {

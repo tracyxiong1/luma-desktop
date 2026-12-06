@@ -20,7 +20,21 @@ EXTERNAL_REFRESH_SECONDS = 2.5
 IDLE_REFRESH_SECONDS = 60
 
 
-def list_items(path):
+def item_order(item, order):
+    folder = item['folder']
+    name = item['name'].casefold()
+    if order == 'modified':
+        group = -item['target_identity']['mtime']
+    elif order == 'size':
+        group = 0 if folder else -item['target_identity']['size']
+    elif order == 'extension':
+        group = '' if folder else Path(name).suffix
+    else:
+        group = 0
+    return not folder, group, name, item['uri']
+
+
+def list_items(path, order='name'):
     items = []
     external_changes = False
     with os.scandir(path) as directory:
@@ -44,13 +58,13 @@ def list_items(path):
                                   identity=dict(zip(FIELDS, current_identity(own))),
                                   target_identity=dict(zip(FIELDS, current_identity(target))),
                                   folder=folder))
-    items.sort(key=lambda item: (not item['folder'], item['name'].casefold(), item['uri']))
+    items.sort(key=lambda item: item_order(item, order))
     message = 'More items are in the desktop folder.' if len(items) > MAX_ITEMS else ''
     return dict(rows=items[:MAX_ITEMS], message=message), external_changes
 
 
 def main():
-    parent, path = sys.argv[1:]
+    parent, path, order = sys.argv[1:]
     resource.setrlimit(resource.RLIMIT_CPU, (3, 3))
     resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024,) * 2)
     if ctypes.CDLL(None).prctl(1, 9, 0, 0, 0) or os.getppid() != int(parent):
@@ -62,7 +76,7 @@ def main():
     try:
         external_changes = False
         try:
-            result, external_changes = list_items(path)
+            result, external_changes = list_items(path, order)
         except FileNotFoundError:
             result = dict(rows=[], message='')
         except OSError:
