@@ -37,8 +37,8 @@ from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, O
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
-                          MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
-                          check_upload_offer, read_directory_manifest)
+                          MAX_NAME_BYTES, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
+                          blocks, check_name, check_offer, check_upload_offer, read_directory_manifest)
 from remote_origin import https_origin
 from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
@@ -552,6 +552,10 @@ class Handler(ProxyRequestHandler):
             archive = self.path in FILE_ARCHIVES
             self.connection.settimeout(2)
 
+            def allow_transfer(size):
+                nonlocal deadline
+                deadline += size / TRANSFER_BUDGET_BYTES_PER_SECOND
+
             def authorize(force=False):
                 nonlocal next_check
                 now = time.monotonic()
@@ -572,6 +576,7 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(200, result, close=True)
             if self.path == '/files/upload':
                 name, size = self.file_upload_header()
+                allow_transfer(size)
                 store.upload(name, size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name': name}, close=True)
             if self.path == '/files/upload-directory':
@@ -579,6 +584,7 @@ class Handler(ProxyRequestHandler):
                 size = self.file_manifest_length()
                 if not 0 < size <= min(length, MAX_DIRECTORY_MANIFEST_BYTES):
                     raise FileError('file_request', 400)
+                allow_transfer(length)
                 manifest = read_directory_manifest(self.rfile.read1, size, authorize)
                 name = store.upload_directory(manifest, length-size, self.rfile.read1, authorize)
                 return self.json_response(201, {'name':name}, close=True)
@@ -598,6 +604,7 @@ class Handler(ProxyRequestHandler):
                     raise FileError('file_upload_offset', 400)
                 offer = check_upload_offer(self.headers.get('X-Luma-Upload'), name, int(total), manifest_bytes,
                                            self.headers.get('X-Luma-Manifest-Revision'))
+                allow_transfer(length)
                 progress = store.resume_upload(offer, int(offset), length, generation, self.rfile.read1, authorize)
                 return self.json_response(201 if progress['complete'] else 202, progress, close=True)
 
@@ -634,6 +641,7 @@ class Handler(ProxyRequestHandler):
                 source.seek(offset)
                 size -= offset
                 authorize(force=True)
+                allow_transfer(size)
                 # Send the last block only after revalidating the file and lease.
                 # A stopped response is rejected by fetch when shorter than Content-Length.
                 self.send_response(200)

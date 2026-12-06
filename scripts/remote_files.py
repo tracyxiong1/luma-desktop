@@ -31,10 +31,14 @@ MAX_DIRECTORY_DEPTH = 8
 MAX_ARCHIVE_PATH_BYTES = 1024
 MAX_DIRECTORY_MANIFEST_BYTES = 384 * 1024
 UPLOAD_RESUME_SECONDS = 600
+# Allow large transfers time to move their bytes on a narrow link. Socket
+# inactivity and the lease and file checks are enforced separately.
+TRANSFER_BUDGET_BYTES_PER_SECOND = 64 * 1024
 CAPABILITY = dict(max_bytes=MAX_FILE_BYTES, inbox_bytes=MAX_INBOX_BYTES, max_items=MAX_ITEMS,
                   batch_files=MAX_BATCH_FILES, batch_bytes=MAX_BATCH_BYTES, archive_bytes=MAX_ARCHIVE_BYTES,
                   directory_entries=MAX_DIRECTORY_ENTRIES, directory_depth=MAX_DIRECTORY_DEPTH,
-                  directory_path_bytes=MAX_ARCHIVE_PATH_BYTES, directory_manifest_bytes=MAX_DIRECTORY_MANIFEST_BYTES)
+                  directory_path_bytes=MAX_ARCHIVE_PATH_BYTES, directory_manifest_bytes=MAX_DIRECTORY_MANIFEST_BYTES,
+                  transfer_budget_bytes_per_second=TRANSFER_BUDGET_BYTES_PER_SECOND)
 DIRECTORIES = ('Inbox', 'Outbox', '.staging')
 PART_NAME = re.compile(r'upload-[a-f0-9]{32}\Z')
 DIRECTORY_PART_NAME = re.compile(r'directory-[a-f0-9]{32}\Z')

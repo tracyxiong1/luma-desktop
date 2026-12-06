@@ -165,13 +165,15 @@ export class RemoteFiles {
     return '';
   }
 
-  async perform(loading, work) {
+  async perform(loading, work, bytes = 0) {
     if (!this.panel.open || !this.lease || !this.capability || this.request) return;
     const controller = new AbortController();
     const lease = this.lease;
     this.request = controller;
     const current = () => this.request === controller && this.panel.open && this.lease === lease;
-    const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), 95000);
+    const budgetRate = this.capability.transfer_budget_bytes_per_second;
+    const transferMs = Number.isSafeInteger(budgetRate) && budgetRate > 0 ? Math.ceil(1000 * bytes / budgetRate) : 0;
+    const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), 95000 + transferMs);
     const post = async (path, options) => {
       const response = await fetch(path, { method: 'POST', ...options, signal: controller.signal });
       if (!response.ok) {
@@ -313,6 +315,7 @@ export class RemoteFiles {
   async sendFolder() {
     const folder = this.folder;
     if (!folder || !this.capability?.directory_entries || this.folderError(folder)) return;
+    const bytes = folder.entries.reduce((total, {file}) => total + (file?.size ?? 0), this.capability.directory_manifest_bytes);
     const retry = this.folderAttempt !== null;
     await this.perform(retry ? '正在续传文件夹…' : '正在上传文件夹…', async io => {
       if (!retry) {
@@ -339,7 +342,7 @@ export class RemoteFiles {
       this.folderAttempt = null;
       this.folderInput.value = '';
       this.status.textContent = '文件夹已存入远端 Remote Inbox。';
-    });
+    }, bytes);
   }
 
   async uploadBlob(name, body, ticket, retry, {post, json, lease, current}, manifest = {}) {
@@ -369,9 +372,10 @@ export class RemoteFiles {
 
   async send() {
     if (!this.queue.length || !this.capability || this.limitError(this.queue, 'size')) return;
+    const files = this.queue.slice();
+    const bytes = files.reduce((total, file) => total + file.size, 0);
     await this.perform('正在上传…', async io => {
       const {current} = io;
-      const files = this.queue.slice();
       let completed = 0;
       let latest = '';
       for (let i = 0; i < files.length && current(); i++) {
@@ -401,7 +405,7 @@ export class RemoteFiles {
         this.status.textContent = files.length === 1 ? latest :
           `已上传 ${completed} 个，剩余 ${this.queue.length} 个。`;
       }
-    });
+    }, bytes);
   }
 
   uploadResult(file, result) {
@@ -502,7 +506,7 @@ export class RemoteFiles {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
         offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current);
-    });
+    }, file.bytes);
   }
 
   async receiveArchive() {
@@ -526,7 +530,7 @@ export class RemoteFiles {
       const revision = this.partial?.revision;
       await this.download({...plan, type: 'application/zip'},
         offset => json(path, {...offer, offset, archive_revision: revision}), current);
-    });
+    }, this.capability?.archive_bytes ?? 0);
   }
 
   async download(plan, request, current) {
