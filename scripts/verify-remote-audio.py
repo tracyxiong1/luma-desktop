@@ -470,25 +470,33 @@ def speech_correlation(reference, browser):
     for sample in played:
         powers.append(powers[-1] + sample * sample)
 
-    matches = []
-    earliest = 0
+    placements = len(played) - width + 1
+    matches = [()] * placements
     for part in range(3):
         starts = range(part * length, (part + 1) * length - width, width)
         reference_start = max(starts, key=lambda i: sum(v * v for v in spoken[i:i + width]))
         segment = spoken[reference_start:reference_start + width]
         power = sum(v * v for v in segment)
-        best, position = 0, earliest
-        for i in range(earliest, len(played) - width + 1):
+        previous, matches = matches, [()] * placements
+        prefix = ()
+        for i in range(part * width, placements):
+            if part:
+                # Keep the best ordered prefix ending before this window. A later
+                # repeated sound can otherwise claim an earlier speech segment.
+                candidate = previous[i - width]
+                if min(candidate, default=-1) > min(prefix, default=-1):
+                    prefix = candidate
+                if not prefix:
+                    continue
             received = powers[i + width] - powers[i]
             if received < power / 64:
                 continue
             cross = sum(a * b for a, b in zip(segment, played[i:i + width]))
             score = cross / math.sqrt(power * received)
-            if score > best:
-                best, position = score, i
-        matches.append(round(best, 3))
-        earliest = position + width
-    return matches
+            matches[i] = (*prefix, score)
+
+    best = max(matches, key=lambda scores: min(scores, default=-1), default=())
+    return [round(score, 3) for score in best] or [0.0] * 3
 
 
 def freeze_exporter(desk, source, descriptor, record):
@@ -601,9 +609,16 @@ def exercise_speech_playback(desk, source, record, begin, advance, retreat, *, e
 
 def open_settings(app):
     settings = app.open_app('System Settings', 'org.luma.Settings')
-    state_path = app.run/'display-settings.json'
-    wait(lambda: LOCK['HELPERS']['read'](state_path).get('ui', {}).get('native_focused'),
-         'the original Settings window has Qt keyboard focus')
+    read = LOCK['HELPERS']['read']
+
+    def settled():
+        if read(app.run/'shell-state.json').get('catalog_popup_visible') is not False:
+            return False
+        window = app.window('org.luma.Settings')
+        return (window and window['id'] == settings['id'] and window['active']
+                and read(app.run/'display-settings.json').get('ui', {}).get('native_focused'))
+
+    wait(settled, 'Launcher closes and the original Settings window has compositor and Qt focus')
     return settings
 
 
@@ -616,7 +631,8 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record, settings, *, exp
     orca.hear(checkpoint, 'Find a setting')
     checkpoint = orca.checkpoint()
     page.keyboard.type('translucent')
-    orca.hear(checkpoint, '3 matching settings. Translucent menu bar')
+    # The first full result can start behind pending accessibility events.
+    orca.hear(checkpoint, '3 matching settings. Translucent menu bar', timeout=15)
 
     def speak(key, phrase, *, audible):
         canvas.focus()
@@ -910,9 +926,8 @@ def orca_session(root, playwright, record, result, args):
                        profile=args.expect_audio_profile)
             app = BrowserDesktop(run, session, control, browser.page)
             notes = wait(lambda: app.window('org.luma.Probe'), 'the original Notes window') if args.overview else None
-            if not args.savefiles:
-                settings_window = open_settings(app)
             if args.overview:
+                settings_window = open_settings(app)
                 accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 a11y = accessibility(session, run)
                 cleanup.callback(a11y.close)
@@ -923,9 +938,9 @@ def orca_session(root, playwright, record, result, args):
             try:
                 with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
                     try:
-                        # Match overview announcements without mixing in spoken shortcut keys.
+                        # Keep the waveform checks focused on announcements and result names.
                         record('Orca starts with the private PulseAudio output',
-                               speech=orca.start(key_echo=not args.overview))
+                               speech=orca.start(key_echo=args.savefiles))
                         exporter = session['remote_exporter'] if args.graphics_fault else None
                         if args.savefiles:
                             def verify_chooser(pid):
@@ -942,6 +957,8 @@ def orca_session(root, playwright, record, result, args):
                             exercise_overview(desk, app, source, orca, browser_pcm, record, a11y, notes,
                                               settings_window, exporter=exporter)
                         else:
+                            # Complete Orca's greeting before the first application takes focus.
+                            settings_window = open_settings(app)
                             exercise_orca(desk, app, source, orca, browser_pcm, record, settings_window,
                                           exporter=exporter)
                         profile = 'voice' if args.voice else args.expect_audio_profile
