@@ -768,7 +768,7 @@ function state(name, text, canCancelConnect = false) {
   }
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
-  files.update(activeLease, fileCapability, fileSource);
+  files.update(activeLease, fileCapability, fileSource, name === 'resizing');
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
   previewOutput.disabled = !connected || previewOutputControl.hidden;

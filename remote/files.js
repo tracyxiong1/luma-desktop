@@ -62,6 +62,9 @@ export class RemoteFiles {
     this.request = null;
     this.backgrounded = false;
     this.canBackground = false;
+    this.displayTransition = null;
+    this.downloadFetch = null;
+    this.downloadWaiting = false;
     this.queue = [];
     this.selected = new Map();
     this.resultRows = new Map();
@@ -115,7 +118,7 @@ export class RemoteFiles {
     this.render();
   }
 
-  update(lease, capability, source) {
+  update(lease, capability, source, resizing) {
     const sourceChanged = this.source !== source;
     if (!capability || sourceChanged || (!source && this.lease !== lease)) {
       this.partial = null;
@@ -130,6 +133,14 @@ export class RemoteFiles {
     this.lease = lease;
     this.capability = capability;
     this.source = source;
+    if (resizing && !this.displayTransition) {
+      this.displayTransition = new AbortController();
+      if (!this.partial || this.partial.received < this.partial.buffer.byteLength) this.downloadFetch?.abort();
+    } else if (!resizing && this.displayTransition) {
+      const transition = this.displayTransition;
+      this.displayTransition = null;
+      transition.abort();
+    }
     this.render();
   }
 
@@ -138,6 +149,8 @@ export class RemoteFiles {
     this.request = null;
     this.backgrounded = false;
     this.canBackground = false;
+    this.downloadFetch = null;
+    this.downloadWaiting = false;
     if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
     this.input.value = '';
     this.folderInput.value = '';
@@ -163,8 +176,10 @@ export class RemoteFiles {
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
     this.backgroundButton.hidden = !this.canBackground;
     this.backgroundLabel.hidden = !this.backgrounded;
-    this.backgroundLabel.textContent = this.backgrounded ? (busy ? '传输中' : '查看结果') : '';
-    const announcement = this.backgrounded ? (busy ? '文件正在后台传输。' : this.status.textContent) : '';
+    const transferLabel = this.downloadWaiting ? '等待画面' : '传输中';
+    this.backgroundLabel.textContent = this.backgrounded ? (busy ? transferLabel : '查看结果') : '';
+    const announcement = this.backgrounded ?
+      (busy && !this.downloadWaiting ? '文件正在后台传输。' : this.status.textContent) : '';
     if (this.backgroundStatus.textContent !== announcement) this.backgroundStatus.textContent = announcement;
     this.input.disabled = !enabled || busy;
     const allowFolder = enabled && Boolean(this.capability.directory_entries);
@@ -579,7 +594,8 @@ export class RemoteFiles {
     await this.perform(resume ? '正在续传…' : '正在下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
       await this.download({file, name: file.name, type: 'application/octet-stream'},
-        offset => json('/files/download', {name: file.name, revision: file.revision, offset}), current, signal);
+        (offset, signal) => json('/files/download', {name: file.name, revision: file.revision, offset}, signal),
+        current, signal);
     }, {bytes: file.bytes, background: true});
   }
 
@@ -601,55 +617,59 @@ export class RemoteFiles {
   async receiveZip(plan, path, offer, resume) {
     await this.perform(resume ? '正在续传 ZIP…' : '正在打包和下载…', async ({json, current, signal}) => {
       if (!resume) this.partial = null;
-      const revision = this.partial?.revision;
       await this.download({...plan, type: 'application/zip'},
-        offset => json(path, {...offer, offset, archive_revision: revision}), current, signal);
+        (offset, signal) => json(path, {...offer, offset, archive_revision: this.partial?.revision}, signal),
+        current, signal);
     }, {bytes: this.capability?.archive_bytes ?? 0, background: true});
   }
 
-  async download(plan, request, current, signal) {
-    const offset = this.partial?.received ?? 0;
+  async waitForDisplay(current, signal) {
+    const previous = this.status.textContent;
+    this.status.textContent = '等待桌面画面，下载将自动继续…';
+    this.downloadWaiting = true;
+    this.render();
     try {
-      const response = await request(offset);
-      if (!current()) return;
-      const lengthHeader = response.headers.get('Content-Length');
-      const length = Number(lengthHeader);
-      const size = length + offset;
-      const revision = response.headers.get('X-Luma-Archive-Revision');
-      const archive = plan.type === 'application/zip';
-      const limit = archive ? this.capability.archive_bytes : plan.file.bytes;
-      if (!Number.isSafeInteger(length) || length < 0 || String(length) !== lengthHeader ||
-          !Number.isSafeInteger(limit) || size > limit || (!archive && size !== limit) ||
-          (archive && !/^[a-f0-9]{64}$/.test(revision)) ||
-          (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision)) ||
-          response.headers.get('Content-Type') !== plan.type ||
-          response.headers.get('X-Luma-Download-Offset') !== String(offset)) {
-        this.partial = null;
-        throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
+      while (current() && this.displayTransition && !signal.aborted) {
+        const transition = AbortSignal.any([this.displayTransition.signal, signal]);
+        await new Promise(resolve => transition.addEventListener('abort', resolve, {once: true}));
       }
-      const download = this.partial ??= {...plan, revision, buffer: new Uint8Array(size), received: 0};
-      this.showProgress(download.received, size, 'download');
-      const reader = response.body.getReader();
-      try {
-        for (;;) {
-          const {done, value} = await reader.read();
-          if (!current()) return;
-          if (done) break;
-          if (value.byteLength > size - download.received) {
-            this.partial = null;
-            throw new Error('下载响应超过文件长度，请重新下载。');
-          }
-          download.buffer.set(value, download.received);
-          download.received += value.byteLength;
-          this.showProgress(download.received, size, 'download');
+    } finally {
+      if (current()) {
+        this.downloadWaiting = false;
+        this.status.textContent = previous;
+        this.render();
+      }
+    }
+    signal.throwIfAborted();
+  }
+
+  async download(plan, request, current, signal) {
+    let resumeDeadline = 0;
+    try {
+      while (current()) {
+        if (this.displayTransition) {
+          await this.waitForDisplay(current, signal);
+          resumeDeadline = performance.now() + 3000;
         }
-      } finally {
-        reader.releaseLock();
+        if (!current()) return;
+        signal.throwIfAborted();
+        const attempt = new AbortController();
+        this.downloadFetch = attempt;
+        try {
+          await this.downloadResponse(plan, request, current, AbortSignal.any([signal, attempt.signal]));
+          return;
+        } catch (failure) {
+          if (attempt.signal.aborted && !signal.aborted) {
+            resumeDeadline = performance.now() + 3000;
+            continue;
+          }
+          // Allow the interrupted HTTP response to release the gateway's file slot.
+          if (failure.code !== 'files_busy' || performance.now() >= resumeDeadline || signal.aborted) throw failure;
+          await new Promise(resolve => setTimeout(resolve, 100));
+        } finally {
+          if (this.downloadFetch === attempt) this.downloadFetch = null;
+        }
       }
-      if (download.received !== size) throw new Error('下载未完成。');
-      const blob = new Blob([download.buffer], {type: plan.type});
-      this.partial = null;
-      this.save(blob, plan.name);
     } catch (failure) {
       if (!current()) return;
       const error = signal.aborted ? signal.reason : failure;
@@ -661,6 +681,50 @@ export class RemoteFiles {
       const message = this.resumeMessage();
       throw message ? new Error(`${this.errorText(error)} ${message}`) : error;
     }
+  }
+
+  async downloadResponse(plan, request, current, signal) {
+    const offset = this.partial?.received ?? 0;
+    const response = await request(offset, signal);
+    if (!current()) return;
+    const lengthHeader = response.headers.get('Content-Length');
+    const length = Number(lengthHeader);
+    const size = length + offset;
+    const revision = response.headers.get('X-Luma-Archive-Revision');
+    const archive = plan.type === 'application/zip';
+    const limit = archive ? this.capability.archive_bytes : plan.file.bytes;
+    if (!Number.isSafeInteger(length) || length < 0 || String(length) !== lengthHeader ||
+        !Number.isSafeInteger(limit) || size > limit || (!archive && size !== limit) ||
+        (archive && !/^[a-f0-9]{64}$/.test(revision)) ||
+        (this.partial && (size !== this.partial.buffer.byteLength || revision !== this.partial.revision)) ||
+        response.headers.get('Content-Type') !== plan.type ||
+        response.headers.get('X-Luma-Download-Offset') !== String(offset)) {
+      this.partial = null;
+      throw new Error('下载响应的位置、长度或版本有误，请重新下载。');
+    }
+    const download = this.partial ??= {...plan, revision, buffer: new Uint8Array(size), received: 0};
+    this.showProgress(download.received, size, 'download');
+    const reader = response.body.getReader();
+    try {
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (!current()) return;
+        if (done) break;
+        if (value.byteLength > size - download.received) {
+          this.partial = null;
+          throw new Error('下载响应超过文件长度，请重新下载。');
+        }
+        download.buffer.set(value, download.received);
+        download.received += value.byteLength;
+        this.showProgress(download.received, size, 'download');
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (download.received !== size) throw new Error('下载未完成。');
+    const blob = new Blob([download.buffer], {type: plan.type});
+    this.partial = null;
+    this.save(blob, plan.name);
   }
 
   save(blob, name) {
