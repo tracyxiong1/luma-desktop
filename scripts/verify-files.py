@@ -2176,9 +2176,31 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('the keyboard shortcut reports an unavailable symlink target without opening it')
 
                 if remote:
-                    remote.configure_output(480, 260, 1.5)
-                    wait(lambda: files()['ui']['compactWidth'] and state()['outputs'][0]['scale'] == 1.5
-                         and properties(), 'the panel remains open at compact RFB size')
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: state()['outputs'][0]['scale'] == 1.5 and not window()['layout_pending']
+                         and properties(), 'the original panel survives the fractional-scale output change')
+                    ev('key', 'Escape')
+                    wait(lambda: not properties() and files()['ui']['listingFocused'],
+                         'the original selection is ready for a compact window')
+                    frame = files()['ui']['resizeFrame']
+                    corner = next(handle for handle in frame['handles'] if handle['name'] == 'bottomRight')
+                    x, y = box_point(dict(x=frame['origin']['x'] + corner['x'],
+                                          y=frame['origin']['y'] + corner['y'],
+                                          width=corner['w'], height=corner['h']))
+                    ev('mousemove', x, y, 'mousedown', 1)
+                    try:
+                        wait(lambda: files()['ui']['resizeFrame']['lastRequest']
+                             == {'edges': corner['edges'], 'sent': True}, 'the actual Files resize begins')
+                        ev('mousemove', x - round((frame['width'] - 304) * 1.5),
+                           y - round((frame['height'] - 284) * 1.5))
+                        wait(lambda: files()['ui']['compactWidth'] and window()['width'] == 320,
+                             'the real Files window reaches its compact width')
+                    finally:
+                        ev('mouseup', 1)
+                    wait(lambda: files()['ui']['listingFocused'] and not window()['layout_pending'],
+                         'the compact list receives keyboard input')
+                    ev('key', 'alt+Return')
+                    assert wait(properties, 'Properties reopens in the compact client')['key'] == link['key']
                     wait(lambda: files()['ui']['propertiesClose']['height'] > 0
                          and files()['ui']['propertiesClose']['y'] < window()['height'],
                          'Close remains on screen at the smaller size')
