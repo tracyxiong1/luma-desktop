@@ -13,6 +13,8 @@ from actions import ActionError, PENDING_LIMIT, PENDING_TTL, U64_MAX, canonical_
 TILE_LABELS = {
     'tile_left': 'Tile Left',
     'tile_right': 'Tile Right',
+    'tile_top': 'Tile Top',
+    'tile_bottom': 'Tile Bottom',
     'tile_top_left': 'Tile Top Left',
     'tile_top_right': 'Tile Top Right',
     'tile_bottom_left': 'Tile Bottom Left',

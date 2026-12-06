@@ -132,8 +132,7 @@ impl WindowFit {
 }
 
 fn has_tiled_edge(states: &ToplevelStateSet) -> bool {
-    states.contains(xdg_toplevel::State::TiledLeft)
-        || states.contains(xdg_toplevel::State::TiledRight)
+    TILED_EDGES.into_iter().any(|edge| states.contains(edge))
 }
 
 const TILED_EDGES: [xdg_toplevel::State; 4] = [
@@ -1298,15 +1297,23 @@ impl Luma {
         };
         let tile = configured_tile.map(|(tile, _)| tile);
         let edges = [
-            matches!(tile, Some(Tile::Left | Tile::TopLeft | Tile::BottomLeft)),
-            matches!(tile, Some(Tile::Right | Tile::TopRight | Tile::BottomRight)),
             matches!(
                 tile,
-                Some(Tile::Left | Tile::Right | Tile::TopLeft | Tile::TopRight)
+                Some(Tile::Left | Tile::Top | Tile::Bottom | Tile::TopLeft | Tile::BottomLeft)
             ),
             matches!(
                 tile,
-                Some(Tile::Left | Tile::Right | Tile::BottomLeft | Tile::BottomRight)
+                Some(Tile::Right | Tile::Top | Tile::Bottom | Tile::TopRight | Tile::BottomRight)
+            ),
+            matches!(
+                tile,
+                Some(Tile::Left | Tile::Right | Tile::Top | Tile::TopLeft | Tile::TopRight)
+            ),
+            matches!(
+                tile,
+                Some(
+                    Tile::Left | Tile::Right | Tile::Bottom | Tile::BottomLeft | Tile::BottomRight
+                )
             ),
         ];
         if self.mapped_windows.contains(window) {

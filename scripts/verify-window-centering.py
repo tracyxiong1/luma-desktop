@@ -13,7 +13,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_top_window_menu, activate_window_menu
 from validation_remote import RemoteInput
 from x11_test_client import X11Windows
 
@@ -24,47 +24,6 @@ FRAME = ('x', 'y', 'width', 'height')
 
 def frame(row):
     return tuple(row[key] for key in FRAME)
-
-
-def panel_center(desk, identity):
-    def ui():
-        return SESSION['read'](desk.run / 'shell-state.json')
-
-    def panel():
-        return ui()['top_panel']
-
-    def menu():
-        return panel()['menu']
-
-    desk.send('keydown', 'Super_L', 'key', 'F2', 'keyup', 'Super_L')
-    wait(lambda: panel()['desktop_focused'], 'real top panel keyboard entry')
-    desk.send('key', 'Right')
-    wait(lambda: panel()['window_focused'], 'Window menu header keyboard focus')
-    desk.send('key', 'space')
-    opened = wait(lambda: (m := menu())['visible'] and m['native_focused']
-                  and m['page'] == 'window' and m['focused_action'] and m,
-                  'the actual Window menu opens')
-    assert opened['window'] == str(identity), opened
-    for _ in opened['actions']:
-        current = menu()
-        assert current['opening'] == opened['opening']
-        if current['focused_action'] == 'Center Window':
-            desk.send('key', 'space')
-            break
-        desk.send('key', 'Tab')
-        wait(lambda: menu()['focused_action'] != current['focused_action'], 'Window menu advances')
-    else:
-        raise AssertionError('Center Window is unreachable from the keyboard')
-
-    def consumed():
-        reply = ui()['window_actions'].get('last') or {}
-        return (reply if not menu()['visible'] and reply.get('operation') == 'center'
-                and reply.get('opening') == opened['opening'].split(':')[-1] else None)
-
-    reply = wait(consumed, 'the original Window action is consumed')
-    assert reply['window'] == str(identity) and reply['consumed'] and not reply['replayed'], reply
-    assert reply['status'] == 'accepted' and reply['action_state'] == 'submitted', reply
-    return reply
 
 
 def exercise(desk, client, record):
@@ -102,7 +61,8 @@ def exercise(desk, client, record):
 
     def check_center(label, identity, size, output, *, panel=False):
         before = window(identity)
-        reply = panel_center(desk, identity) if panel else dock(identity, 'center')
+        reply = (activate_top_window_menu(desk, identity, 'center', 'Center Window') if panel
+                 else dock(identity, 'center'))
         assert reply['action_state'] == 'submitted', reply
         row = centered(identity, size, output)
         record(label, before=frame(before), window=row, output=output, reply=reply)

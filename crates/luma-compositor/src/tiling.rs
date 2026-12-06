@@ -19,6 +19,8 @@ const TOP_EDGE: f64 = 18.0;
 pub enum Tile {
     Left,
     Right,
+    Top,
+    Bottom,
     TopLeft,
     TopRight,
     BottomLeft,
@@ -58,9 +60,11 @@ impl LayoutDrag {
 }
 
 impl Tile {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Left,
         Self::Right,
+        Self::Top,
+        Self::Bottom,
         Self::TopLeft,
         Self::TopRight,
         Self::BottomLeft,
@@ -99,6 +103,8 @@ impl Tile {
         match self {
             Self::Left => "tile_left",
             Self::Right => "tile_right",
+            Self::Top => "tile_top",
+            Self::Bottom => "tile_bottom",
             Self::TopLeft => "tile_top_left",
             Self::TopRight => "tile_top_right",
             Self::BottomLeft => "tile_bottom_left",
@@ -110,16 +116,25 @@ impl Tile {
         Self::ALL.into_iter().find(|tile| tile.command() == command)
     }
 
+    pub(crate) fn is_top_or_bottom_half(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+
     fn rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let (half_width, half_height) = (area.size.w / 2, area.size.h / 2);
         let (x, width) = match self {
             Self::Left | Self::TopLeft | Self::BottomLeft => (0, half_width),
-            _ => (half_width, area.size.w - half_width),
+            Self::Right | Self::TopRight | Self::BottomRight => {
+                (half_width, area.size.w - half_width)
+            }
+            Self::Top | Self::Bottom => (0, area.size.w),
         };
         let (y, height) = match self {
-            Self::TopLeft | Self::TopRight => (0, half_height),
-            Self::BottomLeft | Self::BottomRight => (half_height, area.size.h - half_height),
-            _ => (0, area.size.h),
+            Self::Top | Self::TopLeft | Self::TopRight => (0, half_height),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => {
+                (half_height, area.size.h - half_height)
+            }
+            Self::Left | Self::Right => (0, area.size.h),
         };
         Rectangle::new(area.loc + Point::from((x, y)), (width, height).into())
     }

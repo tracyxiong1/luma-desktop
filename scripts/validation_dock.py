@@ -265,7 +265,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     """
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
                          'center', 'move_to_other_display', 'close',
-                         'tile_left', 'tile_right', 'tile_top_left', 'tile_top_right',
+                         'tile_left', 'tile_right', 'tile_top', 'tile_bottom', 'tile_top_left', 'tile_top_right',
                          'tile_bottom_left', 'tile_bottom_right', 'untile')
     expected = window_id if expected_window_id is None else expected_window_id
     menu, opened, visited = open_window_menu(control, run, window_id, send_input)
@@ -366,3 +366,45 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
         wait(lambda: any(item['focused'] and item['window']!=previous for item in menu()['items']),
              'actual keyboard advances window selection')
     raise AssertionError('Exact original window was not reachable in its menu')
+
+
+def activate_top_window_menu(desk, identity, operation, label):
+    """Invoke a window state action in the real menu bar with the keyboard."""
+    def ui():
+        return json.loads((desk.run / 'shell-state.json').read_text())
+
+    def panel():
+        return ui()['top_panel']
+
+    def menu():
+        return panel()['menu']
+
+    desk.send('keydown', 'Super_L', 'key', 'F2', 'keyup', 'Super_L')
+    wait(lambda: panel()['desktop_focused'], 'real top panel keyboard entry')
+    desk.send('key', 'Right')
+    wait(lambda: panel()['window_focused'], 'Window menu header keyboard focus')
+    desk.send('key', 'space')
+    opened = wait(lambda: (m := menu())['visible'] and m['native_focused']
+                  and m['page'] == 'window' and m['focused_action'] and m,
+                  'the actual Window menu opens')
+    assert opened['window'] == str(identity), opened
+    for _ in opened['actions']:
+        current = menu()
+        assert current['opening'] == opened['opening']
+        if current['focused_action'] == label:
+            desk.send('key', 'space')
+            break
+        desk.send('key', 'Tab')
+        wait(lambda: menu()['focused_action'] != current['focused_action'], 'Window menu advances')
+    else:
+        raise AssertionError(f'{label} is unreachable from the keyboard')
+
+    def consumed():
+        reply = ui()['window_actions'].get('last') or {}
+        return (reply if not menu()['visible'] and reply.get('operation') == operation
+                and reply.get('opening') == opened['opening'].split(':')[-1] else None)
+
+    reply = wait(consumed, 'the original Window action is consumed')
+    assert reply['window'] == str(identity) and reply['consumed'] and not reply['replayed'], reply
+    assert reply['status'] == 'accepted' and reply['action_state'] == 'submitted', reply
+    return reply

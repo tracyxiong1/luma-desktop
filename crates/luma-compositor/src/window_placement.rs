@@ -153,6 +153,17 @@ impl Placement {
         self
     }
 
+    fn has_top_or_bottom_tile(&self) -> bool {
+        matches!(self.layout.base, BaseLayout::Tiled(tile) if tile.is_top_or_bottom_half())
+    }
+
+    fn without_top_or_bottom_tile(mut self) -> Self {
+        if self.has_top_or_bottom_tile() {
+            self.layout.base = BaseLayout::Floating;
+        }
+        self
+    }
+
     fn valid(self) -> bool {
         self.workspace != 0
             && (-32768..=32768).contains(&self.x)
@@ -299,10 +310,15 @@ struct PlacementStorage {
     x11_axes: Vec<DocumentPlacement>,
     x11_axis_write: Option<X11AxisWrite>,
     secondary_positions: Option<Document>,
+    stacked_tiles: Option<Document>,
 }
 
 fn secondary_positions_path(path: &Path) -> PathBuf {
     path.with_file_name("window-secondary-placements.json")
+}
+
+fn stacked_tiles_path(path: &Path) -> PathBuf {
+    path.with_file_name("window-top-bottom-placements.json")
 }
 
 fn x11_axis_path(path: &Path) -> PathBuf {
@@ -385,6 +401,28 @@ impl PlacementStorage {
                 None
             }
         };
+        let stacked_tiles = match profile_storage::load::<Document>(
+            &stacked_tiles_path(path),
+            2 * MAX_PLACEMENT_BYTES,
+        ) {
+            Ok(Some(tiles)) if tiles.version == LEGACY_COMBINED_VERSION && tiles.valid() => {
+                state.overlay_placements(&tiles, |placement, tile| {
+                    // An older build may have changed the floating fallback.
+                    if let Some(tile) = tile.filter(|tile| {
+                        tile.has_top_or_bottom_tile()
+                            && tile.without_top_or_bottom_tile() == *placement
+                    }) {
+                        *placement = tile;
+                    }
+                });
+                Some(tiles)
+            }
+            Ok(None) => None,
+            Ok(Some(_)) | Err(_) => {
+                tracing::warn!("Ignoring unreadable top and bottom window placements");
+                None
+            }
+        };
         Ok((
             Self {
                 base,
@@ -392,6 +430,7 @@ impl PlacementStorage {
                 x11_axes,
                 x11_axis_write,
                 secondary_positions,
+                stacked_tiles,
             },
             state,
         ))
@@ -406,6 +445,10 @@ impl PlacementStorage {
     fn save(&mut self, state: &Document, path: &Path) -> io::Result<()> {
         self.finish_x11_axis_write(path)?;
         let mut checkpoint = state.clone();
+        // Older bundles read the floating fallback for the two new tile modes.
+        for placement in checkpoint.placements_mut() {
+            *placement = placement.without_top_or_bottom_tile();
+        }
         let has_secondary_positions = checkpoint.take_secondary_positions();
         let mut documents = std::mem::take(&mut checkpoint.document_windows);
         let mut x11_axes = Vec::new();
@@ -442,7 +485,11 @@ impl PlacementStorage {
         }
         if has_secondary_positions || self.secondary_positions.is_some() {
             let mut positions = if has_secondary_positions {
-                state.clone()
+                let mut fallback = state.clone();
+                for placement in fallback.placements_mut() {
+                    *placement = placement.without_top_or_bottom_tile();
+                }
+                fallback
             } else {
                 Document::default()
             };
@@ -452,6 +499,13 @@ impl PlacementStorage {
                 profile_storage::save(&positions, &secondary_positions_path(path))?;
                 self.secondary_positions = Some(positions);
             }
+        }
+        let tiles = state.top_and_bottom_placements();
+        if (self.stacked_tiles.is_some() || !tiles.is_empty())
+            && self.stacked_tiles.as_ref() != Some(&tiles)
+        {
+            profile_storage::save(&tiles, &stacked_tiles_path(path))?;
+            self.stacked_tiles = Some(tiles);
         }
         Ok(())
     }
@@ -491,6 +545,28 @@ impl PlacementStorage {
 }
 
 impl Document {
+    fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+            && self.files_windows.is_empty()
+            && self.notes_windows.is_empty()
+            && self.document_windows.is_empty()
+    }
+
+    fn top_and_bottom_placements(&self) -> Self {
+        let mut tiles = self.clone();
+        tiles.version = LEGACY_COMBINED_VERSION;
+        tiles
+            .windows
+            .retain(|_, placement| placement.has_top_or_bottom_tile());
+        for slots in [&mut tiles.files_windows, &mut tiles.notes_windows] {
+            slots.retain(|_, entry| entry.placement.has_top_or_bottom_tile());
+        }
+        tiles
+            .document_windows
+            .retain(|entry| entry.placement.has_top_or_bottom_tile());
+        tiles
+    }
+
     fn referenced_workspaces(&self) -> impl Iterator<Item = u64> + '_ {
         self.windows
             .values()
@@ -537,8 +613,16 @@ impl Document {
     }
 
     fn overlay_secondary_positions(&mut self, saved: &Self) {
+        self.overlay_placements(saved, Placement::overlay_secondary_offset);
+    }
+
+    fn overlay_placements(
+        &mut self,
+        saved: &Self,
+        apply: impl Fn(&mut Placement, Option<Placement>),
+    ) {
         for (app, placement) in &mut self.windows {
-            placement.overlay_secondary_offset(saved.windows.get(app).copied());
+            apply(placement, saved.windows.get(app).copied());
         }
         for (slots, anchors) in [
             (&mut self.files_windows, &saved.files_windows),
@@ -548,9 +632,7 @@ impl Document {
                 let saved = anchors
                     .get(slot)
                     .filter(|anchor| anchor.identity == entry.identity);
-                entry
-                    .placement
-                    .overlay_secondary_offset(saved.map(|anchor| anchor.placement));
+                apply(&mut entry.placement, saved.map(|anchor| anchor.placement));
             }
         }
         for entry in &mut self.document_windows {
@@ -558,9 +640,7 @@ impl Document {
                 .document_windows
                 .iter()
                 .find(|anchor| anchor.fingerprint == entry.fingerprint);
-            entry
-                .placement
-                .overlay_secondary_offset(saved.map(|anchor| anchor.placement));
+            apply(&mut entry.placement, saved.map(|anchor| anchor.placement));
         }
     }
 
