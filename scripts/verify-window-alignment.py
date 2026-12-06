@@ -116,8 +116,8 @@ def exercise(desk, client, record):
            anchor=peer, acquired=snapped, retained=retained, detached=detached)
 
     offset = begin(identity)
-    aim(x, shared_y+4, offset)
-    at(identity, x, shared_y)
+    aim(x+25, shared_y+4, offset)
+    at(identity, x+25, shared_y)
     desk.send('key', 'Escape')
     release()
     at(identity, x, shared_y)
