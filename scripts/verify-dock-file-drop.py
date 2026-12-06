@@ -28,10 +28,11 @@ spec = importlib.util.spec_from_file_location('document_validation', ROOT/'scrip
 documents = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
+THUMBNAIL_APP = 'org.luma.DockThumbnailProbe'
 
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
-             fullscreen_source=False, scroll_overflow=False, position='bottom'):
+             fullscreen_source=False, scroll_overflow=False, minimized_tail=False, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -78,6 +79,23 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     if auto_hide:
         wait(lambda: desk.state()['dock_auto_hide'], 'the recorded preference is active')
         reveal_dock()
+    if minimized_tail:
+        fixture = ROOT/'tests/clients/dock_thumbnail_probe.py'
+        install_fixture_entry(base/'profile/data', THUMBNAIL_APP+'.desktop', 'Thumbnail Probe',
+                              [ROOT/'.local/venv/bin/python', fixture], app_ids=[THUMBNAIL_APP], visible=True)
+        desk.open_app('Thumbnail Probe', THUMBNAIL_APP)
+
+        def thumbnail_windows():
+            windows = [w for w in desk.state()['windows']
+                       if w['app_id'] == THUMBNAIL_APP and w['mapped'] and w['buffer']]
+            return windows if len(windows) == 2 else None
+
+        previews = wait(thumbnail_windows, 'two real windows can supply minimized thumbnails')
+        for w in previews:
+            window_menu(w['id'], operation='minimize')
+        keys = {f"minimized:{w['id']}" for w in previews}
+        wait(lambda: keys <= {item['key'] for item in shell()['switcher_ui']['dock_controls']},
+             'two separate minimized entries follow the final application')
     reader = desk.open_app('Document Reader', documents.APP, desktop_id=documents.DESKTOP)
     if auto_hide:
         reveal_dock()
@@ -184,6 +202,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         scroll = ui['dock_scroll']
         before = scroll['position']
         limit = (scroll['content_'+extent] - scroll['viewport_'+extent]) if direction > 0 else 0
+        if direction > 0 and minimized_tail:
+            last = ui['dock_buttons'][-1]['geometry']
+            area = ui['dock_area']
+            application_end = max(0, before + last[axis] + last[extent] - area[axis] - area[extent])
+            assert limit > application_end + 24, 'minimized entries extend the ordinary scroll range'
+            limit = application_end
         assert (limit - before) * direction > 24
         zone = dict(ui['dock_area'])
         inset = min(zone[extent] / 8, 6)
@@ -192,11 +216,31 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         desk.send('mousemove', *point(dock, zone))
         wait(lambda: (shell()['switcher_ui']['dock_scroll']['position'] - before) * direction > 24,
              'stationary file drag scrolls the Dock')
-        wait(lambda: abs(shell()['switcher_ui']['dock_scroll']['position'] - limit) < 1,
-             'the stationary drag reaches the end of the scroll range')
+        arrived = None
+
+        def reached_limit():
+            nonlocal arrived
+            if abs(shell()['switcher_ui']['dock_scroll']['position'] - limit) >= 1:
+                arrived = None
+                return False
+            if not minimized_tail:
+                return True
+            now = time.monotonic()
+            if arrived is None:
+                arrived = now
+            # An overshooting scroll can pass the expected position briefly.
+            return now - arrived >= .20
+
+        try:
+            wait(reached_limit, 'the stationary drag settles at the application scroll limit')
+        except AssertionError as error:
+            observed = shell()['switcher_ui']['dock_scroll']
+            raise AssertionError(f'file drag expected offset {limit}, observed {observed}') from error
         assert control.request('metrics')['pointer_internal_pressed_count'] == 1
         assert shell()['switcher_ui']['dock_scroll'].get('file_direction') == direction
         assert not any(row['drop_active'] for row in shell()['switcher_ui']['dock_buttons'])
+        if direction > 0 and minimized_tail:
+            assert dock_button(documents.DESKTOP), 'the original file receiver stays visible'
 
     def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False,
              scroll=0, scroll_only=False):
@@ -417,6 +461,22 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         wait(lambda: not shell()['switcher_ui']['dock_scroll']['file_direction'], 'release clears the scroll region')
         assert not review().get('request') and launches() == original_count
         record('a held file drag scrolls forward and releasing in the scroll area never dispatches files')
+
+        if minimized_tail:
+            for _ in range(12):
+                ui = shell()['switcher_ui']
+                scroll = ui['dock_scroll']
+                last = scroll['content_'+extent] - scroll['viewport_'+extent]
+                if abs(scroll['position'] - last) < 1:
+                    break
+                desk.send('mousemove', *point(area, ui['dock_area']), 'click', 5)
+                wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] > scroll['position'],
+                     'ordinary scrolling still reaches the minimized thumbnails')
+            else:
+                raise AssertionError('could not scroll to the minimized section')
+            wait(lambda: desk.state()['minimized_dock_previews'],
+                 'the compositor still paints the real minimized previews past the file drag limit')
+            record('ordinary scrolling still reaches the minimized thumbnails beyond the last drop target')
 
         previous = drag([first, second], documents.DESKTOP, fullscreen=fullscreen_source,
                         scroll=-1, scroll_only=True)
@@ -666,10 +726,13 @@ def main():
     parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
     parser.add_argument('--fullscreen-source', action='store_true', help='offer files from the fullscreen source')
     parser.add_argument('--scroll-overflow', action='store_true', help='expose a clipped target during an actual file drag')
+    parser.add_argument('--minimized-tail', action='store_true', help='add minimized thumbnails beyond the last application')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.minimized_tail and not args.scroll_overflow:
+        parser.error('--minimized-tail requires --scroll-overflow')
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -682,12 +745,16 @@ def main():
             for i, entry in enumerate(fillers):
                 install_fixture_entry(base/'profile/data', entry, f'Scroll Fixture {i}', ['/usr/bin/true'])
             write_private_json(config/'dock-pins.json',
-                               dict(version=1, entries=[FOLDER_HANDLER, *fillers, documents.DESKTOP]))
+                               dict(version=1, entries=[FOLDER_HANDLER, *fillers,
+                                   *([THUMBNAIL_APP+'.desktop'] if args.minimized_tail else []), documents.DESKTOP]))
         elif args.pinned:
             write_private_json(config/'dock-pins.json', dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
-        if args.auto_hide or args.dock_position != 'bottom':
-            write_private_json(config/'appearance.json', dict(version=1, scheme='light',
-                dock_auto_hide=args.auto_hide, dock_position=args.dock_position))
+        if args.auto_hide or args.dock_position != 'bottom' or args.minimized_tail:
+            appearance = dict(version=1, scheme='light',
+                              dock_auto_hide=args.auto_hide, dock_position=args.dock_position)
+            if args.minimized_tail:
+                appearance['dock_separate_minimized'] = True
+            write_private_json(config/'appearance.json', appearance)
     x11_payload = base/'xdnd-uri-list' if args.xwayland_source else None
     (home/'Incoming').mkdir()
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
@@ -705,6 +772,7 @@ def main():
     result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
+                  minimized_tail=args.minimized_tail,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -741,7 +809,8 @@ def main():
                 try:
                     exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
-                             scroll_overflow=args.scroll_overflow, position=args.dock_position)
+                             scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
+                             position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

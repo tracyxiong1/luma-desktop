@@ -622,8 +622,9 @@ ApplicationWindow {
         required property int direction
         readonly property bool vertical: shellWindow.verticalDock
         readonly property real extent: Math.min(shellWindow.dockMetric(20), dockApplications.viewportExtent / 4)
-        readonly property real end: Math.max(0, dockApplications.contentExtent - dockApplications.viewportExtent)
-        readonly property bool canScroll: direction < 0 ? dockApplications.scrollPosition > 0
+        readonly property real end: dockApplications.fileDropScrollEnd
+        readonly property bool canScroll: direction < 0
+            ? dockApplications.contentExtent > dockApplications.viewportExtent && dockApplications.scrollPosition > 0
             : dockApplications.scrollPosition < end
         property bool repeated: false
         parent: dockApplications
@@ -632,7 +633,7 @@ ApplicationWindow {
         y: vertical && direction > 0 ? dockApplications.height - height : 0
         width: vertical ? dockApplications.width : extent
         height: vertical ? extent : dockApplications.height
-        enabled: dockApplications.visible && end > 0 && (canScroll || containsDrag)
+        enabled: dockApplications.visible && (canScroll || containsDrag)
         onEntered: drag => {
             if (!shellWindow.offersDockFiles(drag)) {
                 drag.accepted = false
@@ -652,7 +653,8 @@ ApplicationWindow {
             running: edge.enabled && edge.containsDrag && edge.canScroll
             onTriggered: {
                 edge.repeated = true
-                dockApplications.scrollTo(dockApplications.scrollPosition + edge.direction * 12)
+                const next = dockApplications.scrollPosition + edge.direction * 12
+                dockApplications.scrollTo(edge.direction > 0 ? Math.min(edge.end, next) : next)
             }
         }
         Rectangle {
@@ -2348,6 +2350,12 @@ ApplicationWindow {
                 readonly property real viewportExtent: shellWindow.dockExtent(dockApplications)
                 readonly property real contentExtent: shellWindow.verticalDock ? contentHeight : contentWidth
                 readonly property real scrollPosition: shellWindow.verticalDock ? contentY : contentX
+                readonly property real fileDropScrollEnd: {
+                    if (minimizedRepeater.count === 0)
+                        return Math.max(0, contentExtent - viewportExtent)
+                    const last = dockRepeater.itemAt(dockRepeater.count - 1)
+                    return last ? Math.max(0, shellWindow.dockAxis(last) + shellWindow.dockExtent(last) - viewportExtent) : 0
+                }
                 clip: true
                 onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 onViewportExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
