@@ -118,7 +118,10 @@ class UsageTime(QObject):
             ready = (Path(os.environ['XDG_RUNTIME_DIR'])/'usage-time.ready').exists()
             self.publish(self.view(enabled, rows, ready, True,
                                    '' if ready else 'The usage collector is unavailable.'))
-        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            code = getattr(error, 'sqlite_errorcode', 0) & 0xff
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return  # The next poll can refresh without replacing the current rows.
             self.publish(self.view(message='Could not open this profile’s usage history.'))
 
     @Slot(bool)
