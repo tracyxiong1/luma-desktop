@@ -2681,6 +2681,7 @@ try:
             finally:
                 connection['delay'] = 0
             wait(lambda: page.evaluate('!document.hidden && document.hasFocus()'), 'original tab is in front')
+            page.locator('body[data-state="connected"] #desktop:not([inert])').wait_for()
             page.keyboard.up('Control')
             page.mouse.up()
             editor()
@@ -2785,6 +2786,7 @@ try:
 
             # A second tab does not own the lease and must not disconnect it
             # on navigation/close. Its reconnect button cannot steal control.
+            active_lease = leases[-1]
             busy_page = context.new_page()
             busy_page.goto(link)
             busy_page.locator('body[data-state="busy"]').wait_for()
@@ -2793,7 +2795,8 @@ try:
             busy_page.close()
             page.bring_to_front()
             focus_browser('Luma Desktop')
-            assert page.evaluate('document.body.dataset.state') == 'connected'
+            page.locator('body[data-state="connected"] #desktop:not([inert])').wait_for()
+            assert leases[-1] == active_lease
             record('second tab remains busy and closing it preserves the existing control lease')
 
             def shell_state():
