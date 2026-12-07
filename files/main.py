@@ -2,7 +2,7 @@
 import argparse
 from bisect import bisect_left, insort
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
 import json
@@ -30,8 +30,8 @@ from output_observer import OutputObserver
 from profile_record import read_private_json, write_private_json
 from scan import display, size_label
 from tab_session import (
-    MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
-    bounded_history, read_selected_entry, valid_path,
+    MAX_HISTORY_ENTRIES, MAX_NAME_FILTER_LENGTH, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS,
+    SelectionState, TabSession, TabState, bounded_history, read_selected_entry, valid_path,
 )
 from tasks import FileTasks
 from file_clipboard import FileClipboard
@@ -79,7 +79,6 @@ class VisitView:
 class ClosedTab:
     index: int
     state: TabState
-    name_filter: str
     history_views: dict[int, VisitView]
 
 
@@ -116,10 +115,15 @@ class Tab:
     def path(self):
         return self.history[self.position]
 
+    def snapshot(self):
+        return TabState(tuple(self.history), self.position, self.hidden, self.sort, self.descending,
+                        self.saved_selection, self.name_filter)
+
     @classmethod
     def from_state(cls, identity, state):
         return cls(identity, list(state.history), state.position, state.hidden, state.sort, state.descending,
-                   saved_selection=state.selection, selection_pending=state.selection is not None)
+                   saved_selection=state.selection, selection_pending=state.selection is not None,
+                   name_filter=state.name_filter)
 
 
 class TabModel(QAbstractListModel):
@@ -658,8 +662,7 @@ class Browser(QAbstractListModel):
         self._view_checkpoint.stop()
         for tab in self._tabs:
             self.capture_selection(tab)
-        return [TabState(tuple(tab.history), tab.position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
-                for tab in self._tabs], self._active
+        return [tab.snapshot() for tab in self._tabs], self._active
 
     @staticmethod
     def selection_entry(row):
@@ -671,7 +674,10 @@ class Browser(QAbstractListModel):
         if not self._tab_session or self._closing:
             return
         tab.selection_dirty = True
-        if not self._view_checkpoint.isActive():
+        self.checkpoint_view()
+
+    def checkpoint_view(self):
+        if self._tab_session and not self._closing and not self._view_checkpoint.isActive():
             self._view_checkpoint.start()
 
     def capture_selection(self, tab, *, force=False):
@@ -769,7 +775,7 @@ class Browser(QAbstractListModel):
     @Slot(str)
     def setNameFilter(self, query):
         tab = self.current
-        if self._closing or len(query) > 256 or query == tab.name_filter:
+        if self._closing or len(query) > MAX_NAME_FILTER_LENGTH or query == tab.name_filter:
             return
         original = tab.rows if tab.unfiltered_rows is None else tab.unfiltered_rows
         tab.name_filter = query
@@ -789,6 +795,7 @@ class Browser(QAbstractListModel):
             self.endResetModel()
             if not tab.selection_pending:
                 self.checkpoint_selection(tab)
+        self.checkpoint_view()
         self.nameFilterChanged.emit()
         self.publish()
 
@@ -1724,7 +1731,7 @@ class Browser(QAbstractListModel):
             return False
         closed = self._closed_tabs.pop()
         tab = Tab.from_state(self._next_id, closed.state)
-        tab.name_filter, tab.history_views = closed.name_filter, closed.history_views
+        tab.history_views = closed.history_views
         self.insert_tab(min(closed.index, len(self._tabs)), tab)
         return True
 
@@ -1741,11 +1748,11 @@ class Browser(QAbstractListModel):
             if not tab.selection_pending:
                 self.capture_selection(tab, force=True)
             history, position = bounded_history(tab.history, tab.position)
-            state = TabState(history, position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
+            state = replace(tab.snapshot(), history=history, position=position)
             start = tab.position - position
             views = {index - start: view for index, view in tab.history_views.items()
                      if start <= index < start + len(history)}
-            self._closed_tabs.append(ClosedTab(index, state, tab.name_filter, views))
+            self._closed_tabs.append(ClosedTab(index, state, views))
 
     @Slot(int, bool, result=bool)
     def closeOtherTabs(self, identity, right_only):
@@ -2038,9 +2045,7 @@ class FilesWindows(QObject):
             return
         if not selected.selection_pending:
             source.capture_selection(selected, force=True)
-        moved = Tab.from_state(1, TabState(tuple(selected.history), selected.position, selected.hidden,
-                                           selected.sort, selected.descending, selected.saved_selection))
-        moved.name_filter = selected.name_filter
+        moved = Tab.from_state(1, selected.snapshot())
         moved.history_views = dict(selected.history_views)
         slot = self.open_new_window(source, moved.path, initial_tab=moved)
         if slot is None:

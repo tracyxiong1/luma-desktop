@@ -1,5 +1,6 @@
 """Save tabs and navigation for each managed Files window."""
 from dataclasses import dataclass, replace
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -19,8 +20,11 @@ MAX_HISTORY_ENTRIES = 512
 MAX_HISTORY_BYTES = 32 * 1024
 MAX_SELECTION_ITEMS = 256
 MAX_SELECTION_BYTES = 64 * 1024
+MAX_NAME_FILTER_LENGTH = 256
 MAX_RECORD_BYTES = MAX_WINDOWS * (MAX_TABS * (MAX_HISTORY_BYTES + MAX_SELECTION_BYTES + 128) + 512)
+MAX_FILTER_RECORD_BYTES = 2 * MAX_WINDOWS * (MAX_TABS * (MAX_NAME_FILTER_LENGTH * 12 + 4) + 32) + 512
 WINDOW_IDENTITY = re.compile('[0-9a-f]{32}')
+CHECKPOINT_DIGEST = re.compile('[0-9a-f]{64}')
 
 
 def read_selected_entry(value):
@@ -76,6 +80,7 @@ class TabState:
     sort: int = 0
     descending: bool = False
     selection: SelectionState | None = None
+    name_filter: str = ''
 
     def public(self):
         value = dict(history=self.history, position=self.position)
@@ -163,6 +168,73 @@ def bounded_history(history, position):
     return tuple(history[start:stop]), position - start
 
 
+def checkpoint_digest(value):
+    return sha256(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+class TabFilters:
+    """Optional filters attached to the exact v5 checkpoint seen by older releases."""
+
+    def __init__(self, path):
+        self.path = path
+        self.checkpoints = {}
+        self.error = ''
+        self.writable = True
+
+    def restore(self, windows, checkpoint):
+        try:
+            data = read_private_json(self.path, MAX_FILTER_RECORD_BYTES)
+            if (not isinstance(data, dict) or set(data) != {'version', 'checkpoints'}
+                    or type(data['version']) is not int or data['version'] != 1
+                    or not isinstance(data['checkpoints'], dict) or len(data['checkpoints']) > 2):
+                raise ValueError('Invalid Files filter record')
+            for key, slots in data['checkpoints'].items():
+                if (not CHECKPOINT_DIGEST.fullmatch(key) or not isinstance(slots, dict)
+                        or not slots.keys() <= {str(slot) for slot in range(1, MAX_WINDOWS + 1)}):
+                    raise ValueError('Invalid Files filter checkpoint')
+                for filters in slots.values():
+                    if (not isinstance(filters, list) or not 1 <= len(filters) <= MAX_TABS
+                            or any(not isinstance(query, str) or len(query) > MAX_NAME_FILTER_LENGTH for query in filters)):
+                        raise ValueError('Invalid Files tab filters')
+            matching = data['checkpoints'].get(checkpoint, {})
+            for slot, filters in matching.items():
+                if int(slot) not in windows or len(windows[int(slot)][0]) != len(filters):
+                    raise ValueError('Files tab filters do not match their checkpoint')
+            self.checkpoints = data['checkpoints']
+        except FileNotFoundError:
+            return windows
+        except (OSError, ValueError, RecursionError):
+            self.error = 'The saved Files filters could not be read. The original filter record was kept.'
+            self.writable = False
+            return windows
+        restored = dict(windows)
+        for slot, filters in matching.items():
+            tabs, active = windows[int(slot)]
+            restored[int(slot)] = tuple(replace(tab, name_filter=query) for tab, query in zip(tabs, filters)), active
+        return restored
+
+    def save(self, old_checkpoint, checkpoint, windows):
+        if not self.writable:
+            return
+        filters = {str(slot): [tab.name_filter for tab in tabs] for slot, (tabs, _) in windows.items()
+                   if any(tab.name_filter for tab in tabs)}
+        checkpoints = {}
+        # Keep both sides of a navigation save so either main record can be
+        # recovered if the application stops between the two atomic writes.
+        if old_checkpoint != checkpoint and old_checkpoint in self.checkpoints:
+            checkpoints[old_checkpoint] = self.checkpoints[old_checkpoint]
+        if filters:
+            checkpoints[checkpoint] = filters
+        if checkpoints != self.checkpoints:
+            try:
+                write_private_json(self.path, dict(version=1, checkpoints=checkpoints))
+            except OSError:
+                self.error = 'The Files name filters could not be saved.'
+                return
+            self.checkpoints = checkpoints
+        self.error = ''
+
+
 class TabSession(QObject):
     changed = Signal()
 
@@ -174,8 +246,11 @@ class TabSession(QObject):
         self.error = ''
         self.writable = True
         self.unsaved = set()
+        self.checkpoint = None
+        self.filters = TabFilters(self.path.with_name('files-tab-filters.json'))
         try:
             self.saved, self.saved_identities = self.load()
+            self.saved = self.filters.restore(self.saved, self.checkpoint)
         except (OSError, ValueError, RecursionError):
             self.error = 'The saved Files tabs could not be read. The original record was kept.'
             self.writable = False
@@ -216,6 +291,8 @@ class TabSession(QObject):
             if identity or slot == 1:
                 identities[slot] = identity
             result[slot] = read_navigation(window, saved_view=version == 5) if version >= 4 else read_legacy_tabs(window)
+        if version == 5:
+            self.checkpoint = checkpoint_digest(value)
         return result, identities
 
     def identity(self, slot, *, legacy_primary):
@@ -231,7 +308,7 @@ class TabSession(QObject):
     def warning(self, slot):
         if slot in self.unsaved:
             return 'A folder path is too long to save the tabs for this Files window.'
-        return self.error
+        return self.error or self.filters.error
 
     def update(self, slot, tabs, active):
         self.update_windows({slot: (tabs, active)})
@@ -262,18 +339,26 @@ class TabSession(QObject):
 
     def save(self):
         identities = {slot: self.identities[slot] for slot in self.windows}
-        if self.windows == self.saved and identities == self.saved_identities and not self.error:
+        if (self.windows == self.saved and identities == self.saved_identities and not self.error
+                and not (self.filters.writable and self.filters.error)):
             return
         value = dict(version=5, windows=[
             dict(slot=slot, active=active, identity=identities[slot],
                  tabs=[tab.public() for tab in tabs])
             for slot, (tabs, active) in self.windows.items()
         ])
-        try:
-            write_private_json(self.path, value)
-        except OSError:
-            self.report('The Files windows and tabs could not be saved.')
-        else:
-            self.saved = dict(self.windows)
-            self.saved_identities = identities
-            self.report('')
+        checkpoint = checkpoint_digest(value)
+        previous_filter_error = self.filters.error
+        self.filters.save(self.checkpoint, checkpoint, self.windows)
+        if previous_filter_error != self.filters.error:
+            self.changed.emit()
+        if checkpoint != self.checkpoint:
+            try:
+                write_private_json(self.path, value)
+            except OSError:
+                self.report('The Files windows and tabs could not be saved.')
+                return
+        self.checkpoint = checkpoint
+        self.saved = dict(self.windows)
+        self.saved_identities = identities
+        self.report('')
