@@ -78,7 +78,7 @@ def exercise(desk, home, record, *, screenshot):
         return (layout.get('iconView') and jobs.get('running') == 0 and jobs.get('requested') == requested
                 and all(thumbnail(name) for name in names))
 
-    def pixels(box, colors, *, vertical=False, destination=None):
+    def pixels(box, colors, *, vertical=False, destination=None, waiting=False):
         frame = capture(desk.session['display'], desk.session['xauthority'], destination, desk.session['host_window'])
         current = desk.window(FILES)
         offset = current['geometry_offset']
@@ -91,7 +91,10 @@ def exercise(desk, home, record, *, screenshot):
             else:
                 x += fraction * box['paintedWidth']
             actual = frame.getpixel((round(x * scale), round(y * scale)))
-            assert max(abs(got - want) for got, want in zip(actual, expected)) <= 12, (actual, expected)
+            if max(abs(got - want) for got, want in zip(actual, expected)) > 12:
+                if waiting:
+                    return False
+                raise AssertionError((actual, expected))
         return True
 
     wait(lambda: tile(first) and view()['thumbnails']['requested'] == 0, 'the first image is visible as a list row')
@@ -164,7 +167,8 @@ def exercise(desk, home, record, *, screenshot):
             )
 
         wait(first_row_visible, 'the first row paints again after resizing and scaling')
-        pixels(thumbnail(first), green_teal)
+        wait(lambda: first_row_visible() and pixels(thumbnail(first), green_teal, waiting=True),
+             'the fractional output presents the updated thumbnail pixels')
         record('the authenticated 1.5x output paints the updated viewport at the new layout')
 
 
