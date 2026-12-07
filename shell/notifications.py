@@ -26,6 +26,7 @@ class Notifications(QObject):
         self.history = history
         self.notice_rows = []
         self.collapsed_groups = set()
+        self.expanded_bodies = set()
         self.query = ''
         self.current = {}
         self.quiet = self.has_closed = self.available = False
@@ -83,6 +84,7 @@ class Notifications(QObject):
             self.current = notice
             self.changed.emit()
         self.notice_rows = snapshot.get('history', [])
+        self.expanded_bodies.intersection_update(row['id'] for row in self.notice_rows)
         history_changed = self.update_history()
         state = (snapshot.get('quiet', False), snapshot.get('quiet_until_ms', 0), snapshot.get('has_history', False),
                  bool(snapshot), snapshot.get('preference_error', ''))
@@ -117,6 +119,7 @@ class Notifications(QObject):
                     rows.append(dict(row, group_count=counts[app], collapsed=collapsed))
                 elif not collapsed:
                     rows.append(row)
+        rows = [dict(row, body_expanded=True) if row['id'] in self.expanded_bodies else row for row in rows]
         if self.history.rows == rows:
             return False
         self.historyChanging.emit()
@@ -221,5 +224,11 @@ class Notifications(QObject):
                 self.collapsed_groups.add(key)
             if self.update_history():
                 self.historyChanged.emit()
+        elif operation == 'toggle_body':
+            identity = next((row['id'] for row in self.notice_rows if row['ticket'] == ticket and row['body']), None)
+            if identity is not None:
+                self.expanded_bodies.symmetric_difference_update((identity,))
+                if self.update_history():
+                    self.historyChanged.emit()
         elif operation in ('dismiss', 'invoke'):
             self.send('center_action', ticket=ticket, key=key if operation == 'invoke' else None)

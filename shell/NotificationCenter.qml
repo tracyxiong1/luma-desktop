@@ -155,6 +155,20 @@ Popup {
         }
     }
 
+    function pageThroughBody(row, direction) {
+        const flick = scroll.contentItem
+        const top = row.mapToItem(flick.contentItem, 0, 0).y
+        const bottom = top + row.height - flick.height
+        const before = flick.contentY
+        const limit = direction < 0 ? Math.max(flick.originY, top)
+            : Math.min(bottom, flick.originY + flick.contentHeight - flick.height)
+        if ((limit - before) * direction < 1) return false
+        const page = Math.max(1, flick.height - theme.tokens.space.lg)
+        flick.cancelFlick()
+        flick.contentY = before + direction * Math.min(page, Math.abs(limit - before))
+        return true
+    }
+
     function reveal(item) {
         if (!opened || !item.activeFocus) return
         const flick = scroll.contentItem
@@ -242,7 +256,10 @@ Popup {
                     if (target < 0 || target >= history.count) return true
                 } else {
                     target = anchor.index
-                    const origin = history.itemAt(target).y
+                    const row = history.itemAt(target)
+                    if (anchor.part.operation === "toggle_body" && row.bodyExpanded && pageThroughBody(row, direction))
+                        return true
+                    const origin = row.y
                     for (let index = target + direction; index >= 0 && index < history.count; index += direction) {
                         const distance = Math.abs(history.itemAt(index).y - origin)
                         if (target !== anchor.index && distance > scroll.contentItem.height) break
@@ -481,6 +498,7 @@ Popup {
                         readonly property string applicationName: notificationInfo.application || qsTr("Unknown application")
                         readonly property int groupCount: notificationInfo.group_count || 0
                         readonly property bool collapsed: notificationInfo.collapsed === true
+                        readonly property bool bodyExpanded: notificationInfo.body_expanded === true
                         readonly property double receivedAt: notificationInfo.received_at_ms || 0
                         readonly property date receivedTime: new Date(receivedAt)
                         function focusPart(item) {
@@ -492,6 +510,7 @@ Popup {
                             }
                             if (item === summary) return {operation: "summary"}
                             if (item === removeButton) return {operation: "dismiss"}
+                            if (item === bodyToggle) return {operation: "toggle_body"}
                             for (let index = 0; index < noticeActions.count; ++index) {
                                 const action = noticeActions.itemAt(index)
                                 if (action && item === action) return {operation: "invoke", key: action.key}
@@ -502,6 +521,7 @@ Popup {
                             if (part.operation === "clear_group" && clearGroup.visible && clearGroup.enabled) return clearGroup
                             if ((part.operation === "toggle_group" || row.collapsed) && groupToggle.visible) return groupToggle
                             if (part.operation === "dismiss" && removeButton.enabled) return removeButton
+                            if (part.operation === "toggle_body" && bodyToggle.visible && bodyToggle.enabled) return bodyToggle
                             if (part.operation === "invoke") {
                                 for (let index = 0; index < noticeActions.count; ++index) {
                                     const action = noticeActions.itemAt(index)
@@ -553,6 +573,18 @@ Popup {
                             implicitHeight: message.implicitHeight + 2 * theme.tokens.space.sm
                             radius: theme.tokens.radius.small
                             color: theme.tokens.colors.header
+                            Text {
+                                id: bodyMeasure
+                                visible: false
+                                width: message.width
+                                font: bodyText.font
+                                text: row.notificationInfo.body
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                maximumLineCount: 3
+                                elide: Text.ElideRight
+                                Accessible.ignored: true
+                            }
                             ColumnLayout {
                                 id: message
                                 anchors.fill: parent
@@ -617,12 +649,26 @@ Popup {
                                         ticket: row.notificationInfo.ticket
                                     }
                                 }
+                                CenterButton {
+                                    id: bodyToggle
+                                    visible: bodyText.visible && (row.bodyExpanded || bodyMeasure.truncated)
+                                    text: row.bodyExpanded ? qsTr("Show less") : qsTr("Show full message")
+                                    Accessible.name: row.bodyExpanded ? qsTr("Show less of %1").arg(row.title)
+                                        : qsTr("Show full message for %1").arg(row.title)
+                                    revealOnFocus: true
+                                    operation: "toggle_body"
+                                    ticket: row.notificationInfo.ticket
+                                }
                                 Label {
+                                    id: bodyText
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     visible: text.length > 0
                                     text: row.notificationInfo.body
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
+                                    maximumLineCount: row.bodyExpanded ? 2147483647 : 3
+                                    elide: row.bodyExpanded ? Text.ElideNone : Text.ElideRight
                                     color: theme.tokens.colors.text
                                 }
                                 GridLayout {
