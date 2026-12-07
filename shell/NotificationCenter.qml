@@ -195,12 +195,13 @@ Popup {
         historyFocus = null
         if (!anchor || !opened || !bridge.windowMenuFocused(center)) return
         let target = null
+        const groupControl = anchor.part.operation === "clear_group" || anchor.part.operation === "toggle_group"
         for (let index = 0; index < history.count; ++index) {
             const row = history.itemAt(index)
             if (!row) continue
             const sameGroup = row.notificationInfo.heading
                 && row.notificationInfo.application === anchor.part.application
-            if (anchor.part.operation === "clear_group" ? sameGroup : row.notificationInfo.id === anchor.id) {
+            if (groupControl ? sameGroup : row.notificationInfo.id === anchor.id) {
                 target = row.focusTarget(anchor.part)
                 break
             }
@@ -451,9 +452,14 @@ Popup {
                         required property var notificationInfo
                         readonly property string title: notificationInfo.title || qsTr("Untitled notification")
                         readonly property string applicationName: notificationInfo.application || qsTr("Unknown application")
+                        readonly property int groupCount: notificationInfo.group_count || 0
+                        readonly property bool collapsed: notificationInfo.collapsed === true
                         function focusPart(item) {
                             if (item === clearGroup) {
                                 return {operation: "clear_group", application: row.notificationInfo.application}
+                            }
+                            if (item === groupToggle) {
+                                return {operation: "toggle_group", application: row.notificationInfo.application}
                             }
                             if (item === summary) return {operation: "summary"}
                             if (item === removeButton) return {operation: "dismiss"}
@@ -465,6 +471,7 @@ Popup {
                         }
                         function focusTarget(part) {
                             if (part.operation === "clear_group" && clearGroup.visible && clearGroup.enabled) return clearGroup
+                            if ((part.operation === "toggle_group" || row.collapsed) && groupToggle.visible) return groupToggle
                             if (part.operation === "dismiss" && removeButton.enabled) return removeButton
                             if (part.operation === "invoke") {
                                 for (let index = 0; index < noticeActions.count; ++index) {
@@ -490,6 +497,18 @@ Popup {
                                 font.bold: true
                             }
                             CenterButton {
+                                id: groupToggle
+                                visible: row.groupCount > 1
+                                text: row.collapsed ? qsTr("%1 ▸").arg(row.groupCount) : qsTr("%1 ▾").arg(row.groupCount)
+                                Accessible.name: row.collapsed
+                                    ? qsTr("Expand %1 notifications").arg(row.applicationName)
+                                    : qsTr("Collapse %1 notifications").arg(row.applicationName)
+                                Accessible.description: qsTr("%n notifications", "", row.groupCount)
+                                revealOnFocus: true
+                                operation: "toggle_group"
+                                key: row.notificationInfo.application
+                            }
+                            CenterButton {
                                 id: clearGroup
                                 visible: ticket.length > 0
                                 text: qsTr("Clear")
@@ -501,6 +520,7 @@ Popup {
                         }
                         Rectangle {
                             Layout.fillWidth: true
+                            visible: !row.collapsed
                             implicitHeight: message.implicitHeight + 2 * theme.tokens.space.sm
                             radius: theme.tokens.radius.small
                             color: theme.tokens.colors.header

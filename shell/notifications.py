@@ -1,4 +1,5 @@
 """Qt client for the session-owned notification service."""
+from collections import Counter
 import json
 import os
 
@@ -24,6 +25,7 @@ class Notifications(QObject):
         self.desktop = desktop
         self.history = history
         self.notice_rows = []
+        self.collapsed_groups = set()
         self.query = ''
         self.current = {}
         self.quiet = self.has_closed = self.available = False
@@ -95,9 +97,10 @@ class Notifications(QObject):
             self.historyChanged.emit()
 
     def update_history(self):
-        rows = self.notice_rows
+        counts = Counter(row['application'] for row in self.notice_rows)
+        self.collapsed_groups.intersection_update(app for app, count in counts.items() if count > 1)
+        rows = []
         if self.query:
-            rows = []
             groups = set()
             for row in self.notice_rows:
                 if not any(self.query in fold_name(row[field]) for field in ('application', 'title', 'body')):
@@ -105,6 +108,14 @@ class Notifications(QObject):
                 application = row['application']
                 rows.append(dict(row, heading=application not in groups, history_ticket=''))
                 groups.add(application)
+        else:
+            for row in self.notice_rows:
+                app = row['application']
+                collapsed = app in self.collapsed_groups
+                if row['heading'] and counts[app] > 1:
+                    rows.append(dict(row, group_count=counts[app], collapsed=collapsed))
+                elif not collapsed:
+                    rows.append(row)
         if self.history.rows == rows:
             return False
         self.historyChanging.emit()
@@ -194,5 +205,14 @@ class Notifications(QObject):
             self.send('clear_history')
         elif operation == 'clear_group' and not self.query:
             self.send('clear_group_history', ticket=ticket)
+        elif operation == 'toggle_group' and not self.query:
+            if sum(row['application'] == key for row in self.notice_rows) < 2:
+                return
+            if key in self.collapsed_groups:
+                self.collapsed_groups.remove(key)
+            else:
+                self.collapsed_groups.add(key)
+            if self.update_history():
+                self.historyChanged.emit()
         elif operation in ('dismiss', 'invoke'):
             self.send('center_action', ticket=ticket, key=key if operation == 'invoke' else None)

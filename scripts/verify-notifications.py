@@ -461,11 +461,21 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
         return wait(lambda: center().get('visible') and center().get('count') == count,
                     f'the center displays {count} matching notifications')
 
+    def click(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        scale = desk.state()['outputs'][0]['scale']
+        desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def focus_name(name, role=None):
+        for _ in range(18):
+            if a11y.find(name, role, focused=True):
+                return
+            desk.send('key', 'Tab')
+        a11y.node(name, role, focused=True)
+
     def search(query, *, pointer=False):
         if pointer:
-            x, y, w, h = a11y.node('Search notifications', 'push button')['rect']
-            scale = desk.state()['outputs'][0]['scale']
-            desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+            click('Search notifications')
         else:
             desk.send('key', 'ctrl+f')
         wait(lambda: center().get('search_open'), 'the notification query is open')
@@ -495,6 +505,24 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     await notify('Travel notice', app='Itinerary', body='Rail timetable')
     visible_count(3)
 
+    collapse, expand = 'Collapse Accounting notifications', 'Expand Accounting notifications'
+    focus_name(collapse, 'push button')
+    desk.send('key', 'space')
+    visible_count(2)
+    assert a11y.node(expand, 'push button', focused=True)['description'] == '2 notifications'
+    assert not a11y.find('Archived report', 'label') and not a11y.find('Newer ledger', 'label')
+    a11y.node('Travel notice', 'label')
+    await notify('Fresh budget', app='Accounting', body='Spending update')
+    def collapsed_count_updated():
+        button = a11y.find(expand, 'push button', focused=True)
+        return button and button['description'] == '3 notifications'
+
+    wait(collapsed_count_updated, 'the focused collapsed group shows the updated notification count')
+    a11y.node('Accounting', 'heading')
+    visible_count(2)
+    assert not a11y.find('Fresh budget', 'label')
+    record('collapsing an application hides its rows without changing another group, and live arrivals keep its focus')
+
     search('RECEIPT', pointer=height!=240)
     visible_count(1)
     a11y.node('Accounting', 'heading')
@@ -502,7 +530,8 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     a11y.node('Accounting. Archived report. Paid receipt', focused=True)
     wait(lambda: not a11y.find('Newer ledger', 'label'), 'the nonmatching row leaves the accessibility tree')
     assert not a11y.find('Clear Accounting history', 'push button')
-    record('a case-insensitive body query keeps the heading for a matching archived row')
+    assert not a11y.find(expand, 'push button')
+    record('a case-insensitive body query finds a matching archived row inside a collapsed group')
 
     search('itinerary')
     visible_count(1)
@@ -534,13 +563,22 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     desk.send('key', 'Escape')
     wait(lambda: center().get('opening') == opening and not center().get('search_open'),
          'first Escape cancels search in the original popup')
-    visible_count(4)
+    visible_count(3)
     a11y.node('Do Not Disturb', 'check box', focused=True)
+    focus_name(expand, 'push button')
+    if height == 240:
+        desk.send('key', 'space')
+    else:
+        click(expand)
+    visible_count(5)
+    a11y.node(collapse, 'push button', focused=True)
+    focus_name('Accounting. Fresh budget. Spending update')
+    record('leaving search restores the fold, and expanding the group reveals notifications received while folded')
     desk.send('key', 'Escape')
     wait(lambda: not center().get('visible') and panel().get('native_focused'), 'returns to the borrowed bar')
     desk.send('key', 'Escape')
     wait(note, 'closing the filtered popup returns focus to the editor')
-    record('clearing the temporary search restores every row and closing the popup restores the previous editor')
+    record('closing the filtered popup restores focus to the editor')
 
 
 async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
@@ -729,6 +767,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     leave_center()
     open_mouse()
     send('key', 'Tab', 'Tab')
+    a11y.node('Collapse Fixture A notifications', 'push button', focused=True)
+    send('key', 'Tab')
     a11y.node(clear_app, 'push button', focused=True)
     before_clear = len(signals)
     send('key', 'space')
@@ -802,6 +842,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     older = await notify('Older focus neighbor')
     selected = await notify('Focused live notice', actions=['open', 'Open focused notice'])
     a11y.node('Open focused notice', 'push button')
+    send('key', 'Tab')
+    a11y.node('Collapse Luma fixture notifications', 'push button', focused=True)
     send('key', 'Tab', 'Tab', 'Tab')
     a11y.node('Open focused notice', 'push button', focused=True)
     newer = await notify('Newer focus neighbor', app='Fixture B')
@@ -921,6 +963,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Do Not Disturb', 'check box', focused=True)
     send('key', 'Tab')
     a11y.node('Clear history', 'push button', focused=True)
+    send('key', 'Tab')
+    a11y.node('Collapse Luma fixture notifications', 'push button', focused=True)
     send('key', 'Tab')
     a11y.node('Clear Luma fixture history', 'push button', focused=True)
     send('key', 'Tab')

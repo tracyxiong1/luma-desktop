@@ -422,7 +422,9 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除所有已关闭的记录。应用组标题旁的 **Clear** 只清理该应用的已关闭记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
 
-在通知中心点击 **Search** 或按 **Ctrl+F**，可按应用名、标题和正文筛选。按 **Enter** 或 **↓** 聚焦第一条结果。先按 **Esc** 退出搜索并恢复完整列表，再按一次关闭通知中心。
+同一应用有多条通知时，点击组标题旁的数量按钮可折叠或展开，键盘可用 **Tab** 和 **Space** 操作。折叠的组继续接收新通知。
+
+在通知中心点击 **Search** 或按 **Ctrl+F**，可按应用名、标题和正文筛选。搜索包含折叠组。按 **Enter** 或 **↓** 聚焦第一条结果。先按 **Esc** 退出搜索并回到原来的分组和折叠状态，再按一次关闭通知中心。
 
 调整单屏尺寸时，打开的通知中心跟随顶栏铃铛，已聚焦的通知操作仍可点按或用空格执行。[通知中心缩放验证](docs/verification/2026-11-19-m3-notification-center.md#缩放时跟随通知入口)
 
