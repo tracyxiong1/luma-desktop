@@ -17,7 +17,9 @@ Popup {
     property bool previousQuiet: controller.doNotDisturb
     property string quietAnnouncement: ""
     property var historyFocus: null
+    property bool searchOpen: false
     signal diagnosticsChanged()
+    onSearchOpenChanged: diagnosticsChanged()
     popupType: Popup.Window
     focus: true
     width: Math.min(420, bridge.outputWidth - 24)
@@ -104,9 +106,45 @@ Popup {
         initialFocusPending = false
         historyFocus = null
         historyMounted = false
+        searchOpen = false
+        searchField.text = ""
         // Drop the previous control's scoped focus before reopening the native window.
         centerContent.forceActiveFocus(Qt.OtherFocusReason)
         diagnosticsChanged()
+    }
+
+    function openSearch() {
+        if (!opened || !controller.centerAvailable || !bridge.windowMenuFocused(center)) return
+        searchOpen = true
+        searchField.forceActiveFocus(Qt.ShortcutFocusReason)
+        searchField.selectAll()
+        if (scrollHeader) Qt.callLater(reveal, searchField)
+    }
+
+    function closeSearch() {
+        searchField.text = ""
+        searchOpen = false
+        if (quietButton.enabled) quietButton.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+
+    function searchShortcut(event) {
+        if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) {
+            openSearch()
+            return true
+        }
+        if (event.key === Qt.Key_Escape && searchOpen) {
+            closeSearch()
+            return true
+        }
+        return false
+    }
+
+    function focusFirstResult() {
+        const summary = history.itemAt(0)?.focusTarget({operation: "summary"})
+        if (summary) {
+            summary.forceActiveFocus(Qt.TabFocusReason)
+            reveal(summary)
+        }
     }
 
     function reveal(item) {
@@ -276,6 +314,7 @@ Popup {
     contentItem: ColumnLayout {
         id: centerContent
         spacing: theme.tokens.space.sm
+        Keys.onPressed: event => { event.accepted = center.searchShortcut(event) }
         Item {
             id: fixedHeader
             visible: !center.scrollHeader
@@ -288,16 +327,30 @@ Popup {
             parent: center.scrollHeader ? scrollingHeader : fixedHeader
             anchors.fill: parent
             spacing: theme.tokens.space.sm
-            Label {
-                text: qsTr("Notifications")
-                Accessible.role: Accessible.Heading
-                color: theme.tokens.colors.text
-                font.pixelSize: theme.tokens.font.subtitle
-                font.bold: true
+            RowLayout {
+                Layout.fillWidth: true
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Notifications")
+                    Accessible.role: Accessible.Heading
+                    color: theme.tokens.colors.text
+                    font.pixelSize: theme.tokens.font.subtitle
+                    font.bold: true
+                }
+                ToolButton {
+                    id: searchButton
+                    text: qsTr("Search")
+                    Accessible.name: qsTr("Search notifications")
+                    enabled: center.controller.centerAvailable
+                    onClicked: center.openSearch()
+                    Accessible.onPressAction: center.openSearch()
+                    onActiveFocusChanged: if (activeFocus && center.scrollHeader) Qt.callLater(center.reveal, searchButton)
+                }
             }
             RowLayout {
                 Layout.fillWidth: true
                 spacing: theme.tokens.space.sm
+                visible: !center.scrollHeader || !center.searchOpen
                 CenterButton {
                     id: quietButton
                     revealOnFocus: center.scrollHeader
@@ -321,8 +374,25 @@ Popup {
                     text: qsTr("Clear history")
                     revealOnFocus: center.scrollHeader
                     operation: "clear"
-                    enabled: center.controller.centerAvailable && center.controller.hasHistory
+                    enabled: center.controller.centerAvailable && center.controller.hasHistory && !center.controller.filtering
                     onEnabledChanged: if (!enabled && activeFocus && quietButton.enabled) quietButton.forceActiveFocus()
+                }
+            }
+            TextField {
+                id: searchField
+                visible: center.searchOpen
+                Layout.fillWidth: true
+                placeholderText: qsTr("Filter notifications")
+                Accessible.name: placeholderText
+                maximumLength: 256
+                selectByMouse: true
+                onTextChanged: center.controller.filterHistory(text)
+                Keys.onPressed: event => {
+                    if (center.searchShortcut(event)) event.accepted = true
+                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
+                        center.focusFirstResult()
+                        event.accepted = true
+                    }
                 }
             }
             Label {
@@ -341,10 +411,13 @@ Popup {
                 Layout.fillWidth: true
                 Layout.fillHeight: visible && !center.scrollHeader
                 visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
-                text: center.controller.centerAvailable ? qsTr("No notifications") : qsTr("Notifications unavailable")
+                text: !center.controller.centerAvailable ? qsTr("Notifications unavailable")
+                    : center.controller.filtering ? qsTr("No matching notifications") : qsTr("No notifications")
                 color: theme.tokens.colors.muted
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+                onVisibleChanged: if (visible && center.searchOpen && center.controller.filtering)
+                    Accessible.announce(text, Accessible.Polite)
             }
         }
         ScrollView {

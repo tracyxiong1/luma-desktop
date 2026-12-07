@@ -5,6 +5,8 @@ import os
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalSocket
 
+from filename_jump import fold_name
+
 MAX_SNAPSHOT = 4 * 1024 * 1024
 
 
@@ -15,11 +17,14 @@ class Notifications(QObject):
     quietResult = Signal(str, str, dict)
     historyChanging = Signal()
     historyChanged = Signal()
+    filterChanged = Signal()
 
     def __init__(self, desktop, history, parent=None):
         super().__init__(parent)
         self.desktop = desktop
         self.history = history
+        self.notice_rows = []
+        self.query = ''
         self.current = {}
         self.quiet = self.has_closed = self.available = False
         self.quiet_revision = ''
@@ -74,11 +79,8 @@ class Notifications(QObject):
         if notice != self.current:
             self.current = notice
             self.changed.emit()
-        rows = snapshot.get('history', [])
-        history_changed = self.history.rows != rows
-        if history_changed:
-            self.historyChanging.emit()
-            self.history.update(rows)
+        self.notice_rows = snapshot.get('history', [])
+        history_changed = self.update_history()
         state = (snapshot.get('quiet', False), snapshot.get('has_history', False),
                  bool(snapshot), snapshot.get('preference_error', ''))
         revision = snapshot.get('quiet_revision', '')
@@ -91,6 +93,36 @@ class Notifications(QObject):
             self.quietChanged.emit()
         if history_changed:
             self.historyChanged.emit()
+
+    def update_history(self):
+        rows = self.notice_rows
+        if self.query:
+            rows = []
+            groups = set()
+            for row in self.notice_rows:
+                if not any(self.query in fold_name(row[field]) for field in ('application', 'title', 'body')):
+                    continue
+                application = row['application']
+                rows.append(dict(row, heading=application not in groups, history_ticket=''))
+                groups.add(application)
+        if self.history.rows == rows:
+            return False
+        self.historyChanging.emit()
+        self.history.update(rows)
+        return True
+
+    @Property(bool, notify=filterChanged)
+    def filtering(self):
+        return bool(self.query)
+
+    @Slot(str)
+    def filterHistory(self, query):
+        query = fold_name(query[:256].strip())
+        if query != self.query:
+            self.query = query
+            self.filterChanged.emit()
+            if self.update_history():
+                self.historyChanged.emit()
 
     @Property('QVariantMap', notify=changed)
     def banner(self):
@@ -158,9 +190,9 @@ class Notifications(QObject):
             return
         if operation in ('quiet', 'resume'):
             self.send('set_quiet', enabled=operation == 'quiet')
-        elif operation == 'clear':
+        elif operation == 'clear' and not self.query:
             self.send('clear_history')
-        elif operation == 'clear_group':
+        elif operation == 'clear_group' and not self.query:
             self.send('clear_group_history', ticket=ticket)
         elif operation in ('dismiss', 'invoke'):
             self.send('center_action', ticket=ticket, key=key if operation == 'invoke' else None)

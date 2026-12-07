@@ -41,7 +41,7 @@ def captured_press(a11y, name):
 
 
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
-                   orca=None, center_height=480, live_center=None):
+                   orca=None, center_height=480, live_center=None, search_center=False):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -122,12 +122,14 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
-        if center or compact_center or live_center is not None or recovery or orca:
+        if center or compact_center or live_center is not None or recovery or orca or search_center:
             async def close(identity):
                 await call(owner, 'CloseNotification', 'u', [identity])
 
             if orca:
                 await exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note)
+            elif search_center:
+                await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height)
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
             elif compact_center or live_center is not None:
@@ -448,6 +450,99 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
     record('restoring the wider output keeps all three actions in one accessible row', actions=wide)
 
 
+async def exercise_center_search(desk, a11y, record, notify, close, event, note, height):
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def visible_count(count):
+        return wait(lambda: center().get('visible') and center().get('count') == count,
+                    f'the center displays {count} matching notifications')
+
+    def search(query, *, pointer=False):
+        if pointer:
+            x, y, w, h = a11y.node('Search notifications', 'push button')['rect']
+            scale = desk.state()['outputs'][0]['scale']
+            desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+        else:
+            desk.send('key', 'ctrl+f')
+        wait(lambda: center().get('search_open'), 'the notification query is open')
+        a11y.node('Filter notifications', 'text', focused=True)
+        desk.send('type', '--clearmodifiers', '--', query)
+
+    if height == 240:
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: panel().get('width') == 320 and desk.state()['outputs'][0]['height'] == 240,
+             'the actual primary output is short enough to scroll the header')
+
+    desk.send('key', 'Super_L+F2')
+    a11y.node('Desktops menu', 'push button', focused=True)
+    desk.send('key', 'Left')
+    a11y.node('Notifications', 'push button', focused=True)
+    desk.send('key', 'Down')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    opening = wait(lambda: center().get('opening'), 'opening identity for the native center')
+    desk.send('key', 'space')
+    wait(lambda: center().get('quiet'), 'the fixtures can be received quietly')
+
+    archived = await notify('Archived report', app='Accounting', body='Paid receipt')
+    await close(archived)
+    await event(('NotificationClosed', archived, 3))
+    await notify('Newer ledger', app='Accounting', body='Balance overview')
+    await notify('Travel notice', app='Itinerary', body='Rail timetable')
+    visible_count(3)
+
+    search('RECEIPT', pointer=height!=240)
+    visible_count(1)
+    a11y.node('Accounting', 'heading')
+    desk.send('key', 'Return')
+    a11y.node('Accounting. Archived report. Paid receipt', focused=True)
+    wait(lambda: not a11y.find('Newer ledger', 'label'), 'the nonmatching row leaves the accessibility tree')
+    assert not a11y.find('Clear Accounting history', 'push button')
+    record('a case-insensitive body query keeps the heading for a matching archived row')
+
+    search('itinerary')
+    visible_count(1)
+    desk.send('key', 'Return')
+    a11y.node('Itinerary. Travel notice. Rail timetable', focused=True)
+    search('Newer ledger')
+    visible_count(1)
+    desk.send('key', 'Return')
+    a11y.node('Accounting. Newer ledger. Balance overview', focused=True)
+    search('Later arrival')
+    visible_count(0)
+    a11y.node('No matching notifications', 'label')
+    record('application and title queries replace the old text and expose an accessible empty result')
+
+    identity = await notify('Later arrival', app='Delivery', body='Arrived while searching',
+                            actions=['show','Read the matching alert'])
+    visible_count(1)
+    a11y.node('Filter notifications', 'text', focused=True)
+    desk.send('key', 'Return')
+    a11y.node('Delivery. Later arrival. Arrived while searching', focused=True)
+    desk.send('key', 'Tab', 'Tab')
+    a11y.node('Read the matching alert', 'push button', focused=True)
+    desk.send('key', 'space')
+    await event(('ActionInvoked', identity, 'show'))
+    await event(('NotificationClosed', identity, 2))
+    assert center().get('opening') == opening
+    record('a matching live arrival retains editor focus and keyboard invocation reaches that notification ID')
+
+    desk.send('key', 'Escape')
+    wait(lambda: center().get('opening') == opening and not center().get('search_open'),
+         'first Escape cancels search in the original popup')
+    visible_count(4)
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    desk.send('key', 'Escape')
+    wait(lambda: not center().get('visible') and panel().get('native_focused'), 'returns to the borrowed bar')
+    desk.send('key', 'Escape')
+    wait(note, 'closing the filtered popup returns focus to the editor')
+    record('clearing the temporary search restores every row and closing the popup restores the previous editor')
+
+
 async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
     state, send = desk.state, desk.send
 
@@ -589,17 +684,35 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     record('real pointer invokes a suppressed notification and its historical copy has no stale action')
 
     title = 'Transient quiet notice'
+    closed_count = center()['count']
     sequence = accessibility_checkpoint()
     transient = await notify(title, timeout=900, hints={'transient': Variant('b', True)})
     presented = wait(lambda: showing_event(sequence, title), 'the original transient label is exposed while live')
     await event(('NotificationClosed', transient, 1))
-    wait(lambda: not a11y.find(title), 'transient notice leaves no history after expiry')
+    wait(lambda: center().get('count') == closed_count and not a11y.find(title),
+         'the transient row is retired from the mounted history after expiry')
     record('transient quiet notification is usable while live and omitted from history after expiry',
            showing_event=presented['sequence'])
 
     clear_app = 'Clear Fixture A history'
-    send('mousemove', *point(clear_app, 'push button'), 'mousedown', 1)
-    wait(lambda: captured_press(a11y, clear_app), 'the app history button holds the original pointer intent')
+    send('mousemove', *point('Quiet source A latest', 'label'), 'click', 4, 'click', 4, 'click', 4)
+
+    def visible_group_button():
+        button = a11y.find(clear_app, 'push button')
+        quiet = a11y.find('Do Not Disturb', 'check box')
+        if button and quiet and button['rect'][1] >= quiet['rect'][1] + quiet['rect'][3]:
+            return point(clear_app, 'push button')
+
+    target = wait(visible_group_button, 'the group clear button is scrolled below the fixed header')
+    send('mousemove', *target)
+    wait(lambda: point(clear_app, 'push button') == target, 'the app history button stays under the pointer')
+    send('mousedown', 1)
+    try:
+        wait(lambda: captured_press(a11y, clear_app), 'the app history button holds the original pointer intent')
+    except AssertionError as error:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center-clear-press.png',
+                desk.session['host_window'])
+        raise AssertionError((target, a11y.find(clear_app, 'push button'), center())) from error
     while_held = await notify('A record closed during the held clear', app='Fixture A')
     await close(while_held)
     await event(('NotificationClosed', while_held, 3))
@@ -1188,6 +1301,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
+    mode.add_argument('--search-center', action='store_true', help='test filtering the open notification center')
     mode.add_argument('--compact-center', action='store_true', help='test long actions on a compact primary output')
     mode.add_argument('--live-center', action='store_true', help='keep one live notification popup through single-output resize')
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
@@ -1202,11 +1316,11 @@ def main():
     args = parser.parse_args()
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
-    if args.center_height != 480 and not args.compact_center:
-        parser.error('--center-height requires --compact-center')
+    if args.center_height != 480 and not (args.compact_center or args.search_center):
+        parser.error('--center-height requires --compact-center or --search-center')
     feature = ('notification-live-center' if args.live_center else 'notification-compact' if args.compact_center else
                'notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
-               else 'notification-center' if args.center else 'notifications')
+               else 'notification-search' if args.search_center else 'notification-center' if args.center else 'notifications')
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1290,9 +1404,9 @@ def verify_session(session, run, args, result, record, phase, preference):
                 wait(lambda: center_instantiated(False), 'Notification Center starts without a popup')
             asyncio.run(exercise(desk, a11y, record, center=args.center, compact_center=args.compact_center,
                                  recovery=phase, preference=preference, orca=orca, center_height=result['center_height'],
-                                 live_center=result['live_center']))
+                                 live_center=result['live_center'], search_center=args.search_center))
             if args.expect_deferred_center:
-                opened = bool(args.center or args.compact_center or args.live_center or phase or orca)
+                opened = bool(args.center or args.compact_center or args.live_center or args.search_center or phase or orca)
                 wait(lambda: center_instantiated(opened), 'Notification Center popup follows its first opening')
                 record('Notification Center allocates its popup on first use and retains it through closing'
                        if opened else 'banner delivery leaves Notification Center deferred', phase=phase)
