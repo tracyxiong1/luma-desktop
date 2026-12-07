@@ -50,7 +50,7 @@ def fixture(home, trash, volume=None):
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
              restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
-             resize_actions=False, name_filter=False, delete_selection=False):
+             resize_actions=False, name_filter=False, delete_selection=False, *, menu_clicks):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -86,7 +86,9 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
             return layout
 
     def open_actions():
+        menu_clicks.clear()
         window, view = wait(action_layout, 'the Files controls match its configured window')
+        menu_clicks['button'] = dict(window=window, geometry=view['fileActionsButton'])
         desk.click(window, view['fileActionsButton'])
         return wait(opened_actions, 'the Files action menu opens in the configured window')
 
@@ -100,6 +102,8 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         for _ in range(28):
             item = next((row for row in view['compactActions'] if row['name'] == name), None)
             if item and item['inView']:
+                menu_clicks['item'] = dict(window=window, item=item, viewport=view['compactActionsViewport'],
+                                           focused_index=view['compactActionsIndex'])
                 desk.click(window, item['geometry'])
                 return
             window, view = next_action(view['compactActionsIndex'])
@@ -1202,6 +1206,7 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
             speech = None
+            menu_clicks = {}
             try:
                 if args.orca_runtime:
                     from validation_orca import OrcaSpeech
@@ -1210,7 +1215,15 @@ def main():
                 exercise(desk, home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
                          args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
-                         args.resize_actions, args.name_filter, args.delete_selection)
+                         args.resize_actions, args.name_filter, args.delete_selection, menu_clicks=menu_clicks)
+            except Exception:
+                # Detaching the remote seat can close popups and clear focus in the diagnostics file.
+                result['menu_clicks_before_failure'] = menu_clicks
+                try:
+                    result['files_state_before_teardown'] = APP['files_state'](run)
+                except (OSError, ValueError) as diagnosis_error:
+                    result['files_state_before_teardown_error'] = str(diagnosis_error)
+                raise
             finally:
                 if speech:
                     result['speech_cleanup'] = speech.close(wake=lambda: desk.send('key', 'shift+Tab'))
