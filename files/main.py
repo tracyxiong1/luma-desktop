@@ -1512,6 +1512,7 @@ class Browser(QAbstractListModel):
         can_favorite = self._favorites is not None and folder_target is not None
         return dict(folder=single and row['directory'], readable=row['readable'],
                     openInNewTab=self.folder_tab_path(index) is not None,
+                    openInNewWindow=folder_target is not None,
                     openInTerminal=folder_target is not None,
                     favoriteAction=can_favorite,
                     favoritePresent=can_favorite and folder_target['path'] in self._favorites.paths,
@@ -1983,12 +1984,20 @@ class FilesWindows(QObject):
 
     @Slot(QObject)
     def newWindow(self, source):
+        self.open_new_window(source, source.current.path)
+
+    @Slot(QObject, int)
+    def openFolderWindow(self, source, index):
+        if target := source.selected_folder_target(index):
+            self.open_new_window(source, target['path'])
+
+    def open_new_window(self, source, path):
         if source.window_slot in self.closing or source._closing:
             return
         slot = next((n for n in range(1, MAX_WINDOWS + 1) if n not in self.opened), None)
         if slot is None:
             source.current.error = f'You can have up to {MAX_WINDOWS} Files windows.'
-        elif self.open(source.current.path, slot):
+        elif self.open(path, slot):
             return
         else:
             source.current.error = 'Could not open a new Files window.'

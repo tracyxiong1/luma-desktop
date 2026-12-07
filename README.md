@@ -987,7 +987,7 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop" --restor
 
 新开的实例使用已保存的主窗口位置和桌面。已运行的应用保持原实例。会话记录可查看重开结果。[应用重开验证](docs/verification/2026-11-19-m3-application-recovery.md)
 
-Files 可用 **New Window** 或 `Ctrl+N` 打开独立窗口。自动重开时会恢复尚未关闭的 Files 窗口、各标签的当前位置与前进和后退历史，以及窗口的位置、大小和所属工作区。显式会话恢复也会重建平铺、填满、全屏和最小化状态。最小化窗口可从 Dock 唤回。[Files 导航恢复](docs/verification/2026-11-19-m3-files-navigation-recovery.md) · [最小化恢复](docs/verification/2026-11-19-m3-window-minimization-recovery.md)
+Files 可用 **New Window** 或 `Ctrl+N` 为当前目录打开独立窗口。右键单个文件夹并选择 **Open in New Window**，可让新窗口直接显示所选目录。自动重开时会恢复尚未关闭的 Files 窗口、各标签的当前位置与前进和后退历史，以及窗口的位置、大小和所属工作区。显式会话恢复也会重建平铺、填满、全屏和最小化状态。最小化窗口可从 Dock 唤回。[Files 导航恢复](docs/verification/2026-11-19-m3-files-navigation-recovery.md) · [最小化恢复](docs/verification/2026-11-19-m3-window-minimization-recovery.md)
 
 右键点击或长按 Files 的前进、后退按钮可打开当前标签的目录历史，并直接跳到任一位置。也可用 **Alt+Shift+左/右方向键**，在窄屏可通过 **Actions** 打开相应历史菜单。菜单显示完整路径，便于区分同名目录。[目录历史菜单验证](docs/verification/2026-12-07-m2-files-navigation-history-1599f5f.md)
 

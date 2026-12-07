@@ -69,6 +69,7 @@ def main():
     parser.add_argument('--properties', action='store_true', help='inspect live file properties with keyboard and pointer')
     parser.add_argument('--batch-rename', action='store_true', help='preview, rename and undo real selected items')
     parser.add_argument('--folder-new-tab', action='store_true', help='open a directory from its real row menu in a new tab')
+    parser.add_argument('--folder-new-window', action='store_true', help='open a directory from its real row menu in a new window')
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
@@ -2079,7 +2080,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if (args.context_menu or args.context_menu_resize or args.copy_location or args.folder_new_tab or args.duplicate
-                    or args.properties or args.batch_rename or args.favorite_menu):
+                    or args.properties or args.batch_rename or args.favorite_menu or args.folder_new_window):
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -2141,6 +2142,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert item['enabled']
                     click_box(item)
 
+                def focus_menu_item(text):
+                    for _ in files()['ui']['contextEntries']:
+                        item = menu_item(text)
+                        assert item['enabled']
+                        if item['focused']:
+                            return
+                        ev('key', 'Down')
+                    wait(lambda: menu_item(text)['focused'], 'keyboard focus reaches '+text)
+
                 def show_folder(path):
                     ev('key', 'ctrl+l')
                     ev('type', '--clearmodifiers', str(path))
@@ -2172,8 +2182,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'shift+F10')
                     current = menu_item('Open Folder')
                     assert current['focused']
-                    ev('key', 'Down', 'Down')
-                    wait(lambda: menu_item(text)['focused'], 'the keyboard reaches the folder favorite action')
+                    focus_menu_item(text)
                     ev('key', 'Return')
 
                 show_folder(parent)
@@ -2574,6 +2583,85 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert before == batch_ids() and not (fixture/'Readonly/read copy.txt').exists()
                 record('the context action and shortcut cannot duplicate into a read-only folder')
                 show_folder(fixture)
+
+            if args.folder_new_window:
+                parent = fixture/'Folder windows'
+                raw = parent/os.fsdecode(b'raw-window-\xff')
+                raw.mkdir(parents=True)
+                (raw/'raw-child.txt').touch()
+                link = parent/'Read-only window'
+                link.symlink_to(fixture/'Readonly', target_is_directory=True)
+                show_folder(parent)
+                ev('key', 'ctrl+t')
+                wait(lambda: files()['active'] == 1 and len(files()['tabs']) == 2, 'the parent window has two tabs')
+                show_folder(fixture/'Alpha')
+                ev('key', 'ctrl+shift+Tab')
+                primary_tabs = loaded(parent)['tabs']
+                label = 'Open in New Window'
+
+                def secondary_window():
+                    return next((w for w in state()['windows'] if w['app_id'] == 'org.luma.Files' and w['mapped']
+                                 and w['buffer'] and w['id'] != original['id']), None)
+
+                def finish_folder_window(path, filename, *, read_only, selection):
+                    child = wait(lambda: (w := secondary_window()) and w['active'] and w,
+                                 'the new Files window maps and receives focus')
+                    assert child['pid'] == app_pid
+                    wait(lambda: any(app['desktop_id'] == 'org.luma.Files.desktop'
+                                     and app['identity_source'] == 'session_launch'
+                                     and {original['id'], child['id']} <= set(app['window_ids'])
+                                     for app in state()['applications']),
+                         'the application service groups the original and new Files windows')
+
+                    def ready():
+                        value = read('files-state-2.json')
+                        return value if (value.get('path') == str(path) and not value.get('busy')
+                                         and value.get('ui', {}).get('nativeFocused')) else None
+
+                    opened = wait(ready, 'the new window lists the selected directory')
+                    assert len(opened['tabs']) == 1 and opened['read_only'] == read_only
+                    assert [row['name'] for row in opened['rows']] == [filename]
+                    assert files()['path'] == str(parent) and files()['tabs'] == primary_tabs
+                    assert selected_names() == {selection}
+                    button = opened['ui']['chrome']['close']
+                    ev('mousemove', *box_point(button, target=child), 'click', 1)
+                    wait(lambda: secondary_window() is None and files()['ui']['nativeFocused'],
+                         'closing the child returns focus to the original window')
+                    assert files()['path'] == str(parent) and files()['tabs'] == primary_tabs
+                    return child['id']
+
+                show_row_menu('raw-window-�')
+                choose_menu_item(label)
+                first_window = finish_folder_window(parent/'raw-window-�', 'raw-child.txt', read_only=False,
+                                                    selection='raw-window-�')
+                record('the selected raw-byte folder opens in a new native window without changing either original tab',
+                       window=first_window)
+
+                choose(link.name, False)
+                ev('key', 'shift+F10')
+                wait(lambda: menu_item('Open Folder')['focused'], 'the folder menu starts at Open Folder')
+                focus_menu_item(label)
+                ev('key', 'Return')
+                second_window = finish_folder_window(link, 'read.txt', read_only=True, selection=link.name)
+                assert second_window != first_window
+                record('the keyboard opens the read-only folder link in a distinct window on the original application',
+                       window=second_window)
+
+                show_row_menu(link.name)
+                ev('mousemove', *box_point(menu_item(label)), 'mousedown', 1)
+                try:
+                    generation = files()['generation']
+                    link.rename(parent/'Moved link')
+                    wait(lambda: (value := files())['generation'] > generation and not value['ui']['contextVisible'],
+                         'the changed source dismisses the original menu')
+                finally:
+                    ev('mouseup', 1)
+                assert secondary_window() is None and files()['path'] == str(parent)
+                ev('key', 'ctrl+w')
+                wait(lambda: files()['path'] == str(fixture/'Alpha') and len(files()['tabs']) == 1,
+                     'the remaining tab still contains its original directory')
+                show_folder(fixture)
+                record('an invalidated folder menu release opens no window and leaves the original tab history usable')
 
             if args.folder_new_tab:
                 parent = fixture/'Folder tab source'

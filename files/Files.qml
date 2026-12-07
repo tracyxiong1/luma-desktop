@@ -492,6 +492,12 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
         }
         ContextAction {
+            text: qsTr("Open in New Window")
+            included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.openInNewWindow === true
+            onTriggered: if (fileMenu.current()) fileWindows.openFolderWindow(browser, fileMenu.row)
+        }
+        ContextAction {
             text: fileMenu.actions.favoritePresent === true ? qsTr("Remove from Favorites") : qsTr("Add to Favorites")
             included: fileMenu.actions.favoriteAction === true
             onTriggered: if (fileMenu.current()) browser.setFolderFavorite(
