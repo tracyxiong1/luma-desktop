@@ -21,6 +21,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
 - 文件夹行菜单中的 **Open in New Tab** 会在新标签打开该文件夹，原标签保留目录和该行选区。文件夹链接也支持此操作。标签达到上限时，可继续用 **Open Folder** 在当前标签打开。[新标签验证](../docs/verification/2026-11-24-m2-files-tabs.md#从文件夹菜单打开新标签)
 - **Open in Background Tab** 将该文件夹或目录链接加入标签栏。当前标签继续显示原目录、名称筛选和选区，并监听目录变化。切换到新标签时开始读取其中的内容。
+- 选中多个可读文件夹时，**Open in Background Tabs** 按当前列表顺序将整批文件夹加入后台标签。剩余标签位不足时，该操作停用。
 - 按 Ctrl+Shift+T 或点击标签栏的 **Reopen Closed Tab** 按钮，按关闭顺序从最近一项开始恢复。恢复标签回到原来的排列位置，并带回导航历史、排序、隐藏项和仍能确认身份的选区。每个窗口保留最近 16 个关闭记录，窗口关闭时清除。
 - 右键标签，或聚焦标签后按 Shift+F10／Menu，可选择 **Close Other Tabs** 或 **Close Tabs to the Right**。操作会保留并切到打开菜单时指向的标签。短窗口可从 **Tabs** 列表的对应项打开同一菜单。用 Ctrl+Shift+T 可逐个恢复批量关闭的标签。
 - 在标签菜单选择 **Duplicate Tab**，会在原标签右侧打开副本，带入当前目录、前进后退历史、筛选、排序和仍有效的选区。两个标签的后续修改各自保存。短窗口也可从 **Actions** 复制当前标签。

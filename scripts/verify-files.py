@@ -2878,9 +2878,77 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 finally:
                     ev('mouseup', 1)
                 assert len(loaded(parent)['tabs']) == 1
-                for count in range(2, 17):
+
+                def select_pair(first, second):
+                    choose(first, False)
+                    ev('keydown', 'Control_L')
+                    try:
+                        click_box(file_row(second)['geometry'])
+                    finally:
+                        ev('keyup', 'Control_L')
+                    wait(lambda: selected_names() == {first, second}, 'the original two rows are selected together')
+
+                def select_folder_pair():
+                    folders = {link.name, 'raw-�'}
+                    first_two = [row['name'] for row in files()['rows'][:2]]
+                    assert set(first_two) == folders
+                    choose(first_two[0], False)
+                    ev('key', 'shift+Down')
+                    wait(lambda: selected_names() == folders, 'keyboard range selection reaches both folders')
+
+                select_pair('raw-�', witness.name)
+                show_row_menu(witness.name)
+                commands = {row['text'] for row in files()['ui']['contextEntries']}
+                assert {background_tab, 'Open in Background Tabs'}.isdisjoint(commands)
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'] and files()['ui']['listingFocused'],
+                     'the mixed selection returns to the listing')
+
+                resize_file_output(320, 240, background_output['scale'])
+                select_folder_pair()
+                ev('key', 'shift+F10')
+                batch = 'Open in Background Tabs'
+                focus_menu_item(batch)
+                before = loaded(parent)
+                selection = reader_view(before)
+                ordered = selection['selection']
+                ev('key', 'Return')
+                added = wait(lambda: (value := files())['active'] == 0 and len(value['tabs']) == 3
+                             and value['ui']['listingFocused'] and value,
+                             'one action appends both folders without leaving the original listing')
+                assert [tab['path'] for tab in added['tabs']] == [str(parent), *(str(parent/name) for name in ordered)]
+                assert len({tab['id'] for tab in added['tabs']}) == 3 and reader_view(added) == selection
+                for index, name in enumerate(ordered, 1):
+                    ev('key', 'ctrl+Tab')
+                    opened = loaded(parent/name)
+                    assert opened['active'] == index and opened['read_only'] == (name == link.name)
+                    assert [row['name'] for row in opened['rows']] == ['read.txt' if name == link.name else 'from-raw.txt']
+                ev('key', 'ctrl+w')
+                loaded(parent/ordered[0])
+                ev('key', 'ctrl+w')
+                assert len(loaded(parent)['tabs']) == 1 and selected_names() == {link.name, 'raw-�'}
+                resize_file_output(background_output['width'], background_output['height'], background_output['scale'])
+                record('a compact keyboard action appends all selected folders in list order while mixed entries offer no batch action',
+                       ordered=ordered, **selection)
+
+                for count in range(2, 16):
                     ev('key', 'ctrl+t')
                     wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'open another actual tab')
+                select_folder_pair()
+                show_row_menu(link.name)
+                assert not menu_item(batch)['enabled']
+                click_box(menu_item(batch))
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'], 'the disabled batch menu closes')
+                before = loaded(parent)
+                assert len(before['tabs']) == 15 and before['active'] == 14 and selected_names() == {link.name, 'raw-�'}
+                choose('raw-�', False)
+                show_row_menu('raw-�')
+                assert menu_item(background_tab)['enabled']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'], 'one available slot still accepts a single folder')
+                ev('key', 'ctrl+t')
+                wait(lambda: len(files()['tabs']) == 16 and not files()['busy'], 'open the last available tab')
                 show_row_menu('raw-�')
                 assert not menu_item('Open in New Tab')['enabled'] and not menu_item(background_tab)['enabled']
                 assert menu_item('Open Folder')['enabled']
@@ -2889,11 +2957,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 for count in range(15, 0, -1):
                     ev('key', 'ctrl+w')
                     wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'close an extra actual tab')
+                select_folder_pair()
+                show_row_menu('raw-�')
+                assert menu_item(batch)['enabled']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'], 'freeing two slots restores batch opening')
+                choose('raw-�', False)
                 show_row_menu('raw-�')
                 assert menu_item('Open in New Tab')['enabled'] and menu_item(background_tab)['enabled']
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['contextVisible'], 'close the restored menu')
-                record('a held stale action opens no background tab and a full strip disables both tab-opening actions')
+                record('a stale held action opens nothing and the capacity limit never opens a partial folder batch')
                 if remote:
                     remote.configure_output(original_output['width'], original_output['height'], original_output['scale'])
                     wait(lambda: (output := state()['outputs'][0])['width'] == original_output['width']

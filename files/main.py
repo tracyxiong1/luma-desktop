@@ -1510,8 +1510,30 @@ class Browser(QAbstractListModel):
     @Slot(int)
     @Slot(int, bool)
     def openFolderTab(self, index, background=False):
+        if background:
+            self.open_background_tabs(index)
+            return
         if path := self.folder_tab_path(index):
-            self.open_tab(path, activate=not background)
+            self.open_tab(path)
+
+    @staticmethod
+    def background_folder_count(rows):
+        return len(rows) if all(row['directory'] and row['readable'] and not row['unavailable'] for row in rows) else 0
+
+    def open_background_tabs(self, index):
+        tab = self.current
+        if (self._closing or tab.loading or not 0 <= index < len(tab.rows)
+                or tab.rows[index]['_name'] not in tab.selection):
+            return
+        rows = [row for row in tab.rows if row['_name'] in tab.selection]
+        count = self.background_folder_count(rows)
+        if not count or len(self._tabs) + count > MAX_TABS:
+            return
+        tabs = [Tab(self._next_id + offset, [row['_path']]) for offset, row in enumerate(rows)]
+        self._tabs.extend(tabs)
+        self._next_id += count
+        self.save_tab_state()
+        self.publish(tabs=True)
 
     @Slot(int, result='QVariantMap')
     def menuActions(self, index):
@@ -1526,8 +1548,11 @@ class Browser(QAbstractListModel):
         available = all(entry.get('_identity') for entry in items)
         folder_target = self.selected_folder_target(index)
         can_favorite = self._favorites is not None and folder_target is not None
+        background_count = self.background_folder_count(items)
         return dict(folder=single and row['directory'], readable=row['readable'],
                     openInNewTab=self.folder_tab_path(index) is not None,
+                    backgroundTabCount=background_count,
+                    openInBackgroundTabs=0 < background_count <= MAX_TABS - len(self._tabs),
                     openInNewWindow=folder_target is not None,
                     openInTerminal=folder_target is not None,
                     favoriteAction=can_favorite,
@@ -1675,32 +1700,25 @@ class Browser(QAbstractListModel):
     def newTab(self):
         self.open_tab(self.current.path)
 
-    def open_tab(self, path, *, activate=True):
+    def open_tab(self, path):
         if self._closing: return False
         if len(self._tabs) >= MAX_TABS:
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return False
-        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]), activate=activate)
+        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]))
         return True
 
-    def insert_tab(self, index, tab, *, activate=True):
-        if activate:
-            self.cancel()
-            self.beginResetModel()
-            tab.loading = True
+    def insert_tab(self, index, tab):
+        self.cancel()
+        self.beginResetModel()
+        tab.loading = True
         self._tabs.insert(index, tab)
         self._next_id += 1
-        if activate:
-            self._active = index
-            self.endResetModel()
-        else:
-            if index <= self._active:
-                self._active += 1
-            self.save_tab_state()
-        self.publish(path=activate, tabs=True)
-        if activate:
-            self.refresh()
+        self._active = index
+        self.endResetModel()
+        self.publish(path=True, tabs=True)
+        self.refresh()
 
     def copy_tab_view(self, source, identity):
         if not source.selection_pending:
