@@ -59,6 +59,15 @@ class FavoriteDrop:
     target: dict | None = None
 
 
+@dataclass(frozen=True)
+class NavigationProbe:
+    path: str
+    navigation_revision: int
+    selection_revision: int | None = None
+    link_identity: dict | None = None
+    target_identity: dict | None = None
+
+
 @dataclass
 class Tab:
     identity: int
@@ -545,13 +554,25 @@ class Browser(QAbstractListModel):
     def selectionRevision(self):
         return str(self._selection_revision)
 
+    def sole_selection(self):
+        tab = self.current
+        if self._closing or tab.loading or len(tab.selection) != 1:
+            return None
+        if 0 <= tab.selected_row < len(tab.rows):
+            focused = tab.rows[tab.selected_row]
+            if focused['_name'] in tab.selection:
+                return focused
+        return next((row for row in tab.rows if row['_name'] in tab.selection), None)
+
+    @Property(bool, notify=changed)
+    def canShowOriginal(self):
+        row = self.sole_selection()
+        return bool(row and row['link'] and row.get('_identity'))
+
     @Slot(result='QVariantMap')
     def selectedProperties(self):
         tab = self.current
-        if tab.loading or len(tab.selection) != 1:
-            return {}
-        selected = next(iter(tab.selection))
-        row = next((item for item in tab.rows if item['_name'] == selected), None)
+        row = self.sole_selection()
         if not row or not (identity := row.get('_identity')):
             return {}
         mode = identity['mode']
@@ -591,6 +612,9 @@ class Browser(QAbstractListModel):
             self.nameFilterChanged.emit()
             self.pathChanged.emit()
             self._crumb_model.update(self.current.path)
+        elif (self._address_probe is not None and self._address_probe.link_identity is not None
+              and self._address_probe.selection_revision != self._selection_revision):
+            self.clear_address_request()
         if tabs:
             self._tab_model.update(self.tab_entries())
             self.tabsChanged.emit()
@@ -848,9 +872,9 @@ class Browser(QAbstractListModel):
             self.changed.emit()
             QTimer.singleShot(0, self.closeReady.emit)
 
-    def start_metadata_reader(self, process, path, operation, pending, completed):
+    def start_metadata_reader(self, process, path, operation, pending, completed, **details):
         self._readers.add(process)
-        request = {'path': path, 'parent_pid': os.getpid(), operation: True}
+        request = {'path': path, 'parent_pid': os.getpid(), operation: True, **details}
 
         def started():
             if not pending():
@@ -1225,7 +1249,18 @@ class Browser(QAbstractListModel):
         if path.endswith('/') or resolved == self.current.path:
             self.go(resolved)
             return
-        self._address_probe = (resolved, self._navigation_revision)
+        self._address_probe = NavigationProbe(resolved, self._navigation_revision)
+        self.start_address_reader()
+        self.publish()
+
+    @Slot()
+    def showOriginal(self):
+        row = self.sole_selection()
+        if not row or not row['link'] or not (identity := row.get('_identity')):
+            return
+        self.clear_address_request()
+        self._address_probe = NavigationProbe(row['_path'], self._navigation_revision,
+                                              self._selection_revision, identity, row.get('_target_identity'))
         self.start_address_reader()
         self.publish()
 
@@ -1235,7 +1270,8 @@ class Browser(QAbstractListModel):
         # after the previous worker exits.
         if self._closing or probe is None or self._address_reader is not None:
             return
-        path, revision = probe
+        path = probe.path
+        original = probe.link_identity is not None
         process = self._address_reader = QProcess(self)
 
         def completed(reply):
@@ -1244,16 +1280,28 @@ class Browser(QAbstractListModel):
                 self.start_address_reader()
                 return
             self._address_probe = None
-            if revision != self._navigation_revision:
+            if (probe.navigation_revision != self._navigation_revision
+                    or (original and probe.selection_revision != self._selection_revision)):
                 self.publish()
                 return
-            if reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
+            if original:
+                if reply and (target := reply.get('path')):
+                    if target == '/':
+                        self.go(target)
+                    else:
+                        self.reveal_address_entry(target, reply['identity'])
+                else:
+                    self._address_error = (reply or {}).get('error', 'The original item could not be found or accessed.')
+                    self.publish()
+            elif reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
                 self.reveal_address_entry(path, identity)
             else:
                 self.go(path)
 
-        self.start_metadata_reader(process, path, 'address_probe',
-                                   lambda: self._address_probe is probe, completed)
+        operation = 'original_probe' if original else 'address_probe'
+        details = dict(link_identity=probe.link_identity, target_identity=probe.target_identity) if original else {}
+        self.start_metadata_reader(process, path, operation,
+                                   lambda: self._address_probe is probe, completed, **details)
 
     def reveal_address_entry(self, path, identity):
         folder, name = os.path.split(path)
@@ -1395,6 +1443,7 @@ class Browser(QAbstractListModel):
         return dict(folder=single and row['directory'], readable=row['readable'],
                     openInNewTab=self.folder_tab_path(index) is not None,
                     pasteInto=single and self.folder_row_target(tab, index) is not None,
+                    original=single and available and row['link'],
                     preview=single and not row['directory'] and row['readable'],
                     openWith=available and len(items) <= 64
                     and all(not entry['directory'] and entry['readable'] for entry in items),

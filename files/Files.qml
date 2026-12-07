@@ -440,9 +440,16 @@ ApplicationWindow {
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) fileOpener.showSelected()
         }
+        ContextAction {
+            text: showOriginalAction.text
+            included: fileMenu.actions.original === true && !fileMenu.backgroundMenu
+            enabled: showOriginalAction.enabled
+            onTriggered: if (fileMenu.current()) showOriginalAction.trigger()
+        }
         MenuSeparator {
             readonly property bool included: !fileMenu.backgroundMenu && (fileMenu.actions.folder === true
-                                             || fileMenu.actions.preview === true || fileMenu.actions.openWith === true)
+                                             || fileMenu.actions.preview === true || fileMenu.actions.openWith === true
+                                             || fileMenu.actions.original === true)
             visible: included
             height: included ? implicitHeight : 0
         }
@@ -1723,6 +1730,17 @@ ApplicationWindow {
                         text: modelData
                     }
                 }
+                Button {
+                    id: propertiesShowOriginal
+                    Layout.columnSpan: 2
+                    visible: propertiesDialog.snapshot.link === true
+                    enabled: showOriginalAction.enabled
+                    text: showOriginalAction.text
+                    onClicked: {
+                        propertiesDialog.close()
+                        showOriginalAction.trigger()
+                    }
+                }
             }
         }
     }
@@ -2433,6 +2451,12 @@ ApplicationWindow {
         enabled: browser.selectedCount === 1 && !browser.busy
         onTriggered: propertiesDialog.showSelection()
     }
+    Action {
+        id: showOriginalAction
+        text: qsTr("Show Original")
+        enabled: browser.canShowOriginal
+        onTriggered: browser.showOriginal()
+    }
     Shortcut {
         sequences: ["Alt+Return", "Alt+Enter"]
         enabled: propertiesAction.enabled && root.listShortcutEnabled
@@ -3101,6 +3125,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "pasteFiles"; command: pasteFilesAction }
                     CompactActionItem { objectName: "duplicateFiles"; command: duplicateAction }
                     CompactActionItem { objectName: "fileProperties"; command: propertiesAction }
+                    CompactActionItem { objectName: "showOriginal"; included: browser.canShowOriginal; command: showOriginalAction }
                     CompactActionItem { objectName: "copyTask"; command: copyAction }
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
@@ -4579,6 +4604,7 @@ ApplicationWindow {
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
             propertiesVisible: propertiesDialog.visible,
             properties: propertiesDialog.visible ? propertiesDialog.snapshot : ({}),
+            propertiesShowOriginal: propertiesDialog.visible && propertiesShowOriginal.visible ? box(propertiesShowOriginal) : ({}),
             propertiesClose: propertiesDialog.visible ? box(propertiesDialog.standardButton(Dialog.Close)) : ({}),
             propertiesScroll: propertiesDialog.visible ? propertiesScroll.contentY : 0,
             contextOpenArmed: defaultOpen.handle.length > 0,

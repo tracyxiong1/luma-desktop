@@ -345,6 +345,23 @@ def checked_scan(request, folder):
     return entries, not access(path, os.W_OK), links
 
 
+def resolve_original(path, link_identity, target_identity):
+    try:
+        if stat_identity(os.lstat(path)) != link_identity:
+            return {'error': 'The selected link changed. Select it again.'}
+        target = os.path.realpath(path, strict=True)
+        identity = stat_identity(os.lstat(target))
+        if identity != stat_identity(os.stat(path)):
+            return {'error': 'The link target changed. Select the link again.'}
+        if target_identity is None or any(identity[key] != target_identity[key] for key in ('dev', 'ino')):
+            return {'error': 'The link target changed. Select the link again.'}
+        if stat_identity(os.lstat(path)) != link_identity:
+            return {'error': 'The selected link changed. Select it again.'}
+    except OSError:
+        return {'error': 'The original item could not be found or accessed.'}
+    return {'path': target, 'identity': identity}
+
+
 def main():
     request = json.loads(sys.stdin.readline())
     libc = ctypes.CDLL(None, use_errno=True)
@@ -415,6 +432,9 @@ def main():
 
     try:
         path = request['path']
+        if request.get('original_probe'):
+            emit(resolve_original(path, request['link_identity'], request['target_identity']))
+            return 0
         if request.get('address_probe'):
             try:
                 entry = os.lstat(path)
