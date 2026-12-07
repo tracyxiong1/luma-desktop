@@ -159,7 +159,7 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 回收站的 **Filter** 或 **Ctrl+F** 可按名称筛选全部页面。输入时无需区分大小写，按 **Enter** 聚焦首个匹配项。**Clear Filter** 或在筛选框按 **Esc** 可恢复全部条目。已有勾选跨筛选保留，清空回收站需要先清除筛选。[名称筛选验收](../docs/verification/2026-12-07-m2-files-trash-name-filter-b9f37eb.md)
 
-勾选条目后，可用 **Delete Selected…** 永久删除已选条目，范围包含在其他页面或被当前筛选隐藏的勾选项。确认框显示总数并默认聚焦 **Cancel**。任务逐项检查条目是否变更，变更的条目保留并可在 **Queue → Details** 查看原因。永久删除无法撤销。
+勾选条目后，可用 **Delete Selected…** 永久删除已选条目，范围包含在其他页面或被当前筛选隐藏的勾选项。确认框显示总数并默认聚焦 **Cancel**。任务逐项检查条目是否变更，变更的条目保留并可在 **Queue → Details** 查看原因。永久删除无法撤销。[批量删除验收](../docs/verification/2026-12-07-m2-files-trash-delete-selection-5d16ce8.md)
 
 回收站的 **Empty Trash…** 会显示跨页、跨卷的项目总数，并提交这份已确认清单。确认框打开后新增或替换的条目会保留，任务结果可从 **Queue → Details** 查看。[清空回收站验收](../docs/verification/2026-12-07-m2-files-trash-empty-9bdff6d.md)
 
