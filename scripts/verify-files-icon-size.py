@@ -123,26 +123,51 @@ def exercise(desk, home, profile, record, *, screenshot):
     wait(lambda: view().get('iconView') and view()['columns'] == medium['columns'], 'the grid restores medium')
     record('switching to list and back keeps the saved icon size and current selection')
 
-    if desk.remote:
-        desk.remote.configure_output(640, 480, 1.5)
-        wait(lambda: view().get('scale') == 1.5 and not desk.window(FILES)['layout_pending'],
-             'the authenticated output reaches 1.5x scale')
+    def resize_client(width, height=None):
         frame = view()['resizeFrame']
-        corner = next(handle for handle in frame['handles'] if handle['name'] == 'bottomRight')
+        name = 'right' if height is None else 'bottomRight'
+        corner = next(handle for handle in frame['handles'] if handle['name'] == name)
         x, y = point(dict(x=frame['origin']['x'] + corner['x'], y=frame['origin']['y'] + corner['y'],
                           width=corner['w'], height=corner['h']))
+        scale = desk.state()['outputs'][0]['scale']
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
             wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': corner['edges'], 'sent': True},
                  'Files requests an interactive resize through the real window handle')
-            desk.send('mousemove', x - round((frame['width'] - 400) * 1.5),
-                      y - round((frame['height'] - 240) * 1.5))
-            wait(lambda: view().get('compactWidth'), 'the remote window reaches the compact layout')
+            desk.send('mousemove', x - round((frame['width'] - width) * scale),
+                      y if height is None else y - round((frame['height'] - height) * scale))
+            wait(lambda: abs(view()['resizeFrame']['width'] - width) <= 2, 'the real Files window reaches the requested width')
         finally:
             desk.send('mouseup', 1)
-    else:
-        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '380', '250'],
+        wait(lambda: not desk.window(FILES)['layout_pending'], 'Files completes its resize')
+
+    def resize_host(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: (ui := view()).get('scale') == 1.5 and ui['resizeFrame']['width'] <= 640
+             and ui['resizeFrame']['height'] <= 480 and not desk.window(FILES)['layout_pending'],
+             'the authenticated output reaches 1.5x scale')
+        resize_client(624)
+    else:
+        resize_host(620, 600)
+    narrow = wait(lambda: (ui := view()).get('iconSizeControl') and 620 <= ui['resizeFrame']['width'] <= 626 and ui,
+                  'Files shows a full toolbar just above the compact breakpoint')
+    frame_width = narrow['resizeFrame']['width']
+    toolbar = [narrow[name] for name in ('sort', 'descending', 'hidden', 'iconSizeControl', 'changeView')]
+    assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(toolbar, toolbar[1:])), toolbar
+    assert all(0 <= box['x'] < box['x'] + box['width'] <= frame_width for box in toolbar), (frame_width, toolbar)
+    assert narrow['listing']['x'] + narrow['listing']['width'] <= frame_width
+    set_size(2)
+    set_size(1)
+    record('all view controls fit and remain actionable just above the compact breakpoint')
+
+    if desk.remote:
+        resize_client(560, 240)
+    else:
+        resize_host(550, 320)
     compact = wait(lambda: (ui := view()).get('compactWidth') and not ui.get('iconSizeControl')
                    and ui['compactActionsButton']['enabled'] and not desk.window(FILES)['layout_pending'] and ui,
                    'the compact Actions menu replaces the wide chooser')

@@ -17,7 +17,7 @@ ApplicationWindow {
     color: "transparent"
     readonly property bool compactHeight: height < 400
     readonly property bool shortBrowser: height < 262
-    readonly property bool compactWidth: width < 540 || shortBrowser
+    readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property QtObject popupForAddress: null
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
