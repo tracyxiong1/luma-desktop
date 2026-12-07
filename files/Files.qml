@@ -2461,10 +2461,24 @@ ApplicationWindow {
         shortHeading: itemName
         regularWidth: Math.min(440, root.contentItem.width - 24)
         regularHeight: Math.min(174, root.contentItem.height - 16)
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onOpened: {
-            standardButton(Dialog.Ok).text = qsTr("Delete")
-            standardButton(Dialog.Cancel).forceActiveFocus(Qt.OtherFocusReason)
+        onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
+        onRejected: Qt.callLater(() => trashContents.view.forceActiveFocus(Qt.OtherFocusReason))
+        footer: DialogButtonBox {
+            Button {
+                id: trashDeleteCancel
+                text: qsTr("Cancel")
+                DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                Keys.onReturnPressed: trashDelete.reject()
+                Keys.onEnterPressed: trashDelete.reject()
+            }
+            Button {
+                id: trashDeleteAccept
+                text: qsTr("Delete")
+                DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
+                Keys.onReturnPressed: trashDelete.accept()
+                Keys.onEnterPressed: trashDelete.accept()
+                onClicked: trashDelete.accept()
+            }
         }
         onAccepted: {
             if (fileTasks.deleteTrashItem(itemId)) {
@@ -4781,8 +4795,8 @@ ApplicationWindow {
             trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
             trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
-            trashDeleteAccept: trashDelete.visible ? box(trashDelete.standardButton(Dialog.Ok)) : ({}),
-            trashDeleteCancel: trashDelete.visible ? box(trashDelete.standardButton(Dialog.Cancel)) : ({}),
+            trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),
+            trashDeleteCancel: trashDelete.visible ? box(trashDeleteCancel) : ({}),
             trashNext: trashBrowser.visible ? box(trashNext) : ({}),
             trashClose: trashBrowser.visible ? box(trashBrowser.standardButton(Dialog.Close)) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
