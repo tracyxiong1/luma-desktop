@@ -1,11 +1,11 @@
 """Inspect and explicitly roll back interrupted file tasks without overwriting."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import uuid
 
 import task_worker as w
+from trash_entries import check_directory_bindings
 
 
 class Blocked(ValueError): pass
@@ -103,6 +103,7 @@ def inspect(request, channel, directory):
                     raise Blocked('A previous location is now occupied. Recovery will not overwrite it: '+source)
                 if info:
                     item=trash_item_at_location(info, binding)
+                    check_directory_bindings(item)
                     if not item.get('info_text'):raise Blocked('Trash metadata is incomplete. Inspect its recorded locations manually.')
                     meta=Path(item['info'])
                     current=meta.read_text() if meta.exists() else None
@@ -165,26 +166,8 @@ def apply(request, channel, directory):
                 item=dict(action['item'],identity=current['identity'])
                 task.restore(item, action['destination'], expected_contents=action['expected'], allow_missing_info=True)
             elif kind=='retrash':
-                item=action['item'];info=Path(item['info'])
-                w.secure_dir(info.parent);w.secure_dir(Path(item['path']).parent)
-                created_info = False
-                try:
-                    fd=os.open(info,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-                    with os.fdopen(fd,'w') as output:
-                        output.write(item['info_text']);output.flush();os.fsync(output.fileno())
-                    w.sync_directory(info.parent)
-                except FileExistsError:
-                    if info.read_text()!=item['info_text']:raise Blocked('Trash metadata changed; nothing was overwritten.')
-                else:
-                    created_info = True
-                try:
-                    task.mutate(source, action['destination'], dict(action='trash', item=item),
-                                expected_source=current['identity'], expected_contents=action['expected'])
-                except (w.DestinationOccupied, w.SourceChanged):
-                    if created_info and w.trash_info_matches(item):
-                        info.unlink(missing_ok=True)
-                        w.sync_directory(info.parent)
-                    raise
+                task.retrash(source, action['item'], expected_source=current['identity'],
+                             expected_contents=action['expected'], allow_existing_info=True)
             else:
                 task.mutate(source, action['destination'], expected_source=current['identity'],
                             expected_contents=action['expected'])
@@ -194,7 +177,8 @@ def apply(request, channel, directory):
             info=step.get('trash_info')
             if info and info['action']=='trash':
                 item=trash_item_at_location(info, binding);meta=Path(item['info'])
-                if not w.exists(item['path']) and meta.exists() and meta.read_text()==item['info_text']:
+                check_directory_bindings(item)
+                if not w.exists(item['path']) and w.trash_info_matches(item):
                     meta.unlink();w.sync_directory(meta.parent)
         if 'undo_start' in value:
             for field in ('trash','source_trash','replaced'):

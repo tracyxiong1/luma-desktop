@@ -48,6 +48,33 @@ def open_trash(root):
     return private_directory(root) and private_directory(root/'files')
 
 
+def directory_bindings(item):
+    items = Path(item['path']).parent
+    root = items.parent
+    locations = {'root': root, 'files': items, 'info': Path(item['info']).parent}
+    if items != root/'files' or locations['info'] != root/'info':
+        raise ValueError('The original Trash location changed. The item has been kept.')
+    bindings = {}
+    for name, path in locations.items():
+        try:
+            info = path.lstat()
+        except OSError as error:
+            raise ValueError('The original Trash location changed. The item has been kept.') from error
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('The original Trash location changed. The item has been kept.')
+        bindings[name] = dict(dev=info.st_dev, ino=info.st_ino)
+    return bindings
+
+
+def check_directory_bindings(item):
+    expected = item.get('trash_directories')
+    if expected is None:
+        return
+    root = Path(item['path']).parent.parent
+    if directory_bindings(item) != expected or not any(candidate == root for candidate, _, _ in trash_roots()):
+        raise ValueError('The original Trash location changed. The item has been kept.')
+
+
 def read_info(path, base, home):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     with os.fdopen(fd, 'rb') as stream:
@@ -150,4 +177,5 @@ def restore_entry(selected):
         raise ValueError('The original folder is no longer available.')
     if parent_identity['dev'] != current['identity']['dev']:
         raise ValueError('The original folder is now on a different filesystem.')
+    current['trash_directories'] = directory_bindings(current)
     return current, parent/original.name, parent_identity

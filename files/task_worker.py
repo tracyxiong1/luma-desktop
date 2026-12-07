@@ -549,7 +549,7 @@ class Task:
 
     def mutate(self, source, target, trash_info=None, copy_snapshot=None, *,
                expected_source=None, expected_contents=None, published_copy=None,
-               publish_to_destination=False):
+               publish_to_destination=False, before_rename=None):
         target = Path(target)
         source_path = Path(source)
         creating_folder = publish_to_destination and self.value['operation'] == 'mkdir'
@@ -577,6 +577,12 @@ class Task:
             steps = self.value['mutations']
         steps.append(step)
         self.update()
+        if before_rename is not None:
+            try:
+                before_rename()
+            except DestinationOccupied:
+                steps.pop()
+                raise
         if publish_to_destination and not self.destination_parent_matches(target.parent):
             steps.pop()
             raise ValueError(FOLDER_CHANGED if creating_folder else DESTINATION_FOLDER_CHANGED)
@@ -639,12 +645,71 @@ class Task:
 
     def restore(self, item, destination, *, expected_source=None, expected_contents=None,
                 allow_missing_info=False, publish_to_destination=False):
+        from trash_entries import check_directory_bindings
+        check_directory_bindings(item)
+
         def commit(source, target):
             self.mutate(source, target, dict(action='restore', item=item),
                         expected_source=expected_source or item.get('identity'), expected_contents=expected_contents,
                         publish_to_destination=publish_to_destination)
 
         restore_trash(item, destination, commit, allow_missing_info=allow_missing_info)
+
+    def retrash(self, source, item, *, expected_source, expected_contents, allow_existing_info=False):
+        from trash_entries import check_directory_bindings
+
+        info = Path(item['info'])
+        target = Path(item['path'])
+        bindings = item.get('trash_directories')
+        changed = 'The original Trash location changed. The item has been kept.'
+        check_directory_bindings(item)
+        if bindings is None:
+            secure_dir(info.parent)
+            secure_dir(target.parent)
+        if exists(target) or (exists(info) and not allow_existing_info):
+            raise DestinationOccupied('The original Trash slot is occupied; nothing was overwritten.')
+
+        created = False
+
+        def publish_info():
+            nonlocal created
+            try:
+                check_directory_bindings(item)
+            except ValueError as error:
+                raise DestinationOccupied(changed) from error
+            temporary = info.with_name('.luma-trashinfo-' + uuid.uuid4().hex)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                    output.write(item['info_text'])
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    rename_new(temporary, info)
+                except FileExistsError as error:
+                    if not allow_existing_info or not trash_info_matches(item):
+                        raise DestinationOccupied('Trash metadata is occupied; nothing was overwritten.') from error
+                else:
+                    created = True
+                    sync_directory(info.parent)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+        try:
+            if bindings is not None:
+                self.open_destination_parent(target.parent, bindings['files'], changed)
+            self.mutate(source, target, dict(action='trash', item=item), expected_source=expected_source,
+                        expected_contents=expected_contents, publish_to_destination=bindings is not None,
+                        before_rename=publish_info)
+        except (DestinationOccupied, SourceChanged):
+            if created and trash_info_matches(item):
+                info.unlink(missing_ok=True)
+                sync_directory(info.parent)
+            raise
+        finally:
+            if bindings is not None and getattr(self, 'destination_parent_fd', None) is not None:
+                os.close(self.destination_parent_fd)
+                self.destination_parent_fd = None
 
     def progress(self, amount=0):
         self.channel.poll();self.value['bytes_done']+=amount
@@ -809,7 +874,9 @@ class Task:
             self.update('committing')
             self.restore(item, destination, publish_to_destination=True)
             step = self.value['mutations'][-1]
-            self.update('completed', output_identity=step['result_identity'], message='Restored from Trash.')
+            fingerprints = {key: step[key] for key in ('fingerprint', 'hardlink_fingerprint', 'metadata_fingerprint')}
+            self.update('completed', output_identity=step['result_identity'], undo_available=True,
+                        restored_trash=item, message='Restored from Trash.', **fingerprints)
             return
         operation=request['operation'];source=absolute_item(request['source'])
         self.value['source']=source
@@ -975,7 +1042,10 @@ def undo(request, channel, directory):
     path=directory/(task_id+'.json');value=json.loads(path.read_text())
     if value['state']!='completed'or not value.get('undo_available'):raise ValueError('This task cannot be undone')
     output=value['destination']
-    current=identity(output)
+    try:
+        current=identity(output)
+    except FileNotFoundError as error:
+        raise ValueError('The task result is no longer available.') from error
     # A later task's rename and undo legitimately update ctime. The same inode,
     # remaining metadata and full content digest still identify this result.
     if (any(current[k]!=v for k,v in value['output_identity'].items() if k!='ctime')
@@ -996,7 +1066,7 @@ def undo(request, channel, directory):
         if not exists(backup) or not trash_info_matches(item):
             raise ValueError(TRASH_ENTRY_CHANGED)
         backup_identities[key] = identity(backup)
-        if item.get('identity') and backup_identities[key] != item['identity']:
+        if backup != output and item.get('identity') and backup_identities[key] != item['identity']:
             raise ValueError(TRASH_ENTRY_CHANGED)
         # The output of a Trash task has already been checked above.
         if backup != output and (receipt := trash_receipts.get(backup)) is not None:
@@ -1014,6 +1084,8 @@ def undo(request, channel, directory):
             value['undo_trash'] = task.trash(output, 'undo_trash', expected_source=current, expected_contents=value)
         elif operation == 'trash':
             task.restore(value['trash'], source, expected_source=current, expected_contents=value)
+        elif operation == 'restore_trash':
+            task.retrash(output, value['restored_trash'], expected_source=current, expected_contents=value)
         elif value.get('source_trash'):
             original = value['source_trash']
             task.restore(original, source, expected_source=backup_identities['source_trash'],
