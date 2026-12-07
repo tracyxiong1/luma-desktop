@@ -2356,6 +2356,7 @@ ApplicationWindow {
         readonly property var view: fileTasks.trashView
         readonly property int page: view.page || 0
         readonly property int pages: view.pages || 1
+        readonly property bool inlineActions: shortPanel || root.shortBrowser
         readonly property int emptyCount: fileTasks.trashEmptyCount
         onOpened: fileTasks.showTrashPage(0)
         onClosed: fileTasks.dismissTrash()
@@ -2422,20 +2423,20 @@ ApplicationWindow {
                     required property var modelData
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
-                    columns: trashBrowser.shortPanel ? 2 : 1
+                    columns: trashBrowser.inlineActions ? 2 : 1
                     Label {
                         Layout.row: 0
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: modelData.name
                         textFormat: Text.PlainText
-                        wrapMode: trashBrowser.shortPanel ? Text.NoWrap : Text.WrapAnywhere
+                        wrapMode: trashBrowser.inlineActions ? Text.NoWrap : Text.WrapAnywhere
                         elide: Text.ElideRight
                         font.bold: true
                     }
                     Label {
                         Layout.row: 1
-                        Layout.columnSpan: trashBrowser.shortPanel ? 2 : 1
+                        Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
                         Layout.fillWidth: true
                         text: modelData.location || qsTr("Original location unavailable")
                         textFormat: Text.PlainText
@@ -2443,15 +2444,15 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.row: 2
-                        Layout.columnSpan: trashBrowser.shortPanel ? 2 : 1
+                        Layout.columnSpan: trashBrowser.inlineActions ? 2 : 1
                         Layout.fillWidth: true
                         visible: !!modelData.deleted
                         text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
                         textFormat: Text.PlainText
                     }
                     RowLayout {
-                        Layout.row: trashBrowser.shortPanel ? 0 : 3
-                        Layout.column: trashBrowser.shortPanel ? 1 : 0
+                        Layout.row: trashBrowser.inlineActions ? 0 : 3
+                        Layout.column: trashBrowser.inlineActions ? 1 : 0
                         objectName: "trash-item-actions"
                         Button {
                             objectName: "restore-trash-" + modelData.id
@@ -2476,7 +2477,7 @@ ApplicationWindow {
                         }
                         Button {
                             objectName: "delete-trash-" + modelData.id
-                            text: trashBrowser.shortPanel ? qsTr("Delete…") : qsTr("Delete Permanently…")
+                            text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Permanently…")
                             Accessible.name: qsTr("Delete permanently")
                             Accessible.description: modelData.location || modelData.name
                             enabled: !trashBrowser.view.loading
