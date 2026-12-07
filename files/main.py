@@ -1442,11 +1442,11 @@ class Browser(QAbstractListModel):
     @Slot(int)
     def select(self,index):self.pick(index,0)
 
-    def folder_row_target(self, tab, index):
+    def folder_row_target(self, tab, index, *, writable=True):
         if tab.loading or not 0 <= index < len(tab.rows):
             return None
         row = tab.rows[index]
-        if not row['directory'] or not row['readable'] or row['read_only'] or row['unavailable']:
+        if not row['directory'] or not row['readable'] or row['unavailable'] or (writable and row['read_only']):
             return None
         identity = row.get('_identity')
         if not identity:
@@ -1457,6 +1457,22 @@ class Browser(QAbstractListModel):
                 return None
             return dict(target, identity=row['_directory_identity'], link_identity=identity)
         return dict(target, identity={key: identity[key] for key in ('dev', 'ino')})
+
+    def terminal_folder(self, index):
+        tab = self.current
+        if index == -1:
+            if not self.canOpenTerminal:
+                return None
+            return dict(path=tab.path, entry=tab.directory_entry_identity, directory=tab.directory_identity)
+        if (self._closing or not 0 <= index < len(tab.rows)
+                or tab.selection != {tab.rows[index]['_name']}):
+            return None
+        target = self.folder_row_target(tab, index, writable=False)
+        if target is None:
+            return None
+        entry = target.get('link_identity', target['identity'])
+        return dict(path=target['path'], entry={key: entry[key] for key in ('dev', 'ino')},
+                    directory=target['identity'])
 
     def folder_tab_path(self, index):
         tab = self.current
@@ -1485,6 +1501,7 @@ class Browser(QAbstractListModel):
         available = all(entry.get('_identity') for entry in items)
         return dict(folder=single and row['directory'], readable=row['readable'],
                     openInNewTab=self.folder_tab_path(index) is not None,
+                    openInTerminal=self.terminal_folder(index) is not None,
                     pasteInto=single and self.folder_row_target(tab, index) is not None,
                     original=single and available and row['link'],
                     preview=single and not row['directory'] and row['readable'],

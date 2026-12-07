@@ -27,7 +27,7 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 """
 
 
-def exercise(desk, home, product, foot, record, *, files_folder=False):
+def exercise(desk, home, product, foot, record, *, files_folder=False, selected_folder=False):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
 
@@ -183,6 +183,11 @@ def exercise(desk, home, product, foot, record, *, files_folder=False):
         files_id = 'org.luma.Files'
         destination = home/"--literal 中文 $HOME; 100%"
         destination.mkdir()
+        if selected_folder:
+            readonly = project/'read-only target'
+            readonly.mkdir(mode=0o555)
+            link = home/'Terminal folder link'
+            link.symlink_to(readonly)
         files = desk.open_app('Files', files_id)
 
         def files_state():
@@ -191,10 +196,81 @@ def exercise(desk, home, product, foot, record, *, files_folder=False):
         def files_ui():
             return files_state().get('ui', {})
 
-        row = wait(lambda: next((item['geometry'] for item in files_ui().get('visibleRows', [])
-                                if item['name'] == destination.name), None),
-                   'Files lists the folder without converting its name into keystrokes')
-        desk.click(files, row)
+        def folder_row(path):
+            return wait(lambda: next((item['geometry'] for item in files_ui().get('visibleRows', [])
+                                     if item['name'] == path.name), None),
+                        'Files presents the original folder row')
+
+        def terminal_item():
+            return wait(lambda: next((item['geometry'] for item in files_ui().get('contextEntries', [])
+                                     if item['text'] == 'Open in Terminal' and item['geometry']['enabled']), None),
+                        'the Files menu offers Open in Terminal')
+
+        def opened_terminal(expected):
+            terminal = wait(lambda: next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID
+                                         and w['id'] != window['id'] and w['active'] and w['buffer']), None),
+                            'Files opens an independent visible Terminal')
+            child, parent, directory, term, tty = wait(
+                lambda: state if (state := init.read_text().splitlines())[1] == str(terminal['pid']) else None,
+                'the Terminal child reports the directory inherited from Files')
+            assert directory == str(expected) and term == 'foot' and tty != original_pty
+            assert Path(f'/proc/{child}/cwd').resolve() == expected
+            owner = wait(lambda: row if (row := launch_state(terminal['pid'])) and row['state'] == 'running'
+                         and terminal['id'] in row['window_ids'] else None, 'the Terminal belongs to the application service')
+            assert int(parent) == owner['pid'] and terminal['pid'] != files['pid']
+            wait(lambda: not shell_state().get('content_open', {}).get('request'), 'the launch settles after the window maps')
+            return terminal, directory, tty
+
+        def exit_new_terminal(terminal):
+            enter('exit 0')
+            wait(lambda: (row := launch_state(terminal['pid'])) and row['exit_code'] == 0
+                 and not any(w['id'] == terminal['id'] for w in desk.state()['windows']),
+                 'closing the new Terminal leaves the previous window running')
+
+        if selected_folder:
+            def open_folder_menu(path):
+                desk.click(files, folder_row(path))
+                send('key', 'shift+F10')
+                return terminal_item()
+
+            desk.click(files, open_folder_menu(destination))
+            terminal, directory, tty = opened_terminal(destination)
+            assert files_state()['path'] == str(home)
+            exit_new_terminal(terminal)
+            record('the folder row opens an independent Terminal without navigating Files',
+                   directory=directory, terminal=terminal['id'], pty=tty)
+            activate_window_menu(desk.control, run, files['id'], send)
+
+            accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            actor = accessibility(desk.session, run)
+            try:
+                wait(lambda: actor.request('retarget', pid=files['pid']), 'Files becomes available in AT-SPI')
+                open_folder_menu(link)
+                actor.press('Open in Terminal', 'menu item')
+                def confirmation():
+                    chooser = shell_state().get('content_open', {})
+                    dialog = next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'content_dialog'
+                                   and w['visible'] and w['buffer']), None)
+                    button = chooser.get('ui', {}).get('open', {})
+                    return (chooser, dialog, button) if dialog and button.get('enabled') else None
+                chooser, dialog, button = wait(confirmation, 'AT-SPI opens the visible Terminal confirmation')
+                assert chooser['files'] == str(link)
+                assert all(w['app_id'] != APP_ID or w['id'] == window['id'] for w in desk.state()['windows'])
+                desk.click(dialog, button)
+                terminal, directory, tty = opened_terminal(readonly)
+                enter('pwd > "$HOME/readonly-terminal-dir.txt"')
+                result = home/'readonly-terminal-dir.txt'
+                wait(lambda: result.exists() and result.read_text().strip() == str(readonly),
+                     'the PTY reads the original linked folder without requiring write access')
+                exit_new_terminal(terminal)
+                record('the AT-SPI action confirms and opens the read-only target of the selected folder link',
+                       directory=directory, terminal=terminal['id'], pty=tty)
+            finally:
+                actor.close()
+                readonly.chmod(0o700)
+            activate_window_menu(desk.control, run, files['id'], send)
+
+        desk.click(files, folder_row(destination))
         send('key', 'Return')
         wait(lambda: files_state().get('path') == str(destination) and not files_state().get('busy'),
              'Files displays the folder with literal punctuation and Unicode')
@@ -205,10 +281,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False):
             offset = files['geometry_offset']
             send('mousemove', round((files['x'] - offset['x'] + viewport['x'] + viewport['width']/2)*scale),
                  round((files['y'] - offset['y'] + viewport['y'] + viewport['height']/2)*scale), 'click', 3)
-            box = wait(lambda: next((item['geometry'] for item in files_ui().get('contextEntries', [])
-                                     if item['text'] == 'Open in Terminal' and item['geometry']['enabled']), None),
-                       'the Files background menu offers Open in Terminal')
-            desk.click(files, box)
+            desk.click(files, terminal_item())
 
         def from_actions():
             desk.click(files, files_ui()['fileActionsButton'])
@@ -223,19 +296,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False):
             wait(lambda: (current := desk.window(files_id)) and current['active'], 'Files is the active application')
             files = desk.window(files_id)
             start()
-            terminal = wait(lambda: next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID
-                                         and w['id'] != window['id'] and w['active'] and w['buffer']), None),
-                            'Files opens a distinct visible Terminal without a chooser')
-            child, parent, directory, term, tty = wait(
-                lambda: state if (state := init.read_text().splitlines())[1] == str(terminal['pid']) else None,
-                'the Terminal child reports the directory inherited from Files')
-            assert directory == str(destination) and term == 'foot' and tty != original_pty
-            assert Path(f'/proc/{child}/cwd').resolve() == destination
-            owner = wait(lambda: row if (row := launch_state(terminal['pid'])) and row['state'] == 'running'
-                         and terminal['id'] in row['window_ids'] else None, 'the Terminal belongs to the application service')
-            assert int(parent) == owner['pid'] and terminal['pid'] != files['pid']
-            wait(lambda: not shell_state().get('content_open', {}).get('request'),
-                 'the direct launch settles without an open chooser')
+            terminal, directory, tty = opened_terminal(destination)
             if label == 'Actions keyboard':
                 activate_window_menu(desk.control, run, files['id'], send)
                 desk.click(files, files_ui()['chrome']['close'])
@@ -246,9 +307,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False):
             wait(lambda: output.exists() and output.read_text() == 'independent PTY\n',
                  'the focused Terminal runs a real command relative to the Files folder')
             output.unlink()
-            enter('exit 0')
-            wait(lambda: (row := launch_state(terminal['pid'])) and row['exit_code'] == 0,
-                 'closing the new Terminal leaves the previous window running')
+            exit_new_terminal(terminal)
             record(f'{label} opens a managed Terminal in the literal Files directory',
                    directory=directory, files=files['id'], terminal=terminal['id'], pty=tty,
                    files_closed=label == 'Actions keyboard')
@@ -281,7 +340,9 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--files-folder', action='store_true', help='Exercise the Files folder actions too')
+    parser.add_argument('--selected-folder', action='store_true', help='Also exercise the Files folder row and AT-SPI')
     args = parser.parse_args()
+    files_folder = args.files_folder or args.selected_folder
     product, launcher = ROOT, None
     flags = ('--with-ime', '--profile', args.profile)
     if args.installed_bundle:
@@ -311,11 +372,14 @@ def main():
     fixtures = (Path(__file__), *[ROOT/'scripts'/name for name in
                                  ('verify-session-profile.py', 'validation_remote.py', 'validation_dock.py')])
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
-    if args.files_folder:
+    if files_folder:
         for relative in ('files/Files.qml', 'files/main.py', 'files/open_content.py', 'shell/content_open.py',
                          'shell/ContentOpenWindow.qml', 'scripts/content_open_worker.py',
                          'scripts/application_content.py', 'scripts/application_exec_gate.py'):
             source_files[relative] = product/relative
+    if args.selected_folder:
+        for relative in ('scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py'):
+            source_files[relative] = ROOT/relative
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()})
     if args.installed_bundle:
@@ -327,15 +391,20 @@ def main():
 
     try:
         assert foot.is_file(), 'Prepare the patched foot runtime before testing'
+        environment = {'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}
+        if args.selected_folder:
+            environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
+            environment['GSETTINGS_SCHEMA_DIR'] = os.environ.get(
+                'GSETTINGS_SCHEMA_DIR', '/usr/share/glib-2.0/schemas')
         with helpers['launch'](run, home, None, demo=False, remote=args.remote_input,
                                extra_args=flags, session_root=product, launcher=launcher,
-                               extra_env={'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}) as (proc, session):
+                               extra_env=environment) as (proc, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product, foot, record,
-                                       files_folder=args.files_folder)
+                                       files_folder=files_folder, selected_folder=args.selected_folder)
                 finally:
                     if remote:
                         remote.close(control)

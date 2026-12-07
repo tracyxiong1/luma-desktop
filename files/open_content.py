@@ -46,35 +46,35 @@ class OpenContent(QObject):
     @Slot()
     def cancelDefault(self):self.press=None
 
-    def terminal_source(self):
-        if not self.browser.canOpenTerminal:
+    def terminal_source(self, index):
+        target = self.browser.terminal_folder(index)
+        if target is None:
             return None
-        tab = self.browser.current
-        return dict(uri=Path(tab.path).as_uri(), entry=dict(tab.directory_entry_identity),
-                    directory=dict(tab.directory_identity))
+        return dict(uri=Path(target['path']).as_uri(), entry=dict(target['entry']),
+                    directory=dict(target['directory']))
 
-    @Slot(str, result=str)
-    def beginTerminal(self, receipt):
+    @Slot(int, str, result=str)
+    def beginTerminal(self, index, receipt):
         self.press = None
-        source = self.terminal_source()
+        source = self.terminal_source(index)
         if self.socket is not None or not receipt or source is None:
             return ''
         handle = secrets.token_hex(16)
         self.press = (handle, self.browser.current.identity, source, receipt)
         return handle
 
-    @Slot(str, str)
-    def finishTerminal(self, handle, receipt):
+    @Slot(int, str, str)
+    def finishTerminal(self, index, handle, receipt):
         press, self.press = self.press, None
-        if (press is None or press[:3] != (handle, self.browser.current.identity, self.terminal_source())
+        if (press is None or press[:3] != (handle, self.browser.current.identity, self.terminal_source(index))
                 or not receipt or receipt == press[3]):
             self.publish('The original folder activation is unavailable. Try again.')
             return
         self.connect_request(dict(terminal_folder=press[2], activation=dict(press=press[3], release=receipt)))
 
-    @Slot()
-    def showTerminal(self):
-        source = self.terminal_source()
+    @Slot(int)
+    def showTerminal(self, index):
+        source = self.terminal_source(index)
         if source is None:
             return
         if self.socket is not None:

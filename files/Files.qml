@@ -183,7 +183,7 @@ ApplicationWindow {
             cancelActivation()
             if (inputValid) {
                 const receipt = fileOpener.inputReceipt()
-                handle = terminalFolder ? fileOpener.beginTerminal(receipt)
+                handle = terminalFolder ? fileOpener.beginTerminal(row, receipt)
                                         : fileOpener.beginDefault(row, receipt)
             }
             activationKey = key
@@ -199,7 +199,7 @@ ApplicationWindow {
             activationKey = 0
             if (!original.length) return
             if (!inputValid) fileOpener.cancelDefault()
-            else if (terminalFolder) fileOpener.finishTerminal(original, fileOpener.inputReceipt())
+            else if (terminalFolder) fileOpener.finishTerminal(row, original, fileOpener.inputReceipt())
             else fileOpener.finishDefault(original, fileOpener.inputReceipt())
         }
         function isActivationKey(key) {
@@ -238,7 +238,7 @@ ApplicationWindow {
         Accessible.onPressAction: {
             if (!inputValid) return
             cancelActivation()
-            if (terminalFolder) fileOpener.showTerminal()
+            if (terminalFolder) fileOpener.showTerminal(row)
             else fileOpener.showSelected()
             owner.dismiss()
         }
@@ -560,11 +560,12 @@ ApplicationWindow {
         ContentMenuAction {
             id: folderTerminal
             owner: fileMenu
-            inputValid: fileMenu.current() && browser.canOpenTerminal
+            inputValid: fileMenu.current() && enabled
+            row: fileMenu.row
             terminalFolder: true
             text: qsTr("Open in Terminal")
-            included: fileMenu.backgroundMenu
-            enabled: browser.canOpenTerminal
+            included: fileMenu.backgroundMenu || fileMenu.actions.folder === true
+            enabled: fileMenu.backgroundMenu ? browser.canOpenTerminal : fileMenu.actions.openInTerminal === true
         }
         ContextAction {
             text: propertiesAction.text
