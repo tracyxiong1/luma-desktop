@@ -151,6 +151,8 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 从 **Actions → Open Trash…** 可按删除时间浏览回收站。选择 **Restore** 会将项目恢复到原位置，也支持原位置位于另一文件系统的情况。同卷恢复保留原 inode，跨卷恢复会在目标卷核对副本后再移走源项目。原位置已有内容时，两边的文件均保留。恢复后可用工具栏的 **Undo** 或 **Queue → Undo completed** 将未改动的项目放回原回收站位置，并保留删除时间。回收站采用 freedesktop 的文件与元数据布局，可读取其他应用留下的条目。回收站每项均可通过 **Delete Permanently…** 单独确认并删除。确认默认聚焦 **Cancel**，永久删除不可撤销。[回收站验收](../docs/verification/2026-12-07-m2-files-trash-1d9135c.md) · [同卷撤销恢复验收](../docs/verification/2026-12-07-m2-files-trash-undo-fc7d208.md) · [跨卷恢复验收](../docs/verification/2026-12-07-m2-files-trash-cross-9d51d6a.md) · [永久删除验收](../docs/verification/2026-12-07-m2-files-trash-purge-1bc98cf.md) · [freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)
 
+回收站的 **Empty Trash…** 会显示跨页、跨卷的项目总数，并提交这份已确认清单。确认框打开后新增或替换的条目会保留，任务结果可从 **Queue → Details** 查看。[清空回收站验收](../docs/verification/2026-12-07-m2-files-trash-empty-9bdff6d.md)
+
 当前为批量选择与队列基础。整批原子撤销、跨实例全局 FIFO、其他扩展属性命名空间及 ACL 模型、独立任务项之间的硬链接关系、网络及慢介质、磁盘空间与配额的完整故障矩阵、掉电、恶意并发路径替换、完整挂载、多批关闭、活动复制关闭和多次故障恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树及稀疏文件的逻辑字节，大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
 
 ```bash
