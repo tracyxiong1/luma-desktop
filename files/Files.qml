@@ -75,6 +75,7 @@ ApplicationWindow {
             fileMenu.close()
             tabMenu.close()
             favoriteOrderMenu.close()
+            favoriteList.cancelReorder()
             navigationHistory.close()
             iconSizeControl.popup.close()
             actionsMenu.close()
@@ -4063,7 +4064,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnPressOutside
         Shortcut {
             sequence: "Escape"
-            enabled: placesDrawer.opened && placesDrawer.activeFocus && !favoriteOrderMenu.visible
+            enabled: placesDrawer.opened && placesDrawer.activeFocus && !favoriteOrderMenu.visible && !favoriteList.dragKey
             autoRepeat: false
             onActivated: placesDrawer.close()
         }
@@ -4079,6 +4080,7 @@ ApplicationWindow {
         }
         onClosed: {
             if (favoriteOrderMenu.visible) favoriteOrderMenu.close()
+            favoriteList.cancelReorder()
             if (root.finishPopupLocate(placesDrawer)) return
             Qt.callLater(function() {
                 if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
@@ -4909,6 +4911,118 @@ ApplicationWindow {
                         model: browser.favoriteModel
                         keyNavigationEnabled: false
                         Accessible.name: "Favorite folders"
+                        readonly property int handleWidth: 24
+                        readonly property bool canReorder: count > 1 && root.canChangeView && !listing.Drag.active
+                            && !favoriteOrderMenu.visible
+                        property string dragKey: ""
+                        property var dragOrder: []
+                        property point dragOrigin: Qt.point(0, 0)
+                        property point dragPoint: dragOrigin
+                        property bool dragging: false
+                        readonly property int insertionIndex: dragging && containsDrop(dragPoint)
+                            ? insertionAt(contentY + dragPoint.y) : -1
+
+                        function containsDrop(point) {
+                            return point.x >= 0 && point.x < width && point.y >= 0 && point.y < height
+                        }
+                        function indexAtHeight(y) {
+                            return indexAt(contentX + handleWidth / 2, y)
+                        }
+                        function insertionAt(y) {
+                            const index = indexAtHeight(y)
+                            if (index < 0) return y < originY ? 0 : count
+                            const row = itemAtIndex(index)
+                            return row && y < row.y + row.height / 2 ? index : index + 1
+                        }
+                        function markerY() {
+                            const row = itemAtIndex(insertionIndex)
+                            const last = itemAtIndex(insertionIndex - 1)
+                            const position = row ? row.y : last ? last.y + last.height : originY + contentHeight
+                            return Math.max(0, Math.min(position - contentY, height - 2))
+                        }
+                        function armReorder(point) {
+                            cancelFlick()
+                            const order = browser.favoriteOrder
+                            const key = order[indexAtHeight(contentY + point.y)]
+                            if (!canReorder || !key) return false
+                            dragKey = key
+                            dragOrder = order
+                            dragOrigin = dragPoint = point
+                            return true
+                        }
+                        function trackReorder(point) {
+                            if (!dragKey) return
+                            dragPoint = point
+                            if (Math.max(Math.abs(point.x - dragOrigin.x), Math.abs(point.y - dragOrigin.y))
+                                    >= Qt.styleHints.startDragDistance)
+                                dragging = true
+                        }
+                        function finishReorder(point) {
+                            const key = dragKey
+                            const order = dragOrder
+                            const keepFocus = activeFocus
+                            const index = dragging && containsDrop(point) ? insertionAt(contentY + point.y) : -1
+                            cancelReorder()
+                            if (index >= 0 && browser.moveFavoriteBefore(key, order[index] || "", order) && keepFocus)
+                                Qt.callLater(favoriteList.focusKey, key, false)
+                        }
+                        function cancelReorder() {
+                            dragKey = ""
+                            dragOrder = []
+                            dragging = false
+                        }
+                        onCanReorderChanged: if (!canReorder) cancelReorder()
+                        onHeightChanged: cancelReorder()
+                        onWidthChanged: cancelReorder()
+                        Connections {
+                            target: browser
+                            function onFavoritesChanged() { favoriteList.cancelReorder() }
+                            function onPathChanged() { favoriteList.cancelReorder() }
+                        }
+                        Shortcut {
+                            sequence: "Escape"
+                            enabled: favoriteList.dragKey.length > 0
+                            autoRepeat: false
+                            onActivated: favoriteList.cancelReorder()
+                        }
+                        MouseArea {
+                            parent: favoriteList
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.left: parent.left
+                            width: favoriteList.handleWidth
+                            z: 2
+                            visible: favoriteList.count > 1
+                            enabled: favoriteList.canReorder
+                            acceptedButtons: Qt.LeftButton
+                            preventStealing: true
+                            cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                            onPressed: mouse => mouse.accepted = favoriteList.armReorder(Qt.point(mouse.x, mouse.y))
+                            onPositionChanged: mouse => favoriteList.trackReorder(Qt.point(mouse.x, mouse.y))
+                            onReleased: mouse => favoriteList.finishReorder(Qt.point(mouse.x, mouse.y))
+                            onCanceled: favoriteList.cancelReorder()
+                        }
+                        Rectangle {
+                            id: favoriteInsertionMarker
+                            parent: favoriteList
+                            z: 3
+                            width: favoriteList.width
+                            height: 2
+                            y: favoriteList.markerY()
+                            visible: favoriteList.insertionIndex >= 0
+                            color: theme.tokens.colors.focus
+                        }
+                        Timer {
+                            interval: 25
+                            repeat: true
+                            readonly property real edge: Math.min(20, favoriteList.height / 4)
+                            readonly property real endY: favoriteList.originY + Math.max(0, favoriteList.contentHeight - favoriteList.height)
+                            readonly property int direction: favoriteList.dragPoint.y < edge && favoriteList.contentY > favoriteList.originY ? -1
+                                : favoriteList.dragPoint.y > favoriteList.height - edge && favoriteList.contentY < endY ? 1 : 0
+                            running: favoriteList.insertionIndex >= 0 && direction !== 0
+                            onTriggered: favoriteList.contentY = Math.max(favoriteList.originY,
+                                Math.min(endY, favoriteList.contentY + 8 * direction))
+                        }
                         function focusRow(index, remove = false, reason = Qt.OtherFocusReason) {
                             if (index < 0 || index >= count)
                                 return false
@@ -4959,6 +5073,7 @@ ApplicationWindow {
                             required property var favoriteEntry
                             readonly property alias openButton: openFavorite
                             readonly property alias removeButton: removeFavorite
+                            readonly property alias dragHandle: favoriteGrip
                             readonly property string dropMode: openFavorite.dropMode
                             width: ListView.view.width
                             height: favoriteButtons.implicitHeight
@@ -4967,6 +5082,15 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 spacing: 0
 
+                                Label {
+                                    id: favoriteGrip
+                                    visible: favoriteList.count > 1
+                                    Layout.preferredWidth: favoriteList.handleWidth
+                                    text: "⠿"
+                                    color: theme.tokens.colors.muted
+                                    horizontalAlignment: Text.AlignHCenter
+                                    Accessible.ignored: true
+                                }
                                 ItemDelegate {
                                     id: openFavorite
                                     readonly property string dropMode: favoriteDrop.showingTarget ? favoriteDrop.mode : ""
@@ -6189,7 +6313,7 @@ ApplicationWindow {
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("favorite-row-") === 0)
-                    favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton),
+                    favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
             for (let item of places.contentItem.children) {
@@ -6334,6 +6458,9 @@ ApplicationWindow {
             sortColumns: sortColumns,
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
+            favoriteReorder: {active: favoriteList.dragging, insertion: favoriteList.insertionIndex,
+                offset: favoriteList.contentY, pointX: favoriteList.dragPoint.x, pointY: favoriteList.dragPoint.y,
+                marker: favoriteInsertionMarker.visible ? box(favoriteInsertionMarker) : ({})},
             favoriteOrderMenu: {opened: favoriteOrderMenu.opened, target: favoriteOrderMenu.target,
                 up: box(favoriteMoveUp), down: box(favoriteMoveDown)},
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,

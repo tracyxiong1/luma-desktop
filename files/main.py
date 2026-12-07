@@ -559,6 +559,18 @@ class Browser(QAbstractListModel):
         self.publish()
         return not self._favorite_error
 
+    @Slot(str, str, 'QStringList', result=bool)
+    def moveFavoriteBefore(self, key, before, order):
+        if self._favorites is None or self._closing or order != self.favoriteOrder:
+            return False
+        path = self.favorite_path(key)
+        adjacent = self.favorite_path(before) if before else None
+        if path is None or (before and adjacent is None):
+            return False
+        self._favorite_error = self._favorites.move_before(path, adjacent, self._favorites.paths)
+        self.publish()
+        return not self._favorite_error
+
     @Slot(str)
     def openFavorite(self, key):
         if self._favorites is not None and not self._closing and (path := self.favorite_path(key)) is not None:

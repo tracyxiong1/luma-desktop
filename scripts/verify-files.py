@@ -3754,6 +3754,40 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Return')
                 wait(lambda: favorite_paths(files()) == list(map(str, [alpha, empty]))
                      and favorite_row(empty)['open']['focused'], 'the compact keyboard menu moves the same favorite down')
+                handle = favorite_row(empty)['handle']
+                first = favorite_row(alpha)['open']
+                viewport = files()['ui']['favoriteList']
+                first_position = {**handle, 'y': max(first['y'] + 2, viewport['y'] + 1), 'height': 0}
+                ev('mousemove', *box_point(handle), 'mousedown', 1)
+                try:
+                    ev('mousemove', *box_point(first_position))
+                    wait(lambda: (drag := files()['ui']['favoriteReorder'])['active'] and drag['insertion'] == 0
+                         and drag['marker'], 'the compact drag marks an insertion before Alpha')
+                finally:
+                    ev('mouseup', 1)
+                wait(lambda: favorite_paths(files()) == list(map(str, [empty, alpha]))
+                     and favorite_row(empty)['open']['focused'], 'pointer reordering keeps the moved compact favorite focused')
+                assert read('state/luma/files-favorites.json')['paths'] == list(map(str, [empty, alpha]))
+
+                wait(lambda: favorite_row(empty)['open']['y'] < favorite_row(alpha)['open']['y'],
+                     'the moved delegates settle in their displayed order')
+                first, last = favorite_row(empty)['handle'], favorite_row(alpha)['open']
+                viewport = files()['ui']['favoriteList']
+                last_position = {**first, 'y': min(last['y'] + last['height'] - 2, viewport['y'] + viewport['height'] - 1),
+                                 'height': 0}
+                ev('mousemove', *box_point(first), 'mousedown', 1)
+                try:
+                    ev('mousemove', *box_point(last_position))
+                    wait(lambda: files()['ui']['favoriteReorder']['insertion'] == 2, 'a second compact drag marks a valid destination')
+                    ev('key', 'Escape')
+                    wait(lambda: files()['ui']['compactPlacesOpen'] and not files()['ui']['favoriteReorder']['active'],
+                         'Escape cancels the drag without dismissing Places')
+                finally:
+                    ev('mouseup', 1)
+                assert read('state/luma/files-favorites.json')['paths'] == list(map(str, [empty, alpha]))
+                ev('key', 'ctrl+shift+Down')
+                wait(lambda: favorite_paths(files()) == list(map(str, [alpha, empty])), 'keyboard ordering still works after cancelling a drag')
+                record('compact pointer ordering shows an insertion line, saves the new order and cancels cleanly with Escape')
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['compactPlacesOpen'] and files()['ui']['listingFocused'],
                      'closing the drawer returns to the original file listing')
@@ -3887,6 +3921,30 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 loaded(fixture)
                 assert read('state/luma/files-favorites.json')['paths'] == full_paths
                 record('a watcher reread during a held star press preserves the original click and its full-list feedback')
+                viewport = files()['ui']['favoriteList']
+                start_offset = files()['ui']['favoriteReorder']['offset']
+                handle = favorite_row(empty)['handle']
+                # Drop beyond the initially visible rows after letting the edge scroll.
+                ev('mousemove', *box_point(handle), 'mousedown', 1)
+                try:
+                    edge = {**viewport, 'y': viewport['y'] + viewport['height'] - 6, 'height': 4}
+                    ev('mousemove', *box_point(edge))
+                    wait(lambda: (drag := files()['ui']['favoriteReorder'])['active']
+                         and drag['offset'] > start_offset + viewport['height'], 'the favorite edge scrolls beyond the first view')
+                    ev('mousemove', *box_point(viewport))
+                    insertion = wait(lambda: (drag := files()['ui']['favoriteReorder'])['active']
+                                     and abs(drag['pointX'] - viewport['width'] / 2) < 1.5
+                                     and abs(drag['pointY'] - viewport['height'] / 2) < 1.5
+                                     and drag['marker'] and drag['insertion'] >= 4 and drag['insertion'],
+                                     'the stationary pointer marks a destination beyond the first view')
+                finally:
+                    ev('mouseup', 1)
+                moved_paths = [*full_paths[1:insertion], full_paths[0], *full_paths[insertion:]]
+                wait(lambda: favorite_paths(files()) == moved_paths, 'the offscreen insertion persists the expected order')
+                assert read('state/luma/files-favorites.json')['paths'] == moved_paths
+                write_private_json(saved, dict(version=1, paths=full_paths))
+                wait(lambda: favorite_paths(files()) == full_paths, 'the original full-list fixture is restored')
+                record('a drag auto-scrolls the full Favorites list and drops at the intended offscreen position')
                 ev('key', 'Tab')
                 wait(lambda: files()['ui']['focusItem'] == 'open-favorite-0', 'Tab reaches the first favorite')
                 ev('key', 'End')

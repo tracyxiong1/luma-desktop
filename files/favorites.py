@@ -99,6 +99,20 @@ class Favorites(QObject):
 
         return self.edit(move)
 
+    def move_before(self, path, before, expected):
+        def move(paths):
+            if paths != expected:
+                return paths, 'The favorites order changed. Please try again.'
+            if before == path:
+                return paths, ''
+            ordered = list(paths)
+            ordered.remove(path)
+            destination = ordered.index(before) if before is not None else len(ordered)
+            ordered.insert(destination, path)
+            return tuple(ordered), ''
+
+        return self.edit(move)
+
     def edit(self, change):
         flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
         try:
