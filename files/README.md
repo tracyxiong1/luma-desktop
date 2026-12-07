@@ -153,6 +153,8 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 回收站的 **Restore To…** 可填写其他现有文件夹，也可通过 **Browse…** 浏览或新建文件夹。选择器会回填路径，点 **Restore** 才会提交恢复。目录已删除时，Files 沿用原文件名。未配对条目使用回收站中的名称。撤销会把内容放回原回收站位置。 [指定文件夹恢复验收](../docs/verification/2026-12-07-m2-files-trash-restore-to-efddca5.md) · [浏览恢复目标验收](../docs/verification/2026-12-07-m2-files-trash-browse-restore-a4fe24b.md)
 
+勾选多个项目后可使用 **Restore Selected** 或 **Restore Selected To…**。选区跨页保留。目标冲突和原目录缺失会在 Queue 中逐项显示，撤销只处理已完成项目。 [批量恢复验收](../docs/verification/2026-12-07-m2-files-trash-batch-restore-bef5f51.md)
+
 回收站的 **Empty Trash…** 会显示跨页、跨卷的项目总数，并提交这份已确认清单。确认框打开后新增或替换的条目会保留，任务结果可从 **Queue → Details** 查看。[清空回收站验收](../docs/verification/2026-12-07-m2-files-trash-empty-9bdff6d.md)
 
 当前为批量选择与队列基础。整批原子撤销、跨实例全局 FIFO、其他扩展属性命名空间及 ACL 模型、独立任务项之间的硬链接关系、网络及慢介质、磁盘空间与配额的完整故障矩阵、掉电、恶意并发路径替换、完整挂载、多批关闭、活动复制关闭和多次故障恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树及稀疏文件的逻辑字节，大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
