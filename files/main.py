@@ -1770,6 +1770,10 @@ class FilesWindows(QObject):
         self.appearance = appearance
         self.outputs = outputs
         self.session = session
+        self._compositor_fits_windows = (
+            QGuiApplication.platformName() == 'wayland'
+            and 'Luma' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+        )
         self.clipboard = FileClipboard(self)
         self.thumbnails = Thumbnails(self)
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
@@ -1870,6 +1874,7 @@ class FilesWindows(QObject):
         context = engine.rootContext()
         context.setContextProperty('theme', self.appearance)
         context.setContextProperty('outputs', self.outputs)
+        context.setContextProperty('compositorFitsWindow', self._compositor_fits_windows)
         context.setContextProperty('browser', browser)
         context.setContextProperty('fileTasks', browser.tasks)
         context.setContextProperty('fileClipboard', self.clipboard)
@@ -1893,9 +1898,11 @@ class FilesWindows(QObject):
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
                 browser.placement_warning = 'Files window positions could not be restored.'
         self.folder_drop.register(browser)
-        luma_wayland = (QGuiApplication.platformName() == 'wayland'
-                        and 'Luma' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
-        self.outputs.show_fitted_window(browser.window, compositor_fit=luma_wayland)
+        if self._compositor_fits_windows:
+            # Keep the requested size for the compositor's floating-window restore.
+            browser.window.show()
+        else:
+            self.outputs.show_fitted_window(browser.window)
         browser.save_tab_state()
         browser.changed.emit()
         return True

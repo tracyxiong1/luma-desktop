@@ -25,6 +25,28 @@ pub(crate) struct StartupFit {
 }
 
 impl Luma {
+    pub(crate) fn defer_files_startup_bounds(&self, window: &Window) -> bool {
+        let Some(top) = window.toplevel() else {
+            return false;
+        };
+        if top.parent().is_some()
+            || self.window_layouts.contains_key(window)
+            || self.has_initial_window_placement(window)
+        {
+            return false;
+        }
+        // Qt applies initial bounds before committing the requested size.
+        // Keep that request visible to startup fit for ordinary Files windows.
+        with_states(top.wl_surface(), |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .is_some_and(|data| {
+                    data.lock().unwrap().app_id.as_deref() == Some("org.luma.Files")
+                })
+        })
+    }
+
     /// Keep an oversized window outside Space until the resize is drawn or times out.
     pub(crate) fn defer_startup_fit(&mut self, window: &Window) -> bool {
         let Some(top) = window.toplevel() else {

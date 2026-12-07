@@ -46,6 +46,7 @@ ApplicationWindow {
         actionsMenu.close()
     }
     function fitToOutput() {
+        if (compositorFitsWindow) return;
         const current = root.screen ? outputs.workAreas[root.screen.name] : null;
         const area = current || outputs.workArea;
         if (!area.width || visibility !== Window.Windowed) return;

@@ -157,8 +157,9 @@ def exercise(desk, remote, folder, result, product):
         desk.send('mouseup', 1)
 
     def manual_size():
-        return ((window := manual_window()) and not window['layout_pending']
-                and not desk.control.request('metrics')['pointer_grabbed'])
+        window = manual_window()
+        if window and not window['layout_pending'] and not desk.control.request('metrics')['pointer_grabbed']:
+            return window
 
     wait(manual_size, 'Files presents the manually resized fallback')
     hold.unlink()
@@ -168,10 +169,29 @@ def exercise(desk, remote, folder, result, product):
     assert manual_size()
     window = desk.window(APP_ID)
     result['manual_size_after_late_work_area'] = {key: window[key] for key in ('id', 'pid', 'width', 'height', 'buffer')}
-    close(window)
     result['checks'].append('late_work_area_preserves_the_manual_resize_on_the_narrow_output')
+    configure(1120, 760, 1.25)
+    moved = wait(manual_size, 'enlarging the output preserves the manually chosen window size')
+    result['manual_size_after_output_expands'] = {key: moved[key] for key in ('id', 'pid', 'width', 'height')}
+    close(moved)
+    result['checks'].append('growing_the_output_preserves_the_manual_size')
 
-    close(shown('fitted_with_work_area', area['width'], area['height']))
+    output = configure(640, 480, 1.5)
+    area = result['work_area'] = output['work_area']
+    ready_window = shown('fitted_with_work_area', area['width'], area['height'])
+    expanded = configure(1120, 760, 1.25)['work_area']
+
+    def restored_preferred_size():
+        window = desk.window(APP_ID)
+        if window and window['id'] == ready_window['id']:
+            result['after_output_expands'] = {key: window[key] for key in ('id', 'pid', 'width', 'height', 'buffer')}
+            if ((window['width'], window['height']) == (940, min(620, expanded['height']))
+                    and not window['layout_pending']):
+                return window
+
+    restored_window = wait(restored_preferred_size, 'the initial preferred Files size returns on the larger output')
+    close(restored_window)
+    result['checks'].append('the preferred Files size returns after opening on a small output')
     result['checks'].append('close_in_fitted_window')
 
 

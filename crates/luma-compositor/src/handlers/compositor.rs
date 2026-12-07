@@ -96,7 +96,7 @@ impl CompositorHandler for Luma {
                 {
                     self.prepare_window_placement(&window);
                     self.update_window_scale(&window);
-                    if !self.is_shell(&window) {
+                    if !self.is_shell(&window) && !self.defer_files_startup_bounds(&window) {
                         let bounds = self
                             .window_layouts
                             .get(&window)
