@@ -126,15 +126,10 @@ class Viewer(DESKTOP):
             print('Files navigation',path.name,self.files_ui().get('path'),location,flush=True)
             raise
 
-    def ui_button(self, name):
-        if name in {'copyFiles', 'pasteFiles'}:
-            invoke_file_action(name, lambda: self.files_ui()['ui'],
-                               lambda box: self.click(self.window(APP), box),
-                               lambda key: self.send('key', key))
-            return
-        box = wait(lambda: b if (b:=self.files_ui().get('ui',{}).get(name,{})).get('enabled') else None,
-                   'enabled Files button '+name)
-        self.click(self.window(APP),box)
+    def file_action(self, name):
+        invoke_file_action(name, lambda: self.files_ui()['ui'],
+                           lambda box: self.click(self.window(APP), box),
+                           lambda key: self.page.keyboard.press({'Down': 'ArrowDown', 'Return': 'Enter'}[key]))
 
 
 def default_session(root, playwright, record, profile, *, launch=LAUNCH):
@@ -1241,11 +1236,11 @@ def exercise(desk, commands, downloads, playwright, record):
                            if desk.files_ui()['rows'][item['index']]['name']==FILENAME),None),
                'Files lists the uploaded file')
     desk.click(desk.window(APP),row['geometry'])
-    desk.ui_button('copyFiles')
+    desk.file_action('copyFiles')
     wait(lambda:desk.files_ui().get('task_message')=='Copied 1 item.'
          and desk.files_ui()['ui']['pasteFiles']['enabled'],'ordinary Files clipboard is ready')
     desk.place(outbox)
-    desk.ui_button('pasteFiles')
+    desk.file_action('pasteFiles')
     wait(lambda:(outbox/FILENAME).exists() and (outbox/FILENAME).read_bytes()==PAYLOAD,
          'Files copies the actual Inbox file into Outbox')
     record('Chromium uploads binary UTF-8 file without overwriting and Files exposes normal copy and paste between both locations')
