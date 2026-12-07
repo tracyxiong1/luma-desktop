@@ -4940,9 +4940,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             return comparisons
 
                         # Start above Fit so that both axes can scroll in the enlarged viewport.
-                        click('previewZoomIn')
+                        ev('key', 'ctrl+equal')
                         settled(1.5)
-                        click('previewZoomIn')
+                        ev('key', 'ctrl+equal')
                         zoomed = settled(2.25)
                         assert zoomed['previewImageScroll']['height'] > zoomed['previewViewport']['height'] + 16
                         original_point = anchored_zoom(2.25, 3.375)
@@ -4953,7 +4953,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                              and view['previewImageScroll']['y'] > before_scroll + 1 and not view['previewImageScroll']['moving'],
                              f'an unmodified wheel scrolls the zoomed {kind}')
                         zoomed_out = anchored_zoom(3.375, 2.25)
-                        click('previewFit')
+                        ev('key', 'ctrl+0')
                         fitted = settled(1)
                         assert fitted['previewImageScroll']['x'] == fitted['previewImageScroll']['y'] == 0
                         result.setdefault('preview_wheel', {})[kind] = dict(zoom_in=original_point, zoom_out=zoomed_out)
