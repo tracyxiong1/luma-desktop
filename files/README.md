@@ -66,6 +66,8 @@ python3 scripts/verify-open-with.py --direct-default --replay-default --cancel-p
 
 选中一个文件、目录或链接后，可从右键菜单或窄屏 **Actions** 打开 **Properties**，也可按 **Alt+Enter**。面板显示原项目的类型、大小、权限等属性，并随目录扫描更新。[属性面板实测](../docs/verification/2026-12-07-m2-files-properties-e9ad45a.md)
 
+仅选中一个符号链接时，可从右键菜单、属性面板或 **Actions** 选择 **Show Original**，打开最终目标所在目录并选中目标。后退可回到原链接。目标已失效或在解析时被替换时，Files 保留当前位置并显示原因。[符号链接定位实测](../docs/verification/2026-12-07-m2-files-show-original-c7288d5.md)
+
 `main.py` 管理模型、标签和界面状态；`scan.py` 在独立进程中执行目录枚举、stat/权限查询、挂载信息读取和 Linux inotify 监听。扫描在 worker 中排序，再按 256 项一批发送 JSON；当前模型完整提交，不静默截断目录。Qt ListView 按视口虚拟化行委托。 若 inotify 暂时无法建立，独立扫描进程会定时复查目录并尝试恢复监听。
 
 导航、切换排序键和更改过滤条件会启动新的读取进程。回调仅接受当前 `QProcess` 的消息。已完成读取且仍在监听的目录可直接反转升降序，文件夹和文件各自反转，原选区与监听进程继续使用。读取中或没有可用监听时，切换升降序会重新读取目录。目录变化合并后按当前排序设置刷新。监听不可用时界面提示 Refresh。
