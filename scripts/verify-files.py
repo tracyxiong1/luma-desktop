@@ -5080,7 +5080,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: files()['ui']['listingFocused'], 'the address field returns focus to Files')
                     record('PDF Page Text is read-only and accessible, copies exact visible text, and restores the original reading position')
 
-                    choose(page_text_name, False)
+                    def page_text_is_selected():
+                        value = files()
+                        return (0 <= value['selected'] < len(value['rows'])
+                                and value['rows'][value['selected']]['name'] == page_text_name)
+                    wait(page_text_is_selected, 'the clipboard check leaves the PDF selected')
                     ev('key', 'space')
                     preview_ready(page_text_name, 'pdf')
                     (preview_gate/'arm-page-text').touch()
