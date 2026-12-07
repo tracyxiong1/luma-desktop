@@ -30,6 +30,7 @@ class FileTasks(QObject):
     journalUpdated = Signal(object)
     cancelRestoreFolderPicker = Signal()
     restoreFolderPicked = Signal(str)
+    trashItemsChanged = Signal()
     trashSelectionChanged = Signal()
 
     def __init__(self,browser,clipboard):
@@ -52,6 +53,7 @@ class FileTasks(QObject):
         self._result_targets = {}
         self._trash_request = None
         self._trash_view = {}
+        self._trash_items = []
         self._trash_targets = {}
         self._trash_selection = {}
         self._trash_selection_error = ''
@@ -153,6 +155,10 @@ class FileTasks(QObject):
     def trashView(self):
         return dict(self._trash_view, loading=self._trash_request is not None or self._trash_empty_request is not None)
 
+    @Property('QVariantList', notify=trashItemsChanged)
+    def trashItems(self):
+        return self._trash_items
+
     @Slot(int)
     def showTrashPage(self, page):
         if self.closing or self.trashView['loading'] or page < 0:
@@ -168,6 +174,9 @@ class FileTasks(QObject):
             self._trash_targets.clear()
             if snapshot is None:
                 self._trash_view = dict(error='Trash could not be read. Refresh to try again.')
+                self._trash_items = []
+                self.trashItemsChanged.emit()
+                self.trashSelectionChanged.emit()
                 return
             rows = []
             for position, item in enumerate(snapshot['items']):
@@ -181,7 +190,9 @@ class FileTasks(QObject):
                                  location=display(original), deleted=item.get('deletion', ''),
                                  can_restore=bool(original),
                                  can_restore_to=bool(original) or 'info_identity' not in item))
-            self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'], items=rows)
+            self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'])
+            self._trash_items = rows
+            self.trashItemsChanged.emit()
             self.trashSelectionChanged.emit()
 
         self.sidecar(dict(operation='trash_page', id=request, page=page), returned)
@@ -192,9 +203,11 @@ class FileTasks(QObject):
         self.discardEmptyTrash()
         self.discardRestoreTrashTo()
         self._trash_view = {}
+        self._trash_items = []
         self._trash_targets.clear()
         self._trash_selection.clear()
         self._trash_selection_error = ''
+        self.trashItemsChanged.emit()
         self.trashSelectionChanged.emit()
         self.changed.emit()
 

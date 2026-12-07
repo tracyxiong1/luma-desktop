@@ -2351,7 +2351,8 @@ ApplicationWindow {
     }
     FileTaskDialog {
         id: trashBrowser
-        title: selection.count ? qsTr("Trash · %1 selected").arg(selection.count) : qsTr("Trash")
+        title: qsTr("Trash")
+        focus: true
         standardButtons: Dialog.Close
         readonly property var view: fileTasks.trashView
         readonly property var selection: fileTasks.trashSelection
@@ -2359,9 +2360,49 @@ ApplicationWindow {
         readonly property int pages: view.pages || 1
         readonly property bool inlineActions: shortPanel || root.shortBrowser
         readonly property int emptyCount: fileTasks.trashEmptyCount
-        onOpened: fileTasks.showTrashPage(0)
-        onClosed: fileTasks.dismissTrash()
-        onPageChanged: Qt.callLater(trashContents.view.positionViewAtBeginning)
+        property int pendingFocusRow: -1
+
+        function focusRow(index) {
+            if (!opened) return false
+            const list = trashContents.view
+            if (!list.count) {
+                trashRefresh.forceActiveFocus(Qt.OtherFocusReason)
+                return true
+            }
+            list.cancelFlick()
+            list.currentIndex = Math.min(Math.max(index, 0), list.count - 1)
+            list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+            list.forceLayout()
+            if (!list.currentItem) return false
+            list.currentItem.entryFocus.forceActiveFocus(Qt.OtherFocusReason)
+            return true
+        }
+        function focusCurrentRow() { focusRow(trashContents.view.currentIndex) }
+        function requestPage(number, index) {
+            if (view.loading) return
+            pendingFocusRow = index
+            fileTasks.showTrashPage(number)
+        }
+        function focusLoadedPage() {
+            if (!opened || view.loading || pendingFocusRow < 0) return
+            if (focusRow(pendingFocusRow)) pendingFocusRow = -1
+        }
+        onViewChanged: if (pendingFocusRow >= 0 && !view.loading) Qt.callLater(focusLoadedPage)
+        Connections {
+            target: trashContents.view
+            function onCurrentItemChanged() {
+                if (trashBrowser.pendingFocusRow >= 0 && !trashBrowser.view.loading)
+                    Qt.callLater(trashBrowser.focusLoadedPage)
+            }
+        }
+        onOpened: requestPage(0, 0)
+        onClosed: {
+            pendingFocusRow = -1
+            fileTasks.dismissTrash()
+            Qt.callLater(() => {
+                if (root.active && !root.chromeBlocked) root.focusFiles()
+            })
+        }
         onEmptyCountChanged: {
             if (opened && emptyCount > 0) {
                 trashDelete.emptyCount = emptyCount
@@ -2371,6 +2412,7 @@ ApplicationWindow {
         footer: DialogButtonBox {
             Button {
                 id: trashRestoreSelected
+                objectName: "trash-restore-selected"
                 text: root.compactWidth ? qsTr("Restore") : qsTr("Restore Selected")
                 Accessible.name: qsTr("Restore selected items")
                 visible: trashBrowser.selection.count > 0
@@ -2384,6 +2426,7 @@ ApplicationWindow {
             }
             Button {
                 id: trashRestoreSelectedTo
+                objectName: "trash-restore-selected-to"
                 text: root.compactWidth ? qsTr("Restore To…") : qsTr("Restore Selected To…")
                 Accessible.name: qsTr("Restore selected items to a folder")
                 visible: trashBrowser.selection.count > 0
@@ -2406,26 +2449,30 @@ ApplicationWindow {
                     label: qsTr("Previous")
                     symbol: "‹"
                     enabled: !trashBrowser.view.loading && trashBrowser.page > 0
-                    onClicked: fileTasks.showTrashPage(trashBrowser.page - 1)
+                    onClicked: trashBrowser.requestPage(trashBrowser.page - 1, 0)
                 }
                 Label {
                     Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("%1 of %2").arg(trashBrowser.page + 1).arg(trashBrowser.pages)
+                    readonly property string pageText: qsTr("%1 of %2").arg(trashBrowser.page + 1).arg(trashBrowser.pages)
+                    text: trashBrowser.selection.count
+                        ? qsTr("%1 · %2 selected").arg(pageText).arg(trashBrowser.selection.count) : pageText
+                    Accessible.name: pageText
                 }
                 PageButton {
                     id: trashNext
                     label: qsTr("Next")
                     symbol: "›"
                     enabled: !trashBrowser.view.loading && trashBrowser.page + 1 < trashBrowser.pages
-                    onClicked: fileTasks.showTrashPage(trashBrowser.page + 1)
+                    onClicked: trashBrowser.requestPage(trashBrowser.page + 1, 0)
                 }
                 Button {
                     id: trashRefresh
+                    objectName: "trash-refresh"
                     text: root.compactWidth ? "↻" : qsTr("Refresh")
                     Accessible.name: qsTr("Refresh Trash")
                     enabled: !trashBrowser.view.loading
-                    onClicked: fileTasks.showTrashPage(trashBrowser.page)
+                    onClicked: trashBrowser.requestPage(trashBrowser.page, Math.max(0, trashContents.view.currentIndex))
                 }
                 Button {
                     id: emptyTrash
@@ -2454,31 +2501,111 @@ ApplicationWindow {
                 visible: view.count > 0
                 objectName: "trash-results"
                 accessibleLabel: qsTr("Items in Trash")
+                focusPolicy: Qt.NoFocus
                 readingContext: trashBrowser.visible ? "trash:" + trashBrowser.page : ""
-                model: trashBrowser.view.items || []
+                model: fileTasks.trashItems
+                Item {
+                    id: trashSelectionNotice
+                    anchors.fill: parent
+                    readonly property bool available: root.active && trashBrowser.opened
+                        && !trashRestoreTo.visible && !trashDelete.visible
+                    property int count: -1
+                    property bool legacy: false
+                    visible: legacy && available && count === trashBrowser.selection.count
+                    Accessible.role: Accessible.Notification
+                    Accessible.name: qsTr("%1 selected").arg(count)
+                    Accessible.focusable: false
+
+                    function announce() {
+                        legacy = false
+                        count = trashBrowser.selection.count
+                        trashSelectionDelay.interval = browser.has_announcement_listener() ? 250 : 850
+                        trashSelectionDelay.restart()
+                    }
+                    onAvailableChanged: if (!available) {
+                        trashSelectionDelay.stop()
+                        legacy = false
+                    }
+                    Timer {
+                        id: trashSelectionDelay
+                        onTriggered: {
+                            if (!trashSelectionNotice.available || trashSelectionNotice.count !== trashBrowser.selection.count)
+                                return
+                            if (browser.has_announcement_listener())
+                                trashContents.Accessible.announce(trashSelectionNotice.Accessible.name, Accessible.Polite)
+                            else
+                                trashSelectionNotice.legacy = true
+                        }
+                    }
+                }
                 delegate: GridLayout {
+                    id: trashRow
+                    required property int index
                     required property var modelData
+                    readonly property bool current: ListView.isCurrentItem
+                    readonly property Item entryFocus: trashSelect.visible && trashSelect.enabled ? trashSelect : trashItemTitle
+                    readonly property bool rowFocused: trashSelect.activeFocus || trashItemTitle.activeFocus
+                        || trashRestoreOriginal.activeFocus || trashRestoreAlternate.activeFocus || trashPurge.activeFocus
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
                     columns: trashBrowser.inlineActions ? 2 : 1
+                    onRowFocusedChanged: if (rowFocused) {
+                        const list = trashContents.view
+                        if (list.currentIndex === index) return
+                        list.currentIndex = index
+                        list.positionViewAtIndex(index, ListView.Contain)
+                    }
+                    Keys.onPressed: event => {
+                        if (trashBrowser.view.loading) return
+                        const list = trashContents.view
+                        if (event.modifiers === Qt.ControlModifier) {
+                            if (event.key !== Qt.Key_PageUp && event.key !== Qt.Key_PageDown) return
+                            event.accepted = true
+                            const target = trashBrowser.page + (event.key === Qt.Key_PageUp ? -1 : 1)
+                            if (!event.isAutoRepeat && target >= 0 && target < trashBrowser.pages)
+                                trashBrowser.requestPage(target, 0)
+                            return
+                        }
+                        if (event.modifiers !== Qt.NoModifier) return
+                        const rowsPerView = Math.max(1, Math.floor(list.height / (height + list.spacing)))
+                        let target = index
+                        switch (event.key) {
+                        case Qt.Key_Up: --target; break
+                        case Qt.Key_Down: ++target; break
+                        case Qt.Key_Home: target = 0; break
+                        case Qt.Key_End: target = list.count - 1; break
+                        case Qt.Key_PageUp: target -= rowsPerView; break
+                        case Qt.Key_PageDown: target += rowsPerView; break
+                        default: return
+                        }
+                        event.accepted = true
+                        trashBrowser.focusRow(target)
+                    }
                     RowLayout {
                         Layout.row: 0
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         objectName: "trash-item-name"
                         CheckBox {
+                            id: trashSelect
                             objectName: "select-trash-" + modelData.id
                             Layout.preferredWidth: 22
                             Layout.minimumWidth: 22
                             padding: 0
+                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.name: qsTr("Select %1").arg(modelData.name)
                             Accessible.description: modelData.location
                             visible: modelData.can_restore_to
                             checked: trashBrowser.selection.ids.indexOf(modelData.id) >= 0
                             enabled: !trashBrowser.view.loading && (checked || trashBrowser.selection.count < trashBrowser.selection.limit)
-                            onToggled: fileTasks.selectTrashItem(modelData.id, checked)
+                            onToggled: {
+                                const before = trashBrowser.selection.count
+                                fileTasks.selectTrashItem(modelData.id, checked)
+                                if (trashBrowser.selection.count !== before) trashSelectionNotice.announce()
+                            }
                         }
                         Label {
+                            id: trashItemTitle
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             text: modelData.name
@@ -2486,6 +2613,13 @@ ApplicationWindow {
                             wrapMode: trashBrowser.inlineActions ? Text.NoWrap : Text.WrapAnywhere
                             elide: Text.ElideRight
                             font.bold: true
+                            activeFocusOnTab: trashRow.current && trashRow.entryFocus === trashItemTitle
+                            Accessible.description: qsTr("Restore unavailable")
+                            background: Rectangle {
+                                color: "transparent"
+                                border.color: theme.tokens.colors.focus
+                                border.width: trashItemTitle.activeFocus ? 2 : 0
+                            }
                         }
                     }
                     Label {
@@ -2509,16 +2643,20 @@ ApplicationWindow {
                         Layout.column: trashBrowser.inlineActions ? 1 : 0
                         objectName: "trash-item-actions"
                         Button {
+                            id: trashRestoreOriginal
                             objectName: "restore-trash-" + modelData.id
                             text: qsTr("Restore")
+                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.description: modelData.location
                             visible: modelData.can_restore
                             enabled: !trashBrowser.view.loading
                             onClicked: root.restoreTrashItem(modelData.id)
                         }
                         Button {
+                            id: trashRestoreAlternate
                             objectName: "restore-trash-to-" + modelData.id
                             text: qsTr("Restore To…")
+                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.description: modelData.name
                             visible: modelData.can_restore_to
                             enabled: !trashBrowser.view.loading
@@ -2530,8 +2668,10 @@ ApplicationWindow {
                             }
                         }
                         Button {
+                            id: trashPurge
                             objectName: "delete-trash-" + modelData.id
                             text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Permanently…")
+                            focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.name: qsTr("Delete permanently")
                             Accessible.description: modelData.location || modelData.name
                             enabled: !trashBrowser.view.loading
@@ -2568,7 +2708,7 @@ ApplicationWindow {
         }
         onRejected: {
             fileTasks.discardRestoreTrashTo()
-            Qt.callLater(() => trashContents.forceActiveFocus(Qt.OtherFocusReason))
+            Qt.callLater(trashBrowser.focusCurrentRow)
         }
         onAccepted: {
             if (!fileTasks.restoreTrashTo(trashRestoreFolder.text)) return
@@ -2630,7 +2770,7 @@ ApplicationWindow {
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
         onRejected: {
             if (emptyCount > 0) fileTasks.discardEmptyTrash()
-            Qt.callLater(() => trashContents.view.forceActiveFocus(Qt.OtherFocusReason))
+            Qt.callLater(trashBrowser.focusCurrentRow)
         }
         footer: DialogButtonBox {
             Button {
@@ -2776,7 +2916,18 @@ ApplicationWindow {
         }
     }
     Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
-    Action { id: browseTrashAction; text: qsTr("Open Trash…"); onTriggered: trashBrowser.open() }
+    Action {
+        id: browseTrashAction
+        text: qsTr("Open Trash…")
+        onTriggered: {
+            if (actionsMenu.visible) {
+                actionsMenu.openTrashOnClose = true
+                actionsMenu.close()
+            } else {
+                Qt.callLater(trashBrowser.open)
+            }
+        }
+    }
     Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
     Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
     Action {
@@ -3411,6 +3562,7 @@ ApplicationWindow {
                     width: Math.min(256, root.width - 16)
                     height: Math.min(implicitHeight, root.contentItem.height - 16)
                     property bool returnFocusToList: false
+                    property bool openTrashOnClose: false
                     property int historyDirection: 0
                     function revealCurrent() {
                         if (!opened) return
@@ -3442,6 +3594,11 @@ ApplicationWindow {
                         returnFocusToList = false
                         const direction = historyDirection
                         historyDirection = 0
+                        if (openTrashOnClose) {
+                            openTrashOnClose = false
+                            Qt.callLater(trashBrowser.open)
+                            return
+                        }
                         if (direction) {
                             Qt.callLater(navigationHistory.openFor, direction < 0, up)
                             return
@@ -4970,6 +5127,7 @@ ApplicationWindow {
             fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
             trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
+            trashViewport: trashBrowser.visible ? box(trashContents.view) : ({}),
             trashSelectedCount: trashBrowser.selection.count,
             trashRestoreSelected: trashBrowser.visible && trashRestoreSelected.visible ? box(trashRestoreSelected) : ({}),
             trashRestoreSelectedTo: trashBrowser.visible && trashRestoreSelectedTo.visible ? box(trashRestoreSelectedTo) : ({}),

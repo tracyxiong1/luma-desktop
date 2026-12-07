@@ -49,7 +49,7 @@ def fixture(home, trash, volume=None):
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
-             restore_to=False, browse_restore=False, batch_restore=False):
+             restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -102,6 +102,126 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if keyboard:
+        def key(name):
+            desk.send('key', name)
+
+        def focused(name):
+            def visible_focus():
+                view = ui()
+                viewport = view.get('trashViewport')
+                for row in view['trashRows']:
+                    box = row['select']
+                    if row['name'] != name or not box.get('focused'):
+                        continue
+                    if not viewport or (viewport['y'] <= box['y']
+                            and box['y'] + box['height'] <= viewport['y'] + viewport['height']):
+                        return row
+            return wait(visible_focus, f'{name} is visible and has real keyboard focus')
+
+        def selected(count):
+            wait(lambda: ui()['trashSelectedCount'] == count, f'{count} items are selected')
+
+        checkpoint = speech.checkpoint() if speech else None
+        action('openTrash')
+        page(0, 67)
+        focused(report.name)
+        if speech:
+            speech.hear(checkpoint, report.name)
+            checkpoint = speech.checkpoint()
+            key('space')
+            selected(1)
+            speech.hear(checkpoint, '1 selected')
+            checkpoint = speech.checkpoint()
+            key('space')
+            selected(0)
+            speech.hear(checkpoint, '0 selected')
+            record('Orca synthesizes the focused file name and both selection counts')
+        key('Down')
+        assert not focused(os.fsencode(raw.name).decode('utf-8', 'replace'))['selected']
+        key('Home')
+        focused(report.name)
+        key('Page_Down')
+        wait(lambda: ui()['trashPage'] == 0 and any(
+            row['name'] != report.name and row['select'].get('focused') for row in ui()['trashRows']),
+            'Page Down moves through the visible rows within the current Trash page')
+        key('Page_Up')
+        focused(report.name)
+        key('space')
+        selected(1)
+        key('End')
+        focused('Older 02.txt')
+        key('space')
+        selected(2)
+        record('Trash opens on the first checkbox and row navigation reveals offscreen items without altering selection')
+
+        key('ctrl+Page_Down')
+        page(1, 67)
+        focused('Older 01.txt')
+        key('space')
+        selected(3)
+        key('End')
+        focused('Unpaired.bin')
+        key('space')
+        selected(4)
+        assert not ui()['trashRestoreSelected']['enabled']
+        key('space')
+        selected(3)
+        key('ctrl+Page_Up')
+        page(0, 67)
+        assert focused(report.name)['selected']
+        selected(3)
+        record('keyboard paging preserves checked items and supports selecting unpaired payloads without an original location')
+
+        key('Tab')
+        wait(lambda: entry(report.name)['restore'].get('focused'), 'Tab moves to the current item’s Restore action')
+        key('Tab')
+        wait(lambda: entry(report.name)['restoreTo'].get('focused'), 'Tab moves to the current item’s Restore To action')
+        key('space')
+        wait(lambda: ui()['trashRestoreToField'].get('focused'), 'Restore To opens with destination focused')
+        key('Escape')
+        assert focused(report.name)['selected']
+        def focus_state():
+            return (view := ui())['focusItem'], tuple(view[name].get('focused') for name in (
+                'trashRestoreSelected', 'trashRestoreSelectedTo', 'trashClose', 'trashPrevious', 'trashNext', 'emptyTrash'))
+
+        for _ in range(9):
+            if ui()['trashRestoreSelectedTo'].get('focused'):
+                break
+            before = focus_state()
+            key('Tab')
+            wait(lambda: focus_state() != before, 'Tab moves to the next Trash control')
+        wait(lambda: ui()['trashRestoreSelectedTo'].get('focused'), 'Tab reaches Restore Selected To')
+        key('space')
+        wait(lambda: ui()['trashRestoreToField'].get('focused'), 'Restore Selected To opens with destination focused')
+        key('Escape')
+        focused(report.name)
+        key('Escape')
+        wait(lambda: not (view := ui())['trashVisible']
+             and (view['focusItem'] == 'files-list' or view['focusItem'].startswith('file-row-')),
+             'Escape returns focus to Files')
+        record('keyboard Tab can reach row and batch restore actions and Escape returns to the selected row and file list')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, 67)
+        assert not focused(report.name)['selected']
+        key('End')
+        focused('Older 02.txt')
+        key('ctrl+Page_Down')
+        page(1, 67)
+        focused('Older 01.txt')
+        key('space')
+        selected(1)
+        key('Escape')
+        wait(lambda: not ui()['trashVisible'], 'the compact Trash dialog closes')
+        record('keyboard focus remains visible during row navigation, paging and selection at 320 × 240')
+        return
 
     if batch_restore:
         files, info = trash/'files', trash/'info'
@@ -788,20 +908,24 @@ def main():
     parser.add_argument('--restore-to', action='store_true', help='verify alternate-folder and orphan Trash restoration')
     parser.add_argument('--browse-restore', action='store_true', help='verify the attached destination folder chooser')
     parser.add_argument('--batch-restore', action='store_true', help='verify selecting and restoring Trash items across pages')
+    parser.add_argument('--keyboard', action='store_true', help='verify keyboard selection and actions across Trash pages')
+    parser.add_argument('--orca-runtime', type=Path, help='also check Trash keyboard selection with a private Orca runtime')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
-    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore, args.batch_restore)) > 1:
+    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore, args.batch_restore, args.keyboard)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
+    if args.orca_runtime and not args.keyboard:
+        parser.error('--orca-runtime requires --keyboard')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
-                  batch_restore=args.batch_restore,
+                  batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -811,19 +935,33 @@ def main():
         print(name, flush=True)
 
     try:
-        diagnostics = dict(LUMA_CHOOSER_STATE_LOG=str(run/'restore-folder-chooser.json')) if args.browse_restore else None
+        diagnostics = {}
+        if args.browse_restore:
+            diagnostics['LUMA_CHOOSER_STATE_LOG'] = str(run/'restore-folder-chooser.json')
+        if args.orca_runtime:
+            diagnostics['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=diagnostics,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
                 product/'target'/bundle['profile']/'luma-compositor')
             client = RemoteInput(session, run, control) if args.remote_input else None
+            desk = HELPERS.Desktop(run, session, control, client)
+            speech = None
             try:
-                exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
+                if args.orca_runtime:
+                    from validation_orca import OrcaSpeech
+                    speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
+                    result['speech_start'] = speech.start(key_echo=False)
+                exercise(desk, home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
-                         args.restore_to, args.browse_restore, args.batch_restore)
+                         args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech)
             finally:
+                if speech:
+                    result['speech_cleanup'] = speech.close(wake=lambda: desk.send('key', 'shift+Tab'))
                 if client:
                     client.close(control)
+            if speech:
+                assert result['speech_cleanup']
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
