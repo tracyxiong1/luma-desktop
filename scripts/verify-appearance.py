@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise live Luma light/dark tokens through actual Settings, native pixels and input."""
 import argparse
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 import fcntl
 import hashlib
@@ -19,7 +20,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_motion import verify_switcher_motion, verify_window_button_motion
 from validation_remote import RemoteInput
@@ -80,6 +81,9 @@ def main():
         input_mode='RFB' if args.remote_input else 'Native XTEST', portal_settings=args.portal_settings, checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = actor = portal = None
+    display_pins = ExitStack()
+    display_paths = {}
+    display_server_pid = None
     product, bundle = ROOT, None
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = tuple(map(path_identity, references))
@@ -106,6 +110,10 @@ def main():
             return (run/'session.json').exists()
         wait(ready,'private session starts',40)
         session = json.loads((run/'session.json').read_text())
+        display_paths = display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
+        backend = json.loads((run/'backend-display.json').read_text())
+        assert {str(path): identity for path, identity in display_paths.items()} == backend['files']
+        display_server_pid = backend['server_pid']
         result['compositor_build'] = session['compositor_build']
         result['running_core_sha256'] = digest(Path('/proc',str(session['compositor_pid']),'exe'))
         result['qt_build'] = session['qt_build']
@@ -836,12 +844,26 @@ def main():
             latest=json.loads((run/'session.json').read_text())
             result['final_shell_pid']=latest['shell_pid']
             pids=result.get('replaced_shell_pids',[])+[latest['shell_pid']]+[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])+([app_pid]if app_pid else[])
+            if display_server_pid is not None:
+                pids.append(display_server_pid)
             port=True
             if session.get('remote'):
                 with socket.socket()as probe:port=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
-            n=session['display'][1:].split('.')[0]
-            result['cleanup']=(actor is None or actor.process.returncode==0) and process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            display_after = {path: path_identity(path) for path in display_paths}
+            display_retired = bool(display_paths) and all(display_after[path] != before
+                                                         for path, before in display_paths.items())
+            remaining_pids = sorted({pid for pid in pids if Path('/proc', str(pid)).exists()})
+            runtime_removed = not Path(session['runtime']).exists()
+            reader_exited = actor is None or actor.process.returncode == 0
+            result['cleanup_details'] = dict(
+                display_paths={str(path): dict(before=before, after=display_after[path])
+                               for path, before in display_paths.items()},
+                display_retired=display_retired, remaining_pids=remaining_pids,
+                runtime_removed=runtime_removed, remote_port_closed=port, reader_exited=reader_exited)
+            result['cleanup'] = (reader_exited and process.returncode == 0 and runtime_removed
+                                 and not remaining_pids and port and display_retired)
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
+        display_pins.close()
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
         result['reference_display_unchanged'] = tuple(map(path_identity, references)) == reference_before
