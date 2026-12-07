@@ -1105,8 +1105,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     return events
 
                 assert tab_in_view(15) and not tab_in_view(0)
-                refresh_node = actor.node('Refresh folder')
-                assert actor.request('focus', path=refresh_node['path'])
+                filter_node = actor.node('Filter folder names')
+                assert actor.request('focus', path=filter_node['path'])
+                actor.node('Filter folder names', focused=True)
                 ev('key', 'Tab')
                 wait(lambda: tab_in_view(15, focused=True), 'Tab enters the strip at the selected tab')
                 for key, index in (('Left', 14), ('Home', 0), ('Right', 1), ('End', 15), ('Home', 0)):
@@ -1156,10 +1157,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     loaded(folders[15])
                     orca = OrcaSpeech(args.orca_runtime, session, run/'tab-speech')
                     spoken = result['tab_speech'] = dict(startup=orca.start(), focus=[])
-                    refresh_node = actor.node('Refresh folder')
+                    filter_node = actor.node('Filter folder names')
                     mark = orca.checkpoint()
-                    assert actor.request('focus', path=refresh_node['path'])
-                    orca.hear(mark, 'Refresh folder')
+                    assert actor.request('focus', path=filter_node['path'])
+                    orca.hear(mark, 'Filter folder names')
                     mark = orca.checkpoint()
                     ev('key', 'Tab')
                     wait(lambda: tab_in_view(15, focused=True), 'the reader reaches the selected last tab')
@@ -1177,7 +1178,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     spoken['selection'] = orca.hear(mark, 'selected')
                     assert spoken['selection']['text'].strip().rstrip('.').casefold() == 'selected', spoken['selection']
                     record('Orca distinguishes same-name tabs by parent folder and confirms selection after Space')
-                    result['orca_cleanup'] = orca.close(wake=lambda: actor.request('focus', path=refresh_node['path']))
+                    result['orca_cleanup'] = orca.close(wake=lambda: actor.request('focus', path=filter_node['path']))
                     orca = None
 
                 picker = actor.find('Show folder tabs', 'push button')
