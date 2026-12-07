@@ -2,6 +2,7 @@
 import datetime
 import ctypes
 import errno
+from functools import lru_cache
 import json
 import locale
 import os
@@ -20,6 +21,12 @@ VOLUME_TARGETS_PER_POLL = 16
 METADATA_POLL_BUDGET = 0.025
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 NAME_NUMBERS = re.compile(r'(\d+)')
+SPECIAL_TYPES = {
+    stat.S_IFIFO: 'FIFO',
+    stat.S_IFSOCK: 'Socket',
+    stat.S_IFCHR: 'Character device',
+    stat.S_IFBLK: 'Block device',
+}
 
 
 def display(value):
@@ -195,16 +202,51 @@ def poll_linked_entries(entries, cursor):
     return False, cursor
 
 
+@lru_cache(maxsize=1)
+def mime_database():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
+    from content_handlers import Gio
+    return Gio()
+
+
+@lru_cache(maxsize=256)
+def type_description(database, mime):
+    return display(database.description(mime)[:160])
+
+
+def file_type(row, database):
+    if row['directory'] or row['unavailable']:
+        return row['kind']
+    mode = (row.get('_target_identity') or row['_identity'])['mode']
+    label = SPECIAL_TYPES.get(stat.S_IFMT(mode))
+    if stat.S_ISREG(mode) and database is not None:
+        try:
+            mime, uncertain = database.content_type(row['_name'], None)
+            if not uncertain and mime != 'application/octet-stream':
+                label = type_description(database, mime)
+        except ValueError:
+            pass
+    if not label:
+        return row['kind']
+    return f'{label} link' if row['link'] else label
+
+
 def scan(request):
     path = request['path']
     entries = []
     linked_entries = []
     rules=request.get('filter',[])
+    describe_types = request.get('describe_types', False)
+    needs_mime = any(kind == 1 for kind, _ in rules)
+    database = None
+    if needs_mime or describe_types:
+        try:
+            database = mime_database()
+        except (AttributeError, OSError):
+            if needs_mime:
+                raise
     if rules:
         import fnmatch
-        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-        from content_handlers import Gio
-        mime=Gio()if any(kind==1 for kind,value in rules)else None
     with os.scandir(path) as source:
         for entry in source:
             if not request['hidden'] and entry.name.startswith('.'):
@@ -248,12 +290,19 @@ def scan(request):
                 row.update(unavailable=True, kind='Unavailable')
             if request.get('directory_only')and not row['directory']:continue
             if rules and not row['directory']:
-                content_type=mime.content_type(entry.path,b'')[0]if mime else None
-                if not any(fnmatch.fnmatchcase(entry.name,value)if kind==0 else mime.is_a(content_type,value)for kind,value in rules):continue
+                content_type=database.content_type(entry.path,b'')[0]if needs_mime else None
+                if not any(fnmatch.fnmatchcase(entry.name,value)if kind==0 else database.is_a(content_type,value)for kind,value in rules):continue
+            if describe_types:
+                row['type_label'] = file_type(row, database)
             entries.append(row)
     key = request['sort']
     def order(row):
         name = name_order(row)
+        if key == 'kind' and describe_types:
+            label = row['type_label']
+            if row['link'] and not row['unavailable'] and not row['directory']:
+                label = label.removesuffix(' link')
+            return locale.strxfrm(unicodedata.normalize('NFC', label.casefold())), name
         return name if key == 'name' else (row[key], name)
     # Keep folders first for both ascending and descending order.
     entries = sorted([r for r in entries if r['directory']], key=order, reverse=request['descending']) + sorted(
@@ -389,11 +438,13 @@ def main():
             emit(dict(event='drop_probe', read_only=read_only,
                       directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino)))
             return 0
-        try:
-            locale.setlocale(locale.LC_COLLATE, '')
-        except locale.Error:
-            # Keep the process default when the requested locale is unavailable.
-            pass
+        categories = (locale.LC_COLLATE, locale.LC_MESSAGES) if request.get('describe_types') else (locale.LC_COLLATE,)
+        for category in categories:
+            try:
+                locale.setlocale(category, '')
+            except locale.Error:
+                # Keep the process default when the requested locale is unavailable.
+                pass
         watched, watch_error = watch(path)
         entries, read_only, linked_entries = checked_scan(request, folder)
         entry_identity = None

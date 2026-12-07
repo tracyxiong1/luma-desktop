@@ -26,6 +26,7 @@ class Gio:
         self.glib=C.CDLL(find_library('glib-2.0'))
         self.guess=self.bind(self.gio,'g_content_type_guess',C.c_void_p,[C.c_char_p,C.c_void_p,C.c_size_t,C.POINTER(C.c_int)])
         self.mime=self.bind(self.gio,'g_content_type_get_mime_type',C.c_void_p,[C.c_char_p])
+        self._describe=self.bind(self.gio,'g_content_type_get_description',C.c_void_p,[C.c_char_p])
         self._is_a=self.bind(self.gio,'g_content_type_is_a',C.c_int,[C.c_char_p,C.c_char_p])
         self.free=self.bind(self.glib,'g_free',None,[C.c_void_p])
 
@@ -38,9 +39,14 @@ class Gio:
         try:return C.string_at(pointer).decode('utf-8')
         finally:self.free(pointer)
 
-    def content_type(self,path,data):
-        uncertain=C.c_int();content=self.allocated(self.guess(os.fsencode(path),data,len(data),C.byref(uncertain)))
-        return self.allocated(self.mime(content.encode())),bool(uncertain.value)
+    def content_type(self, path, data):
+        uncertain = C.c_int()
+        length = len(data) if data is not None else 0
+        content = self.allocated(self.guess(os.fsencode(path), data, length, C.byref(uncertain)))
+        return self.allocated(self.mime(content.encode())), bool(uncertain.value)
+
+    def description(self, content_type):
+        return self.allocated(self._describe(content_type.encode()))
 
     def is_a(self,child,parent):return bool(self._is_a(child.encode(),parent.encode()))
 

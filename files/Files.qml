@@ -1678,7 +1678,7 @@ ApplicationWindow {
                             : detail.writable ? qsTr("Write only") : qsTr("No access")
                         const rows = [
                             [qsTr("Name"), detail.name],
-                            [qsTr("Kind"), detail.kind],
+                            [qsTr("Kind"), detail.type_label],
                             [qsTr("Location"), detail.location],
                             [qsTr("Modified"), detail.modified],
                             [qsTr("Permissions"), detail.permissions],
@@ -3869,7 +3869,9 @@ ApplicationWindow {
                         required property var entryInfo
                         objectName: "file-row-" + index
                         property alias nameLabel: fileName
+                        property alias typeLabel: fileType
                         property alias thumbnailImage: thumbnail
+                        readonly property string kind: entryInfo.type_label || entryInfo.kind
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
@@ -3881,7 +3883,7 @@ ApplicationWindow {
                         Accessible.selected: entryInfo.selected
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
                             selectionEvents.queue(row, entryInfo.selected)
-                        Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
+                        Accessible.name: entryInfo.name + ", " + kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
                         Accessible.description: (moveTarget ? "Move here. " : "") + "Modified " + entryInfo.modified_label
                         Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
@@ -4013,9 +4015,13 @@ ApplicationWindow {
                                     Accessible.ignored: true
                                 }
                                 Text {
+                                    id: fileType
                                     visible: !root.shortBrowser && !listing.iconView
-                                    text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible"
+                                    Layout.fillWidth: true
+                                    text: row.kind + (!row.entryInfo.readable ? " · Not accessible"
                                         : (row.entryInfo.read_only ? " · Read-only" : ""))
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
                                     font.family: row.font.family
                                     font.pixelSize: theme.tokens.font.caption
                                     color: theme.tokens.colors.muted
@@ -4254,6 +4260,7 @@ ApplicationWindow {
                         thumbnailBox.paintedHeight = thumbnail.paintedHeight;
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
+                        typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
                 }
             }

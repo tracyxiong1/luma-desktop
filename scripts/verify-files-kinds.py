@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Verify metadata-only file types and Kind sorting through native or authenticated RFB input."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import traceback
+
+from PIL import Image
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+
+FOLDERS = ['Folder2', 'Folder10.png']
+KINDS = {
+    'Folder2': 'Folder',
+    'Folder10.png': 'Folder',
+    'Broken.png': 'Broken link',
+    'Pipe.png': 'FIFO',
+    'Opaque': 'File',
+    'Photo.jpeg': 'JPEG image',
+    'Report.pdf': 'PDF document',
+    'Note2.txt': 'plain text document',
+    'Note10.txt': 'plain text document',
+    'Alias3.PNG': 'PNG image link',
+    'Image2.png': 'PNG image',
+    'Image10.PNG': 'PNG image',
+    'Archive.tar.gz': 'Tar archive (gzip-compressed)',
+}
+
+
+def exercise(desk, home, record, *, screenshot):
+    for name in FOLDERS:
+        (home/name).mkdir()
+    for name in ('Note2.txt', 'Note10.txt', 'Archive.tar.gz'):
+        (home/name).write_text('Fixture data')
+    for name, color in (('Photo.jpeg', 'darkblue'), ('Image2.png', 'darkgreen'), ('Image10.PNG', 'darkred')):
+        Image.new('RGB', (160, 80), color).save(home/name)
+    Image.new('RGB', (128, 64), 'orange').save(home/'Report.pdf')
+    (home/'Opaque').write_bytes((home/'Image2.png').read_bytes())
+    (home/'Alias3.PNG').symlink_to('Image2.png')
+    (home/'Broken.png').symlink_to('missing.png')
+    os.mkfifo(home/'Pipe.png')
+    os.symlink('missing.png', os.fsencode(home) + b'/Raw-\xff.png')
+
+    window = desk.open_app('Files', FILES)
+    APP['expect_tabs'](desk.run, [home], 0)
+
+    def state():
+        return APP['files_state'](desk.run)
+
+    def ui():
+        return state().get('ui', {})
+
+    def order(snapshot):
+        return [row['name'] for row in snapshot['rows']]
+
+    def selected(snapshot):
+        return [snapshot['rows'][index]['name'] for index in snapshot['selected_rows']]
+
+    def type_label(name):
+        return next((row.get('typeLabel') for row in ui().get('visibleRows', ()) if row['name'] == name), None)
+
+    def ready(sort, descending):
+        return wait(lambda: (snapshot := state())['sort'] == sort and not snapshot['busy']
+                    and snapshot['descending'] is descending
+                    and snapshot['generation'] == snapshot.get('ui', {}).get('generation') and snapshot,
+                    'the current layout reflects the requested sort')
+
+    def choose_kind_sort():
+        desk.control_click('files-state.json', FILES, 'sort')
+        wait(lambda: ui().get('sortPopupVisible'), 'the actual sort menu is open')
+        desk.send('key', 'End', 'key', 'Return')
+        return ready(3, False)
+
+    raw_label = 'Raw-\ufffd.png'
+    rows = ready(0, False)['rows']
+    labels = {row['name']: row['type_label'] for row in rows}
+    assert labels == KINDS | {raw_label: 'Broken link'}, labels
+    wait(lambda: type_label('Archive.tar.gz') == KINDS['Archive.tar.gz'],
+         'the native list paints the descriptive type text')
+    record('the list shows real platform types with an unknown fallback and preserves folders, FIFOs and broken links')
+    assert labels['Opaque'] == 'File'
+    record('an extensionless PNG is classified by its listed name without opening the file during the scan')
+
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-kind-list.png',
+                desk.session['host_window'])
+
+    desk.send('key', 'Home', 'type', '--clearmodifiers', '--', 'Image2')
+    wait(lambda: selected(state()) == ['Image2.png'], 'the real list picks the image by name')
+    sorted_view = choose_kind_sort()
+    ascending = list(KINDS)
+    ascending.insert(3, raw_label)
+    assert order(sorted_view) == ascending, order(sorted_view)
+    assert selected(sorted_view) == ['Image2.png']
+    record('Kind groups matching formats and their links, with a natural name tie-breaker within each group')
+
+    reader = next(event['pid'] for event in reversed(sorted_view['events']) if event['event'] == 'reader_started')
+    desk.control_click('files-state.json', FILES, 'descending')
+    descending = ready(3, True)
+    reversed_order = [*reversed(FOLDERS), *reversed(ascending[len(FOLDERS):])]
+    assert order(descending) == reversed_order and selected(descending) == ['Image2.png']
+    assert next(event['pid'] for event in reversed(descending['events']) if event['event'] == 'reader_started') == reader
+    record('reversing Kind keeps folders first and preserves the selected file and its active directory watcher')
+
+    (home/'Opaque').rename(home/'New report.pdf')
+    (home/'Broken.png').unlink()
+    (home/'Broken.png').symlink_to('Image10.PNG')
+    refreshed = wait(lambda: (snapshot := state())['generation'] > descending['generation'] and not snapshot['busy']
+                     and 'New report.pdf' in order(snapshot) and snapshot, 'the real watch sees both filesystem changes')
+    new_rows = {row['name']: row for row in refreshed['rows']}
+    assert new_rows['New report.pdf']['type_label'] == 'PDF document'
+    assert new_rows['Broken.png']['type_label'] == 'PNG image link'
+    new_order = [*FOLDERS, raw_label, 'Pipe.png', 'Photo.jpeg', 'New report.pdf', 'Report.pdf', 'Note2.txt', 'Note10.txt',
+                 'Alias3.PNG', 'Broken.png', 'Image2.png', 'Image10.PNG', 'Archive.tar.gz']
+    assert order(refreshed) == [*reversed(FOLDERS), *reversed(new_order[len(FOLDERS):])], order(refreshed)
+    assert selected(refreshed) == ['Image2.png']
+    record('directory refresh reclassifies a renamed file and a repaired link while preserving an unrelated selection')
+
+    desk.send('key', 'ctrl+1')
+    wait(lambda: ui().get('iconView') and ui()['columns'] > 1, 'the real grid is visible')
+    assert order(state()) == order(refreshed) and selected(state()) == ['Image2.png']
+    desk.send('key', 'ctrl+2')
+    wait(lambda: ui() and not ui()['iconView'] and ui()['listingFocused'], 'the list regains keyboard focus')
+    assert order(state()) == order(refreshed) and selected(state()) == ['Image2.png']
+    desk.send('key', 'alt+Return')
+    properties = wait(lambda: (layout := ui()).get('propertiesVisible') and layout['properties'],
+                      'the actual Properties dialog describes the selected PNG')
+    assert properties['type_label'] == 'PNG image' and properties['name'] == 'Image2.png'
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['propertiesVisible'], 'Properties closes')
+    record('list, grid, and Properties agree about the same current type order and selected item')
+
+    desk.send('key', 'ctrl+t')
+    APP['expect_tabs'](desk.run, [home, home], 1)
+    ready(0, False)
+    desk.send('key', 'ctrl+shift+Tab')
+    APP['expect_tabs'](desk.run, [home, home], 0)
+    assert order(ready(3, True)) == order(refreshed)
+    assert desk.window(FILES)['id'] == window['id']
+    record('each tab keeps its own sort and revisiting the first tab restores descending Kind')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-kinds-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    paths = [(product, name) for name in ('files/scan.py', 'files/main.py', 'files/Files.qml', 'scripts/content_handlers.py')]
+    paths.append((ROOT, 'scripts/verify-files-kinds.py'))
+    result['sources'] = {name: hashlib.sha256((folder/name).read_bytes()).hexdigest() for folder, name in paths}
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_env={'LC_MESSAGES': 'C', 'LC_COLLATE': 'C', 'LANGUAGE': 'C'},
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, screenshot=args.screenshot)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

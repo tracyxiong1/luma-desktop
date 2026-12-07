@@ -246,7 +246,7 @@ def exercise_address_submission(desk, window, initial, destination, result):
         result['checks'].append('the address caret reports only its committed position and Escape restores the current folder')
         result['checks'].append('changing folders announces each title-bar button name once')
         entry = next(row for row in state['rows'] if row['name'] == 'file-00.txt')
-        name = f"{entry['name']}, {entry['kind']}, {entry['size_label']}"
+        name = f"{entry['name']}, {entry['type_label']}, {entry['size_label']}"
         item = actor.node(name, 'list item')
         assert item['description'] == 'Modified ' + entry['modified_label'], item
         assert not item['children'], item

@@ -547,6 +547,7 @@ class Browser(QAbstractListModel):
         return dict(
             key=f"{tab.identity}:{identity['dev']}:{identity['ino']}", name=row['name'],
             location=display(tab.path), kind=row['kind'], modified=modified, permissions=stat.filemode(mode),
+            type_label=row.get('type_label', row['kind']),
             size=size_label(identity['size']) if stat.S_ISREG(mode) else '',
             link=row['link'], available=not row['unavailable'],
             readable=row['readable'], writable=not row['read_only'],
@@ -557,7 +558,8 @@ class Browser(QAbstractListModel):
         tab = self.current
         selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < len(tab.rows) else None
         if len(tab.selection)>1:return f'{len(tab.selection)} selected · {len(tab.rows)} items'
-        text = f'{len(tab.rows)} items' if selected is None else selected['name'] + ' · ' + selected['kind'] + ' · ' + selected['size_label']
+        text = f'{len(tab.rows)} items' if selected is None else ' · '.join(
+            (selected['name'], selected.get('type_label', selected['kind']), selected['size_label']))
         if selected is not None:
             text += ' · Not accessible' if not selected['readable'] else (' · Read-only' if selected['read_only'] else '')
         return text + (' · Read-only folder' if tab.read_only else '') + (
@@ -1073,7 +1075,7 @@ class Browser(QAbstractListModel):
         self.publish()
 
     def scanOptions(self):
-        return {}
+        return {'describe_types': True}
 
     def navigate(self, path, *, history_position=None, parent_reveal=None):
         if self._closing: return
