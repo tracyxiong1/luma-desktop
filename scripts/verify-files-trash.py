@@ -189,7 +189,12 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
              'the original Files window settles at 320 × 240')
         action('openTrash')
         page(0, 65)
-        begin_delete(os.fsencode(raw.name).decode('utf-8', 'replace'))
+        name = os.fsencode(raw.name).decode('utf-8', 'replace')
+        view = ui()
+        button = entry(name)['purge']
+        assert view['trashNext']['y'] + view['trashNext']['height'] <= button['y']
+        assert button['y'] + button['height'] <= view['trashClose']['y']
+        begin_delete(name)
         control('trashDeleteCancel')
         wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'],
              'the compact confirmation closes through its visible Cancel button')

@@ -2404,30 +2404,40 @@ ApplicationWindow {
                 accessibleLabel: qsTr("Items in Trash")
                 readingContext: trashBrowser.visible ? "trash:" + trashBrowser.page : ""
                 model: trashBrowser.view.items || []
-                delegate: ColumnLayout {
+                delegate: GridLayout {
                     required property var modelData
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
+                    columns: trashBrowser.shortPanel ? 2 : 1
                     Label {
+                        Layout.row: 0
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: modelData.name
                         textFormat: Text.PlainText
-                        wrapMode: Text.WrapAnywhere
+                        wrapMode: trashBrowser.shortPanel ? Text.NoWrap : Text.WrapAnywhere
+                        elide: Text.ElideRight
                         font.bold: true
                     }
                     Label {
+                        Layout.row: 1
+                        Layout.columnSpan: trashBrowser.shortPanel ? 2 : 1
                         Layout.fillWidth: true
                         text: modelData.location || qsTr("Original location unavailable")
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                     }
                     Label {
+                        Layout.row: 2
+                        Layout.columnSpan: trashBrowser.shortPanel ? 2 : 1
                         Layout.fillWidth: true
                         visible: !!modelData.deleted
                         text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
                         textFormat: Text.PlainText
                     }
                     RowLayout {
+                        Layout.row: trashBrowser.shortPanel ? 0 : 3
+                        Layout.column: trashBrowser.shortPanel ? 1 : 0
                         objectName: "trash-item-actions"
                         Button {
                             objectName: "restore-trash-" + modelData.id
@@ -2439,8 +2449,9 @@ ApplicationWindow {
                         }
                         Button {
                             objectName: "delete-trash-" + modelData.id
-                            text: qsTr("Delete Permanently…")
-                            Accessible.description: modelData.name
+                            text: trashBrowser.shortPanel ? qsTr("Delete…") : qsTr("Delete Permanently…")
+                            Accessible.name: qsTr("Delete permanently")
+                            Accessible.description: modelData.location || modelData.name
                             enabled: !trashBrowser.view.loading
                             onClicked: {
                                 trashDelete.itemId = modelData.id
