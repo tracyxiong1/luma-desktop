@@ -11,6 +11,7 @@ import tempfile
 import traceback
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -30,7 +31,7 @@ def desktop(run, session, control, remote_input):
             remote.close(control)
 
 
-def exercise(base, remote_input, record, results):
+def exercise(base, remote_input, record, results, launch, verify_runtime=None):
     home, profile = base/'home', base/'profile'
     saved, middle, branch = home/'Saved', home/'Middle', home/'Saved/Branch'
     branch.mkdir(parents=True)
@@ -87,10 +88,12 @@ def exercise(base, remote_input, record, results):
 
         return wait(state, 'the managed profile records exactly one copy of each moved tab')
 
-    with HELPERS.launch(run, home, profile, demo=False, remote=remote_input, extra_args=flags) as (process, session):
+    with launch(run, home, profile, demo=False, remote=remote_input, extra_args=flags) as (process, session):
         results['core'] = session['compositor_build']
         with ControlClient(session['runtime']) as control, desktop(run, session, control, remote_input) as desk:
             primary = desk.open_app('Files', APP.FILES)
+            if verify_runtime is not None:
+                verify_runtime(session, primary['pid'])
             desk.send('key', 'ctrl+t')
             expect([home, home], 1)
             APP.navigate(desk, saved)
@@ -158,11 +161,13 @@ def exercise(base, remote_input, record, results):
         APP.stop_core(process, session)
 
     run = base/'restored'
-    with HELPERS.launch(run, home, profile, demo=False, remote=remote_input, restore_apps=True,
-                        extra_args=flags) as (_, session):
+    with launch(run, home, profile, demo=False, remote=remote_input, restore_apps=True,
+                extra_args=flags) as (_, session):
         with ControlClient(session['runtime']) as control, desktop(run, session, control, remote_input) as desk:
             wait(lambda: len(windows(control)) == 3, 'all three Files windows restore from the managed profile')
             assert len({w['pid'] for w in windows(control)}) == 1
+            if verify_runtime is not None:
+                verify_runtime(session, windows(control)[0]['pid'])
             expect([home], 0)
             expect([middle], 0, slot=3)
             restored = expect([saved], 0, slot=2)
@@ -194,22 +199,42 @@ def exercise(base, remote_input, record, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-move-tab-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    paths = ('files/main.py', 'files/Files.qml', 'files/tab_session.py', 'scripts/verify-files-move-tab.py')
-    hashes = lambda: {path: sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
+    paths = ('files/main.py', 'files/Files.qml', 'files/tab_session.py')
+    verifier = 'scripts/verify-files-move-tab.py'
+    product, launch, manifest, verify_runtime = ROOT, HELPERS.launch, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        product, manifest, launch = HELPERS.installed_launch(store, name)
+        checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+
+        def verify_runtime(session, pid):
+            checks['verify_compositor'](session, product, manifest)
+            checks['verify_qt'](pid, product, 'files/main.py')
+
+    def hashes():
+        return {**{path: sha256((product/path).read_bytes()).hexdigest() for path in paths},
+                verifier: sha256((ROOT/verifier).read_bytes()).hexdigest()}
+
     reference = lambda: [path_identity(Path(name)) for name in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
     before = reference()
     results = dict(passed=False, checks=[], sources=hashes(), remote_input=args.remote_input)
+    if manifest is not None:
+        results['bundle'] = manifest
 
     def record(name):
         print(name, flush=True)
         results['checks'].append(name)
 
     try:
-        exercise(base, args.remote_input, record, results)
+        exercise(base, args.remote_input, record, results, launch, verify_runtime)
         assert reference() == before and results['sources'] == hashes()
+        if manifest is not None:
+            assert Releases(Path(store)).validate(name) == (product, manifest)
+            results['sealed_after_run'] = True
         results['passed'] = True
     except Exception:
         results['error'] = traceback.format_exc()
