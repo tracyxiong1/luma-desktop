@@ -21,7 +21,7 @@ READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
 def operation_name(operation):
     return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash',
-            'purge_trash': 'Delete permanently'}.get(operation, operation)
+            'purge_trash': 'Delete permanently', 'empty_trash': 'Empty Trash'}.get(operation, operation)
 
 
 class FileTasks(QObject):
@@ -50,6 +50,8 @@ class FileTasks(QObject):
         self._trash_request = None
         self._trash_view = {}
         self._trash_targets = {}
+        self._trash_empty_request = None
+        self._trash_empty_plan = None
         self._queue_view = None
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
@@ -140,11 +142,11 @@ class FileTasks(QObject):
 
     @Property('QVariantMap', notify=changed)
     def trashView(self):
-        return dict(self._trash_view, loading=self._trash_request is not None)
+        return dict(self._trash_view, loading=self._trash_request is not None or self._trash_empty_request is not None)
 
     @Slot(int)
     def showTrashPage(self, page):
-        if self.closing or self._trash_request is not None or page < 0:
+        if self.closing or self.trashView['loading'] or page < 0:
             return
         request = self._trash_request = str(uuid.uuid4())
 
@@ -173,6 +175,7 @@ class FileTasks(QObject):
     @Slot()
     def dismissTrash(self):
         self._trash_request = None
+        self.discardEmptyTrash()
         self._trash_view = {}
         self._trash_targets.clear()
         self.changed.emit()
@@ -192,6 +195,55 @@ class FileTasks(QObject):
             return False
         self._message = ''
         self.enqueue('purge_trash', [item])
+        return True
+
+    @Property(int, notify=changed)
+    def trashEmptyCount(self):
+        return self._trash_empty_plan['count'] if self._trash_empty_plan else 0
+
+    @Slot()
+    def prepareEmptyTrash(self):
+        if self.closing or self.trashView['loading'] or self._trash_empty_plan:
+            return
+        request = self._trash_empty_request = str(uuid.uuid4())
+
+        def returned(events):
+            plan = next((event for event in events if event.get('event') == 'empty_trash_plan'
+                         and event['plan_id'] == request), None)
+            if self._trash_empty_request != request or self.closing:
+                if plan and plan['count']:
+                    self.sidecar(dict(operation='discard_empty_trash', target_id=request))
+                return
+            self._trash_empty_request = None
+            if plan and plan['count']:
+                self._trash_empty_plan = plan
+            elif plan:
+                self.showTrashPage(0)
+            else:
+                self._trash_view['error'] = 'Trash could not be prepared. Refresh to try again.'
+
+        self.sidecar(dict(operation='prepare_empty_trash', id=request), returned)
+
+    @Slot()
+    def discardEmptyTrash(self):
+        self._trash_empty_request = None
+        plan, self._trash_empty_plan = self._trash_empty_plan, None
+        if plan:
+            self.sidecar(dict(operation='discard_empty_trash', target_id=plan['plan_id']))
+
+    @Slot(result=bool)
+    def emptyTrash(self):
+        if self.closing or not self._trash_empty_plan:
+            return False
+        plan, self._trash_empty_plan = self._trash_empty_plan, None
+        self._message = ''
+
+        def admitted(accepted):
+            if not accepted:
+                self.sidecar(dict(operation='discard_empty_trash', target_id=plan['plan_id']))
+
+        self.admit_batch(dict(operation='enqueue_batch', file_operation='empty_trash', trash_plan=plan['plan_id']),
+                         admitted)
         return True
 
     @Property(int,notify=changed)

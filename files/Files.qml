@@ -2356,9 +2356,16 @@ ApplicationWindow {
         readonly property var view: fileTasks.trashView
         readonly property int page: view.page || 0
         readonly property int pages: view.pages || 1
+        readonly property int emptyCount: fileTasks.trashEmptyCount
         onOpened: fileTasks.showTrashPage(0)
         onClosed: fileTasks.dismissTrash()
         onPageChanged: Qt.callLater(trashContents.view.positionViewAtBeginning)
+        onEmptyCountChanged: {
+            if (opened && emptyCount > 0) {
+                trashDelete.emptyCount = emptyCount
+                trashDelete.open()
+            }
+        }
         contentItem: ColumnLayout {
             RowLayout {
                 parent: trashBrowser.shortPanel ? trashBrowser.shortPager : trashBrowser.contentItem
@@ -2389,10 +2396,17 @@ ApplicationWindow {
                     enabled: !trashBrowser.view.loading
                     onClicked: fileTasks.showTrashPage(trashBrowser.page)
                 }
+                Button {
+                    id: emptyTrash
+                    text: root.compactWidth ? qsTr("Empty…") : qsTr("Empty Trash…")
+                    Accessible.name: qsTr("Empty Trash")
+                    enabled: !trashBrowser.view.loading && trashBrowser.view.total > 0
+                    onClicked: fileTasks.prepareEmptyTrash()
+                }
             }
             Label {
                 Layout.fillWidth: true
-                visible: trashBrowser.view.loading || !trashContents.view.count
+                visible: trashBrowser.view.loading || !!trashBrowser.view.error || !trashContents.view.count
                 wrapMode: Text.WordWrap
                 text: trashBrowser.view.loading ? qsTr("Checking Trash…")
                     : trashBrowser.view.error || qsTr("Trash is empty")
@@ -2454,6 +2468,7 @@ ApplicationWindow {
                             Accessible.description: modelData.location || modelData.name
                             enabled: !trashBrowser.view.loading
                             onClicked: {
+                                trashDelete.emptyCount = 0
                                 trashDelete.itemId = modelData.id
                                 trashDelete.itemName = modelData.name
                                 trashDelete.open()
@@ -2468,12 +2483,16 @@ ApplicationWindow {
         id: trashDelete
         property string itemId
         property string itemName
-        title: qsTr("Delete Permanently")
-        shortHeading: itemName
+        property int emptyCount: 0
+        title: emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete Permanently")
+        shortHeading: emptyCount > 0 ? title : itemName
         regularWidth: Math.min(440, root.contentItem.width - 24)
         regularHeight: Math.min(174, root.contentItem.height - 16)
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
-        onRejected: Qt.callLater(() => trashContents.view.forceActiveFocus(Qt.OtherFocusReason))
+        onRejected: {
+            if (emptyCount > 0) fileTasks.discardEmptyTrash()
+            Qt.callLater(() => trashContents.view.forceActiveFocus(Qt.OtherFocusReason))
+        }
         footer: DialogButtonBox {
             Button {
                 id: trashDeleteCancel
@@ -2484,7 +2503,7 @@ ApplicationWindow {
             }
             Button {
                 id: trashDeleteAccept
-                text: qsTr("Delete")
+                text: trashDelete.emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete")
                 DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
                 Keys.onReturnPressed: trashDelete.accept()
                 Keys.onEnterPressed: trashDelete.accept()
@@ -2492,7 +2511,7 @@ ApplicationWindow {
             }
         }
         onAccepted: {
-            if (fileTasks.deleteTrashItem(itemId)) {
+            if (emptyCount > 0 ? fileTasks.emptyTrash() : fileTasks.deleteTrashItem(itemId)) {
                 trashBrowser.close()
                 Qt.callLater(root.focusFiles)
             }
@@ -2500,7 +2519,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
-                visible: !trashDelete.shortPanel
+                visible: !trashDelete.shortPanel && trashDelete.emptyCount === 0
                 text: trashDelete.itemName
                 textFormat: Text.PlainText
                 maximumLineCount: 2
@@ -2509,7 +2528,9 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("This will permanently delete the item from Trash.")
+                text: trashDelete.emptyCount > 1
+                    ? qsTr("Permanently delete %1 items from Trash?").arg(trashDelete.emptyCount)
+                    : qsTr("This will permanently delete the item from Trash.")
                 wrapMode: Text.WordWrap
             }
         }
@@ -4805,6 +4826,8 @@ ApplicationWindow {
             fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
             trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
+            emptyTrash: trashBrowser.visible ? box(emptyTrash) : ({}),
+            emptyTrashCount: trashDelete.visible ? trashDelete.emptyCount : 0,
             trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
             trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),
             trashDeleteCancel: trashDelete.visible ? box(trashDeleteCancel) : ({}),

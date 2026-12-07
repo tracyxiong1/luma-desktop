@@ -55,6 +55,11 @@ def directory_bindings(item):
     locations = {'root': root, 'files': items, 'info': Path(item['info']).parent}
     if items != root/'files' or locations['info'] != root/'info':
         raise ValueError('The original Trash location changed. The item has been kept.')
+    return private_trash_directories(root)
+
+
+def private_trash_directories(root):
+    locations = {'root': root, 'files': root/'files', 'info': root/'info'}
     bindings = {}
     for name, path in locations.items():
         try:
@@ -122,8 +127,7 @@ def entry(root, base, home, name, identity):
     return value
 
 
-def snapshot(channel, page):
-    rows = []
+def entries(channel, *, bind_directories=False):
     seen = set()
     for root, base, home in trash_roots():
         channel.poll()
@@ -135,18 +139,28 @@ def snapshot(channel, page):
             if key in seen:
                 continue
             seen.add(key)
-            with os.scandir(root/'files') as entries:
-                for item in entries:
+            directories = None
+            if bind_directories:
+                try:
+                    directories = private_trash_directories(root)
+                except ValueError:
+                    pass
+            with os.scandir(root/'files') as children:
+                for item in children:
                     channel.poll()
                     try:
                         row = entry(root, base, home, item.name, stat_identity(item.stat(follow_symlinks=False)))
                     except FileNotFoundError:
                         continue
                     row.pop('info_text', None)
-                    rows.append(row)
+                    if directories is not None:
+                        row['trash_directories'] = directories
+                    yield row
         except OSError:
             continue
-    rows.sort(key=lambda row: (row.get('deletion', ''), row.get('original', ''), row['path']), reverse=True)
+def snapshot(channel, page):
+    rows = sorted(entries(channel), key=lambda row: (row.get('deletion', ''), row.get('original', ''), row['path']),
+                  reverse=True)
     pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages - 1)
     return dict(page=page, pages=pages, total=len(rows), items=rows[page*PAGE_SIZE:(page+1)*PAGE_SIZE])
@@ -212,6 +226,15 @@ def mount_id(fd):
     raise ValueError('Could not verify the Trash mount.')
 
 
+def after_known_unlink(expected, unlinked):
+    history = unlinked.get((expected['dev'], expected['ino']))
+    if history is not None:
+        before, after = history
+        if tuple(sorted(expected.items())) in before:
+            return after
+    return expected
+
+
 def remove_tree(parent, name, expected, mount, poll, unlinked):
     def checked_entry(directory, filename, identity):
         actual = os.stat(filename, dir_fd=directory, follow_symlinks=False)
@@ -220,11 +243,31 @@ def remove_tree(parent, name, expected, mount, poll, unlinked):
         return actual
 
     poll()
+    expected = after_known_unlink(expected, unlinked)
     actual = checked_entry(parent, name, expected)
     if not stat.S_ISDIR(expected['mode']):
-        os.unlink(name, dir_fd=parent)
-        if actual.st_nlink > 1:
-            unlinked.add((expected['dev'], expected['ino']))
+        if actual.st_nlink == 1:
+            os.unlink(name, dir_fd=parent)
+            return
+        fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            before = os.fstat(fd)
+            if stat_identity(before) != expected:
+                raise ValueError('A linked Trash item changed during deletion.')
+            os.unlink(name, dir_fd=parent)
+            after = os.fstat(fd)
+            updated = stat_identity(after)
+            if after.st_nlink == before.st_nlink - 1 and all(
+                updated[key] == value for key, value in expected.items() if key != 'ctime'
+            ):
+                key = expected['dev'], expected['ino']
+                known, last = unlinked.get(key, (set(), None))
+                if last != expected:
+                    known = set()
+                known.add(tuple(sorted(expected.items())))
+                unlinked[key] = known, updated
+        finally:
+            os.close(fd)
         return
 
     fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
@@ -236,11 +279,6 @@ def remove_tree(parent, name, expected, mount, poll, unlinked):
         with os.scandir(fd) as entries:
             children = [(item.name, stat_identity(item.stat(follow_symlinks=False))) for item in entries]
         for child, identity in children:
-            # Unlinking another name for this inode may have changed only ctime.
-            current = stat_identity(os.stat(child, dir_fd=fd, follow_symlinks=False))
-            key = identity['dev'], identity['ino']
-            if key in unlinked and all(current[k] == value for k, value in identity.items() if k != 'ctime'):
-                identity = current
             remove_tree(fd, child, identity, mount, poll, unlinked)
         current = stat_identity(os.fstat(fd))
         checked_entry(parent, name, current)
@@ -250,9 +288,11 @@ def remove_tree(parent, name, expected, mount, poll, unlinked):
         os.close(fd)
 
 
-def delete_entry(selected, poll, before_delete):
+def delete_entry(selected, poll, before_delete, *, unlinked=None):
     from task_worker import reject_mounts
 
+    unlinked = {} if unlinked is None else unlinked
+    selected = dict(selected, identity=after_known_unlink(selected['identity'], unlinked))
     item = deletion_entry(selected)
     source, info = Path(item['path']), Path(item['info'])
     directories = item['trash_directories']
@@ -282,7 +322,7 @@ def delete_entry(selected, poll, before_delete):
             reject_mounts(info)
         poll()
         before_delete()
-        remove_tree(files, source.name, item['identity'], mount_id(files), poll, set())
+        remove_tree(files, source.name, item['identity'], mount_id(files), poll, unlinked)
         os.fsync(files)
         if expected_metadata is not None:
             if metadata_identity() != expected_metadata:

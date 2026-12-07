@@ -61,6 +61,10 @@ def connect(directory):
         db.execute('CREATE INDEX IF NOT EXISTS batches_cancelling ON batches(id) WHERE cancel_requested=1')
         db.execute('CREATE INDEX IF NOT EXISTS batches_recent ON batches(MAX(created,updated_ns) DESC,id DESC)')
         db.execute('CREATE TABLE IF NOT EXISTS retries(item TEXT PRIMARY KEY REFERENCES items(id), batch TEXT NOT NULL UNIQUE REFERENCES batches(id))')
+        db.execute('CREATE TABLE IF NOT EXISTS trash_plans(id TEXT PRIMARY KEY, pid INTEGER NOT NULL, birth TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS trash_plan_items(plan TEXT NOT NULL REFERENCES trash_plans(id) '
+                   'ON DELETE CASCADE, id TEXT NOT NULL, position INTEGER NOT NULL, request TEXT NOT NULL, '
+                   'PRIMARY KEY(plan, position))')
         db.execute('CREATE TABLE IF NOT EXISTS dispatch(position INTEGER PRIMARY KEY AUTOINCREMENT, '
                    'batch TEXT NOT NULL UNIQUE REFERENCES batches(id), pid INTEGER NOT NULL, birth TEXT NOT NULL)')
     return db
@@ -157,7 +161,7 @@ def summary(db,batch_id):
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
-    value['can_undo_completed'] = bool(value['operation'] != 'purge_trash'
+    value['can_undo_completed'] = bool(value['operation'] not in ('purge_trash', 'empty_trash')
                                        and counts.get('completed') and not value['remaining']
                                        and not counts.get('running') and not counts.get('needs_attention'))
     retry = db.execute('SELECT item FROM retries WHERE batch=?', (batch_id,)).fetchone()
@@ -271,7 +275,61 @@ def history_view(directory, idle=False, page=None):
         return dict(page=page or 0, pages=pages, batches=pending + recent[:RECENT_SETTLED_LIMIT])
 
 
+def prepare_empty_trash(request, channel, directory):
+    from trash_entries import entries
+    plan_id = valid_id(request['id'])
+    owner = request['parent_pid']
+    birth = process_birth(owner)
+    if birth is None:
+        raise w.Cancelled()
+    planned = []
+    for position, item in enumerate(entries(channel, bind_directories=True)):
+        item_id = str(uuid.uuid4())
+        child = dict(id=item_id, operation='purge_trash', source=item['path'], trash_entry=item)
+        if 'trash_directories' not in item:
+            child['preflight_error'] = 'The Trash location is unavailable or is no longer private.'
+        planned.append((plan_id, item_id, position, json.dumps(child, ensure_ascii=True)))
+    channel.poll()
+    with connect(directory) as db:
+        with transaction(db):
+            for stale in db.execute('SELECT DISTINCT pid,birth FROM trash_plans').fetchall():
+                if process_birth(stale['pid']) != stale['birth']:
+                    db.execute('DELETE FROM trash_plans WHERE pid=? AND birth=?', (stale['pid'], stale['birth']))
+            if planned:
+                db.execute('INSERT INTO trash_plans VALUES(?,?,?)', (plan_id, owner, birth))
+                db.executemany('INSERT INTO trash_plan_items VALUES(?,?,?,?)', planned)
+    channel.emit(event='empty_trash_plan', plan_id=plan_id, count=len(planned))
+
+
+def discard_empty_trash(request, directory):
+    pid = request['parent_pid']
+    with connect(directory) as db:
+        db.execute('DELETE FROM trash_plans WHERE id=? AND pid=? AND birth=?',
+                   (valid_id(request['target_id']), pid, process_birth(pid)))
+
+
+def enqueue_empty_trash(request, channel, directory):
+    plan = valid_id(request['trash_plan'])
+    batch = valid_id(request['id'])
+    owner = request['parent_pid']
+    with connect(directory) as db:
+        with transaction(db):
+            if not db.execute('SELECT 1 FROM trash_plans WHERE id=? AND pid=? AND birth=?',
+                              (plan, owner, process_birth(owner))).fetchone():
+                raise ValueError('Review the Trash items again before emptying.')
+            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
+                       (batch, time.time_ns(), 'empty_trash', 'queued'))
+            db.execute('INSERT INTO items SELECT id, ?, position, request, "queued" FROM trash_plan_items WHERE plan=?',
+                       (batch, plan))
+            db.execute('DELETE FROM trash_plans WHERE id=?', (plan,))
+            if request.get('schedule'):
+                reserve_dispatch(db, batch, owner)
+        channel.emit(event='batch_accepted', batch=summary(db, batch))
+
+
 def enqueue(request,channel,directory):
+    if request['file_operation'] == 'empty_trash':
+        return enqueue_empty_trash(request, channel, directory)
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
     if operation not in ('copy','move','rename','trash','mkdir','restore_trash','purge_trash'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
@@ -552,6 +610,7 @@ def run(request,channel,directory):
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
         renamed_sources = {}
+        unlinked = {} if value['operation'] == 'empty_trash' else None
         if value['operation'] == 'rename' and value['total'] > 1:
             for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
                                   (batch_id,)):
@@ -644,7 +703,8 @@ def run(request,channel,directory):
                         child['source_identity'] = renamed_sources[key][1]
                 try:
                     task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0,
-                                batch_uses_source=batch_uses_source if protect_batch_sources else None)
+                                batch_uses_source=batch_uses_source if protect_batch_sources else None,
+                                unlinked=unlinked)
                     task.execute(child)
                     state=task.value['state']
                     if state == 'completed' and child.get('batch_rename'):

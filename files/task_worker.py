@@ -472,11 +472,13 @@ def check_copy_inventory(path, expected, message, channel=None):
 
 
 class Task:
-    def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False, batch_uses_source=None):
+    def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False,
+                 batch_uses_source=None, unlinked=None):
         self.channel,self.directory=channel,directory
         self.conflict_rules = {} if conflict_rules is None else conflict_rules
         self.has_remaining = has_remaining
         self.batch_uses_source = batch_uses_source
+        self.unlinked = unlinked
         self.value=dict(version=2,content_fingerprint=CONTENT_FINGERPRINT,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
         self.path=directory/(self.value['id']+'.json')
@@ -967,7 +969,7 @@ class Task:
         if request['operation'] == 'purge_trash':
             from trash_entries import delete_entry
             delete_entry(request['trash_entry'], self.channel.poll,
-                         lambda: self.update('committing', permanent_delete_started=True))
+                         lambda: self.update('committing', permanent_delete_started=True), unlinked=self.unlinked)
             self.update('completed', message='Deleted permanently.')
             return
         if request['operation'] == 'mkdir':
@@ -1341,6 +1343,16 @@ def main():
         if type(page) is not int or page < 0:
             raise ValueError('Invalid Trash page.')
         channel.emit(event='trash_page', request_id=request['id'], **snapshot(channel, page))
+        return 0
+    if request['operation'] in ('prepare_empty_trash', 'discard_empty_trash'):
+        import file_queue
+        try:
+            if request['operation'] == 'prepare_empty_trash':
+                file_queue.prepare_empty_trash(request, channel, directory)
+            else:
+                file_queue.discard_empty_trash(request, directory)
+        except Exception as error:
+            channel.emit(event='error', message=task_error_message(error))
         return 0
     if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details','abandon_dispatch'):
         import file_queue

@@ -48,7 +48,7 @@ def fixture(home, trash, volume=None):
     return report, raw, stale
 
 
-def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False):
+def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -101,6 +101,102 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if empty:
+        files = trash/'files'
+        outside = home/'outside.txt'
+        outside.write_bytes(b'outside the confirmed Trash')
+        (files/'first-hardlink').hardlink_to(outside)
+        (files/'second-hardlink').hardlink_to(outside)
+        total = 69
+        external = None
+        if volume is not None:
+            external = volume/f'.Trash-{os.getuid()}'
+            (external/'files').mkdir(mode=0o700, parents=True)
+            external.chmod(0o700)
+            (external/'info').mkdir(mode=0o700)
+            (external/'files/volume-item').write_bytes(b'independent filesystem')
+            (external/'info/volume-item.trashinfo').write_text(
+                '[Trash Info]\nPath=Documents/Volume%20note\nDeletionDate=2026-12-07T09:00:00\n')
+            total += 1
+
+        def prepare(count):
+            control('emptyTrash')
+            wait(lambda: ui()['trashDeleteVisible'] and ui()['emptyTrashCount'] == count,
+                 'the confirmation shows the number of items across all Trash pages')
+
+        def cancel():
+            assert ui()['trashDeleteCancel']['focused']
+            desk.send('key', 'Return')
+            wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'],
+                 'the focused Cancel closes the confirmation without closing Trash')
+
+        def complete(count, completed, failed):
+            terminal = 'partial' if failed else 'completed'
+            control('trashDeleteAccept')
+            wait(lambda: not ui()['trashDeleteVisible'] and not ui()['trashVisible'],
+                 'the confirmation is submitted')
+            batch = wait(lambda: next((row for row in state()['batches']
+                                      if row['operation'] == 'empty_trash' and row['total'] == count
+                                      and row['state'] == terminal), None),
+                         'the confirmed batch finishes with individual outcomes', timeout=80)
+            assert batch['counts'].get('completed', 0) == completed
+            assert batch['counts'].get('failed', 0) == failed and not batch['can_undo_completed']
+            assert not ui()['undoTask'].get('enabled')
+
+        action('openTrash')
+        page(0, total)
+        control('trashNext')
+        page(1, total)
+        prepare(total)
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash-empty.png',
+                    desk.session['host_window'])
+        cancel()
+        assert len(list(files.iterdir())) == 69 and not state()['batches']
+        record('Empty Trash shows the full count from the last page and Enter defaults to Cancel')
+
+        prepare(total)
+        late = files/'late arrival.txt'
+        late.write_bytes(b'arrived after confirmation')
+        old = home/'parked original.txt'
+        (files/'third').rename(old)
+        (files/'third').write_bytes(b'replacement in confirmed slot')
+        complete(total, total - 1, 1)
+        assert {path.name for path in files.iterdir()} == {'third', late.name}
+        assert (files/'third').read_bytes() == b'replacement in confirmed slot'
+        assert (trash/'info/third.trashinfo').is_file()
+        assert old.read_bytes() == b'keep the changed metadata'
+        assert late.read_bytes() == b'arrived after confirmation'
+        assert outside.read_bytes() == b'outside the confirmed Trash' and outside.stat().st_nlink == 1
+        assert report.read_bytes() == b'existing original location'
+        assert not list(trash.glob('.luma-*')) and not raw.exists()
+        if external is not None:
+            assert not any((external/'files').iterdir()) and not any((external/'info').iterdir())
+        record('confirmed entries on every page settle individually while arrivals and replacements are kept')
+        record('hard-linked entries are removed while the shared file outside Trash remains intact')
+        if external is not None:
+            record('the same confirmation includes and empties the independent filesystem Trash')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, 2)
+        prepare(2)
+        control('trashDeleteCancel')
+        wait(lambda: not ui()['trashDeleteVisible'], 'compact Cancel closes the confirmation')
+        assert late.is_file()
+        prepare(2)
+        complete(2, 2, 0)
+        assert not list(files.iterdir()) and not list((trash/'info').iterdir())
+        action('openTrash')
+        page(0, 0)
+        assert not ui()['emptyTrash']['enabled']
+        record('the compact confirmation cancels, empties the remaining items after a fresh confirmation, and settles at zero')
+        return
 
     if purge:
         def begin_delete(name):
@@ -342,16 +438,20 @@ def main():
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--undo-restore', action='store_true')
     parser.add_argument('--purge', action='store_true', help='verify explicit permanent deletion of isolated test items')
+    parser.add_argument('--empty', action='store_true', help='verify clearing a confirmed snapshot of isolated test items')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
+    if args.empty and (args.purge or args.undo_restore):
+        parser.error('--empty uses a separate Trash fixture')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None, purge=args.purge,
+    result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
+                  purge=args.purge, empty=args.empty,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -368,7 +468,7 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
-                         args.screenshot, args.undo_restore, args.cross_volume, args.purge)
+                         args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty)
             finally:
                 if client:
                     client.close(control)
