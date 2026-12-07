@@ -171,8 +171,8 @@ ApplicationWindow {
     }
     function closeCurrentTab() {
         const focusWasInStrip = tabs.focusedTab !== null
-        if (!browser.closeTab()) root.close()
-        else if (focusWasInStrip) tabs.focusTab(browser.activeTab)
+        if (browser.tabs.length === 1) root.close()
+        else if (browser.closeTab() && focusWasInStrip) tabs.focusTab(browser.activeTab)
     }
     readonly property bool canReopenTab: browser.canReopenClosedTab && !root.chromeBlocked
         && !previewDialog.visible && !listing.Drag.active && !tabs.Drag.active
@@ -445,6 +445,7 @@ ApplicationWindow {
         popupType: Popup.Item
         margins: 8
         width: Math.min(implicitWidth, root.width - 16)
+        height: Math.min(implicitHeight, root.contentItem.height - 16)
         property int target: 0
         property var openedOrder: []
         readonly property var order: browser.tabs.map(entry => entry.id)
@@ -481,6 +482,15 @@ ApplicationWindow {
             text: qsTr("Close Tabs to the Right")
             enabled: tabContext.current && tabContext.order.indexOf(tabContext.target) < tabContext.order.length - 1
             onTriggered: tabContext.closeTabs(true)
+        }
+        TabContextAction {
+            id: closeNamedTab
+            text: qsTr("Close Tab")
+            enabled: tabContext.current
+            onTriggered: {
+                if (tabContext.current && browser.closeTabById(tabContext.target))
+                    tabContext.target = browser.activeTabId
+            }
         }
         TabContextAction {
             id: duplicateTabAction
@@ -4335,6 +4345,16 @@ ApplicationWindow {
                                     enabled: tabs.canReorder && !tabs.Drag.active
                                     onTapped: tabContext.openFor(tabButton.tabEntry.id, tabButton)
                                 }
+                                TapHandler {
+                                    acceptedButtons: Qt.MiddleButton
+                                    acceptedModifiers: Qt.NoModifier
+                                    enabled: tabs.canReorder && !tabs.Drag.active && !tabContext.visible && !tabMenu.visible
+                                    onTapped: {
+                                        const restoreFocus = tabButton.activeFocus
+                                        if (browser.closeTabById(tabButton.tabEntry.id) && restoreFocus)
+                                            tabs.focusTab(browser.activeTab)
+                                    }
+                                }
                                 DragHandler {
                                     target: null
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -6249,6 +6269,7 @@ ApplicationWindow {
             tabSearchEmpty: tabMenu.opened && tabSearchEmpty.visible,
             tabContext: {opened: tabContext.opened, target: tabContext.target,
                 others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
+                close: box(closeNamedTab),
                 duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled,
                 moveExisting: moveExistingTab.visible ? box(moveExistingTab) : ({}), moveWindow: box(moveTabWindow)},
             tabMoveTargets: {opened: tabMoveTargets.opened, target: tabMoveTargets.target,

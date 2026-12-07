@@ -1785,9 +1785,17 @@ class Browser(QAbstractListModel):
 
     @Slot(result=bool)
     def closeTab(self):
-        if len(self._tabs) == 1: return False
-        self.remember_closed_tab(self._active)
-        self.remove_tabs({self._active}, min(self._active, len(self._tabs) - 2))
+        return self.closeTabById(self.current.identity)
+
+    @Slot(int, result=bool)
+    def closeTabById(self, identity):
+        tab = self.tab_by_id(identity)
+        if self._closing or len(self._tabs) < 2 or tab is None:
+            return False
+        index = self._tabs.index(tab)
+        active = self._active - int(index < self._active)
+        self.remember_closed_tab(index)
+        self.remove_tabs({index}, min(active, len(self._tabs) - 2))
         return True
 
     def remember_closed_tab(self, index):

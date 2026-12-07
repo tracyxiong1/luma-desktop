@@ -74,7 +74,7 @@ def main():
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--tab-accessibility', action='store_true', help='verify keyboard and AT-SPI across sixteen Files tabs')
-    parser.add_argument('--tab-context', action='store_true', help='close related tabs through their real menus and reopen them')
+    parser.add_argument('--tab-context', action='store_true', help='close tabs through their real menus and reopen them')
     parser.add_argument('--tab-search', action='store_true', help='search the open folder tabs and activate an actual matching path')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
@@ -978,6 +978,64 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         wait(lambda: files()['ui']['nameFilterText'] == 'read' and files()['ui']['listingFocused'],
                              'the third tab has its own saved filter')
                         choose('read.txt', False)
+
+                choose('note.txt', False)
+                before = expect_tabs(folders, folders[3])
+                ev('mousemove', *box_point(tab_target(2)), 'click', 2)
+                after = expect_tabs([folders[0], folders[1], folders[3]], folders[3])
+                assert [tab['id'] for tab in after['tabs']] == [before['tabs'][i]['id'] for i in (0, 1, 3)]
+                assert reader_view(after) == reader_view(before)
+                ev('key', reopen_key)
+                restored = expect_tabs(folders, folders[2])
+                assert restored['ui']['nameFilterText'] == 'read'
+                assert [restored['rows'][i]['name'] for i in restored['selected_rows']] == ['read.txt']
+                ev('key', 'alt+Left')
+                loaded(folders[1])
+                ev('key', 'alt+Right')
+                loaded(folders[2])
+                ev('key', 'ctrl+Tab')
+                expect_tabs(folders, folders[3])
+                record('a middle click closes the targeted background tab, and reopening restores its index, history and filter')
+
+                before = reader_view(expect_tabs(folders, folders[3]))
+                ev('mousemove', *box_point(tab_target(1)), 'click', 3)
+                menu = context_for(1)
+                click_box(menu['close'])
+                assert reader_view(expect_tabs([folders[0], folders[2], folders[3]], folders[3])) == before
+                wait(lambda: tab_target(2)['focused'], 'the unchanged active tab receives focus after the menu closes')
+                ev('key', reopen_key)
+                expect_tabs(folders, folders[1])
+                ev('key', 'ctrl+shift+Tab')
+                expect_tabs(folders, folders[0])
+                ev('key', 'ctrl+shift+Tab')
+                expect_tabs(folders, folders[3])
+                record('right-click Close Tab retires only the named tab and keeps the original reader and selection')
+
+                output = state()['outputs'][0]
+                resize_file_output(320, 240, output['scale'])
+                wait(lambda: files()['ui']['shortBrowser'], 'the Files window enters the short layout')
+                click('tabPicker')
+                wait(lambda: files()['ui']['tabMenuOpened'] and files()['ui']['tabChoices'][-1]['geometry']['focused'],
+                     'the compact picker opens with the active tab focused')
+                ev('key', 'Tab')
+                wait(lambda: files()['ui']['tabSearch']['focused'], 'Tab reaches the compact search field')
+                ev('type', '--clearmodifiers', 'Folder link')
+                wait(lambda: [choice['path'] for choice in files()['ui']['tabChoices']] == [str(folders[3])],
+                     'search filters the list to the active tab')
+                ev('key', 'Down')
+                wait(lambda: files()['ui']['tabChoices'][0]['geometry']['focused'], 'Down reaches the matching tab')
+                ev('key', 'shift+F10')
+                context_for(3)
+                ev('key', 'Down')
+                wait(lambda: files()['ui']['tabContext']['close']['focused'], 'the short menu focuses Close Tab')
+                ev('key', 'Return')
+                expect_tabs(folders[:3], folders[2])
+                wait(lambda: files()['ui']['tabPicker']['focused'], 'the remaining tabs retain keyboard access')
+                ev('key', reopen_key)
+                expect_tabs(folders, folders[3])
+                resize_file_output(output['width'], output['height'], output['scale'])
+                wait(lambda: not files()['ui']['shortBrowser'], 'the normal tab strip returns')
+                record('the compact picker closes the matched tab by keyboard, picks its neighbor and supports reopening')
 
                 click_box(tab_target(3))
                 focus_tab(3)
@@ -7122,6 +7180,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 result['preview_before_application_close']=closing_preview
             if args.preview and not args.close_error:
                 ev('key', 'ctrl+q')
+            elif args.tab_context and len(files()['tabs']) == 1:
+                ev('key', 'ctrl+w')
             else:
                 click('windowClose')
             wait(lambda:window()is None,'actual application close retires original Files and any active preview')
