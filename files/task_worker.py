@@ -915,6 +915,9 @@ class Task:
         self.update(published=True, output_identity=output, **fingerprints)
         self.retire_transfer_source(source, source.parent.parent, item['identity'], destination, output, fingerprints,
                                     item=item)
+        if self.remove_stage():
+            self.value['stage_removed'] = True
+            self.stage = None
         self.update('completed', undo_available=True, restored_trash=item, cross_filesystem_restore=True,
                     message='Restored from Trash.')
 
