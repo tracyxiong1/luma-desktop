@@ -22,11 +22,11 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def fixture(home, trash):
+def fixture(home, trash, volume=None):
     (trash/'files').mkdir(mode=0o700, parents=True)
     trash.chmod(0o700)
     (trash/'info').mkdir(mode=0o700)
-    destination = home/'Documents'
+    destination = (volume or home)/'Documents'
     destination.mkdir()
 
     def add(key, original, when, content):
@@ -48,8 +48,10 @@ def fixture(home, trash):
     return report, raw, stale
 
 
-def exercise(desk, home, trash, record, screenshot, undo_restore):
-    report, raw, stale = fixture(home, trash)
+def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None):
+    report, raw, stale = fixture(home, trash, volume)
+    if volume is not None:
+        assert report.stat().st_dev != (trash/'files').stat().st_dev
     original_report_info = (trash/'info/first.trashinfo').read_bytes()
     original_report_inode = (trash/'files/first').stat().st_ino
     desk.open_app('Files', FILES)
@@ -121,13 +123,14 @@ def exercise(desk, home, trash, record, screenshot, undo_restore):
     error('The original location is occupied')
     assert report.read_bytes() == b'existing original location' and (trash/'files/first').read_bytes() == b'trashed report'
     assert (trash/'info/first.trashinfo').is_file()
-    report.rename(home/'Preserved report.txt')
+    preserved = report.with_name('Preserved report.txt')
+    report.rename(preserved)
     action('openTrash')
     page(0, 67)
     restore(report.name)
     wait(report.is_file, 'the report returns to its actual original folder')
     error('Restored from Trash.')
-    assert report.read_bytes() == b'trashed report' and (home/'Preserved report.txt').read_bytes() == b'existing original location'
+    assert report.read_bytes() == b'trashed report' and preserved.read_bytes() == b'existing original location'
     assert not (trash/'info/first.trashinfo').exists() and not (trash/'files/first').exists()
     record('a collision preserves both objects and a new restore uses the original path and retires the exact metadata')
 
@@ -149,11 +152,14 @@ def exercise(desk, home, trash, record, screenshot, undo_restore):
         wait(lambda: not report.exists() and not state()['task_busy'] and any(
             row['id'] == batch['id'] and row['state'] == 'undone' for row in state()['batches']),
             'the restored result returns to the original Trash slot')
-        assert (trash/'files/first').stat().st_ino == original_report_inode
+        if volume is None:
+            assert (trash/'files/first').stat().st_ino == original_report_inode
+        assert (trash/'files/first').read_bytes() == b'trashed report'
         assert meta.read_bytes() == original_report_info
         control('queueClose')
         wait(lambda: not ui()['queueVisible'], 'Queue closes after undoing the restore')
-        record('Undo refuses occupied metadata and Queue restores the original Trash slot, inode and deletion time')
+        record('Undo refuses occupied metadata and Queue restores the original Trash slot, inode and deletion time'
+               if volume is None else 'cross-filesystem Undo refuses occupied metadata and returns the bytes and deletion time')
 
         action('openTrash')
         page(0, 67)
@@ -225,6 +231,9 @@ def exercise(desk, home, trash, record, screenshot, undo_restore):
     control('trashClose')
     wait(lambda: not ui()['trashVisible'], 'the short Trash dialog closes through its visible button')
     record('the 320 × 240 desktop can open Trash, page to an orphan and dismiss the dialog')
+    if volume is not None:
+        assert not list(report.parent.glob('.luma-retired-*')) and not list(trash.glob('.luma-retired-*'))
+        record('cross-filesystem restorations and Undo leave no retired copies after completion')
 
 
 def main():
@@ -232,13 +241,15 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--undo-restore', action='store_true')
+    parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], bundle={
+    result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
+                  checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
 
@@ -254,7 +265,7 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
-                         args.screenshot, args.undo_restore)
+                         args.screenshot, args.undo_restore, args.cross_volume)
             finally:
                 if client:
                     client.close(control)
