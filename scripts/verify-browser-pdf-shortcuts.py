@@ -77,10 +77,11 @@ def open_files(desk, run, folder):
     return session_window(desk, 'org.luma.Files')
 
 
-def exercise(engine, browser, session, control, run, folder, record):
+def exercise(engine, browser, session, control, run, folder, record, *, wheel_zoom=False):
     page = browser.page
     desk = VIEWER(page, run, session, control)
     frames = []
+    wheel_buttons = []
 
     def observe(socket):
         if urlsplit(socket.url).path != '/websocket':
@@ -89,6 +90,8 @@ def exercise(engine, browser, session, control, run, folder, record):
         def key_frame(data):
             if isinstance(data, bytes) and len(data) == 8 and data[0] == 4:
                 frames.append((int.from_bytes(data[4:], 'big'), bool(data[1])))
+            elif wheel_zoom and isinstance(data, bytes) and len(data) == 6 and data[0] == 5 and data[1] & 24:
+                wheel_buttons.append(data[1])
 
         socket.on('framesent', key_frame)
 
@@ -169,6 +172,35 @@ def exercise(engine, browser, session, control, run, folder, record):
          'canvas regains focus after a local shortcut')
     key('Escape', expect_symbol=0xff1b)
     wait(lambda: not files()['ui']['previewFindOpen'], 'Escape closes the remote Find field')
+    if wheel_zoom:
+        before = files()
+        box = before['ui']['previewViewport']
+        desk.click_window('org.luma.Files', box['x'] + box['width'] * .67, box['y'] + box['height'] * .63)
+        viewport = page.evaluate('() => [innerWidth, innerHeight, devicePixelRatio]')
+        offset = len(frames)
+        page.keyboard.down('Control')
+        try:
+            page.mouse.wheel(0, -120)
+        finally:
+            page.keyboard.up('Control')
+
+        def painted_zoom():
+            page.wait_for_timeout(20)
+            current = files()
+            if (current['ui']['previewZoom'] == before['ui']['previewZoom'] * 1.5
+                    and current['ui']['previewImageStatus'] == 1 and current['preview']['status'] == 'ready'
+                    and current['preview']['page'] == before['preview']['page']):
+                return current
+
+        try:
+            after = wait(painted_zoom, f'{engine} wheel renders the same PDF page at the new remote zoom')
+        except AssertionError as error:
+            raise AssertionError(dict(engine=engine, wheel_buttons=wheel_buttons, keys=frames[offset:],
+                                      zoom=files()['ui']['previewZoom'])) from error
+        assert wheel_buttons and page.evaluate('() => [innerWidth, innerHeight, devicePixelRatio]') == viewport
+        assert (0xffe3, True) in frames[offset:] and (0xffe3, False) in frames[offset:]
+        record(f'{engine} canvas Control+wheel zooms the remote PDF without changing the browser viewport',
+               engine=engine, zoom=after['ui']['previewZoom'], page=after['preview']['page'], wheel_buttons=wheel_buttons)
     key('Escape', expect_symbol=0xff1b)
     wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['previewVisible'],
          'Escape returns focus to the original Files list')
@@ -178,6 +210,7 @@ def exercise(engine, browser, session, control, run, folder, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--wheel-zoom', action='store_true', help='also check PDF Control+wheel from the browser canvas')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'browser-pdf-keys-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -223,7 +256,7 @@ def main():
                     browser = BrowserFixture(directory, playwright, firefox=engine == 'firefox',
                                              firefox_executable=args.firefox_executable)
                     try:
-                        exercise(engine, browser, session, control, run, folder, record)
+                        exercise(engine, browser, session, control, run, folder, record, wheel_zoom=args.wheel_zoom)
                     finally:
                         browser.close()
                     wait(lambda: control.request('remote_input_status')['remote_input']['phase'] == 'fenced',

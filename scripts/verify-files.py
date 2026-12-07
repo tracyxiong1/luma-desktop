@@ -103,6 +103,7 @@ def main():
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
+    parser.add_argument('--preview-wheel', action='store_true', help='verify pointer-anchored Ctrl+wheel zoom in image and PDF previews')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -140,7 +141,7 @@ def main():
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
-    args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation
+    args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_wheel
                     or args.preview_burst or args.preview_pdf_target)
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
@@ -4895,6 +4896,70 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
                 record('actual native image pixels match both original PNG color regions through the bounded provider')
+                if args.preview_wheel:
+                    def check_wheel_zoom(kind):
+                        def settled(zoom):
+                            def ready():
+                                value = files()
+                                ui = value['ui']
+                                if (ui['previewZoom'] == zoom and ui['previewImageStatus'] == 1
+                                        and value['preview']['status'] == 'ready'):
+                                    return ui
+                            return wait(ready, f'{kind} wheel zoom {zoom} is rendered', 12)
+
+                        def wheel(up, control=True):
+                            if control:
+                                ev('keydown', 'ctrl')
+                            try:
+                                ev('click', 4 if up else 5)
+                            finally:
+                                if control:
+                                    ev('keyup', 'ctrl')
+
+                        def anchored_zoom(initial, expected):
+                            before = settled(initial)
+                            box = before['previewViewport']
+                            target = window()
+                            scale = state()['outputs'][0]['scale']
+                            pointer = box_point(dict(x=box['x'] + box['width'] * .69, y=box['y'] + box['height'] * .62,
+                                                     width=0, height=0), target)
+                            dx = pointer[0] / scale - (target['x'] - target['geometry_offset']['x'] + box['x'])
+                            dy = pointer[1] / scale - (target['y'] - target['geometry_offset']['y'] + box['y'])
+                            ev('mousemove', *pointer)
+                            wheel(expected > initial)
+                            after = settled(expected)
+                            comparisons = []
+                            for axis, size, offset in (('x', 'width', dx), ('y', 'height', dy)):
+                                scroll, paint = before['previewImageScroll'], before['previewImagePainted'][size]
+                                point = (scroll[axis] + offset - (scroll[size] - paint) / 2) / paint
+                                updated, raster = after['previewImageScroll'], after['previewImagePainted'][size]
+                                intended = point * raster + (updated[size] - raster) / 2 - offset
+                                expected_offset = max(0, min(updated[size] - box[size], intended))
+                                assert abs(updated[axis] - expected_offset) <= 2, (kind, axis, updated[axis], expected_offset)
+                                comparisons.append(dict(axis=axis, point=point, intended=expected_offset, actual=updated[axis]))
+                            return comparisons
+
+                        # Start above Fit so that both axes can scroll in the enlarged viewport.
+                        click('previewZoomIn')
+                        settled(1.5)
+                        click('previewZoomIn')
+                        zoomed = settled(2.25)
+                        assert zoomed['previewImageScroll']['height'] > zoomed['previewViewport']['height'] + 16
+                        original_point = anchored_zoom(2.25, 3.375)
+                        assert any(at['intended'] > 10 for at in original_point)
+                        before_scroll = files()['ui']['previewImageScroll']['y']
+                        wheel(False, control=False)
+                        wait(lambda: (view := files()['ui'])['previewZoom'] == 3.375
+                             and view['previewImageScroll']['y'] > before_scroll + 1 and not view['previewImageScroll']['moving'],
+                             f'an unmodified wheel scrolls the zoomed {kind}')
+                        zoomed_out = anchored_zoom(3.375, 2.25)
+                        click('previewFit')
+                        fitted = settled(1)
+                        assert fitted['previewImageScroll']['x'] == fitted['previewImageScroll']['y'] == 0
+                        result.setdefault('preview_wheel', {})[kind] = dict(zoom_in=original_point, zoom_out=zoomed_out)
+                        record(f'{kind} Ctrl+wheel keeps the pointer over the same content while a plain wheel still scrolls')
+
+                    check_wheel_zoom('image')
                 if args.preview_navigation:
                     def preview_zoom(key, expected):
                         previous = files()['preview']['generation']
@@ -5025,6 +5090,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     preview_ready('03-pages.pdf', 'pdf')
                     record('Quick Preview keeps the full Close button after a live output resize and scale change')
                 pdf_one=preview_pixel(.2,.1,(255,0,0),'preview-pdf-one.png')
+                if args.preview_wheel:
+                    check_wheel_zoom('pdf')
+                    assert files()['preview']['page'] == 1
                 if args.preview_keyboard:
                     ev('key', 'Page_Down')
                 else:
@@ -5290,6 +5358,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert files()['preview']['render_width']<=2048 and files()['preview']['render_height']<=2048
                 click('previewFit');wait(lambda:files()['ui']['previewZoom']==1 and not files()['preview']['busy'],'actual PDF Fit')
                 record('actual PDF page controls change original page pixels and zoom stays inside the renderer pixel budget')
+                held_page = files()['preview']['page']
                 (preview_gate/'held.json').unlink(missing_ok=True)
                 (preview_gate/'arm').touch()
                 click('previewZoomIn')
@@ -5298,7 +5367,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert files()['ui']['previewFit']['enabled'], 'Fit stays enabled during a verified PDF rerender'
                 click('previewFit')
                 fitted = preview_ready('03-pages.pdf', 'pdf')
-                assert fitted['ui']['previewZoom'] == 1 and fitted['preview']['page'] == 1
+                assert fitted['ui']['previewZoom'] == 1 and fitted['preview']['page'] == held_page
                 wait(lambda: not (proc := _transport.identity(held['pid'])) or proc['start_ticks'] != held['start_ticks'],
                      'obsolete PDF zoom worker retired after Fit')
                 assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']

@@ -891,8 +891,11 @@ ApplicationWindow {
             else
                 filePreview.findText(findQuery.text)
         }
-        function changeZoom(value) {
-            zoom = Math.max(0.5, Math.min(8, value))
+        function changeZoom(value, anchor) {
+            const limited = Math.max(0.5, Math.min(8, value))
+            if (zoom === limited) return
+            zoom = limited
+            if (anchor) previewImageScroll.reframe(anchor)
         }
         function updatePreviewViewport() {
             previewImageScroll.reframe()
@@ -1370,7 +1373,7 @@ ApplicationWindow {
                                              y + (box.y + box.height / 2) * previewImage.paintedHeight - height / 2)
                         revealedMatch = revision
                     }
-                    function reframe() {
+                    function reframe(anchor) {
                         if (!visible || previewViewport.width <= 0 || previewViewport.height <= 0)
                             return
                         const old = viewMetrics
@@ -1391,13 +1394,19 @@ ApplicationWindow {
                         if (sameView && old.width === w && old.height === h && old.aspect === aspect
                                 && old.zoom === zoom && old.fitWidth === fitWidth)
                             return
-                        let centerX = 0.5
-                        let centerY = previewDialog.paged ? 0 : 0.5
+                        const x = anchor ? anchor.x : w / 2
+                        const y = anchor ? anchor.y : h / 2
+                        let imageX = 0.5
+                        let imageY = previewDialog.paged ? 0 : 0.5
                         if (sameView) {
                             const oldLeft = (old.contentWidth - old.imageWidth) / 2
                             const oldTop = (old.contentHeight - old.imageHeight) / 2
-                            centerX = (contentX - originX + old.width / 2 - oldLeft) / old.imageWidth
-                            centerY = (contentY - originY + old.height / 2 - oldTop) / old.imageHeight
+                            imageX = (contentX - originX + (anchor ? x : old.width / 2) - oldLeft) / old.imageWidth
+                            imageY = (contentY - originY + (anchor ? y : old.height / 2) - oldTop) / old.imageHeight
+                            if (anchor) {
+                                imageX = Math.max(0, Math.min(1, imageX))
+                                imageY = Math.max(0, Math.min(1, imageY))
+                            }
                         }
                         const imageWidth = (fitWidth ? w : Math.min(w, h * aspect)) * zoom
                         const imageHeight = imageWidth / aspect
@@ -1406,8 +1415,26 @@ ApplicationWindow {
                         cancelFlick()
                         viewMetrics = {width: w, height: h, contentWidth: nextWidth, contentHeight: nextHeight,
                                        imageWidth, imageHeight, aspect, zoom, fitWidth, revision}
-                        positionWithinBounds(centerX * imageWidth + (nextWidth - imageWidth - w) / 2,
-                                             centerY * imageHeight + (nextHeight - imageHeight - h) / 2)
+                        positionWithinBounds(imageX * imageWidth + (nextWidth - imageWidth) / 2 - x,
+                                             imageY * imageHeight + (nextHeight - imageHeight) / 2 - y)
+                    }
+                    WheelHandler {
+                        id: previewWheelZoom
+                        parent: previewImageScroll
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        acceptedModifiers: Qt.ControlModifier
+                        enabled: previewImageScroll.enabled && previewDialog.opened && filePreview.canZoom
+                        onWheel: event => {
+                            const delta = event.angleDelta.y || event.pixelDelta.y
+                            if (!delta) {
+                                event.accepted = false
+                                return
+                            }
+                            // A Flickable can deliver the handler's position in scrolled content coordinates.
+                            const anchor = previewImageScroll.mapFromItem(null, previewWheelZoom.point.scenePosition)
+                            previewDialog.changeZoom(previewDialog.zoom * Math.pow(1.5, delta / 120), anchor)
+                        }
                     }
                     Image {
                         id: previewImage
@@ -5326,7 +5353,10 @@ ApplicationWindow {
                 first: box(detailsFirst), previous: box(detailsPrevious), next: box(detailsNext), last: box(detailsLast)
             } : {},
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
-            previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
+            previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),
+            previewImageScroll: {x: previewImageScroll.contentX, y: previewImageScroll.contentY,
+                width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving},
+            previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
