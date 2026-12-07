@@ -4278,6 +4278,7 @@ ApplicationWindow {
                     margins: 8
                     width: Math.min(256, root.width - 16)
                     height: Math.min(implicitHeight, root.contentItem.height - 16)
+                    onAvailableHeightChanged: Qt.callLater(revealCurrent)
                     property bool returnFocusToList: false
                     property bool openTrashOnClose: false
                     property int historyDirection: 0

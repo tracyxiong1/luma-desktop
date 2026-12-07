@@ -80,25 +80,29 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
                 and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])):
             return window, view
 
-    def action(name):
+    def opened_actions():
+        layout = action_layout()
+        if layout and layout[1]['compactActionsOpen']:
+            return layout
+
+    def open_actions():
         window, view = wait(action_layout, 'the Files controls match its configured window')
         desk.click(window, view['fileActionsButton'])
+        return wait(opened_actions, 'the Files action menu opens in the configured window')
 
-        def opened():
-            layout = action_layout()
-            if layout and layout[1]['compactActionsOpen']:
-                return layout
+    def next_action(before):
+        desk.send('key', 'Down')
+        return wait(lambda: (layout := opened_actions()) and layout[1]['compactActionsIndex'] != before and layout,
+                    'keyboard advances within the action menu')
 
-        window, view = wait(opened, 'the Files action menu opens in the configured window')
+    def action(name):
+        window, view = open_actions()
         for _ in range(28):
             item = next((row for row in view['compactActions'] if row['name'] == name), None)
             if item and item['inView']:
                 desk.click(window, item['geometry'])
                 return
-            before = view['compactActionsIndex']
-            desk.send('key', 'Down')
-            window, view = wait(lambda: (layout := opened()) and layout[1]['compactActionsIndex'] != before and layout,
-                                'keyboard advances within the action menu')
+            window, view = next_action(view['compactActionsIndex'])
         raise AssertionError(f'{name} is unreachable in the real action menu')
 
     def page(number, total):
@@ -305,17 +309,48 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         return
 
     if resize_actions:
-        for width, height in ((960, 640), (480, 360), (320, 240)):
+        def resize(width, height):
             subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
                             str(width), str(height)], env=desk.env, check=True, timeout=5)
             wait(lambda: (output := desk.state()['outputs'][0])['width'] == width and output['height'] == height,
                  f'the isolated output switches to {width} × {height}')
+
+        def focused_trash(view):
+            return next((row for row in view['compactActions'] if row['name'] == 'openTrash'
+                         and row['geometry']['focused']), None)
+
+        def visible_trash(viewport_height):
+            layout = opened_actions()
+            if layout:
+                _, view = layout
+                row = focused_trash(view)
+                if row and row['inView'] and view['compactActionsViewport']['height'] == viewport_height:
+                    return row
+
+        for width, height in ((960, 640), (480, 360), (320, 240)):
+            resize(width, height)
             for _ in range(8):
                 action('openTrash')
                 page(0, 67)
                 desk.send('key', 'Escape')
                 wait(lambda: not ui()['trashVisible'], 'Escape dismisses this Trash dialog')
             record(f'eight pointer invocations open Trash in the {width} × {height} output')
+
+        resize(320, 360)
+        _, view = open_actions()
+        for _ in range(28):
+            if focused_trash(view):
+                break
+            _, view = next_action(view['compactActionsIndex'])
+        viewport_height = view['compactActionsViewport']['height']
+        original = wait(lambda: visible_trash(viewport_height), 'keyboard brings Open Trash into view before resize')
+        resize(320, 240)
+        retained = wait(lambda: visible_trash(viewport_height - 120),
+                        'the focused Open Trash row is fully visible after the open menu shrinks')
+        assert retained['index'] == original['index']
+        desk.send('key', 'Return')
+        page(0, 67)
+        record('the open Actions menu reveals the same focused item after shrinking and Enter opens Trash')
         return
 
     if keyboard:
