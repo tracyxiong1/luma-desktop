@@ -74,6 +74,7 @@ def main():
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--tab-accessibility', action='store_true', help='verify keyboard and AT-SPI across sixteen Files tabs')
+    parser.add_argument('--tab-context', action='store_true', help='close related tabs through their real menus and reopen them')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -653,6 +654,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 return dict(reader=value['worker_pid'], generation=value['generation'],
                             selection=[value['rows'][i]['name'] for i in value['selected_rows']])
 
+            def resize_file_output(width, height, scale):
+                # Host resize reaches the short work area while keeping the authenticated input lease.
+                subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']),
+                                str(round(width*scale)), str(round(height*scale))],
+                               env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                               check=True, timeout=5)
+                wait(lambda: (output := state()['outputs'][0])['width'] == width and output['height'] == height
+                     and output['scale'] == scale and files()['ui']['scale'] == scale
+                     and not window()['layout_pending'], f'the original window settles on the {width} × {height} output')
+
             if args.task_review_reader:
                 wait(lambda: not files()['task_busy'], 'original task history settles after launch')
                 choose('a.txt', False)
@@ -846,6 +857,101 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             ev('key','ctrl+w');wait(lambda:len(files()['tabs'])==1 and not files()['busy'],'close active tab leaves original window')
             assert window()['id']==original['id']and files()['hidden']
             record('actual New/Switch/Close tab shortcuts retain independent paths and hidden-file preferences')
+            if args.tab_context:
+                folders = [fixture, fixture/'Empty', fixture/'Readonly', fixture/'Folder link']
+                reopen_key = 'ctrl+shift+T' if remote else 'ctrl+shift+t'
+
+                def tab_paths():
+                    return [tab['path'] for tab in files()['tabs']]
+
+                def expect_tabs(paths, active):
+                    wait(lambda: tab_paths() == list(map(str, paths)), 'the original window settles on the expected tabs')
+                    view = loaded(active)
+                    assert window()['id'] == original['id']
+                    return view
+
+                def tab_target(index):
+                    return next(entry['geometry'] for entry in files()['ui']['tabTargets'] if entry['index'] == index)
+
+                def focus_tab(index):
+                    wait(lambda: tab_target(index)['focused'], f'keyboard focus returns to tab {index + 1}')
+
+                def context_for(index):
+                    identity = files()['tabs'][index]['id']
+                    return wait(lambda: (menu := files()['ui']['tabContext'])['opened']
+                                and menu['target'] == identity and menu['others']['focused'] and menu,
+                                'the context menu identifies the original tab and focuses Close Other Tabs')
+
+                for index, folder in enumerate(folders[1:], start=1):
+                    ev('key', 'ctrl+t')
+                    wait(lambda: len(files()['tabs']) == index + 1 and files()['active'] == index
+                         and not files()['busy'], f'tab {index + 1} starts in the previous folder')
+                    ev('key', 'ctrl+l')
+                    ev('type', '--clearmodifiers', str(folder))
+                    ev('key', 'Return')
+                    loaded(folder)
+                    if index == 2:
+                        ev('key', 'ctrl+f')
+                        wait(lambda: files()['ui']['nameFilterOpen'], 'the third tab opens the filename filter')
+                        ev('type', '--clearmodifiers', 'read')
+                        ev('key', 'Return')
+                        wait(lambda: files()['ui']['nameFilterText'] == 'read' and files()['ui']['listingFocused'],
+                             'the third tab has its own saved filter')
+                        choose('read.txt', False)
+
+                click_box(tab_target(3))
+                focus_tab(3)
+                ev('key', 'shift+F10')
+                assert not context_for(3)['rightEnabled']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['tabContext']['opened'], 'Escape dismisses the tab menu')
+                focus_tab(3)
+                expect_tabs(folders, folders[3])
+                record('the last tab disables Close Tabs to the Right and Escape returns focus without changing the strip')
+
+                ev('mousemove', *box_point(tab_target(1)), 'click', 3)
+                menu = context_for(1)
+                assert menu['rightEnabled'] and files()['path'] == str(folders[3])
+                click_box(menu['right'])
+                expect_tabs(folders[:2], folders[1])
+                focus_tab(1)
+                record('right-click targets an inactive tab without activating it until Close Tabs to the Right is confirmed')
+
+                ev('key', reopen_key)
+                restored = expect_tabs(folders[:3], folders[2])
+                assert restored['ui']['nameFilterText'] == 'read'
+                assert [restored['rows'][i]['name'] for i in restored['selected_rows']] == ['read.txt']
+                ev('key', 'alt+Left')
+                loaded(folders[1])
+                ev('key', 'alt+Right')
+                loaded(folders[2])
+                ev('key', reopen_key)
+                expect_tabs(folders, folders[3])
+                record('reopening recovers both right-side tabs in their original order with filter, selection and history')
+
+                output = state()['outputs'][0]
+                resize_file_output(320, 240, output['scale'])
+                wait(lambda: files()['ui']['shortBrowser'] and files()['ui']['tabPicker']['y'] < 32,
+                     'the Tabs picker moves into the short address toolbar')
+                click('tabPicker')
+                wait(lambda: files()['ui']['tabMenuOpened'], 'the short Files window shows the Tabs picker')
+                ev('key', 'Home')
+                ev('key', 'Return')
+                before = reader_view(expect_tabs(folders, folders[0]))
+                first = files()['tabs'][0]['id']
+                click('tabPicker')
+                wait(lambda: files()['ui']['tabMenuOpened'] and files()['ui']['tabChoices']
+                     and files()['ui']['tabChoices'][0]['geometry']['focused'], 'the compact picker opens on the first tab')
+                ev('key', 'shift+F10')
+                context_for(0)
+                ev('key', 'Return')
+                after = expect_tabs(folders[:1], folders[0])
+                assert before == reader_view(after) and after['tabs'][0]['id'] == first
+                wait(lambda: files()['ui']['listingFocused'], 'the short window returns to the current file list')
+                record('the compact picker closes other tabs by keyboard while the retained tab keeps its original reader')
+                resize_file_output(output['width'], output['height'], output['scale'])
+                wait(lambda: not files()['ui']['shortBrowser'] and files()['ui']['tabs']['height'] > 0,
+                     'the regular toolbar and tab strip are visible again')
             if args.tab_accessibility:
                 output = state()['outputs'][0]
                 if remote:
@@ -2248,16 +2354,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 show_folder(source)
                 original_output = state()['outputs'][0]
 
-                def resize_context_output(width, height, scale):
-                    # Host resize can reach the short work area while keeping the authenticated input lease.
-                    subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']),
-                                    str(round(width*scale)), str(round(height*scale))],
-                                   env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
-                                   check=True, timeout=5)
-                    wait(lambda: (output := state()['outputs'][0])['width'] == width and output['height'] == height
-                         and output['scale'] == scale and files()['ui']['scale'] == scale
-                         and not window()['layout_pending'], f'the original window settles on the {width} × {height} output')
-
                 def context_focus():
                     return next((row['text'] for row in files()['ui']['contextEntries']
                                  if row['geometry']['focused']), None)
@@ -2293,7 +2389,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Down')
                     wait(lambda: (name := context_focus()) and name != current, 'focus moves to another menu command')
                 assert context_focus() == 'Properties'
-                resize_context_output(320, 240, original_output['scale'])
+                resize_file_output(320, 240, original_output['scale'])
                 wait(lambda: properties_in_view(focused=True), 'shrinking the desktop keeps the focused menu action in view')
                 ev('key', 'Return')
                 check_properties()
@@ -2315,7 +2411,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                'wheel scrolling settles with the last action fully in view'))
                 check_properties()
                 record('the wheel scrolls the short menu to a clickable final action')
-                resize_context_output(original_output['width'], original_output['height'], original_output['scale'])
+                resize_file_output(original_output['width'], original_output['height'], original_output['scale'])
                 show_folder(fixture)
 
             if args.batch_rename:

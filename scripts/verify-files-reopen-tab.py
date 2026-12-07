@@ -130,9 +130,8 @@ def exercise(base, remote_input, record, report):
                 wait(lambda: actor.request('retarget', pid=window['pid']), 'Files AT-SPI root')
                 original_nodes = nodes()
                 assert set(original_nodes) == {str(home), str(saved), str(other)}
-                assert actor.request('focus', path=actor.node('Refresh folder')['path'])
-                wait(lambda: ui()['refresh']['focused'], 'focus Refresh before entering the tab strip')
-                desk.send('key', 'Tab')
+                current_tab = next(item['geometry'] for item in ui()['tabTargets'] if item['index'] == 1)
+                click(current_tab)
                 wait(lambda: tab_focused(1), 'the second tab is focused')
                 desk.send('key', 'ctrl+w')
                 expect([home, other], 1)

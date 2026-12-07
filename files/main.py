@@ -1726,16 +1726,7 @@ class Browser(QAbstractListModel):
     @Slot(result=bool)
     def closeTab(self):
         if len(self._tabs) == 1: return False
-        tab = self.current
-        if valid_path(tab.path):
-            if not tab.selection_pending:
-                self.capture_selection(tab, force=True)
-            history, position = bounded_history(tab.history, tab.position)
-            state = TabState(history, position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
-            start = tab.position - position
-            views = {index - start: view for index, view in tab.history_views.items()
-                     if start <= index < start + len(history)}
-            self._closed_tabs.append(ClosedTab(self._active, state, tab.name_filter, views))
+        self.remember_closed_tab(self._active)
         self.cancel()
         self.beginResetModel()
         self._tabs.pop(self._active)
@@ -1744,6 +1735,46 @@ class Browser(QAbstractListModel):
         self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
+        return True
+
+    def remember_closed_tab(self, index):
+        tab = self._tabs[index]
+        if valid_path(tab.path):
+            if not tab.selection_pending:
+                self.capture_selection(tab, force=True)
+            history, position = bounded_history(tab.history, tab.position)
+            state = TabState(history, position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
+            start = tab.position - position
+            views = {index - start: view for index, view in tab.history_views.items()
+                     if start <= index < start + len(history)}
+            self._closed_tabs.append(ClosedTab(index, state, tab.name_filter, views))
+
+    @Slot(int, bool, result=bool)
+    def closeOtherTabs(self, identity, right_only):
+        retained = self.tab_by_id(identity)
+        if self._closing or retained is None:
+            return False
+        index = self._tabs.index(retained)
+        removed = range(index + 1, len(self._tabs)) if right_only else [
+            position for position in range(len(self._tabs)) if position != index]
+        if not removed:
+            return False
+        switching = retained is not self.current
+        for position in reversed(removed):
+            self.remember_closed_tab(position)
+        if switching:
+            self.cancel()
+            self.beginResetModel()
+            retained.loading = True
+        self._tabs = self._tabs[:index + 1] if right_only else [retained]
+        self._active = index if right_only else 0
+        if switching:
+            self.endResetModel()
+        else:
+            self.save_tab_state()
+        self.publish(path=switching, tabs=True)
+        if switching:
+            self.refresh()
         return True
 
     @Slot()

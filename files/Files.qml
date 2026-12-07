@@ -423,6 +423,56 @@ ApplicationWindow {
         }
     }
     Menu {
+        id: tabContext
+        popupType: Popup.Item
+        margins: 8
+        width: Math.min(implicitWidth, root.width - 16)
+        property int target: 0
+        property var openedOrder: []
+        readonly property var order: browser.tabs.map(entry => entry.id)
+        readonly property bool current: tabs.canReorder && !tabs.Drag.active && order.includes(target)
+            && order.length === openedOrder.length && order.every((id, index) => id === openedOrder[index])
+
+        function openFor(identity, anchor) {
+            if (visible || !tabs.canReorder || tabs.Drag.active || !order.includes(identity)) return
+            target = identity
+            openedOrder = order
+            popup(root.contentItem, anchor.mapToItem(root.contentItem, 0, anchor.height))
+        }
+        function closeTabs(rightOnly) {
+            if (current) browser.closeOtherTabs(target, rightOnly)
+        }
+        onCurrentChanged: if (visible && !current) close()
+        onOpened: root.focusMenuFrom(tabContext, 0, 1)
+        onClosed: Qt.callLater(() => {
+            if (visible) return
+            const index = order.indexOf(target)
+            target = 0
+            openedOrder = []
+            if (!root.active || root.chromeBlocked || previewDialog.visible) return
+            if (root.shortBrowser && tabPicker.visible) tabPicker.forceActiveFocus(Qt.OtherFocusReason)
+            else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
+            else root.focusFiles()
+        })
+
+        ContextAction {
+            id: closeOtherTabs
+            keyboardMenu: tabContext
+            included: true
+            text: qsTr("Close Other Tabs")
+            enabled: tabContext.current
+            onTriggered: tabContext.closeTabs(false)
+        }
+        ContextAction {
+            id: closeRightTabs
+            keyboardMenu: tabContext
+            included: true
+            text: qsTr("Close Tabs to the Right")
+            enabled: tabContext.current && tabContext.order.indexOf(tabContext.target) < tabContext.order.length - 1
+            onTriggered: tabContext.closeTabs(true)
+        }
+    }
+    Menu {
         id: fileMenu
         popupType: Popup.Item
         margins: 8
@@ -4125,6 +4175,12 @@ ApplicationWindow {
                                     else tabs.focusTab(index + 1)
                                 }
                                 Keys.onPressed: event => {
+                                    if (event.key === Qt.Key_Menu
+                                            || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
+                                        if (!event.isAutoRepeat) tabContext.openFor(tabEntry.id, tabButton)
+                                        event.accepted = true
+                                        return
+                                    }
                                     if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return
                                     event.accepted = true
                                     tabs.focusTab(event.key === Qt.Key_Home ? 0 : tabButtons.count - 1)
@@ -4161,6 +4217,11 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     destinationKind: "tab"
                                     destinationIndex: tabButton.tabEntry.id
+                                }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    enabled: tabs.canReorder && !tabs.Drag.active
+                                    onTapped: tabContext.openFor(tabButton.tabEntry.id, tabButton)
                                 }
                                 DragHandler {
                                     target: null
@@ -4219,6 +4280,7 @@ ApplicationWindow {
                         height: Math.min(implicitHeight, 360, root.shortBrowser ? root.contentItem.height - 8
                             : root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
                         property int requestedTab: 0
+                        property int requestedContextTab: 0
 
                         function focusEntry(index) {
                             const entry = itemAt(index)
@@ -4229,11 +4291,25 @@ ApplicationWindow {
                         }
                         function finish() {
                             if (visible) return
+                            if (requestedContextTab) {
+                                const target = requestedContextTab
+                                requestedContextTab = 0
+                                tabContext.openFor(target, tabPicker)
+                                return
+                            }
                             const index = browser.tabs.findIndex(entry => entry.id === requestedTab)
                             requestedTab = 0
                             tabs.activateTab(index)
                         }
-                        onAboutToShow: requestedTab = 0
+                        function openContext(identity) {
+                            if (!opened || !root.active || listing.Drag.active || tabs.Drag.active) return
+                            requestedContextTab = identity
+                            close()
+                        }
+                        onAboutToShow: {
+                            requestedTab = 0
+                            requestedContextTab = 0
+                        }
                         onOpened: focusEntry(browser.activeTab)
                         onClosed: Qt.callLater(finish)
 
@@ -4242,6 +4318,7 @@ ApplicationWindow {
                             enabled: tabMenu.visible
                             function onPathChanged() {
                                 tabMenu.requestedTab = 0
+                                tabMenu.requestedContextTab = 0
                                 tabMenu.close()
                             }
                         }
@@ -4271,12 +4348,22 @@ ApplicationWindow {
                                     case Qt.Key_End: next = tabMenu.count - 1; break
                                     case Qt.Key_Up: next = (index + tabMenu.count - 1) % tabMenu.count; break
                                     case Qt.Key_Down: next = (index + 1) % tabMenu.count; break
+                                    case Qt.Key_Menu:
+                                    case Qt.Key_F10:
+                                        if (event.key === Qt.Key_F10 && event.modifiers !== Qt.ShiftModifier) return
+                                        if (!event.isAutoRepeat) tabMenu.openContext(tabEntry.id)
+                                        event.accepted = true
+                                        return
                                     default: return
                                     }
                                     event.accepted = true
                                     tabMenu.focusEntry(next)
                                 }
                                 HoverHandler { id: pointerHover }
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: tabMenu.openContext(menuTab.tabEntry.id)
+                                }
                                 background: Rectangle {
                                     color: menuTab.highlighted || menuTab.down ? menuTab.palette.highlight
                                         : pointerHover.hovered ? menuTab.palette.alternateBase : "transparent"
@@ -5972,6 +6059,8 @@ ApplicationWindow {
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
+            tabContext: {opened: tabContext.opened, target: tabContext.target,
+                others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled},
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
