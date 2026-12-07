@@ -49,7 +49,8 @@ def fixture(home, trash, volume=None):
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
-             restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None):
+             restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
+             resize_actions=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -71,17 +72,33 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         button = wait(lambda: (value := ui().get(name, {})).get('enabled') and value, f'{name} is enabled')
         click(button)
 
+    def action_layout():
+        window = desk.window(FILES)
+        view = ui()
+        frame = view.get('resizeFrame', {})
+        if (window and window['active'] and not window['layout_pending'] and view.get('rootActive')
+                and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])):
+            return window, view
+
     def action(name):
-        control('fileActionsButton')
-        wait(lambda: ui()['compactActionsOpen'], 'the Files action menu opens')
+        window, view = wait(action_layout, 'the Files controls match its configured window')
+        desk.click(window, view['fileActionsButton'])
+
+        def opened():
+            layout = action_layout()
+            if layout and layout[1]['compactActionsOpen']:
+                return layout
+
+        window, view = wait(opened, 'the Files action menu opens in the configured window')
         for _ in range(28):
-            item = next((row for row in ui()['compactActions'] if row['name'] == name), None)
+            item = next((row for row in view['compactActions'] if row['name'] == name), None)
             if item and item['inView']:
-                click(item['geometry'])
+                desk.click(window, item['geometry'])
                 return
-            before = ui()['compactActionsIndex']
+            before = view['compactActionsIndex']
             desk.send('key', 'Down')
-            wait(lambda: ui()['compactActionsIndex'] != before, 'keyboard advances within the action menu')
+            window, view = wait(lambda: (layout := opened()) and layout[1]['compactActionsIndex'] != before and layout,
+                                'keyboard advances within the action menu')
         raise AssertionError(f'{name} is unreachable in the real action menu')
 
     def page(number, total):
@@ -102,6 +119,20 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if resize_actions:
+        for width, height in ((960, 640), (480, 360), (320, 240)):
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                            str(width), str(height)], env=desk.env, check=True, timeout=5)
+            wait(lambda: (output := desk.state()['outputs'][0])['width'] == width and output['height'] == height,
+                 f'the isolated output switches to {width} × {height}')
+            for _ in range(8):
+                action('openTrash')
+                page(0, 67)
+                desk.send('key', 'Escape')
+                wait(lambda: not ui()['trashVisible'], 'Escape dismisses this Trash dialog')
+            record(f'eight pointer invocations open Trash in the {width} × {height} output')
+        return
 
     if keyboard:
         def key(name):
@@ -910,12 +941,14 @@ def main():
     parser.add_argument('--batch-restore', action='store_true', help='verify selecting and restoring Trash items across pages')
     parser.add_argument('--keyboard', action='store_true', help='verify keyboard selection and actions across Trash pages')
     parser.add_argument('--orca-runtime', type=Path, help='also check Trash keyboard selection with a private Orca runtime')
+    parser.add_argument('--resize-actions', action='store_true', help='verify repeated pointer invocation from Actions as the output shrinks')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
-    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore, args.batch_restore, args.keyboard)) > 1:
+    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
+            args.batch_restore, args.keyboard, args.resize_actions)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
@@ -926,6 +959,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
+                  resize_actions=args.resize_actions,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -954,7 +988,8 @@ def main():
                     result['speech_start'] = speech.start(key_echo=False)
                 exercise(desk, home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
-                         args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech)
+                         args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
+                         args.resize_actions)
             finally:
                 if speech:
                     result['speech_cleanup'] = speech.close(wake=lambda: desk.send('key', 'shift+Tab'))
