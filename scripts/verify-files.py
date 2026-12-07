@@ -378,7 +378,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
             (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
             (preview_folder/'14-after-late.txt').write_text('Current selection after completed old response')
-            held_targets = [str(preview_folder/'11-held.txt')]
+            held_targets = [str(preview_folder/name) for name in ('03-pages.pdf', '11-held.txt')]
             if args.preview_burst:
                 burst_folder = preview_folder/'Rapid'
                 burst_folder.mkdir()
@@ -5269,6 +5269,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         record('changing files cancels a real stopped PDF search and leaves the original PDF and new preview intact')
                     actor.close()
                     actor = None
+                def held_preview(stage='after_actual_read'):
+                    def held():
+                        value = read('preview-gate-control/held.json')
+                        current = files()
+                        preview = current.get('preview', {})
+                        return value if (value and value['stage'] == stage
+                                         and value['pid'] == preview.get('worker_pid')
+                                         and preview.get('busy') and current['ui'].get('previewOpened')) else None
+
+                    value = wait(held, 'actual held preview worker ' + stage)
+                    assert value['parent'] == app_pid and _transport.identity(value['pid'])['start_ticks'] == value['start_ticks']
+                    return value
+
                 target_zoom = min(8, files()['ui']['previewZoom'] * 1.5)
                 click('previewZoomIn')
                 wait(lambda: files()['ui']['previewZoom'] == target_zoom and not files()['preview']['busy']
@@ -5277,6 +5290,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert files()['preview']['render_width']<=2048 and files()['preview']['render_height']<=2048
                 click('previewFit');wait(lambda:files()['ui']['previewZoom']==1 and not files()['preview']['busy'],'actual PDF Fit')
                 record('actual PDF page controls change original page pixels and zoom stays inside the renderer pixel budget')
+                (preview_gate/'held.json').unlink(missing_ok=True)
+                (preview_gate/'arm').touch()
+                click('previewZoomIn')
+                held = held_preview()
+                (preview_gate/'arm').unlink()
+                assert files()['ui']['previewFit']['enabled'], 'Fit stays enabled during a verified PDF rerender'
+                click('previewFit')
+                fitted = preview_ready('03-pages.pdf', 'pdf')
+                assert fitted['ui']['previewZoom'] == 1 and fitted['preview']['page'] == 1
+                wait(lambda: not (proc := _transport.identity(held['pid'])) or proc['start_ticks'] != held['start_ticks'],
+                     'obsolete PDF zoom worker retired after Fit')
+                assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
+                record('Fit supersedes a stopped PDF zoom renderer and keeps the current page and source')
                 click('previewNext');preview_ready('04-binary.bin',status='unsupported')
                 click('previewNext');value=preview_ready('05-large.txt','text');assert value['preview']['truncated']and value['preview']['text_length']<=100000 and value['preview']['bytes_read']<=256*1024+4
                 click('previewNext');value=preview_ready('06-utf16.txt','text');assert value['ui']['previewTextPrefix']=='UTF16 中文\n'
@@ -5300,13 +5326,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 click('previewNext');preview_ready('09-link.txt','text')
                 click('previewNext');preview_ready('10-fifo',status='unsupported')
                 record('real binary/FIFO and malformed PDF show recoverable states; text limits, UTF16 and symlink reads retain source data')
-                def held_preview(stage='after_actual_read'):
-                    def held():
-                        value=read('preview-gate-control/held.json');current=files().get('preview',{})
-                        return value if value and value['stage']==stage and value['pid']==current.get('worker_pid')and current.get('busy')and files()['ui'].get('previewOpened')else None
-                    value=wait(held,'actual held preview worker '+stage)
-                    assert value['parent']==app_pid and _transport.identity(value['pid'])['start_ticks']==value['start_ticks']
-                    return value
                 (preview_gate/'held.json').unlink(missing_ok=True);(preview_gate/'arm').write_text('hold actual read')
                 click('previewNext');held=held_preview();fd=os.pidfd_open(held['pid'])
                 try:signal.pidfd_send_signal(fd,signal.SIGKILL)

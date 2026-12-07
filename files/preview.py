@@ -85,6 +85,11 @@ class Preview(QObject):
     @Property(bool, notify=changed)
     def passwordRequired(self):return self._password_needed
     @Property(bool, notify=changed)
+    def canZoom(self):
+        # An additional zoom request can replace an in-flight render of the bound target.
+        return (self._opened and self._target_identity is not None
+                and self._result.get('status', 'ready') == 'ready')
+    @Property(bool, notify=changed)
     def canOpenWith(self):
         return bool(self._opened and not self.busy and self._result.get('source_identity')
                     and self._result.get('target_identity') and not self._result.get('target_changed'))
