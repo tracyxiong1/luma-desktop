@@ -993,6 +993,8 @@ Files 的 **Icons** 按钮或 **Ctrl+1** 切换到图标网格，**List** 按钮
 
 在 Files 中按 **Ctrl+F** 或点击 **Filter**，可以按名称筛选当前文件夹。列表和图标视图共用结果，每个标签保留各自的筛选。按 **Enter** 返回结果，按 **Esc** 恢复完整目录。[文件名筛选验收](docs/verification/2026-12-07-m2-files-name-filter-0d5b33f.md)
 
+Files 将文件操作集中在同一排。宽窗口可直接使用 **New Folder…**、**Undo**、**Queue** 和 **History**。复制、移动、重命名、废纸篓和打开方式可从 **Actions** 进入。菜单支持方向键、**Home**、**End** 和 **Enter**，短窗口可从地址栏旁打开。[工具栏验收](docs/verification/2026-12-07-m2-files-toolbar-5b9c3f2.md)
+
 图标网格为可见的常见位图显示缩略图，例如 PNG、JPEG 和 WebP。图片保留原比例和方向，滚动时按需加载。无法读取、损坏或超过 16 MiB 的图片显示普通图标。缩略图缓存在 Files 进程内。[图片缩略图验收](docs/verification/2026-12-07-m2-files-image-thumbnails-5d16365.md)
 
 图标视图可从工具栏选择 **Small Icons**、**Medium Icons** 或 **Large Icons**。窗口宽度小于 620 像素时，可在 **Actions** 中放大或缩小图标。调整大小时保留选区和当前浏览位置，同一配置的窗口共享大小设置。[图标大小验收](docs/verification/2026-12-07-m2-files-icon-size-a9f01f8.md)
