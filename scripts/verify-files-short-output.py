@@ -267,7 +267,7 @@ def exercise(desk, home, result, record):
     record('widening restores the regular Files layout with both original tabs')
 
 
-def exercise_preview(desk, home, result, record):
+def exercise_preview(desk, home, result, record, *, rotate_pdf=False):
     def state():
         return SESSION['read'](desk.run/'files-state.json')
 
@@ -451,6 +451,43 @@ def exercise_preview(desk, home, result, record):
     result['short_pdf_fit']['panned_y'] = ui()['previewImageScroll']['y']
     record('short PDF Fit renders to the viewport width and keeps the rest of the page reachable by panning')
 
+    if rotate_pdf:
+        def focus_rotation():
+            click('previewTools')
+            wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus')
+            desk.send('key', 'Page_Down')
+            wait(lambda: (view := ui())['previewFit']['y'] < view['previewToolsViewport']['y']
+                 + view['previewToolsViewport']['height'] / 2, 'the document tools scroll into view')
+            click('previewFit')
+            desk.send('key', 'Tab')
+            wait(lambda: ui()['previewRotate']['focused'] and tool_in_view('previewRotate'),
+                 'Tab scrolls the focused Rotate button fully into view')
+
+        focus_rotation()
+        desk.send('key', 'space')
+        click('previewTools')
+
+        def rotated_fit(angle):
+            view = painted_pdf()
+            return view if view and not view['previewToolsOpen'] and view['previewPdfRotation'] == angle else None
+
+        rotated = wait(lambda: rotated_fit(90), 'the sideways PDF is fitted after hiding Tools')
+        assert state()['preview']['page'] == 2
+        assert abs(rotated['previewImagePainted']['height'] - rotated['previewViewport']['width']) <= 1
+        assert rotated['previewImageSize']['height'] >= rotated['previewViewport']['width'] - 1
+        expected = (rotated['previewImagePainted']['width'] - rotated['previewViewport']['height']) / 2
+        assert abs(rotated['previewImageScroll']['y'] - expected) <= 2
+        result['short_pdf_rotated'] = {key: rotated[key] for key in (
+            'previewPdfRotation', 'previewViewport', 'previewImagePainted', 'previewImageSize', 'previewImageScroll')}
+        shot('preview-pdf-rotated-short.png')
+        focus_rotation()
+        for angle in (180, 270, 0):
+            desk.send('key', 'space')
+            wait(lambda: ui()['previewPdfRotation'] == angle, f'the short PDF rotation reaches {angle} degrees')
+        click('previewTools')
+        wait(lambda: rotated_fit(0), 'the original orientation returns to Fit')
+        record('short Tools can rotate the original PDF and the actual raster fits width and keeps its reading position')
+
     def pdf_viewport_after(previous_height):
         browser = state()
         preview, view = browser['preview'], browser['ui']
@@ -543,8 +580,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--preview', action='store_true', help='exercise Quick Preview instead of file tasks')
+    parser.add_argument('--rotate-pdf', action='store_true', help='also verify PDF view rotation in the short preview')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    args.preview = args.preview or args.rotate_pdf
     base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     if args.preview:
@@ -580,8 +619,10 @@ def main():
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = SESSION['Desktop'](run, session, control, client)
-                    scenario = exercise_preview if args.preview else exercise
-                    scenario(desk, home, result['layout'], record)
+                    if args.preview:
+                        exercise_preview(desk, home, result['layout'], record, rotate_pdf=args.rotate_pdf)
+                    else:
+                        exercise(desk, home, result['layout'], record)
                 finally:
                     if client:
                         client.close(control)

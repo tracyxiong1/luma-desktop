@@ -744,6 +744,7 @@ ApplicationWindow {
     FileTaskDialog {
         id: previewDialog
         property real zoom: 1
+        property int pdfRotation: 0
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         property bool toolsOpen: false
@@ -767,6 +768,7 @@ ApplicationWindow {
         readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
         onFindScopeChanged: {
             const hadFindFocus = findOpen && findBar.activeFocus
+            pdfRotation = 0
             findOpen = false
             findQuery.text = ""
             if (opened && hadFindFocus)
@@ -779,6 +781,7 @@ ApplicationWindow {
                 Qt.callLater(previewImageScroll.revealMatch)
         }
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
+        onPdfRotationChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
         shortPanelLimit: 240
         shortHeading: filePreview.name || title
@@ -832,6 +835,7 @@ ApplicationWindow {
         }
         onOpened: {
             zoom = 1
+            pdfRotation = 0
             previewPane.forceActiveFocus()
             Qt.callLater(updatePreviewViewport)
             focusContent()
@@ -900,7 +904,8 @@ ApplicationWindow {
         function updatePreviewViewport() {
             previewImageScroll.reframe()
             filePreview.viewport(Math.round(previewViewport.width * renderScale * zoom),
-                                 Math.round(previewViewport.height * renderScale * zoom), shortPanel)
+                                 Math.round(previewViewport.height * renderScale * zoom),
+                                 shortPanel, pdfRotation % 2 === 1)
         }
         contentItem: GridLayout {
             id: previewPane
@@ -1038,6 +1043,17 @@ ApplicationWindow {
                         ToolTip.text: "Fit PDF width"
                         implicitWidth: 36
                         onClicked: previewDialog.changeZoom(1)
+                    }
+                    Button {
+                        id: previewRotate
+                        visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
+                        enabled: filePreview.canZoom
+                        implicitWidth: 30
+                        text: "↻"
+                        Accessible.name: "Rotate PDF clockwise"
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        onClicked: previewDialog.pdfRotation = (previewDialog.pdfRotation + 1) % 4
                     }
                     Item { Layout.fillWidth: true; visible: previewDialog.paged }
                 }
@@ -1371,11 +1387,11 @@ ApplicationWindow {
                         if (!viewMetrics || viewMetrics.revision !== filePreview.viewRevision)
                             return
                         const box = match.boxes[0]
-                        const x = previewImage.x + (previewImage.width - previewImage.paintedWidth) / 2
-                        const y = previewImage.y + (previewImage.height - previewImage.paintedHeight) / 2
+                        const target = previewImage.mapToItem(contentItem,
+                            (previewImage.width - previewImage.paintedWidth) / 2 + (box.x + box.width / 2) * previewImage.paintedWidth,
+                            (previewImage.height - previewImage.paintedHeight) / 2 + (box.y + box.height / 2) * previewImage.paintedHeight)
                         cancelFlick()
-                        positionWithinBounds(x + (box.x + box.width / 2) * previewImage.paintedWidth - width / 2,
-                                             y + (box.y + box.height / 2) * previewImage.paintedHeight - height / 2)
+                        positionWithinBounds(target.x - width / 2, target.y - height / 2)
                         revealedMatch = revision
                     }
                     function reframe(anchor) {
@@ -1385,19 +1401,22 @@ ApplicationWindow {
                         const revision = filePreview.viewRevision
                         const sameView = old && old.revision === revision
                         // Keep usable geometry while the renderer is replacing the image.
-                        let aspect
+                        let sourceAspect
                         if (previewImage.status === Image.Ready && filePreview.status === "ready")
-                            aspect = previewImage.sourceSize.width / previewImage.sourceSize.height
+                            sourceAspect = previewImage.sourceSize.width / previewImage.sourceSize.height
                         else if (sameView)
-                            aspect = old.aspect
+                            sourceAspect = old.sourceAspect
                         else
                             return
                         const w = previewViewport.width
                         const h = previewViewport.height
                         const zoom = previewDialog.zoom
                         const fitWidth = previewDialog.fitPdfWidth
-                        if (sameView && old.width === w && old.height === h && old.aspect === aspect
-                                && old.zoom === zoom && old.fitWidth === fitWidth)
+                        const turn = previewDialog.pdfRotation
+                        const sideways = turn % 2 === 1
+                        const aspect = sideways ? 1 / sourceAspect : sourceAspect
+                        if (sameView && old.width === w && old.height === h && old.sourceAspect === sourceAspect
+                                && old.zoom === zoom && old.fitWidth === fitWidth && old.turn === turn)
                             return
                         const x = anchor ? anchor.x : w / 2
                         const y = anchor ? anchor.y : h / 2
@@ -1412,6 +1431,13 @@ ApplicationWindow {
                                 imageX = Math.max(0, Math.min(1, imageX))
                                 imageY = Math.max(0, Math.min(1, imageY))
                             }
+                            // Rotate the normalized reading point along with the rendered page.
+                            const fromX = imageX
+                            switch ((turn - old.turn + 4) % 4) {
+                            case 1: imageX = 1 - imageY; imageY = fromX; break
+                            case 2: imageX = 1 - imageX; imageY = 1 - imageY; break
+                            case 3: imageX = imageY; imageY = 1 - fromX; break
+                            }
                         }
                         const imageWidth = (fitWidth ? w : Math.min(w, h * aspect)) * zoom
                         const imageHeight = imageWidth / aspect
@@ -1419,7 +1445,7 @@ ApplicationWindow {
                         const nextHeight = Math.max(h, imageHeight)
                         cancelFlick()
                         viewMetrics = {width: w, height: h, contentWidth: nextWidth, contentHeight: nextHeight,
-                                       imageWidth, imageHeight, aspect, zoom, fitWidth, revision}
+                                       imageWidth, imageHeight, sourceAspect, turn, sideways, zoom, fitWidth, revision}
                         positionWithinBounds(imageX * imageWidth + (nextWidth - imageWidth) / 2 - x,
                                              imageY * imageHeight + (nextHeight - imageHeight) / 2 - y)
                     }
@@ -1473,10 +1499,12 @@ ApplicationWindow {
                     }
                     Image {
                         id: previewImage
+                        readonly property var metrics: previewImageScroll.viewMetrics
                         x: (previewImageScroll.contentWidth - width) / 2
                         y: (previewImageScroll.contentHeight - height) / 2
-                        width: previewImageScroll.viewMetrics ? previewImageScroll.viewMetrics.imageWidth : 0
-                        height: previewImageScroll.viewMetrics ? previewImageScroll.viewMetrics.imageHeight : 0
+                        width: metrics ? (metrics.sideways ? metrics.imageHeight : metrics.imageWidth) : 0
+                        height: metrics ? (metrics.sideways ? metrics.imageWidth : metrics.imageHeight) : 0
+                        rotation: metrics ? metrics.turn * 90 : 0
                         source: filePreview.imageUrl
                         onSourceChanged: Qt.callLater(previewImageScroll.reframe)
                         onStatusChanged: {
@@ -5393,6 +5421,7 @@ ApplicationWindow {
                 width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving,
                 pointerPannable: previewImageScroll.pointerPannable, pointerPanning: previewPointerPan.panning},
             previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
+            previewRotate: box(previewRotate), previewPdfRotation: previewImage.rotation,
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,

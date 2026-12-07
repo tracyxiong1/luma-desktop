@@ -249,8 +249,12 @@ class Preview(QObject):
         # Before detection, a pending PDF may still need the fit mode.
         return viewport
 
-    @Slot(int, int, bool)
-    def viewport(self, width, height, fit_pdf_width):
+    @Slot(int, int, bool, bool)
+    def viewport(self, width, height, fit_pdf_width, sideways_pdf):
+        if sideways_pdf:
+            # The renderer receives unrotated dimensions. On a short screen the
+            # rendered page height becomes the displayed width after rotation.
+            width, height, fit_pdf_width = MAX_RENDER if fit_pdf_width else height, width, False
         previous = (self._width, self._height, self._fit_pdf_width)
         current = (max(64, min(MAX_RENDER, width)), max(64, min(MAX_RENDER, height)), fit_pdf_width)
         self._width, self._height, self._fit_pdf_width = current

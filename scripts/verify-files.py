@@ -105,6 +105,7 @@ def main():
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-wheel', action='store_true', help='verify pointer-anchored Ctrl+wheel zoom in image and PDF previews')
     parser.add_argument('--preview-pan', action='store_true', help='verify left-button drag panning in image and PDF previews')
+    parser.add_argument('--preview-pdf-rotate', action='store_true', help='verify PDF view rotation and rotated search highlights')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -121,7 +122,7 @@ def main():
     args = parser.parse_args()
     if args.task_history_pagination and not (args.tasks and args.task_recovery):
         parser.error('--task-history-pagination requires --tasks and --task-recovery')
-    args.preview_find = args.preview_find or args.preview_password
+    args.preview_find = args.preview_find or args.preview_password or args.preview_pdf_rotate
     if args.directory_size < 2 or args.sort_trials < 1:
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
@@ -4894,6 +4895,33 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         actual=shot.getpixel((round(x),round(y)))[:3]
                         return dict(actual=actual,expected=expected,x=x,y=y)if expected is None or actual==expected else None
                     return wait(observed,'actual rendered preview pixels '+filename,15)
+
+                if args.preview_pdf_rotate:
+                    def rotated_pdf(page, angle):
+                        def rotated():
+                            current = files()
+                            return current if (current['preview']['page'] == page and current['preview']['status'] == 'ready'
+                                and current['ui']['previewImageStatus'] == 1 and current['ui']['previewPdfRotation'] == angle) else None
+
+                        return wait(rotated, f'PDF page {page} is rendered at {angle} degrees')
+
+                    def rotated_marker(page, color, angle, name):
+                        def observed():
+                            value = rotated_pdf(page, angle)
+                            view, scroll, painted = (value['ui'][key] for key in
+                                ('previewViewport', 'previewImageScroll', 'previewImagePainted'))
+                            fx, fy = {90: (.9, .2), 180: (.8, .9), 270: (.1, .8)}[angle]
+                            w, h = painted['width'], painted['height']
+                            if angle % 180:
+                                w, h = h, w
+                            window_point = box_point(dict(x=view['x'] + (scroll['width'] - w) / 2 - scroll['x'] + w * fx,
+                                                          y=view['y'] + (scroll['height'] - h) / 2 - scroll['y'] + h * fy,
+                                                          width=0, height=0))
+                            shot = capture(session['display'], session['xauthority'], run/name, session['host_window'])
+                            return dict(angle=angle, point=window_point, color=color) if shot.getpixel(window_point)[:3] == color else None
+
+                        return wait(observed, f'the real PDF marker is painted clockwise at {angle} degrees')
+
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
                 record('actual native image pixels match both original PNG color regions through the bounded provider')
@@ -5129,6 +5157,30 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     click('previewNext')
                 value = preview_ready('03-pages.pdf', 'pdf')
                 assert value['preview']['pages'] == pdf_pages and value['preview']['page'] == 1
+                if args.preview_pdf_rotate:
+                    click('previewRotate')
+                    actor.node('Rotate PDF clockwise', 'push button', focused=True)
+                    markers = [rotated_marker(1, (255, 0, 0), 90, 'preview-pdf-rotate-90.png')]
+                    click('previewPageNext')
+                    markers.append(rotated_marker(2, (0, 0, 255), 90, 'preview-pdf-rotate-page-two.png'))
+                    click('previewPagePrevious')
+                    click('previewRotate')
+                    markers.append(rotated_marker(1, (255, 0, 0), 180, 'preview-pdf-rotate-180.png'))
+                    ev('key', 'space')
+                    markers.append(rotated_marker(1, (255, 0, 0), 270, 'preview-pdf-rotate-270.png'))
+                    ev('key', 'space')
+                    rotated_pdf(1, 0)
+                    preview_pixel(.2,.1,(255,0,0),'preview-pdf-rotate-full-cycle.png')
+                    record('the original PDF paints at all four rotations and another page inherits the view angle')
+                    click('previewRotate')
+                    rotated_pdf(1, 90)
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the rotated PDF restores the original list focus')
+                    ev('key', 'space')
+                    rotated_pdf(1, 0)
+                    result['preview_pdf_rotated_markers'] = markers
+                    record('Space can rotate the focused PDF toolbar button and reopening the PDF clears the temporary angle')
                 if args.preview_layout:
                     result['preview_layout'] = []
 
@@ -5337,7 +5389,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         found(2, 3)
                         ev('key', 'F3')
 
-                        def yellow_match():
+                        def yellow_match(rotation=0):
                             value = found(3, 3)
                             ui = value['ui']
                             view, scroll, image = (ui[key] for key in ('previewViewport', 'previewImageScroll', 'previewImagePainted'))
@@ -5345,6 +5397,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             x, y = min(b['x'] for b in boxes), min(b['y'] for b in boxes)
                             w = max(b['x']+b['width'] for b in boxes) - x
                             h = max(b['y']+b['height'] for b in boxes) - y
+                            if rotation == 90:
+                                x, y, w, h = 1 - y - h, x, h, w
+                                image = dict(width=image['height'], height=image['width'])
                             top = window()
                             scale = state()['outputs'][0]['scale']
                             left = (top['x'] - top['geometry_offset']['x'] + view['x'] + (scroll['width']-image['width'])/2
@@ -5353,9 +5408,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                      - scroll['y'] + y * image['height']) * scale
                             region = (round(left), round(upper), round(left + w * image['width'] * scale),
                                       round(upper + h * image['height'] * scale))
-                            if scroll['y'] <= 0 or not all(0 <= i for i in region):
+                            if (not rotation and scroll['y'] <= 0) or not all(0 <= i for i in region):
                                 return None
-                            shot = capture(session['display'], session['xauthority'], run/'preview-pdf-find.png', session['host_window'])
+                            name = 'preview-rotated-pdf-find.png' if rotation else 'preview-pdf-find.png'
+                            shot = capture(session['display'], session['xauthority'], run/name, session['host_window'])
                             rgb = shot.convert('RGB').crop(region).tobytes()
                             yellow = sum(r - b >= 50 and g - b >= 40 and r - g >= 10
                                          for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3]))
@@ -5363,6 +5419,18 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                         result['pdf_find_highlight'] = wait(yellow_match, 'real yellow highlight at the scrolled PDF occurrence')
                         record('the rendered highlight follows real PDF text geometry after zoom and scrolls the selected match into view')
+
+                        if args.preview_pdf_rotate:
+                            click('previewRotate')
+                            rotated_pdf(3, 90)
+                            found(3, 3)
+                            ev('key', 'shift+F3')
+                            found(2, 3)
+                            ev('key', 'F3')
+                            result['pdf_rotated_find_highlight'] = wait(
+                                lambda: yellow_match(90), 'the rotated highlight is painted over the selected PDF occurrence')
+                            assert files()['ui']['previewZoom'] == 1.5 and files()['ui']['previewPdfRotation'] == 90
+                            record('PDF rotation preserves zoom and the current match, then scrolls rotated text matches into view')
 
                         ev('keydown', 'Escape')
                         try:
