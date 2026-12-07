@@ -14,6 +14,7 @@ from file_names import copy_path
 from file_queue import batch_pending
 from scan import display
 from task_worker import REQUEST_SIZE_LIMIT, latest_undo, valid_entry_name
+from trash_entries import display_name
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
@@ -159,9 +160,9 @@ class FileTasks(QObject):
     def trashItems(self):
         return self._trash_items
 
-    @Slot(int)
-    def showTrashPage(self, page):
-        if self.closing or self.trashView['loading'] or page < 0:
+    @Slot(int, str)
+    def showTrashPage(self, page, query=''):
+        if self.closing or self.trashView['loading'] or page < 0 or len(query) > 256:
             return
         request = self._trash_request = str(uuid.uuid4())
 
@@ -173,7 +174,7 @@ class FileTasks(QObject):
                              and event['request_id'] == request), None)
             self._trash_targets.clear()
             if snapshot is None:
-                self._trash_view = dict(error='Trash could not be read. Refresh to try again.')
+                self._trash_view = dict(query=query, error='Trash could not be read. Refresh to try again.')
                 self._trash_items = []
                 self.trashItemsChanged.emit()
                 self.trashSelectionChanged.emit()
@@ -186,16 +187,16 @@ class FileTasks(QObject):
                 key = item['path']
                 if key in self._trash_selection and self._trash_selection[key] != item:
                     del self._trash_selection[key]
-                rows.append(dict(id=item_id, position=position, name=display(Path(original or item['path']).name),
+                rows.append(dict(id=item_id, position=position, name=display_name(item),
                                  location=display(original), deleted=item.get('deletion', ''),
                                  can_restore=bool(original),
                                  can_restore_to=bool(original) or 'info_identity' not in item))
-            self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'])
+            self._trash_view = dict(query=query, page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'])
             self._trash_items = rows
             self.trashItemsChanged.emit()
             self.trashSelectionChanged.emit()
 
-        self.sidecar(dict(operation='trash_page', id=request, page=page), returned)
+        self.sidecar(dict(operation='trash_page', id=request, page=page, query=query), returned)
 
     @Slot()
     def dismissTrash(self):
@@ -340,7 +341,7 @@ class FileTasks(QObject):
 
     @Slot()
     def prepareEmptyTrash(self):
-        if self.closing or self.trashView['loading'] or self._trash_empty_plan:
+        if self.closing or self.trashView['loading'] or self._trash_view.get('query') or self._trash_empty_plan:
             return
         request = self._trash_empty_request = str(uuid.uuid4())
 

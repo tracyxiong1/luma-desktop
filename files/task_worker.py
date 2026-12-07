@@ -1389,9 +1389,10 @@ def main():
     if request['operation'] == 'trash_page':
         from trash_entries import snapshot
         page = request['page']
-        if type(page) is not int or page < 0:
-            raise ValueError('Invalid Trash page.')
-        channel.emit(event='trash_page', request_id=request['id'], **snapshot(channel, page))
+        query = request.get('query', '')
+        if type(page) is not int or page < 0 or not isinstance(query, str) or len(query) > 256:
+            raise ValueError('Invalid Trash page or name filter.')
+        channel.emit(event='trash_page', request_id=request['id'], **snapshot(channel, page, query))
         return 0
     if request['operation'] in ('prepare_empty_trash', 'discard_empty_trash'):
         import file_queue

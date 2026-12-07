@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 import stat
+from unicodedata import normalize
 from urllib.parse import unquote_to_bytes
 
-from scan import read_mounts, stat_identity
+from scan import display, read_mounts, stat_identity
 
 
 PAGE_SIZE = 64
@@ -160,9 +161,16 @@ def entries(channel, *, bind_directories=False):
             continue
 
 
-def snapshot(channel, page):
-    rows = sorted(entries(channel), key=lambda row: (row.get('deletion', ''), row.get('original', ''), row['path']),
-                  reverse=True)
+def display_name(item):
+    return display(Path(item.get('original') or item['path']).name)
+
+
+def snapshot(channel, page, query=''):
+    rows = entries(channel)
+    if query:
+        needle = normalize('NFC', query.casefold())
+        rows = (row for row in rows if needle in normalize('NFC', display_name(row).casefold()))
+    rows = sorted(rows, key=lambda row: (row.get('deletion', ''), row.get('original', ''), row['path']), reverse=True)
     pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = min(page, pages - 1)
     return dict(page=page, pages=pages, total=len(rows), items=rows[page*PAGE_SIZE:(page+1)*PAGE_SIZE])
