@@ -106,6 +106,7 @@ def main():
     parser.add_argument('--preview-wheel', action='store_true', help='verify pointer-anchored Ctrl+wheel zoom in image and PDF previews')
     parser.add_argument('--preview-pan', action='store_true', help='verify left-button drag panning in image and PDF previews')
     parser.add_argument('--preview-pdf-rotate', action='store_true', help='verify PDF view rotation and rotated search highlights')
+    parser.add_argument('--preview-pdf-fit', action='store_true', help='verify explicit page and width fit in a regular PDF preview')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -141,8 +142,9 @@ def main():
     args.tasks = args.tasks or args.batch_status
     args.preview_page_jump = args.preview_page_jump or args.preview_find
     args.preview_navigation = args.preview_navigation or args.preview_anchor
-    args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
-    args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
+    args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump or args.preview_pdf_fit
+    args.preview_keyboard = (args.preview_keyboard or args.preview_navigation or args.preview_page_jump
+                             or args.preview_text_find or args.preview_pdf_fit)
     args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_wheel or args.preview_pan
                     or args.preview_burst or args.preview_pdf_target)
     args.batch_tasks = args.batch_tasks or args.batch_status
@@ -5157,6 +5159,52 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     click('previewNext')
                 value = preview_ready('03-pages.pdf', 'pdf')
                 assert value['preview']['pages'] == pdf_pages and value['preview']['page'] == 1
+                if args.preview_pdf_fit:
+                    def pdf_fit(mode, page, zoom=1):
+                        def settled():
+                            data = files()
+                            ui = data['ui']
+                            if (ui['previewPdfFitMode'] == mode and ui['previewZoom'] == zoom
+                                    and ui['previewImageStatus'] == 1 and data['preview']['status'] == 'ready'
+                                    and data['preview']['page'] == page):
+                                return ui
+
+                        view = wait(settled, f'PDF page {page} reaches {mode} fit at zoom {zoom}')
+                        box, painted = view['previewViewport'], view['previewImagePainted']
+                        if mode == 'width':
+                            assert abs(painted['width'] - box['width'] * zoom) <= 2 and painted['height'] > box['height']
+                        else:
+                            assert painted['width'] <= box['width'] and painted['height'] <= box['height']
+                        return dict(mode=mode, page=page, zoom=zoom, viewport=box, painted=painted,
+                                    raster=view['previewImageSize'])
+
+                    initial_fit = pdf_fit('auto', 1)
+                    click('previewPdfFit')
+                    wide = pdf_fit('width', 1)
+                    assert wide['raster']['width'] > initial_fit['raster']['width']
+                    actor.node('Fit Page', 'push button', focused=True)
+                    ev('key', 'ctrl+equal')
+                    zoomed = pdf_fit('width', 1, 1.5)
+                    click('previewPageNext')
+                    next_page = pdf_fit('width', 2, 1.5)
+                    click('previewPdfFit')
+                    whole_page = pdf_fit('page', 2)
+                    actor.node('Fit Width', 'push button', focused=True)
+                    click('previewPagePrevious')
+                    click('previewPdfFit')
+                    pdf_fit('width', 1)
+                    ev('key', 'ctrl+0')
+                    automatic = pdf_fit('auto', 1)
+                    result['preview_pdf_fit_modes'] = [wide, zoomed, next_page, whole_page, automatic]
+                    record('the PDF switches between width fit and whole page fit and preserves the chosen mode when paging and zooming')
+                    click('previewPdfFit')
+                    pdf_fit('width', 1)
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'the original file list regains focus after closing a fitted PDF')
+                    ev('key', 'space')
+                    pdf_fit('auto', 1)
+                    record('Fit resets to automatic sizing and closing a fitted PDF drops the temporary choice')
                 if args.preview_pdf_rotate:
                     click('previewRotate')
                     actor.node('Rotate PDF clockwise', 'push button', focused=True)

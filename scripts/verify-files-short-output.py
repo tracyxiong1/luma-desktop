@@ -8,6 +8,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 
 from capture import capture
 from control_client import ControlClient
@@ -267,7 +268,7 @@ def exercise(desk, home, result, record):
     record('widening restores the regular Files layout with both original tabs')
 
 
-def exercise_preview(desk, home, result, record, *, rotate_pdf=False):
+def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=False):
     def state():
         return SESSION['read'](desk.run/'files-state.json')
 
@@ -488,6 +489,51 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False):
         wait(lambda: rotated_fit(0), 'the original orientation returns to Fit')
         record('short Tools can rotate the original PDF and the actual raster fits width and keeps its reading position')
 
+    if pdf_fit:
+        def choose_fit():
+            click('previewTools')
+            wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus before changing fit')
+            desk.send('key', 'Page_Down')
+            wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
+                 + view['previewToolsViewport']['height'] / 2, 'the page controls scroll into view')
+            click('previewPageNumber')
+            wait(lambda: ui()['previewPageNumber']['focused'], 'the page number receives focus')
+            for _ in range(8):
+                if ui()['previewPdfFit']['focused']:
+                    break
+                desk.send('key', 'Tab')
+                time.sleep(.12)
+            wait(lambda: ui()['previewPdfFit']['focused'] and tool_in_view('previewPdfFit'),
+                 'Tab scrolls the full fit mode button into short Tools')
+            previous = ui()['previewPdfFitMode']
+            desk.send('key', 'space')
+            wait(lambda: ui()['previewPdfFitMode'] != previous, 'Space selects the other fit mode')
+            click('previewTools')
+
+        def fitted(mode):
+            view = painted_pdf()
+            if view and not view['previewToolsOpen'] and view['previewPdfFitMode'] == mode:
+                return view
+
+        choose_fit()
+        whole = wait(lambda: fitted('page'), 'the complete original PDF page is visible in the short viewport')
+        assert not whole['previewPdfFitsWidth'] and state()['preview']['page'] == 2
+        assert whole['previewImagePainted']['width'] <= whole['previewViewport']['width']
+        assert abs(whole['previewImagePainted']['height'] - whole['previewViewport']['height']) <= 1
+        assert whole['previewImageScroll']['x'] == whole['previewImageScroll']['y'] == 0
+        shot('preview-pdf-whole-page-short.png')
+        choose_fit()
+        wide = wait(lambda: fitted('width'), 'the same PDF page returns to width fit')
+        assert wide['previewPdfFitsWidth'] and state()['preview']['page'] == 2
+        assert abs(wide['previewImagePainted']['width'] - wide['previewViewport']['width']) <= 1
+        assert wide['previewImageSize']['width'] >= wide['previewViewport']['width'] - 1
+        desk.send('key', 'ctrl+0')
+        wait(lambda: fitted('auto'), 'Ctrl+0 returns to automatic fit without losing the page')
+        keys = ('previewPdfFitMode', 'previewPdfFitsWidth', 'previewViewport', 'previewImagePainted', 'previewImageSize')
+        result['short_pdf_fit_modes'] = {mode: {key: fitted_view[key] for key in keys}
+                                         for mode, fitted_view in (('page', whole), ('width', wide))}
+        record('short Tools can fit the entire PDF page, restore its full reading width and return to automatic sizing')
+
     def pdf_viewport_after(previous_height):
         browser = state()
         preview, view = browser['preview'], browser['ui']
@@ -581,9 +627,10 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--preview', action='store_true', help='exercise Quick Preview instead of file tasks')
     parser.add_argument('--rotate-pdf', action='store_true', help='also verify PDF view rotation in the short preview')
+    parser.add_argument('--pdf-fit', action='store_true', help='also verify explicit width and page fit in the short preview')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    args.preview = args.preview or args.rotate_pdf
+    args.preview = args.preview or args.rotate_pdf or args.pdf_fit
     base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     if args.preview:
@@ -620,7 +667,8 @@ def main():
                 try:
                     desk = SESSION['Desktop'](run, session, control, client)
                     if args.preview:
-                        exercise_preview(desk, home, result['layout'], record, rotate_pdf=args.rotate_pdf)
+                        exercise_preview(desk, home, result['layout'], record,
+                                         rotate_pdf=args.rotate_pdf, pdf_fit=args.pdf_fit)
                     else:
                         exercise(desk, home, result['layout'], record)
                 finally:

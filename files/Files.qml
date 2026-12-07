@@ -745,6 +745,7 @@ ApplicationWindow {
         id: previewDialog
         property real zoom: 1
         property int pdfRotation: 0
+        property string pdfFitMode: "auto"
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         property bool toolsOpen: false
@@ -756,7 +757,8 @@ ApplicationWindow {
         property bool textFindButtonLabel: false
         property bool textFindBarLabels: false
         readonly property bool paged: filePreview.kind === "pdf" || (filePreview.kind === "image" && filePreview.pages > 1)
-        readonly property bool fitPdfWidth: shortPanel && filePreview.kind === "pdf"
+        readonly property bool fitWidthRequested: pdfFitMode === "width" || (pdfFitMode === "auto" && shortPanel)
+        readonly property bool fitPdfWidth: filePreview.kind === "pdf" && fitWidthRequested
         readonly property string pageFormat: filePreview.kind === "pdf" ? "PDF" : "TIFF"
         // Keep the toolbar footprint stable while the current page is rerendered.
         readonly property bool showZoomTools: (filePreview.kind === "image" || filePreview.kind === "pdf")
@@ -769,6 +771,7 @@ ApplicationWindow {
         onFindScopeChanged: {
             const hadFindFocus = findOpen && findBar.activeFocus
             pdfRotation = 0
+            pdfFitMode = "auto"
             findOpen = false
             findQuery.text = ""
             if (opened && hadFindFocus)
@@ -782,6 +785,7 @@ ApplicationWindow {
         }
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onPdfRotationChanged: if (visible) Qt.callLater(updatePreviewViewport)
+        onFitWidthRequestedChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
         shortPanelLimit: 240
         shortHeading: filePreview.name || title
@@ -836,6 +840,7 @@ ApplicationWindow {
         onOpened: {
             zoom = 1
             pdfRotation = 0
+            pdfFitMode = "auto"
             previewPane.forceActiveFocus()
             Qt.callLater(updatePreviewViewport)
             focusContent()
@@ -901,11 +906,15 @@ ApplicationWindow {
             zoom = limited
             if (anchor) previewImageScroll.reframe(anchor)
         }
+        function fit(mode) {
+            pdfFitMode = mode
+            changeZoom(1)
+        }
         function updatePreviewViewport() {
             previewImageScroll.reframe()
             filePreview.viewport(Math.round(previewViewport.width * renderScale * zoom),
                                  Math.round(previewViewport.height * renderScale * zoom),
-                                 shortPanel, pdfRotation % 2 === 1)
+                                 fitWidthRequested, pdfRotation % 2 === 1)
         }
         contentItem: GridLayout {
             id: previewPane
@@ -939,8 +948,11 @@ ApplicationWindow {
                         targetZoom = previewDialog.zoom * 1.5
                     else if (event.matches(StandardKey.ZoomOut) || (control && event.key === Qt.Key_Minus))
                         targetZoom = previewDialog.zoom / 1.5
-                    else if (control && event.key === Qt.Key_0)
-                        targetZoom = 1
+                    else if (control && event.key === Qt.Key_0) {
+                        if (!event.isAutoRepeat) previewDialog.fit("auto")
+                        event.accepted = true
+                        return
+                    }
                     else
                         return
                     if (!event.isAutoRepeat)
@@ -954,6 +966,8 @@ ApplicationWindow {
                 parent: previewDialog.shortPanel ? shortToolsBody : previewPane
                 readonly property bool stacked: previewDialog.availableWidth < fileNavigation.implicitWidth
                                                   + documentTools.implicitWidth + previewRetry.implicitWidth + 2 * columnSpacing
+                readonly property bool fitOnFirstRow: previewDialog.availableWidth >= fileNavigation.implicitWidth
+                    + documentTools.implicitWidth + previewRetry.implicitWidth + previewPdfFit.implicitWidth + 3 * columnSpacing
                 Layout.fillWidth: true
                 Layout.row: 1
                 Layout.fillHeight: false
@@ -1038,11 +1052,11 @@ ApplicationWindow {
                         visible: previewZoomOut.visible
                         enabled: previewZoomOut.enabled
                         text: "Fit"
-                        Accessible.name: previewDialog.fitPdfWidth ? "Fit PDF width" : text
-                        ToolTip.visible: hovered && previewDialog.fitPdfWidth
-                        ToolTip.text: "Fit PDF width"
+                        Accessible.name: previewDialog.shortPanel && filePreview.kind === "pdf" ? "Fit PDF width" : text
+                        ToolTip.visible: hovered && filePreview.kind === "pdf"
+                        ToolTip.text: "Automatic fit"
                         implicitWidth: 36
-                        onClicked: previewDialog.changeZoom(1)
+                        onClicked: previewDialog.fit("auto")
                     }
                     Button {
                         id: previewRotate
@@ -1058,9 +1072,20 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true; visible: previewDialog.paged }
                 }
                 Button {
+                    id: previewPdfFit
+                    Layout.row: previewToolbar.fitOnFirstRow ? 0 : (previewToolbar.stacked ? 2 : 1)
+                    Layout.column: previewToolbar.fitOnFirstRow ? 2 : 0
+                    Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                    visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
+                    enabled: filePreview.canZoom
+                    implicitWidth: 84
+                    text: previewDialog.fitPdfWidth ? "Fit Page" : "Fit Width"
+                    onClicked: previewDialog.fit(previewDialog.fitPdfWidth ? "page" : "width")
+                }
+                Button {
                     id: previewRetry
                     Layout.row: 0
-                    Layout.column: previewToolbar.stacked ? 1 : 2
+                    Layout.column: previewToolbar.stacked ? 1 : (previewPdfFit.visible && previewToolbar.fitOnFirstRow ? 3 : 2)
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                     text: "Retry"
                     enabled: !filePreview.busy
@@ -5422,6 +5447,7 @@ ApplicationWindow {
                 pointerPannable: previewImageScroll.pointerPannable, pointerPanning: previewPointerPan.panning},
             previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewRotate: box(previewRotate), previewPdfRotation: previewImage.rotation,
+            previewPdfFit: box(previewPdfFit), previewPdfFitMode: previewDialog.pdfFitMode, previewPdfFitsWidth: previewDialog.fitPdfWidth,
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
