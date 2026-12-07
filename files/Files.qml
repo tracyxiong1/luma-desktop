@@ -83,6 +83,12 @@ ApplicationWindow {
     }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function showTaskResult(itemId) {
+        if (!fileTasks.showBatchResult(itemId)) return
+        fileTasks.dismissBatch()
+        queueDialog.close()
+        Qt.callLater(root.focusFiles)
+    }
     function openNameFilter() {
         nameFilterOpen = true
         Qt.callLater(() => {
@@ -2414,12 +2420,7 @@ ApplicationWindow {
                             Accessible.description: modelData.destination
                             visible: modelData.can_show_result
                             enabled: !fileTasks.batchDetailsLoading
-                            onClicked: {
-                                if (!fileTasks.showBatchResult(modelData.id)) return
-                                fileTasks.dismissBatch()
-                                queueDialog.close()
-                                Qt.callLater(root.focusFiles)
-                            }
+                            onClicked: root.showTaskResult(modelData.id)
                         }
                         Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
                         Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
