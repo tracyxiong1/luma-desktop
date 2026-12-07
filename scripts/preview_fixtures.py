@@ -13,6 +13,7 @@ import zlib
 ROOT=Path(__file__).resolve().parents[1]
 PROTECTED_FIXTURE = ROOT/'tests/fixtures/preview-protected.pdf'
 PROTECTED_PASSWORD = 'FixturePreview-43'
+PDF_SCAN_TEXT = 'COPPER HARBOR RECEIPT'
 JPEG_QUADRANTS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
 EXIF_RGBA = ((255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 127), (255, 255, 0, 255))
 
@@ -140,6 +141,8 @@ def write_pdf_objects(path, objects):
 
 
 def pdf_page_text_fixture(path):
+    from PIL import Image, ImageDraw, ImageFont
+
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R >>',
         b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>',
@@ -147,16 +150,28 @@ def pdf_page_text_fixture(path):
     pages = (
         b'BT /F1 14 Tf 20 230 Td (Visible page <text>) Tj 0 115 Td (Outside the crop) Tj ET\n',
         b'BT /F1 14 Tf 20 230 Td (Second page line) Tj ET\n',
-        b'1 0 0 rg 0 0 300 400 re f\n',
+        b'q 276 0 0 60 12 140 cm /Scan Do Q\nq 276 0 0 60 12 325 cm /Outside Do Q\n',
     )
     for index, paint in enumerate(pages):
         crop = b' /CropBox [0 0 220 300]' if index == 0 else b''
+        xobjects = b''
+        if index == 2:
+            crop = b' /CropBox [0 0 300 300] /Rotate 90'
+            xobjects = b' /XObject << /Scan 10 0 R /Outside 11 0 R >>'
         objects.extend((
             b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400]' + crop
-            + b' /Resources << /Font << /F1 9 0 R >> >> /Contents %d 0 R >>' % (index * 2 + 4),
+            + b' /Resources << /Font << /F1 9 0 R >>' + xobjects + b' >> /Contents %d 0 R >>' % (index * 2 + 4),
             b'<< /Length %d >>\nstream\n' % len(paint) + paint + b'endstream',
         ))
     objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    for text in (PDF_SCAN_TEXT, 'OUTSIDE THE CROP'):
+        scan = Image.new('L', (1100, 250), color=255)
+        font = ImageFont.truetype('DejaVuSans-Bold.ttf', 70)
+        ImageDraw.Draw(scan).text((36, 80), text, fill=0, font=font)
+        pixels = zlib.compress(scan.tobytes())
+        objects.append(b'<< /Type /XObject /Subtype /Image /Width 1100 /Height 250 /ColorSpace /DeviceGray '
+                       b'/BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n' % len(pixels)
+                       + pixels + b'\nendstream')
     write_pdf_objects(path, objects)
 
 

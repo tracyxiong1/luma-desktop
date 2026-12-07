@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from preview_fixtures import PROTECTED_PASSWORD, bookmarked_pdf, create, pdf_page_text_fixture
+from preview_fixtures import PDF_SCAN_TEXT, PROTECTED_PASSWORD, bookmarked_pdf, create, pdf_page_text_fixture
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -268,7 +268,7 @@ def exercise(desk, home, result, record):
     record('widening restores the regular Files layout with both original tabs')
 
 
-def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=False, pdf_outline=False):
+def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=False, pdf_outline=False, pdf_ocr=False):
     def state():
         return SESSION['read'](desk.run/'files-state.json')
 
@@ -726,6 +726,22 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         wait(lambda: not ui()['previewPdfPageTextOpen'] and state()['preview']['page'] == 1,
              'Escape restores the short PDF page')
         record('short Tools opens and closes the read-only PDF Page Text view')
+        if pdf_ocr:
+            focus_pdf_tool('previewPageNumber')
+            desk.send('key', 'ctrl+a', '3', 'Return')
+            ready('26-page-text.pdf', 'pdf', page=3)
+            focus_pdf_tool('previewPdfPageText')
+            click('previewPdfPageText')
+            wait(lambda: ui()['previewPdfPageTextOpen'] and not ui()['previewTextLength']
+                 and ui()['previewPdfPageTextMessage'] == 'This page has no selectable text.',
+                 'short Page Text offers OCR for the image-only page')
+            focus_pdf_tool('previewPdfRecognize')
+            click('previewPdfRecognize')
+            wait(lambda: ui()['previewPdfTextRecognized'] and not ui()['previewToolsOpen']
+                 and ui()['previewTextLength'] == len(PDF_SCAN_TEXT), 'short Tools returns to the recognized page text')
+            result['short_pdf_page_ocr'] = dict(length=ui()['previewTextLength'], page=state()['preview']['page'])
+            shot('preview-pdf-page-ocr-short.png')
+            record('short Tools runs explicit OCR and restores the PDF text view at 320 by 240')
 
 
 def main():
@@ -735,8 +751,10 @@ def main():
     parser.add_argument('--rotate-pdf', action='store_true', help='also verify PDF view rotation in the short preview')
     parser.add_argument('--pdf-fit', action='store_true', help='also verify explicit width and page fit in the short preview')
     parser.add_argument('--pdf-outline', action='store_true', help='also verify the PDF contents panel on a short output')
+    parser.add_argument('--pdf-ocr', action='store_true', help='also verify PDF page text recognition on a short output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    args.pdf_outline = args.pdf_outline or args.pdf_ocr
     args.preview = args.preview or args.rotate_pdf or args.pdf_fit or args.pdf_outline
     base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
@@ -780,7 +798,8 @@ def main():
                     desk = SESSION['Desktop'](run, session, control, client)
                     if args.preview:
                         exercise_preview(desk, home, result['layout'], record,
-                                         rotate_pdf=args.rotate_pdf, pdf_fit=args.pdf_fit, pdf_outline=args.pdf_outline)
+                                         rotate_pdf=args.rotate_pdf, pdf_fit=args.pdf_fit, pdf_outline=args.pdf_outline,
+                                         pdf_ocr=args.pdf_ocr)
                     else:
                         exercise(desk, home, result['layout'], record)
                 finally:

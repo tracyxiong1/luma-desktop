@@ -110,34 +110,40 @@ def detect_correction(api, detector, bitmap, dpi):
     return None
 
 
-def recognize(api, engine, detector, pdfium, page, mixed):
+def recognize(api, engine, detector, pdfium, page, mixed, *, rotation=0):
     width, height = page.get_size()
     if any(not math.isfinite(edge) or edge <= 0 for edge in (width, height)):
         raise ValueError('Invalid PDF page size')
     scale = min(2.5, MAX_EDGE/max(width, height))
     dpi = max(70, round(72*scale))
-    with image(page, pdfium, mixed, scale) as bitmap:
+    with image(page, pdfium, mixed, scale, rotation) as bitmap:
         detected = detect_correction(api, detector, bitmap, dpi) if detector else None
         if not detected:
             body, confidence = read_image(api, engine, bitmap, dpi)
             if detected == 0 or (body.strip() and confidence >= TEXT_CONFIDENCE):
                 return body
     if detected:
-        with image(page, pdfium, mixed, scale, detected) as bitmap:
+        with image(page, pdfium, mixed, scale, (rotation + detected) % 360) as bitmap:
             return read_image(api, engine, bitmap, dpi)[0]
-    correction = (-page.get_rotation()) % 360
-    if not correction:
+    upright = (-page.get_rotation()) % 360
+    if upright == rotation:
         return body
-    with image(page, pdfium, mixed, scale, correction) as bitmap:
+    with image(page, pdfium, mixed, scale, upright) as bitmap:
         alternate, score = read_image(api, engine, bitmap, dpi)
     return alternate if alternate.strip() and (not body.strip() or score > confidence) else body
 
 
-def extract(data, max_text):
-    directory, _ = verify()
+@contextmanager
+def page_recognizer(directory):
     api = tesseract(directory)
     with ExitStack() as engines:
         engine = engines.enter_context(open_engine(api, directory, b'eng+chi_sim'))
         detector = engines.enter_context(open_engine(api, directory, b'osd')) if has_orientation(directory) else None
-        body, limited, _ = extract_pdf(data, max_text, recognize=partial(recognize, api, engine, detector))
+        yield partial(recognize, api, engine, detector)
+
+
+def extract(data, max_text):
+    directory, _ = verify()
+    with page_recognizer(directory) as page_ocr:
+        body, limited, _ = extract_pdf(data, max_text, recognize=page_ocr)
         return body, limited

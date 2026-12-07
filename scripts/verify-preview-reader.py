@@ -20,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import animated, bookmarked_pdf, create, oriented_jpeg, oriented_raster, pdf_page_text_fixture, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, bookmarked_pdf, create, oriented_jpeg, oriented_raster, pdf_page_text_fixture, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PDF_SCAN_TEXT, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -39,7 +39,11 @@ def sample_raster(encoded):
 
 def main():
     run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[WORKER,WORKER.with_name('preview_svg.py'),ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py',PROTECTED_FIXTURE]
+    paths = [WORKER, WORKER.with_name('preview_svg.py'), ROOT/'scripts/preview_runtime.py',
+             ROOT/'dependencies/preview/source.json', Path(__file__), ROOT/'scripts/preview_fixtures.py',
+             ROOT/'scripts/raster_image.py', ROOT/'scripts/pdf_search_extract.py', ROOT/'scripts/pdf_search_ocr.py',
+             ROOT/'scripts/ocr_runtime.py', ROOT/'dependencies/ocr/runtime.sha256',
+             ROOT/'dependencies/ocr/orientation.sha256', PROTECTED_FIXTURE]
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
     children=[]
     libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0
@@ -420,6 +424,22 @@ def main():
             unlocked = read('15-protected.pdf', pdf_page_text=True, password=PROTECTED_PASSWORD, target_identity=target)
             assert unlocked['status'] == 'ready' and unlocked['text'], unlocked
             check('PDF page text is copied only from the visible crop and requires the original identity and password')
+            from ocr_runtime import verify as verify_ocr
+            try:
+                _, result['ocr_runtime_lock'] = verify_ocr()
+            except FileNotFoundError:
+                value = read(page_text.name, pdf_page_text=True, pdf_ocr_rotation=270, page=2,
+                             target_identity=identity(page_text))
+                assert value['status'] == 'error' and 'offline OCR runtime is unavailable' in value['message']
+                check('the optional OCR runtime is reported missing without affecting ordinary PDF page text')
+            else:
+                for rotation in (0, 270):
+                    value = read(page_text.name, pdf_page_text=True, pdf_ocr_rotation=rotation, page=2,
+                                 target_identity=identity(page_text))
+                    assert value['status'] == 'ready' and value['text'] == PDF_SCAN_TEXT and 'image' not in value, value
+                assert read(page_text.name, pdf_page_text=True, pdf_ocr_rotation=0, page=2,
+                            target_identity=target)['status'] == 'error'
+                check('offline PDF page OCR respects the page crop, corrects rotation and stays bound to its source identity')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'

@@ -1266,7 +1266,8 @@ ApplicationWindow {
                         maximumLineCount: 2
                         elide: Text.ElideRight
                         text: previewPageNumber.errorText || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.limited
-                            ? previewDialog.pdfPageTextView.message : "") || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
+                            ? previewDialog.pdfPageTextView.message : "") || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.recognized
+                            ? "Recognized text" : "") || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
                             : filePreview.busy ? "Loading preview…" : filePreview.message)
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -1317,7 +1318,7 @@ ApplicationWindow {
                     Button {
                         id: previewPdfCopyText
                         text: "Copy Text"
-                        visible: previewDialog.pdfPageTextOpen
+                        visible: previewDialog.pdfPageTextOpen && !previewDialog.pdfPageTextView.canRecognize
                         enabled: previewText.length > 0
                         focusPolicy: Qt.TabFocus
                         onClicked: {
@@ -1325,6 +1326,18 @@ ApplicationWindow {
                             if (fullPage) previewText.selectAll()
                             previewText.copy()
                             if (fullPage) previewText.deselect()
+                        }
+                    }
+                    Button {
+                        id: previewPdfRecognize
+                        text: previewDialog.pdfPageTextView.recognizing ? "Recognizing…" : "Recognize Text"
+                        visible: previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.canRecognize
+                        enabled: !previewDialog.pdfPageTextView.busy && filePreview.status === "ready"
+                        onClicked: {
+                            filePreview.recognizePdfPageText(previewDialog.pdfRotation * 90)
+                            if (previewDialog.toolsOpen)
+                                previewDialog.setTools(false)
+                            previewText.forceActiveFocus(Qt.OtherFocusReason)
                         }
                     }
                     Button {
@@ -1965,7 +1978,9 @@ ApplicationWindow {
                         id: previewText
                         text: previewDialog.pdfPageTextOpen ? previewDialog.pdfPageTextView.text : filePreview.text
                         placeholderText: previewDialog.showPdfPageText
-                            ? (previewDialog.pdfPageTextView.busy || filePreview.busy ? "Reading page text…" : previewDialog.pdfPageTextView.message) : ""
+                            ? (previewDialog.pdfPageTextView.recognizing ? "Recognizing page text…"
+                                : previewDialog.pdfPageTextView.busy || filePreview.busy ? "Reading page text…"
+                                : previewDialog.pdfPageTextView.message) : ""
                         textFormat: TextEdit.PlainText
                         readOnly: true
                         selectByMouse: true
@@ -1975,7 +1990,9 @@ ApplicationWindow {
                         color: theme.tokens.colors.text
                         Accessible.name: previewDialog.showPdfPageText ? "PDF page text" : "File preview text"
                         Accessible.description: previewDialog.showPdfPageText
-                            ? filePreview.name + ", page " + filePreview.page + ". " + placeholderText : filePreview.name
+                            ? filePreview.name + ", page " + filePreview.page + ". "
+                                + (previewDialog.pdfPageTextView.recognized ? "Recognized text. " : "") + placeholderText
+                            : filePreview.name
                         Binding { target: previewText; property: "topPadding"; value: 0; when: previewDialog.findReplacesHeading }
                         Binding { target: previewText; property: "bottomPadding"; value: 0; when: previewDialog.findReplacesHeading }
                     }
@@ -5895,6 +5912,8 @@ ApplicationWindow {
             } : {},
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewDialog.textFind ? previewText.text.slice(0,512) : "", previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewPdfPageText: box(previewPdfPageText), previewPdfCopyText: box(previewPdfCopyText),
+            previewPdfRecognize: previewPdfRecognize.visible ? box(previewPdfRecognize) : ({}),
+            previewPdfTextRecognized: previewDialog.pdfPageTextView.recognized,
             previewPdfPageTextOpen: previewDialog.pdfPageTextOpen,
             previewPdfPageTextMessage: previewDialog.pdfPageTextView.message,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),

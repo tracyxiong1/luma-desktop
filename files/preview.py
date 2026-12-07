@@ -145,8 +145,12 @@ class Preview(QObject):
 
     @Property('QVariantMap', notify=pdfPageTextChanged)
     def pdfPageTextView(self):
-        return dict(busy=self._pdf_text_worker is not None, text=self._pdf_page_text.get('text', ''),
-                    message=self._pdf_page_text.get('message', ''), limited=self._pdf_page_text.get('limited', False))
+        busy = self._pdf_text_worker is not None
+        can_recognize = self._pdf_page_text.get('can_recognize', False)
+        return dict(busy=busy, text=self._pdf_page_text.get('text', ''),
+                    message=self._pdf_page_text.get('message', ''), limited=self._pdf_page_text.get('limited', False),
+                    canRecognize=can_recognize, recognizing=busy and can_recognize,
+                    recognized=self._pdf_page_text.get('recognized', False))
 
     @Property(str,notify=changed)
     def details(self):
@@ -438,14 +442,24 @@ class Preview(QObject):
 
     @Slot()
     def loadPdfPageText(self):
+        if not self._pdf_page_text:
+            self.request_pdf_page_text()
+
+    @Slot(int)
+    def recognizePdfPageText(self, rotation):
+        if self._pdf_page_text.get('can_recognize'):
+            self.request_pdf_page_text(ocr_rotation=rotation)
+
+    def request_pdf_page_text(self, *, ocr_rotation=None):
         row = self.current_pdf()
         target = self._target_identity
         if (row is None or target is None or self.status != 'ready'
-                or self._pdf_text_worker is not None or self._pdf_page_text):
+                or self._pdf_text_worker is not None):
             return
         worker = QProcess(self)
         self._pdf_text_worker = worker
         revision = self.viewRevision
+        recognizing = ocr_rotation is not None
 
         def complete(value, error):
             if self._pdf_text_worker is not worker:
@@ -453,7 +467,8 @@ class Preview(QObject):
             self._pdf_text_worker = None
             if self.viewRevision == revision and self.current_pdf() is not None and self._target_identity == target:
                 if error or value.get('status') != 'ready' or value.get('target_identity') != target:
-                    self._pdf_page_text = dict(message=error or value.get('message', 'Could not read this PDF page.'))
+                    self._pdf_page_text = dict(message=error or value.get('message', 'Could not read this PDF page.'),
+                                               can_recognize=recognizing)
                 else:
                     text = value.get('text')
                     limited = value.get('limited')
@@ -461,13 +476,18 @@ class Preview(QObject):
                             or not isinstance(limited, bool) or value.get('page') != self.page):
                         self._pdf_page_text = dict(message='The PDF page text response is invalid.')
                     else:
-                        message = 'Page text is truncated.' if limited else ''
-                        if not text:
-                            message = 'This page has no selectable text.'
-                        self._pdf_page_text = dict(text=text, limited=limited, message=message)
+                        if text:
+                            message = 'Page text is truncated.' if limited else ''
+                        else:
+                            message = 'No text was recognized on this page.' if recognizing else 'This page has no selectable text.'
+                        self._pdf_page_text = dict(text=text, limited=limited, message=message,
+                                                   can_recognize=not text,
+                                                   recognized=bool(text) and recognizing)
             self.pdfPageTextChanged.emit()
 
         operation = dict(pdf_page_text=True, page=self._page, target_identity=target)
+        if recognizing:
+            operation['pdf_ocr_rotation'] = ocr_rotation
         if self._pdf_password is not None:
             operation['password'] = self._pdf_password
         self.launch_worker(worker, row, operation, complete)
@@ -955,7 +975,8 @@ class Preview(QObject):
             elif labeling:
                 error = 'Looking up the PDF page label took too long. Try a page number.'
             elif reading_page_text:
-                error = 'Reading this PDF page text took too long.'
+                error = ('Recognizing this PDF page text took too long.' if 'pdf_ocr_rotation' in operation
+                         else 'Reading this PDF page text took too long.')
             else:
                 error = 'Preview took too long. Try another file or retry.'
             process.kill()

@@ -108,6 +108,7 @@ def main():
     parser.add_argument('--preview-pdf-rotate', action='store_true', help='verify PDF view rotation and rotated search highlights')
     parser.add_argument('--preview-pdf-fit', action='store_true', help='verify explicit page and width fit in a regular PDF preview')
     parser.add_argument('--preview-pdf-outline', action='store_true', help='verify the PDF contents panel and worker lifecycle')
+    parser.add_argument('--preview-pdf-ocr', action='store_true', help='verify explicit offline OCR of a scanned PDF page')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -125,6 +126,7 @@ def main():
     if args.task_history_pagination and not (args.tasks and args.task_recovery):
         parser.error('--task-history-pagination requires --tasks and --task-recovery')
     args.preview_find = args.preview_find or args.preview_password or args.preview_pdf_rotate
+    args.preview_pdf_outline = args.preview_pdf_outline or args.preview_pdf_ocr
     if args.directory_size < 2 or args.sort_trials < 1:
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
@@ -375,7 +377,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
-            from preview_fixtures import animated, bookmarked_pdf, create, pdf_page_text_fixture
+            from preview_fixtures import PDF_SCAN_TEXT, animated, bookmarked_pdf, create, pdf_page_text_fixture
             preview_folder=fixture/'Preview'
             preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find,
                                     protected=args.preview_password)
@@ -463,8 +465,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _outline_target=None
     _page_label_target=None
     _page_text_target=None
+    _page_ocr_target=None
     def _preview_loads(*args,**kwargs):
-        global _find_target,_animation_target,_outline_target,_page_label_target,_page_text_target
+        global _find_target,_animation_target,_outline_target,_page_label_target,_page_text_target,_page_ocr_target
         value=_loads(*args,**kwargs)
         if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
             _find_target=value.get('path')
@@ -476,6 +479,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             _page_label_target=value.get('path')
         if isinstance(value,dict) and value.get('pdf_page_text') is True and 'parent_pid' in value:
             _page_text_target=value.get('path')
+            if 'pdf_ocr_rotation' in value:
+                _page_ocr_target=value.get('path')
         return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -494,6 +499,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if path==_outline_target and (_preview_gate/'arm-outline').exists():_hold('after_outline_read')
             if path==_page_label_target and (_preview_gate/'arm-page-label').exists():_hold('after_page_label_read')
             if path==_page_text_target and (_preview_gate/'arm-page-text').exists():_hold('after_page_text_read')
+            if path==_page_ocr_target and (_preview_gate/'arm-page-ocr').exists():_hold('after_page_ocr_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -4789,6 +4795,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                     click('previewPrevious')
                     preview_ready('21-outline.pdf', 'pdf')
+                    wait(lambda: files()['ui']['previewImageStatus'] == 1, 'the bookmarked page is painted again')
                     click('previewContents')
                     expected = [('Introduction', 0, 1), ('中文章节', 1, 2), ('Appendix', 0, 3)]
                     contents = wait(lambda: entries if (entries := files()['preview']['pdf_outline']['entries']) else None,
@@ -5115,6 +5122,48 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     result['pdf_page_text'] = dict(copied=[visible_text, 'Second page line'], cancelled_worker=held_text,
                                                    empty_page=3, restored_offset=source['y'])
                     record('PDF page text retires stale readers, copies the current page and clears selectable text on an image-only page')
+                    if args.preview_pdf_ocr:
+                        wait(page_text_is_selected, 'the scanned PDF remains selected')
+                        ev('key', 'space')
+                        preview_ready(page_text_name, 'pdf')
+                        for page in (2, 3):
+                            click('previewPageNext')
+                            wait(lambda: (value := files())['preview']['page'] == page
+                                 and value['preview']['status'] == 'ready' and value['ui']['previewImageStatus'] == 1,
+                                 f'page {page} is painted before opening OCR')
+                        click('previewPdfPageText')
+                        wait(lambda: page_text_ready(3, '') and files()['ui']['previewPdfRecognize'].get('enabled'),
+                             'OCR is available after the text-layer reader has returned no text')
+                        assert not files()['ui']['previewPdfTextRecognized']
+                        (preview_gate/'arm-page-ocr').touch()
+                        click('previewPdfRecognize')
+                        held_ocr = wait(lambda: held_pdf_job('after_page_ocr_read'),
+                                        'explicit OCR starts its own worker for the current page')
+                        (preview_gate/'arm-page-ocr').unlink()
+                        click('previewPagePrevious')
+                        wait(lambda: page_text_ready(2, 'Second page line'), 'leaving the scan displays the new page text')
+                        wait(lambda: not Path(f"/proc/{held_ocr['pid']}").exists(), 'leaving the scan retires the held OCR worker')
+                        assert not files()['ui']['previewPdfRecognize']
+                        click('previewPageNext')
+                        wait(lambda: page_text_ready(3, '') and files()['ui']['previewPdfRecognize'].get('enabled'),
+                             'returning to the scan requires a fresh OCR action')
+                        click('previewPdfRecognize')
+                        wait(lambda: page_text_ready(3, PDF_SCAN_TEXT) and files()['ui']['previewPdfTextRecognized'],
+                             'the real OCR recognizes only the visible scanned text')
+                        capture(session['display'], session['xauthority'], run/'preview-pdf-page-ocr.png', session['host_window'])
+                        click('previewPdfCopyText')
+                        ev('key', 'Escape')
+                        wait(lambda: not files()['ui']['previewPdfPageTextOpen'], 'closing Page Text restores the scanned page')
+                        ev('key', 'Escape')
+                        wait(lambda: files()['ui']['listingFocused'], 'closing the scanned page restores the file list')
+                        ev('key', 'ctrl+l', 'ctrl+a', 'ctrl+v')
+                        wait(lambda: files()['ui']['addressText'] == PDF_SCAN_TEXT,
+                             'recognized PDF text can be copied and pasted')
+                        ev('key', 'Escape')
+                        wait(lambda: files()['ui']['listingFocused'], 'the clipboard check returns focus to the listing')
+                        assert digest(preview_folder/page_text_name) == preview_hashes[page_text_name]
+                        result['pdf_page_ocr'] = dict(text=PDF_SCAN_TEXT, page=3, cancelled_worker=held_ocr)
+                        record('explicit OCR recognizes a cropped and rotated scanned page, cancels on page switch and copies plain text')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')

@@ -28,6 +28,7 @@ MAX_OUTLINE_DEPTH = 12
 MAX_PAGE_LINKS = 256
 MAX_PAGE_LABEL_CHARS = 96
 MAX_PAGE_LABEL_SCAN = 4096
+PDF_OCR_BYTES = 16 * 1024
 # PDF permission bit 5 allows extraction for ordinary copying.
 PDF_COPY_PERMISSION = 1 << 4
 MAX_PASSWORD_CHARS = 256
@@ -215,7 +216,22 @@ def find_pdf_label(data, label, start, password):
     return dict(status='ready', page=None, limited=count > MAX_PAGE_LABEL_SCAN)
 
 
-def read_pdf_page_text(data, index, password):
+def recognize_pdf_page(pdfium, page, rotation):
+    from ocr_runtime import verify
+    from pdf_search_ocr import page_recognizer
+
+    try:
+        directory, _ = verify()
+    except (OSError, ValueError) as error:
+        raise ValueError('The offline OCR runtime is unavailable. Set it up and try again.') from error
+    os.environ.setdefault('OMP_THREAD_LIMIT', '1')
+    with page_recognizer(directory) as recognize:
+        data = recognize(pdfium, page, False, rotation=rotation)
+    text = data[:PDF_OCR_BYTES].decode('utf-8', errors='ignore')
+    return ''.join(char for char in text if char.isprintable() or char in '\n\t').strip(), len(data) > PDF_OCR_BYTES
+
+
+def read_pdf_page_text(data, index, password, ocr_rotation=None):
     sys.path.insert(0, str(ROOT/'scripts'))
     from pdf_search_extract import load_pdfium
     pdfium = load_pdfium()
@@ -225,19 +241,30 @@ def read_pdf_page_text(data, index, password):
             raise ValueError('This PDF restricts copying its text.')
         if type(index) is not int or not 0 <= index < len(document):
             raise ValueError('This PDF page is outside the document.')
-        with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
-            left, bottom, right, top = page.get_bbox()
-            count = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, None, 0)
-            if count < 0:
-                raise ValueError('This PDF page text could not be read.')
-            length = min(count, TEXT_CHARS)
-            buffer = (ctypes.c_ushort * (length + 1))()
-            copied = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer, len(buffer))
-            if not 0 <= copied <= len(buffer):
-                raise ValueError('This PDF page text could not be read.')
-            value = ctypes.string_at(buffer, min(copied, TEXT_CHARS) * 2).decode('utf-16-le', errors='replace').rstrip('\0')
+        with closing(document[index]) as page:
+            if ocr_rotation is not None:
+                if type(ocr_rotation) is not int or ocr_rotation not in (0, 90, 180, 270):
+                    raise ValueError('The PDF page rotation is invalid.')
+                value, limited = recognize_pdf_page(pdfium, page, ocr_rotation)
+                return dict(status='ready', page=index + 1, text=value, limited=limited)
+            value, count = read_pdf_text_layer(raw, page)
     value = value.replace('\r\n', '\n').replace('\r', '\n').replace('\0', '\ufffd').strip()
     return dict(status='ready', page=index + 1, text=value, limited=count > TEXT_CHARS)
+
+
+def read_pdf_text_layer(raw, page):
+    with closing(page.get_textpage()) as text_page:
+        left, bottom, right, top = page.get_bbox()
+        count = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, None, 0)
+        if count < 0:
+            raise ValueError('This PDF page text could not be read.')
+        length = min(count, TEXT_CHARS)
+        buffer = (ctypes.c_ushort * (length + 1))()
+        copied = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer, len(buffer))
+        if not 0 <= copied <= len(buffer):
+            raise ValueError('This PDF page text could not be read.')
+        value = ctypes.string_at(buffer, min(copied, TEXT_CHARS) * 2).decode('utf-16-le', errors='replace').rstrip('\0')
+    return value, count
 
 
 def match_rect(raw, page, bounds):
@@ -487,7 +514,8 @@ def preview(request):
                     elif labeling:
                         result = find_pdf_label(bytes(data), request['page_label_query'], request.get('page'), password)
                     elif reading_page_text:
-                        result = read_pdf_page_text(bytes(data), request.get('page'), password)
+                        result = read_pdf_page_text(bytes(data), request.get('page'), password,
+                                                    ocr_rotation=request.get('pdf_ocr_rotation'))
                     elif vector:
                         from PySide6.QtGui import QGuiApplication
                         from preview_svg import decode_svg
