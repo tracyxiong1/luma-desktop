@@ -77,7 +77,7 @@ def open_files(desk, run, folder):
     return session_window(desk, 'org.luma.Files')
 
 
-def exercise(engine, browser, session, control, run, folder, record, *, wheel_zoom=False):
+def exercise(engine, browser, session, control, run, folder, record, *, wheel_zoom=False, pointer_pan=False):
     page = browser.page
     desk = VIEWER(page, run, session, control)
     frames = []
@@ -201,6 +201,46 @@ def exercise(engine, browser, session, control, run, folder, record, *, wheel_zo
         assert (0xffe3, True) in frames[offset:] and (0xffe3, False) in frames[offset:]
         record(f'{engine} canvas Control+wheel zooms the remote PDF without changing the browser viewport',
                engine=engine, zoom=after['ui']['previewZoom'], page=after['preview']['page'], wheel_buttons=wheel_buttons)
+    if pointer_pan:
+        zoom = files()['ui']['previewZoom']
+        while zoom < 5.0625:
+            zoom *= 1.5
+            key('ctrl+equal', expect_symbol=0x3d)
+            wait(lambda: (view := files())['ui']['previewZoom'] == zoom and view['ui']['previewImageStatus'] == 1
+                 and view['preview']['status'] == 'ready', f'{engine} zooms the PDF before dragging')
+
+        before = files()
+        view = before['ui']['previewViewport']
+        window = desk.window('org.luma.Files')
+        offset = window['geometry_offset']
+        canvas = page.locator('canvas')
+        frame = canvas.bounding_box()
+        pixel_width, pixel_height = canvas.evaluate('c => [c.width, c.height]')
+        scale = control.state()['state']['outputs'][0]['scale']
+        x_ratio, y_ratio = scale * frame['width'] / pixel_width, scale * frame['height'] / pixel_height
+        x = frame['x'] + (window['x'] - offset['x'] + view['x'] + view['width'] / 2) * x_ratio
+        y = frame['y'] + (window['y'] - offset['y'] + view['y'] + view['height'] / 2) * y_ratio
+        page.mouse.move(x, y)
+        page.mouse.down()
+        start = before['ui']['previewImageScroll']
+        try:
+            page.mouse.move(x - 16 * x_ratio, y - 16 * y_ratio)
+            wait(lambda: (scroll := files()['ui']['previewImageScroll'])['pointerPanning']
+                 and abs(scroll['x'] - start['x'] - 16) <= 2 and abs(scroll['y'] - start['y'] - 16) <= 2,
+                 f'{engine} pans the remote PDF on the first drag motion')
+            page.mouse.move(x - 64 * x_ratio, y - 52 * y_ratio)
+            end = wait(lambda: scroll if abs((scroll := files()['ui']['previewImageScroll'])['x'] - start['x'] - 64) <= 2
+                       and abs(scroll['y'] - start['y'] - 52) <= 2 else None,
+                       f'{engine} drags the remote PDF on both axes')
+        finally:
+            page.mouse.up()
+        wait(lambda: not files()['ui']['previewImageScroll']['pointerPanning'], f'{engine} releases the remote grab')
+        page.wait_for_timeout(200)
+        after = files()
+        assert after['preview']['page'] == before['preview']['page'] and after['ui']['previewZoom'] == zoom
+        assert after['ui']['previewImageScroll'] == end | {'pointerPanning': False}
+        record(f'{engine} canvas drag pans the zoomed remote PDF and stays at the release position',
+               engine=engine, page=after['preview']['page'], delta=[end['x'] - start['x'], end['y'] - start['y']])
     key('Escape', expect_symbol=0xff1b)
     wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['previewVisible'],
          'Escape returns focus to the original Files list')
@@ -211,6 +251,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox-executable', type=Path)
     parser.add_argument('--wheel-zoom', action='store_true', help='also check PDF Control+wheel from the browser canvas')
+    parser.add_argument('--pointer-pan', action='store_true', help='also check dragging a zoomed PDF from the browser canvas')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'browser-pdf-keys-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -256,7 +297,8 @@ def main():
                     browser = BrowserFixture(directory, playwright, firefox=engine == 'firefox',
                                              firefox_executable=args.firefox_executable)
                     try:
-                        exercise(engine, browser, session, control, run, folder, record, wheel_zoom=args.wheel_zoom)
+                        exercise(engine, browser, session, control, run, folder, record,
+                                 wheel_zoom=args.wheel_zoom, pointer_pan=args.pointer_pan)
                     finally:
                         browser.close()
                     wait(lambda: control.request('remote_input_status')['remote_input']['phase'] == 'fenced',

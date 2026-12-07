@@ -1341,11 +1341,16 @@ ApplicationWindow {
                     id: previewImageScroll
                     property var viewMetrics: null
                     property int revealedMatch: -1
+                    readonly property bool pointerPannable: enabled && visible && root.active && previewDialog.opened
+                        && filePreview.status === "ready" && previewImage.status === Image.Ready
+                        && viewMetrics !== null && viewMetrics.revision === filePreview.viewRevision
+                        && (contentWidth > width || contentHeight > height)
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
                     visible: !filePreview.passwordRequired && (filePreview.kind === "image" || filePreview.kind === "pdf")
                     enabled: !previewDialog.toolsOpen
                     clip: true
+                    acceptedButtons: Qt.NoButton
                     contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
                     contentHeight: viewMetrics ? viewMetrics.contentHeight : 0
                     function positionWithinBounds(x, y) {
@@ -1435,6 +1440,36 @@ ApplicationWindow {
                             const anchor = previewImageScroll.mapFromItem(null, previewWheelZoom.point.scenePosition)
                             previewDialog.changeZoom(previewDialog.zoom * Math.pow(1.5, delta / 120), anchor)
                         }
+                    }
+                    MouseArea {
+                        id: previewPointerPan
+                        property bool panning: false
+                        property point lastPosition
+                        parent: previewImageScroll
+                        anchors.fill: parent
+                        enabled: previewImageScroll.pointerPannable
+                        acceptedButtons: Qt.LeftButton
+                        preventStealing: true
+                        hoverEnabled: true
+                        cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        onPressed: mouse => {
+                            if (mouse.modifiers !== Qt.NoModifier || mouse.source !== Qt.MouseEventNotSynthesized) {
+                                mouse.accepted = false
+                                return
+                            }
+                            lastPosition = Qt.point(mouse.x, mouse.y)
+                            panning = true
+                            previewImageScroll.cancelFlick()
+                            previewImage.forceActiveFocus(Qt.MouseFocusReason)
+                        }
+                        onPositionChanged: mouse => {
+                            if (!panning) return
+                            previewImageScroll.pan(lastPosition.x - mouse.x, lastPosition.y - mouse.y)
+                            lastPosition = Qt.point(mouse.x, mouse.y)
+                        }
+                        onReleased: panning = false
+                        onCanceled: panning = false
+                        onEnabledChanged: if (!enabled) panning = false
                     }
                     Image {
                         id: previewImage
@@ -5355,7 +5390,8 @@ ApplicationWindow {
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),
             previewImageScroll: {x: previewImageScroll.contentX, y: previewImageScroll.contentY,
-                width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving},
+                width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving,
+                pointerPannable: previewImageScroll.pointerPannable, pointerPanning: previewPointerPan.panning},
             previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,

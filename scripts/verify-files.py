@@ -104,6 +104,7 @@ def main():
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-wheel', action='store_true', help='verify pointer-anchored Ctrl+wheel zoom in image and PDF previews')
+    parser.add_argument('--preview-pan', action='store_true', help='verify left-button drag panning in image and PDF previews')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -141,7 +142,7 @@ def main():
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
-    args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_wheel
+    args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_wheel or args.preview_pan
                     or args.preview_burst or args.preview_pdf_target)
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
@@ -4896,6 +4897,75 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
                 record('actual native image pixels match both original PNG color regions through the bounded provider')
+                if args.preview_pan:
+                    def check_pointer_pan(name, kind):
+                        def settled(zoom):
+                            def ready():
+                                value = files()
+                                ui = value['ui']
+                                if (ui['previewZoom'] == zoom and ui['previewImageStatus'] == 1
+                                        and value['preview']['status'] == 'ready'):
+                                    return ui
+                            return wait(ready, f'{kind} pan at zoom {zoom} is rendered')
+
+                        zoom = 1
+                        for _ in range(4):
+                            zoom *= 1.5
+                            ev('key', 'ctrl+equal')
+                            enlarged = settled(zoom)
+                        box = enlarged['previewViewport']
+                        scale = state()['outputs'][0]['scale']
+                        x, y = box_point(box)
+                        step_x, step_y = round(48 * scale), round(36 * scale)
+                        start_x, start_y = x - round(16 * scale), y - round(16 * scale)
+                        origin = enlarged['previewImageScroll']
+
+                        def expected_position(dx, dy):
+                            return [min(origin['width'] - box['width'], origin['x'] + dx / scale),
+                                    min(origin['height'] - box['height'], origin['y'] + dy / scale)]
+
+                        first = expected_position(x - start_x, y - start_y)
+                        expected = expected_position(x - start_x + step_x, y - start_y + step_y)
+                        assert origin['pointerPannable'] and expected[1] - first[1] > 10, (origin, box)
+                        ev('mousemove', x, y, 'mousedown', 1)
+                        try:
+                            ev('mousemove', start_x, start_y)
+                            wait(lambda: (view := files()['ui']['previewImageScroll'])['pointerPanning']
+                                 and abs(view['x'] - first[0]) <= 2 and abs(view['y'] - first[1]) <= 2,
+                                 f'{kind} follows the first motion of a mouse drag')
+                            ev('mousemove', start_x - step_x, start_y - step_y)
+                            end = wait(lambda: view
+                                       if abs((view := files()['ui']['previewImageScroll'])['x'] - expected[0]) <= 2
+                                       and abs(view['y'] - expected[1]) <= 2
+                                       else None, f'{kind} follows the pointer within the scroll bounds')
+                        finally:
+                            ev('mouseup', 1)
+                        wait(lambda: not files()['ui']['previewImageScroll']['pointerPanning'], 'pointer grab is released')
+                        time.sleep(.2)
+                        released = files()['ui']['previewImageScroll']
+                        assert (released['x'], released['y']) == (end['x'], end['y']) and not released['moving']
+                        assert files()['ui']['previewZoom'] == zoom
+                        record(f'{kind} follows a held mouse drag within the scroll bounds and stops exactly where released')
+
+                        ev('mousemove', x, y, 'mousedown', 1)
+                        try:
+                            ev('mousemove', start_x, start_y)
+                            wait(lambda: files()['ui']['previewImageScroll']['pointerPanning'], 'second pointer grab begins')
+                            ev('key', 'Escape')
+                            wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                                 'Escape dismisses the panning preview and restores file list focus')
+                            ev('mousemove', start_x - step_x, start_y - step_y)
+                        finally:
+                            ev('mouseup', 1)
+                        ev('key', 'space')
+                        preview_ready(name, kind)
+                        reset = settled(1)['previewImageScroll']
+                        assert reset['x'] == reset['y'] == 0 and not reset['pointerPanning']
+                        result.setdefault('preview_pointer_pan', {})[kind] = dict(
+                            expected=expected, released=[released['x'], released['y']], reset=[reset['x'], reset['y']])
+                        record(f'Escape cancels a held {kind} drag and reopening starts at Fit with no retained grab')
+
+                    check_pointer_pan('02-image.png', 'image')
                 if args.preview_wheel:
                     def check_wheel_zoom(kind):
                         def settled(zoom):
@@ -5090,6 +5160,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     preview_ready('03-pages.pdf', 'pdf')
                     record('Quick Preview keeps the full Close button after a live output resize and scale change')
                 pdf_one=preview_pixel(.2,.1,(255,0,0),'preview-pdf-one.png')
+                if args.preview_pan:
+                    check_pointer_pan('03-pages.pdf', 'pdf')
+                    assert files()['preview']['page'] == 1
                 if args.preview_wheel:
                     check_wheel_zoom('pdf')
                     assert files()['preview']['page'] == 1

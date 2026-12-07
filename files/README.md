@@ -204,7 +204,7 @@ PNG 和 WebP 也按 EXIF 方向预览和复制。WebP 动图的首帧、播放�
 
 多页 TIFF 可用 Page Down／Page Up、前后页按钮或页码框翻页。Copy Image 复制当前页的原尺寸像素。[TIFF 翻页验证](../docs/verification/2026-11-16-m2-file-preview.md#多页-tiff-翻页与复制)
 
-图片和 PDF 预览中，Ctrl+= 放大，Ctrl+- 缩小，Ctrl+0 恢复 Fit。按住 Ctrl 滚动预览上的滚轮可围绕鼠标指针缩放，直接滚动仍可浏览放大后的内容。预览图形有焦点边框时，也可用方向键平移。
+图片和 PDF 预览中，Ctrl+= 放大，Ctrl+- 缩小，Ctrl+0 恢复 Fit。按住 Ctrl 滚动预览上的滚轮可围绕鼠标指针缩放，直接滚动仍可浏览放大后的内容。内容超出视口时，可按住鼠标左键拖动画面，松开即停。预览图形有焦点边框时，也可用方向键平移。
 
 短屏上的 PDF 默认适配可见宽度。可用上下方向键或滚轮浏览同一页，用 Page Down 和 Page Up 翻页。扩大窗口后，Fit 恢复整页适配。
 
