@@ -147,8 +147,8 @@ Popup {
         return false
     }
 
-    function focusFirstResult() {
-        const summary = history.itemAt(0)?.focusTarget({operation: "summary"})
+    function focusHistoryRow(index) {
+        const summary = history.itemAt(index)?.focusTarget({operation: "summary"})
         if (summary) {
             summary.forceActiveFocus(Qt.TabFocusReason)
             reveal(summary)
@@ -226,30 +226,32 @@ Popup {
 
     function navigateHistory(event) {
         const key = event.key
-        if (key !== Qt.Key_Home && key !== Qt.Key_End
+        const step = key === Qt.Key_Up || key === Qt.Key_Down
+        if (!step && key !== Qt.Key_Home && key !== Qt.Key_End
                 && key !== Qt.Key_PageUp && key !== Qt.Key_PageDown) return false
         if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
         if (!history.count || !opened || !bridge.windowMenuFocused(center)) return false
         let target = 0
         if (key === Qt.Key_End) target = history.count - 1
-        else if (key === Qt.Key_PageUp || key === Qt.Key_PageDown) {
-            const direction = key === Qt.Key_PageUp ? -1 : 1
+        else if (step || key === Qt.Key_PageUp || key === Qt.Key_PageDown) {
+            const direction = key === Qt.Key_Up || key === Qt.Key_PageUp ? -1 : 1
             const anchor = captureHistoryFocus()
             if (anchor) {
-                target = anchor.index
-                const origin = history.itemAt(target).y
-                for (let index = target + direction; index >= 0 && index < history.count; index += direction) {
-                    const distance = Math.abs(history.itemAt(index).y - origin)
-                    if (target !== anchor.index && distance > scroll.contentItem.height) break
-                    target = index
+                if (step) {
+                    target = anchor.index + direction
+                    if (target < 0 || target >= history.count) return true
+                } else {
+                    target = anchor.index
+                    const origin = history.itemAt(target).y
+                    for (let index = target + direction; index >= 0 && index < history.count; index += direction) {
+                        const distance = Math.abs(history.itemAt(index).y - origin)
+                        if (target !== anchor.index && distance > scroll.contentItem.height) break
+                        target = index
+                    }
                 }
             } else if (direction < 0) return true
         }
-        const summary = history.itemAt(target)?.focusTarget({operation: "summary"})
-        if (summary) {
-            summary.forceActiveFocus(Qt.TabFocusReason)
-            reveal(summary)
-        }
+        focusHistoryRow(target)
         return true
     }
 
@@ -399,7 +401,7 @@ Popup {
                 Keys.onPressed: event => {
                     if (center.searchShortcut(event)) event.accepted = true
                     else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Down) {
-                        center.focusFirstResult()
+                        center.focusHistoryRow(0)
                         event.accepted = true
                     }
                 }

@@ -428,6 +428,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 在通知中心点击 **Search** 或按 **Ctrl+F**，可按应用名、标题和正文筛选。搜索包含折叠组。按 **Enter** 或 **↓** 聚焦第一条结果。先按 **Esc** 退出搜索并回到原来的分组和折叠状态，再按一次关闭通知中心。
 
+通知中心内用 **↑** 和 **↓** 在可见通知之间移动，折叠的应用组占一项。用 **Home** 和 **End** 跳到首尾，用 **Page Up** 和 **Page Down** 翻页。按 **Tab** 进入通知的移除按钮和应用操作。
+
 调整单屏尺寸时，打开的通知中心跟随顶栏铃铛，已聚焦的通知操作仍可点按或用空格执行。[通知中心缩放验证](docs/verification/2026-11-19-m3-notification-center.md#缩放时跟随通知入口)
 
 窄屏通知中心在 Dock 上方显示，较长的操作标题可换行。按 Tab 会将当前操作滚入视野。[窄屏通知验证](docs/verification/2026-11-24-m3-notification-focus.md#窄屏长通知的操作)

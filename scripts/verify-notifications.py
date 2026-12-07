@@ -47,7 +47,7 @@ def receipt_time(node):
 
 
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
-                   orca=None, center_height=480, live_center=None, search_center=False):
+                   orca=None, center_height=480, live_center=None, search_center=False, history_navigation=False):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -128,7 +128,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
-        if center or compact_center or live_center is not None or recovery or orca or search_center:
+        if center or compact_center or live_center is not None or recovery or orca or search_center or history_navigation:
             async def close(identity):
                 await call(owner, 'CloseNotification', 'u', [identity])
 
@@ -136,6 +136,8 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                 await exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note)
             elif search_center:
                 await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height)
+            elif history_navigation:
+                await exercise_history_navigation(desk, a11y, record, notify, event, note, center_height)
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
             elif compact_center or live_center is not None:
@@ -593,6 +595,113 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     desk.send('key', 'Escape')
     wait(note, 'closing the filtered popup returns focus to the editor')
     record('closing the filtered popup restores focus to the editor')
+
+
+async def exercise_history_navigation(desk, a11y, record, notify, event, note, height):
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def count(size):
+        wait(lambda: center().get('count') == size, f'{size} visible notification rows')
+
+    def focused(name, role=None):
+        def in_view():
+            node = a11y.find(name, role, focused=True)
+            if node:
+                _, y, _, h = node['rect']
+                output = desk.state()['outputs'][0]
+                if center().get('y', 0) < y and y + h <= output['height']:
+                    return node
+
+        return wait(in_view, f'keyboard focus reveals {name}')
+
+    if height == 240:
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: panel().get('width') == 320 and desk.state()['outputs'][0]['height'] == 240,
+             'the actual notification center uses the short primary output')
+
+    desk.send('key', 'Super_L+F2')
+    a11y.node('Desktops menu', 'push button', focused=True)
+    desk.send('key', 'Left')
+    a11y.node('Notifications', 'push button', focused=True)
+    desk.send('key', 'Down')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    opening = wait(lambda: center().get('opening'), 'the notification center has a native opening')
+    desk.send('key', 'space')
+    wait(lambda: center().get('quiet'), 'the notification fixture can arrive quietly')
+
+    await notify('Older build', app='Builds', body='Previous logs')
+    await notify('Recent build', app='Builds', body='New logs')
+    task = await notify('First review', app='Checks', body='Roadmap update', actions=['check', 'Review plan'])
+    await notify('Second review', app='Checks', body='Roadmap update')
+    await notify('Schedule', app='Calendar', body='One meeting')
+    count(5)
+
+    desk.send('key', 'Down')
+    focused('Calendar. Schedule. One meeting')
+    desk.send('key', 'Up')
+    focused('Calendar. Schedule. One meeting')
+    desk.send('key', 'Down')
+    focused('Checks. Second review. Roadmap update')
+    desk.send('key', 'Tab')
+    focused('Remove Second review', 'push button')
+    desk.send('key', 'Down')
+    focused('Checks. First review. Roadmap update')
+    desk.send('key', 'Up')
+    focused('Checks. Second review. Roadmap update')
+    count(5)
+    record('Up and Down follow the visible order from the header and from a row action without dismissing it')
+
+    desk.send('key', 'Home')
+    focused('Calendar. Schedule. One meeting')
+    desk.send('key', 'Tab', 'Tab')
+    focused('Collapse Checks notifications', 'push button')
+    desk.send('key', 'space')
+    count(4)
+    focused('Expand Checks notifications', 'push button')
+    desk.send('key', 'Down')
+    focused('Builds. Recent build. New logs')
+    desk.send('key', 'Up')
+    focused('Expand Checks notifications', 'push button')
+    desk.send('key', 'End')
+    focused('Builds. Older build. Previous logs')
+    desk.send('key', 'Down')
+    focused('Builds. Older build. Previous logs')
+    record('a collapsed group is one keyboard stop and Down stays at the last notification')
+
+    desk.send('key', 'ctrl+f')
+    focused('Filter notifications', 'text')
+    desk.send('type', '--clearmodifiers', '--', 'roadmap')
+    count(2)
+    desk.send('key', 'Down')
+    focused('Checks. Second review. Roadmap update')
+    desk.send('key', 'Down')
+    focused('Checks. First review. Roadmap update')
+    desk.send('key', 'Tab', 'Tab')
+    focused('Review plan', 'push button')
+    desk.send('key', 'space')
+    await event(('ActionInvoked', task, 'check'))
+    await event(('NotificationClosed', task, 2))
+    focused('Checks. First review. Roadmap update')
+    record('Down navigates the filtered history and Tab still reaches the original notice action')
+
+    desk.send('key', 'Escape')
+    wait(lambda: center().get('opening') == opening and not center().get('search_open'),
+         'Escape returns to the original unfiltered popup')
+    count(4)
+    desk.send('key', 'Down')
+    focused('Calendar. Schedule. One meeting')
+    desk.send('key', 'Down')
+    focused('Expand Checks notifications', 'push button')
+    desk.send('key', 'Escape')
+    wait(lambda: not center().get('visible') and panel().get('native_focused'), 'Escape returns to the borrowed bar')
+    desk.send('key', 'Escape')
+    wait(note, 'the original editor regains keyboard focus')
+    record('closing search restores the existing fold and closing the center restores editor focus')
 
 
 async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
@@ -1364,6 +1473,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
     mode.add_argument('--search-center', action='store_true', help='test filtering the open notification center')
+    mode.add_argument('--history-navigation', action='store_true', help='test keyboard navigation across visible notification rows')
     mode.add_argument('--compact-center', action='store_true', help='test long actions on a compact primary output')
     mode.add_argument('--live-center', action='store_true', help='keep one live notification popup through single-output resize')
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
@@ -1378,11 +1488,12 @@ def main():
     args = parser.parse_args()
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
-    if args.center_height != 480 and not (args.compact_center or args.search_center):
-        parser.error('--center-height requires --compact-center or --search-center')
+    if args.center_height != 480 and not (args.compact_center or args.search_center or args.history_navigation):
+        parser.error('--center-height requires --compact-center, --search-center, or --history-navigation')
     feature = ('notification-live-center' if args.live_center else 'notification-compact' if args.compact_center else
                'notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
-               else 'notification-search' if args.search_center else 'notification-center' if args.center else 'notifications')
+               else 'notification-search' if args.search_center else 'notification-navigation' if args.history_navigation
+               else 'notification-center' if args.center else 'notifications')
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1466,9 +1577,11 @@ def verify_session(session, run, args, result, record, phase, preference):
                 wait(lambda: center_instantiated(False), 'Notification Center starts without a popup')
             asyncio.run(exercise(desk, a11y, record, center=args.center, compact_center=args.compact_center,
                                  recovery=phase, preference=preference, orca=orca, center_height=result['center_height'],
-                                 live_center=result['live_center'], search_center=args.search_center))
+                                 live_center=result['live_center'], search_center=args.search_center,
+                                 history_navigation=args.history_navigation))
             if args.expect_deferred_center:
-                opened = bool(args.center or args.compact_center or args.live_center or args.search_center or phase or orca)
+                opened = bool(args.center or args.compact_center or args.live_center or args.search_center
+                              or args.history_navigation or phase or orca)
                 wait(lambda: center_instantiated(opened), 'Notification Center popup follows its first opening')
                 record('Notification Center allocates its popup on first use and retains it through closing'
                        if opened else 'banner delivery leaves Notification Center deferred', phase=phase)
