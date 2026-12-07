@@ -487,9 +487,12 @@ def enqueue(request,channel,directory):
         rows.append((child['id'],batch_id,index,json.dumps(child,ensure_ascii=True),'queued'))
     if already_there == len(items):
         raise ValueError('The cut files are already in this folder')
+    # Older releases recognize permanent deletion by the stored operation.
+    batch_operation = 'purge_trash' if operation == 'purge_selected_trash' else operation
     with connect(directory) as db:
         with transaction(db):
-            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',(batch_id,time.time_ns(),operation,'queued'))
+            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
+                       (batch_id, time.time_ns(), batch_operation, 'queued'))
             db.executemany('INSERT INTO items VALUES(?,?,?,?,?)',rows)
             if request.get('schedule'):
                 reserve_dispatch(db, batch_id, request['parent_pid'])
@@ -632,7 +635,8 @@ def run(request,channel,directory):
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
         renamed_sources = {}
-        unlinked = {} if value['operation'] in ('empty_trash', 'purge_selected_trash', 'restore_trash') and value['total'] > 1 else None
+        unlinked = {} if (value['operation'] in ('empty_trash', 'purge_trash', 'purge_selected_trash', 'restore_trash')
+                          and value['total'] > 1) else None
         if value['operation'] == 'rename' and value['total'] > 1:
             for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
                                   (batch_id,)):

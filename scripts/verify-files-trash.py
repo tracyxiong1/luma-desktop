@@ -185,7 +185,7 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         late.write_bytes(b'arrived after confirmation')
         control('trashDeleteAccept')
         wait(lambda: not ui()['trashDeleteVisible'] and not ui()['trashVisible'], 'the reviewed selection is submitted')
-        batch = wait(lambda: next((row for row in state()['batches'] if row['operation'] == 'purge_selected_trash'
+        batch = wait(lambda: next((row for row in state()['batches'] if row['operation'] == 'purge_trash'
                                   and row['total'] == count and row['state'] == 'partial'), None),
                      'the queue reports both deleted and changed items', timeout=60)
         assert batch['counts'] == {'completed': count - 1, 'failed': 1} and not batch['can_undo_completed']
