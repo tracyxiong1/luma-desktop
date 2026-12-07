@@ -22,7 +22,12 @@ READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
 def operation_name(operation):
     return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash',
-            'purge_trash': 'Delete permanently', 'empty_trash': 'Empty Trash'}.get(operation, operation)
+            'purge_trash': 'Delete permanently', 'purge_selected_trash': 'Delete selected from Trash',
+            'empty_trash': 'Empty Trash'}.get(operation, operation)
+
+
+def can_restore_to(item):
+    return bool(item.get('original')) or 'info_identity' not in item
 
 
 class FileTasks(QObject):
@@ -58,6 +63,7 @@ class FileTasks(QObject):
         self._trash_targets = {}
         self._trash_selection = {}
         self._trash_selection_error = ''
+        self._trash_delete_selection = None
         self._trash_empty_request = None
         self._trash_empty_plan = None
         self._trash_restore_to = None
@@ -190,7 +196,7 @@ class FileTasks(QObject):
                 rows.append(dict(id=item_id, position=position, name=display_name(item),
                                  location=display(original), deleted=item.get('deletion', ''),
                                  can_restore=bool(original),
-                                 can_restore_to=bool(original) or 'info_identity' not in item))
+                                 can_restore_to=can_restore_to(item)))
             self._trash_view = dict(query=query, page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'])
             self._trash_items = rows
             self.trashItemsChanged.emit()
@@ -203,6 +209,7 @@ class FileTasks(QObject):
         self._trash_request = None
         self.discardEmptyTrash()
         self.discardRestoreTrashTo()
+        self.discardDeleteTrashSelection()
         self._trash_view = {}
         self._trash_items = []
         self._trash_targets.clear()
@@ -218,13 +225,13 @@ class FileTasks(QObject):
                          if item['path'] in self._trash_selection],
                     count=len(self._trash_selection), limit=MAX_FILES,
                     original=all(item.get('original') for item in self._trash_selection.values()),
+                    alternate=all(can_restore_to(item) for item in self._trash_selection.values()),
                     error=self._trash_selection_error)
 
     @Slot(str, bool)
     def selectTrashItem(self, item_id, selected):
         item = self._trash_targets.get(item_id)
-        if (self.closing or self.trashView['loading'] or not item
-                or (not item.get('original') and 'info_identity' in item)):
+        if self.closing or self.trashView['loading'] or not item:
             return
         if selected and len(self._trash_selection) < MAX_FILES:
             self._trash_selection[item['path']] = item
@@ -233,12 +240,18 @@ class FileTasks(QObject):
         self._trash_selection_error = ''
         self.trashSelectionChanged.emit()
 
-    def submit_trash_restore(self, items, **options):
-        request = dict(operation='enqueue_batch', file_operation='restore_trash', items=list(items), **options)
+    def trash_batch_request(self, operation, items, size_error, **options):
+        request = dict(operation='enqueue_batch', file_operation=operation, items=list(items), **options)
         framed = dict(request, id=str(uuid.UUID(int=0)), parent_pid=os.getpid(), schedule=True)
         if len(json.dumps(framed, ensure_ascii=True)) + 1 > REQUEST_SIZE_LIMIT:
-            self._trash_selection_error = 'Select fewer items to restore in one batch.'
+            self._trash_selection_error = size_error
             self.trashSelectionChanged.emit()
+            return None
+        return request
+
+    def submit_trash_restore(self, items, **options):
+        request = self.trash_batch_request('restore_trash', items, 'Select fewer items to restore in one batch.', **options)
+        if not request:
             return False
         self._message = ''
         self.admit_batch(request, None)
@@ -264,7 +277,7 @@ class FileTasks(QObject):
     def prepareRestoreTrashTo(self, item_id):
         item = self._trash_targets.get(item_id)
         if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing or not item
-                or (not item.get('original') and 'info_identity' in item)):
+                or not can_restore_to(item)):
             return False
         tab = self.browser.current
         self._trash_restore_to = (item,), tab.path, tab.directory_identity
@@ -273,7 +286,7 @@ class FileTasks(QObject):
     @Slot(result=bool)
     def prepareRestoreTrashSelectionTo(self):
         if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing
-                or not self._trash_selection):
+                or not self._trash_selection or not self.trashSelection['alternate']):
             return False
         tab = self.browser.current
         self._trash_restore_to = tuple(self._trash_selection.values()), tab.path, tab.directory_identity
@@ -333,6 +346,27 @@ class FileTasks(QObject):
             return False
         self._message = ''
         self.enqueue('purge_trash', [item])
+        return True
+
+    @Slot(result=int)
+    def prepareDeleteTrashSelection(self):
+        if self.closing or self.trashView['loading'] or not self._trash_selection or self._trash_delete_selection:
+            return 0
+        self._trash_delete_selection = self.trash_batch_request(
+            'purge_selected_trash', self._trash_selection.values(), 'Select fewer items to delete in one batch.')
+        return len(self._trash_delete_selection['items']) if self._trash_delete_selection else 0
+
+    @Slot()
+    def discardDeleteTrashSelection(self):
+        self._trash_delete_selection = None
+
+    @Slot(result=bool)
+    def deleteSelectedTrash(self):
+        if self.closing or not self._trash_delete_selection:
+            return False
+        request, self._trash_delete_selection = self._trash_delete_selection, None
+        self._message = ''
+        self.admit_batch(request, None)
         return True
 
     @Property(int, notify=changed)

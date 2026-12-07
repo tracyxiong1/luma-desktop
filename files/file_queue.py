@@ -161,7 +161,7 @@ def summary(db,batch_id):
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
-    value['can_undo_completed'] = bool(value['operation'] not in ('purge_trash', 'empty_trash')
+    value['can_undo_completed'] = bool(value['operation'] not in ('purge_trash', 'purge_selected_trash', 'empty_trash')
                                        and counts.get('completed') and not value['remaining']
                                        and not counts.get('running') and not counts.get('needs_attention'))
     retry = db.execute('SELECT item FROM retries WHERE batch=?', (batch_id,)).fetchone()
@@ -331,7 +331,8 @@ def enqueue(request,channel,directory):
     if request['file_operation'] == 'empty_trash':
         return enqueue_empty_trash(request, channel, directory)
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
-    if operation not in ('copy','move','rename','trash','mkdir','restore_trash','purge_trash'):raise ValueError('Unknown batch operation')
+    if operation not in ('copy', 'move', 'rename', 'trash', 'mkdir', 'restore_trash', 'purge_trash', 'purge_selected_trash'):
+        raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     batch_rename = request.get('batch_rename_folder')
     if operation == 'rename' and len(items) != 1 and batch_rename is None:
@@ -413,11 +414,19 @@ def enqueue(request,channel,directory):
                     child['restore_folder'] = folder
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
-        if operation == 'purge_trash':
+        if operation in ('purge_trash', 'purge_selected_trash'):
             from trash_entries import deletion_entry
-            current = deletion_entry(item)
-            child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
-                         trash_entry=current)
+            source = item['path']
+            if source in seen:
+                raise ValueError('The same item appears more than once')
+            seen.add(source)
+            child = dict(id=str(uuid.uuid4()), operation='purge_trash', source=source)
+            try:
+                child['trash_entry'] = deletion_entry(item)
+            except (OSError, ValueError) as error:
+                if operation == 'purge_trash':
+                    raise
+                child['preflight_error'] = w.task_error_message(error)
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         source=os.path.abspath(item['source'])
@@ -623,7 +632,7 @@ def run(request,channel,directory):
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
         renamed_sources = {}
-        unlinked = {} if value['operation'] in ('empty_trash', 'restore_trash') and value['total'] > 1 else None
+        unlinked = {} if value['operation'] in ('empty_trash', 'purge_selected_trash', 'restore_trash') and value['total'] > 1 else None
         if value['operation'] == 'rename' and value['total'] > 1:
             for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
                                   (batch_id,)):

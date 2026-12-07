@@ -2349,6 +2349,14 @@ ApplicationWindow {
         ToolTip.text: Accessible.name
         ToolTip.visible: root.compactWidth && hovered && enabled
     }
+    component TrashActionButton: Button {
+        id: trashAction
+        DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+        Binding on implicitWidth {
+            when: root.compactWidth
+            value: Math.max(56, trashAction.implicitContentWidth + trashAction.leftPadding + trashAction.rightPadding)
+        }
+    }
     FileTaskDialog {
         id: trashBrowser
         title: qsTr("Trash")
@@ -2447,37 +2455,51 @@ ApplicationWindow {
                     return
                 }
                 trashDelete.emptyCount = emptyCount
+                trashDelete.selectedCount = 0
                 trashDelete.open()
             }
         }
         footer: DialogButtonBox {
-            Button {
+            TrashActionButton {
                 id: trashRestoreSelected
                 objectName: "trash-restore-selected"
                 text: root.compactWidth ? qsTr("Restore") : qsTr("Restore Selected")
                 Accessible.name: qsTr("Restore selected items")
                 visible: trashBrowser.selection.count > 0
                 enabled: !trashBrowser.waiting && trashBrowser.selection.original
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
                 onClicked: {
                     if (!fileTasks.restoreSelectedTrash()) return
                     trashBrowser.close()
                     Qt.callLater(root.focusFiles)
                 }
             }
-            Button {
+            TrashActionButton {
                 id: trashRestoreSelectedTo
                 objectName: "trash-restore-selected-to"
                 text: root.compactWidth ? qsTr("Restore To…") : qsTr("Restore Selected To…")
                 Accessible.name: qsTr("Restore selected items to a folder")
                 visible: trashBrowser.selection.count > 0
-                enabled: !trashBrowser.waiting
-                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                enabled: !trashBrowser.waiting && trashBrowser.selection.alternate
                 onClicked: {
                     if (!fileTasks.prepareRestoreTrashSelectionTo()) return
                     trashRestoreTo.itemName = qsTr("%1 selected").arg(trashBrowser.selection.count)
                     trashRestoreFolder.text = fileTasks.restoreTrashFolder()
                     trashRestoreTo.open()
+                }
+            }
+            TrashActionButton {
+                id: trashDeleteSelected
+                objectName: "trash-delete-selected"
+                text: root.compactWidth ? qsTr("Delete…") : qsTr("Delete Selected…")
+                Accessible.name: qsTr("Delete all selected items from Trash")
+                visible: trashBrowser.selection.count > 0
+                enabled: !trashBrowser.waiting
+                onClicked: {
+                    const count = fileTasks.prepareDeleteTrashSelection()
+                    if (!count) return
+                    trashDelete.emptyCount = 0
+                    trashDelete.selectedCount = count
+                    trashDelete.open()
                 }
             }
         }
@@ -2685,7 +2707,6 @@ ApplicationWindow {
                             focusPolicy: trashRow.current ? Qt.StrongFocus : Qt.ClickFocus
                             Accessible.name: qsTr("Select %1").arg(modelData.name)
                             Accessible.description: modelData.location
-                            visible: modelData.can_restore_to
                             checked: trashBrowser.selection.ids.indexOf(modelData.id) >= 0
                             enabled: !trashBrowser.waiting && (checked || trashBrowser.selection.count < trashBrowser.selection.limit)
                             onToggled: {
@@ -2704,7 +2725,7 @@ ApplicationWindow {
                             elide: Text.ElideRight
                             font.bold: true
                             activeFocusOnTab: trashRow.current && trashRow.entryFocus === trashItemTitle
-                            Accessible.description: qsTr("Restore unavailable")
+                            Accessible.description: !trashSelect.enabled && !trashBrowser.waiting ? qsTr("Selection limit reached") : ""
                             background: Rectangle {
                                 color: "transparent"
                                 border.color: theme.tokens.colors.focus
@@ -2767,6 +2788,7 @@ ApplicationWindow {
                             enabled: !trashBrowser.waiting
                             onClicked: {
                                 trashDelete.emptyCount = 0
+                                trashDelete.selectedCount = 0
                                 trashDelete.itemId = modelData.id
                                 trashDelete.itemName = modelData.name
                                 trashDelete.open()
@@ -2853,8 +2875,10 @@ ApplicationWindow {
         property string itemId
         property string itemName
         property int emptyCount: 0
-        title: emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete Permanently")
-        shortHeading: emptyCount > 0 ? title : itemName
+        property int selectedCount: 0
+        title: emptyCount > 0 ? qsTr("Empty Trash")
+            : selectedCount > 0 ? qsTr("Delete Selection") : qsTr("Delete Permanently")
+        shortHeading: emptyCount > 0 || selectedCount > 0 ? title : itemName
         regularWidth: Math.min(440, root.contentItem.width - 24)
         regularHeight: Math.min(174, root.contentItem.height - 16)
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
@@ -2862,6 +2886,7 @@ ApplicationWindow {
             if (emptyCount > 0) fileTasks.discardEmptyTrash()
             Qt.callLater(trashBrowser.focusCurrentRow)
         }
+        onClosed: if (selectedCount > 0) fileTasks.discardDeleteTrashSelection()
         footer: DialogButtonBox {
             Button {
                 id: trashDeleteCancel
@@ -2880,7 +2905,11 @@ ApplicationWindow {
             }
         }
         onAccepted: {
-            if (emptyCount > 0 ? fileTasks.emptyTrash() : fileTasks.deleteTrashItem(itemId)) {
+            let submitted
+            if (emptyCount > 0) submitted = fileTasks.emptyTrash()
+            else if (selectedCount > 0) submitted = fileTasks.deleteSelectedTrash()
+            else submitted = fileTasks.deleteTrashItem(itemId)
+            if (submitted) {
                 trashBrowser.close()
                 Qt.callLater(root.focusFiles)
             }
@@ -2888,7 +2917,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
-                visible: !trashDelete.shortPanel && trashDelete.emptyCount === 0
+                visible: !trashDelete.shortPanel && trashDelete.emptyCount === 0 && trashDelete.selectedCount === 0
                 text: trashDelete.itemName
                 textFormat: Text.PlainText
                 maximumLineCount: 2
@@ -2897,9 +2926,12 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: trashDelete.emptyCount > 1
-                    ? qsTr("Permanently delete %1 items from Trash?").arg(trashDelete.emptyCount)
-                    : qsTr("This will permanently delete the item from Trash.")
+                text: trashDelete.selectedCount === 1 ? qsTr("Permanently delete the selected item?")
+                    : trashDelete.selectedCount > 1
+                    ? qsTr("Permanently delete all %1 selected items?").arg(trashDelete.selectedCount)
+                    : trashDelete.emptyCount > 1
+                        ? qsTr("Permanently delete %1 items from Trash?").arg(trashDelete.emptyCount)
+                        : qsTr("This will permanently delete the item from Trash.")
                 wrapMode: Text.WordWrap
             }
         }
@@ -5225,8 +5257,10 @@ ApplicationWindow {
             trashSelectedCount: trashBrowser.selection.count,
             trashRestoreSelected: trashBrowser.visible && trashRestoreSelected.visible ? box(trashRestoreSelected) : ({}),
             trashRestoreSelectedTo: trashBrowser.visible && trashRestoreSelectedTo.visible ? box(trashRestoreSelectedTo) : ({}),
+            trashDeleteSelected: trashBrowser.visible && trashDeleteSelected.visible ? box(trashDeleteSelected) : ({}),
             emptyTrash: trashBrowser.visible ? box(emptyTrash) : ({}),
             emptyTrashCount: trashDelete.visible ? trashDelete.emptyCount : 0,
+            trashDeleteSelectedCount: trashDelete.visible ? trashDelete.selectedCount : 0,
             trashRestoreToVisible: trashRestoreTo.visible,
             trashRestoreToAccept: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Ok)) : ({}),
             trashRestoreToCancel: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Cancel)) : ({}),

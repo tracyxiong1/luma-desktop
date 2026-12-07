@@ -50,7 +50,7 @@ def fixture(home, trash, volume=None):
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
              restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
-             resize_actions=False, name_filter=False):
+             resize_actions=False, name_filter=False, delete_selection=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -119,6 +119,109 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if delete_selection:
+        files, info = trash/'files', trash/'info'
+        outside = home/'outside hard link.txt'
+        outside.hardlink_to(files/'first')
+        (files/'older-00').unlink()
+        (files/'older-00').hardlink_to(files/'first')
+        (info/'older-61.trashinfo').write_text('unreadable original path metadata\n')
+        total = 67
+        external = None
+        if volume is not None:
+            external = volume/f'.Trash-{os.getuid()}'
+            (external/'files').mkdir(mode=0o700, parents=True)
+            external.chmod(0o700)
+            (external/'info').mkdir(mode=0o700)
+            (external/'files/selected').write_bytes(b'external selected')
+            (external/'info/selected.trashinfo').write_text(
+                '[Trash Info]\nPath=Documents/Volume%20selected.txt\nDeletionDate=2026-12-07T08:00:00\n')
+            total += 1
+
+        def select(name, count):
+            click(entry(name)['select'])
+            wait(lambda: ui()['trashSelectedCount'] == count and entry(name)['selected'], f'{count} items are selected')
+
+        def search(query):
+            desk.send('key', 'ctrl+f')
+            wait(lambda: ui()['trashFilter'].get('focused'), 'Trash name filter has focus')
+            desk.send('key', 'ctrl+a')
+            desk.send('type', '--clearmodifiers', '--', query)
+            wait(lambda: ui()['trashAppliedFilter'] == query, 'the requested name filter is applied')
+            page(0, 1)
+
+        def prepare(count):
+            control('trashDeleteSelected')
+            wait(lambda: ui()['trashDeleteVisible'] and ui()['trashDeleteSelectedCount'] == count,
+                 'the confirmation includes every checked item')
+            assert ui()['emptyTrashCount'] == 0 and ui()['trashDeleteCancel']['focused']
+
+        action('openTrash')
+        page(0, total)
+        select(report.name, 1)
+        select(stale.name, 2)
+        search('Older 00')
+        select('Older 00.txt', 3)
+        search('older-61')
+        select('older-61', 4)
+        assert not ui()['trashRestoreSelected']['enabled'] and not ui()['trashRestoreSelectedTo']['enabled']
+        count = 4
+        if external:
+            search('Volume selected')
+            count += 1
+            select('Volume selected.txt', count)
+        prepare(count)
+        desk.send('key', 'Return')
+        wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'], 'Cancel returns to the filtered selection')
+        assert ui()['trashSelectedCount'] == count and not state()['batches']
+        assert (files/'first').is_file() and (files/'older-00').is_file() and (files/'older-61').is_file()
+        record('the confirmation counts checked files hidden by filters and Return defaults to Cancel')
+
+        prepare(count)
+        changed = info/'third.trashinfo'
+        changed.write_text(changed.read_text().replace('Stale.txt', 'Changed.txt'))
+        late = files/'Late arrival.txt'
+        late.write_bytes(b'arrived after confirmation')
+        control('trashDeleteAccept')
+        wait(lambda: not ui()['trashDeleteVisible'] and not ui()['trashVisible'], 'the reviewed selection is submitted')
+        batch = wait(lambda: next((row for row in state()['batches'] if row['operation'] == 'purge_selected_trash'
+                                  and row['total'] == count and row['state'] == 'partial'), None),
+                     'the queue reports both deleted and changed items', timeout=60)
+        assert batch['counts'] == {'completed': count - 1, 'failed': 1} and not batch['can_undo_completed']
+        assert not ui()['undoTask'].get('enabled')
+        assert all(not (files/key).exists() and not (info/f'{key}.trashinfo').exists()
+                   for key in ('first', 'older-00', 'older-61'))
+        assert outside.stat().st_nlink == 1 and outside.read_bytes() == b'trashed report'
+        assert report.read_bytes() == b'existing original location'
+        assert (files/'third').read_bytes() == b'keep the changed metadata' and 'Changed.txt' in changed.read_text()
+        assert (files/'Unpaired.bin').is_file() and late.read_bytes() == b'arrived after confirmation'
+        if external:
+            assert not (external/'files/selected').exists() and not (external/'info/selected.trashinfo').exists()
+            record('a checked item on the independent filesystem is deleted by the same confirmation')
+        record('only unchanged checked slots are deleted and no Undo is offered for the permanent operation')
+        record('both selected hard links and unusable metadata can be removed while the file outside Trash survives')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, total - count + 2)
+        search('Older 01')
+        select('Older 01.txt', 1)
+        view = ui()
+        buttons = sorted((view[name] for name in ('trashClose', 'trashRestoreSelected',
+                                                 'trashRestoreSelectedTo', 'trashDeleteSelected')), key=lambda box: box['x'])
+        assert buttons[0]['x'] >= 0 and buttons[-1]['x'] + buttons[-1]['width'] <= 320
+        assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(buttons, buttons[1:]))
+        prepare(1)
+        control('trashDeleteCancel')
+        wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'], 'the compact Cancel keeps Trash open')
+        assert (files/'older-01').is_file() and not ui()['undoTask'].get('enabled')
+        record('the 320 × 240 footer exposes both restores, Delete Selection and Close without overlap')
+        return
 
     if name_filter:
         def key(name):
@@ -1024,13 +1127,14 @@ def main():
     parser.add_argument('--orca-runtime', type=Path, help='also check Trash keyboard selection with a private Orca runtime')
     parser.add_argument('--resize-actions', action='store_true', help='verify repeated pointer invocation from Actions as the output shrinks')
     parser.add_argument('--name-filter', action='store_true', help='verify filtering Trash names before pagination')
+    parser.add_argument('--delete-selection', action='store_true', help='verify permanent deletion of a confirmed selection')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
     if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
-            args.batch_restore, args.keyboard, args.resize_actions, args.name_filter)) > 1:
+            args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
@@ -1041,7 +1145,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
-                  resize_actions=args.resize_actions, name_filter=args.name_filter,
+                  resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -1071,7 +1175,7 @@ def main():
                 exercise(desk, home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
                          args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
-                         args.resize_actions, args.name_filter)
+                         args.resize_actions, args.name_filter, args.delete_selection)
             finally:
                 if speech:
                     result['speech_cleanup'] = speech.close(wake=lambda: desk.send('key', 'shift+Tab'))
