@@ -149,7 +149,7 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 复制或跨卷移动在发布前遇到空间不足时，Files 会先清理暂存副本，再记录失败。释放空间后，可从 **Queue → Details** 重试符合条件的项目。若写满发生在发布后，可释放空间并从 History 检查已记录的位置。[磁盘空间不足验证](../docs/verification/2026-11-16-m2-file-tasks.md#磁盘空间不足时保留文件和任务状态)
 
-从 **Actions → Open Trash…** 可按删除时间浏览回收站。选择 **Restore** 后，文件会恢复到同一文件系统上的原位置。原位置已有内容时，原件与回收站项目均保留。恢复后可用工具栏的 **Undo** 或 **Queue → Undo completed** 将未改动的项目放回原回收站位置，并保留删除时间。回收站采用 freedesktop 的文件与元数据布局，可读取其他应用留下的条目。跨文件系统恢复和永久清理仍待实现。[回收站验收](../docs/verification/2026-12-07-m2-files-trash-1d9135c.md) · [撤销恢复验收](../docs/verification/2026-12-07-m2-files-trash-undo-fc7d208.md) · [freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)
+从 **Actions → Open Trash…** 可按删除时间浏览回收站。选择 **Restore** 会将项目恢复到原位置，也支持原位置位于另一文件系统的情况。同卷恢复保留原 inode，跨卷恢复会在目标卷核对副本后再移走源项目。原位置已有内容时，两边的文件均保留。恢复后可用工具栏的 **Undo** 或 **Queue → Undo completed** 将未改动的项目放回原回收站位置，并保留删除时间。回收站采用 freedesktop 的文件与元数据布局，可读取其他应用留下的条目。永久清理仍待实现。[回收站验收](../docs/verification/2026-12-07-m2-files-trash-1d9135c.md) · [同卷撤销恢复验收](../docs/verification/2026-12-07-m2-files-trash-undo-fc7d208.md) · [跨卷恢复验收](../docs/verification/2026-12-07-m2-files-trash-cross-9d51d6a.md) · [freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)
 
 当前为批量选择与队列基础。整批原子撤销、跨实例全局 FIFO、其他扩展属性命名空间及 ACL 模型、独立任务项之间的硬链接关系、网络及慢介质、磁盘空间与配额的完整故障矩阵、掉电、恶意并发路径替换、完整挂载、多批关闭、活动复制关闭和多次故障恢复交互、容量与历史回收策略仍待完善和验证。内容摘要会读取整个文件树及稀疏文件的逻辑字节，大规模或网络文件系统成本未验收。普通用户的并发内容变化可拒绝任务或撤销，不声明为针对同用户恶意进程的文件系统隔离边界。
 
