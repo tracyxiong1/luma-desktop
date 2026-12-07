@@ -524,6 +524,11 @@ class Browser(QAbstractListModel):
         if self.canToggleFavorite:
             self.change_favorite(self.current.path, present)
 
+    @Slot(int, bool)
+    def setFolderFavorite(self, index, present):
+        if self._favorites is not None and (target := self.selected_folder_target(index)):
+            self.change_favorite(target['path'], present)
+
     @Slot(str)
     def removeFavorite(self, key):
         if self._favorites is not None and not self._closing and (path := self.favorite_path(key)) is not None:
@@ -1458,16 +1463,20 @@ class Browser(QAbstractListModel):
             return dict(target, identity=row['_directory_identity'], link_identity=identity)
         return dict(target, identity={key: identity[key] for key in ('dev', 'ino')})
 
+    def selected_folder_target(self, index):
+        tab = self.current
+        if (self._closing or not 0 <= index < len(tab.rows)
+                or tab.selection != {tab.rows[index]['_name']}):
+            return None
+        return self.folder_row_target(tab, index, writable=False)
+
     def terminal_folder(self, index):
         tab = self.current
         if index == -1:
             if not self.canOpenTerminal:
                 return None
             return dict(path=tab.path, entry=tab.directory_entry_identity, directory=tab.directory_identity)
-        if (self._closing or not 0 <= index < len(tab.rows)
-                or tab.selection != {tab.rows[index]['_name']}):
-            return None
-        target = self.folder_row_target(tab, index, writable=False)
+        target = self.selected_folder_target(index)
         if target is None:
             return None
         entry = target.get('link_identity', target['identity'])
@@ -1499,9 +1508,13 @@ class Browser(QAbstractListModel):
         items = [entry for entry in tab.rows if entry['_name'] in tab.selection]
         single = len(items) == 1
         available = all(entry.get('_identity') for entry in items)
+        folder_target = self.selected_folder_target(index)
+        can_favorite = self._favorites is not None and folder_target is not None
         return dict(folder=single and row['directory'], readable=row['readable'],
                     openInNewTab=self.folder_tab_path(index) is not None,
-                    openInTerminal=self.terminal_folder(index) is not None,
+                    openInTerminal=folder_target is not None,
+                    favoriteAction=can_favorite,
+                    favoritePresent=can_favorite and folder_target['path'] in self._favorites.paths,
                     pasteInto=single and self.folder_row_target(tab, index) is not None,
                     original=single and available and row['link'],
                     preview=single and not row['directory'] and row['readable'],

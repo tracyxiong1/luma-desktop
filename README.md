@@ -991,6 +991,8 @@ Files 可用 **New Window** 或 `Ctrl+N` 打开独立窗口。自动重开时会
 
 右键点击或长按 Files 的前进、后退按钮可打开当前标签的目录历史，并直接跳到任一位置。也可用 **Alt+Shift+左/右方向键**，在窄屏可通过 **Actions** 打开相应历史菜单。菜单显示完整路径，便于区分同名目录。[目录历史菜单验证](docs/verification/2026-12-07-m2-files-navigation-history-1599f5f.md)
 
+右键单个文件夹可用 **Add to Favorites** 或 **Remove from Favorites** 管理侧栏收藏，Files 会留在当前目录。也可用侧栏星形按钮或 **Ctrl+D** 收藏当前文件夹。
+
 Files 的 **Icons** 按钮或 **Ctrl+1** 切换到图标网格，**List** 按钮或 **Ctrl+2** 切回列表。窄屏在 **Actions** 中切换。两个视图共享当前选区和排序，网格支持方向键和拖放文件夹。视图偏好在同一配置的 Files 窗口间同步，并在应用重开后恢复。[图标网格验证](docs/verification/2026-12-07-m2-files-icon-view-18a857d.md)
 
 在 Files 中按 **Ctrl+F** 或点击 **Filter**，可以按名称筛选当前文件夹。列表和图标视图共用结果，每个标签保留各自的筛选。按 **Enter** 返回结果，按 **Esc** 恢复完整目录。[文件名筛选验收](docs/verification/2026-12-07-m2-files-name-filter-0d5b33f.md)

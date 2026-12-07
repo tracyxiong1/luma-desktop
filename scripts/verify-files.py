@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--preview-link-target', action='store_true', help='verify live text and invalidated image previews for external symlink targets')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
+    parser.add_argument('--favorite-menu', action='store_true', help='add and remove folders through the real row menu')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
     parser.add_argument('--context-menu-resize', action='store_true', help='shrink and scroll an open Files row menu')
@@ -2078,7 +2079,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'alt+Left')
                 loaded(fixture)
             if (args.context_menu or args.context_menu_resize or args.copy_location or args.folder_new_tab or args.duplicate
-                    or args.properties or args.batch_rename):
+                    or args.properties or args.batch_rename or args.favorite_menu):
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -2145,6 +2146,85 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('type', '--clearmodifiers', str(path))
                     ev('key', 'Return')
                     loaded(path)
+
+            if args.favorite_menu:
+                parent = fixture/'Favorites menu'
+                raw = parent/os.fsdecode(b'raw-\xff')
+                raw.mkdir(parents=True)
+                link = parent/'Read-only folder link'
+                link.symlink_to(fixture/'Readonly', target_is_directory=True)
+                document = parent/'Not a folder.txt'
+                document.touch()
+                record_name = 'state/luma/files-favorites.json'
+                add = 'Add to Favorites'
+                remove = 'Remove from Favorites'
+
+                def favorite_menu_paths(paths):
+                    expected = [str(path) for path in paths]
+                    wait(lambda: read(record_name).get('paths') == expected
+                         and [row['key'] for row in files()['favorites']]
+                         == [os.fsencode(path).hex() for path in paths],
+                         'Favorites stores the exact path bytes and updates the sidebar')
+
+                def press_favorite_action(text):
+                    wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['contextVisible'],
+                         'the original listing has focus before opening the keyboard menu')
+                    ev('key', 'shift+F10')
+                    current = menu_item('Open Folder')
+                    assert current['focused']
+                    ev('key', 'Down', 'Down')
+                    wait(lambda: menu_item(text)['focused'], 'the keyboard reaches the folder favorite action')
+                    ev('key', 'Return')
+
+                show_folder(parent)
+                show_row_menu('raw-�')
+                choose_menu_item(add)
+                favorite_menu_paths([raw])
+                assert files()['path'] == str(parent) and selected_names() == {'raw-�'}
+                row = wait(lambda: next((entry for entry in files()['ui']['favoriteRows']
+                                         if entry['path'] == str(parent/'raw-�')), None),
+                           'the added favorite has a visible sidebar button')
+                click_box(row['open'])
+                loaded(parent/'raw-�')
+                ev('key', 'alt+Left')
+                loaded(parent)
+                record('the folder row saves a raw Linux filename, opens it from the sidebar, and keeps the parent in Back history')
+
+                choose(link.name, False)
+                press_favorite_action(add)
+                favorite_menu_paths([raw, link])
+                assert files()['path'] == str(parent) and selected_names() == {link.name}
+                press_favorite_action(remove)
+                favorite_menu_paths([raw])
+                assert files()['path'] == str(parent)
+                record('keyboard commands add and remove the read-only folder link without navigating the listing')
+
+                show_row_menu('raw-�')
+                point = box_point(menu_item(remove))
+                renamed = parent/'Renamed folder'
+                ev('mousemove', *point, 'mousedown', 1)
+                try:
+                    generation = files()['generation']
+                    raw.rename(renamed)
+                    wait(lambda: (value := files())['generation'] > generation and not value['ui']['contextVisible'],
+                         'renaming the source folder dismisses its old menu')
+                finally:
+                    ev('mouseup', 1)
+                favorite_menu_paths([raw])
+                renamed.rename(raw)
+                wait(lambda: any(entry['name'] == 'raw-�' for entry in loaded(parent)['rows']),
+                     'the restored folder appears in the original listing')
+                show_row_menu('raw-�')
+                choose_menu_item(remove)
+                favorite_menu_paths([])
+                record('a stale menu press leaves the original favorite intact and a fresh selection removes it')
+
+                show_row_menu(document.name)
+                assert not {add, remove}.intersection(entry['text'] for entry in files()['ui']['contextEntries'])
+                ev('key', 'Escape')
+                wait(lambda: files()['ui']['listingFocused'], 'the regular file list regains focus')
+                show_folder(fixture)
+                record('the regular-file context menu leaves the folder-only favorite actions hidden')
 
             if args.context_menu_resize:
                 source = fixture/'Short context menu'
