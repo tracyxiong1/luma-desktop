@@ -312,10 +312,10 @@ def main():
                                  ('verify-session-profile.py', 'validation_remote.py', 'validation_dock.py')])
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
     if args.files_folder:
-        for name in ('files/Files.qml', 'files/main.py', 'files/open_content.py', 'shell/content_open.py',
-                     'shell/ContentOpenWindow.qml', 'scripts/content_open_worker.py', 'scripts/application_content.py',
-                     'scripts/application_exec_gate.py'):
-            source_files[name] = product/name
+        for relative in ('files/Files.qml', 'files/main.py', 'files/open_content.py', 'shell/content_open.py',
+                         'shell/ContentOpenWindow.qml', 'scripts/content_open_worker.py',
+                         'scripts/application_content.py', 'scripts/application_exec_gate.py'):
+            source_files[relative] = product/relative
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()})
     if args.installed_bundle:
