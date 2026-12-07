@@ -53,9 +53,10 @@ if sys.argv[0].endswith('/files/scan.py'):
 '''.replace('TARGETS', repr(targets)))
     data = run/'data'
     desktop_id = FILES+'.desktop'
-    argv = read_entry(desktop_id, data/'applications'/desktop_id, {}).argv({})
+    entry = read_entry(desktop_id, data/'applications'/desktop_id, {})
+    argv = entry.argv({})
     argv.insert(1, 'PYTHONPATH='+str(gate))
-    install_fixture_entry(data, desktop_id, 'Files', argv, visible=True, app_ids=[FILES])
+    install_fixture_entry(data, desktop_id, entry.name, argv, visible=True, app_ids=[FILES], icon=entry.icon)
     return gate
 
 
