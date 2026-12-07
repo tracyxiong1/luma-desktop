@@ -69,6 +69,7 @@ def exercise(desk, home, record, screenshot):
 
     def enter_number(value):
         click(control('batchRenameStart'))
+        wait(lambda: view()['batchRenameStart'].get('focused'), 'the actual starting-number field has keyboard focus')
         key('ctrl+a', 'BackSpace')
         wait(lambda: 'starting number' in view()['batchRenamePreview']['error'],
              'an empty number is rejected')
