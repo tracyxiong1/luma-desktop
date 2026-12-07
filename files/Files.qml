@@ -2495,6 +2495,8 @@ ApplicationWindow {
     FileTaskDialog {
         id: trashRestoreTo
         property string itemName
+        property bool browseError: false
+        readonly property bool browsing: fileTasks.trashRestoreBrowsing
         readonly property bool validFolder: fileTasks.validRestoreTrashFolder(trashRestoreFolder.text)
         title: qsTr("Restore To")
         shortHeading: qsTr("Restore %1 to folder").arg(itemName)
@@ -2502,9 +2504,10 @@ ApplicationWindow {
         regularHeight: Math.min(180, root.contentItem.height - 16)
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
+            browseError = false
             const button = standardButton(Dialog.Ok)
             button.text = qsTr("Restore")
-            button.enabled = Qt.binding(() => trashRestoreTo.validFolder)
+            button.enabled = Qt.binding(() => trashRestoreTo.validFolder && !trashRestoreTo.browsing)
             trashRestoreFolder.forceActiveFocus(Qt.OtherFocusReason)
             trashRestoreFolder.selectAll()
         }
@@ -2517,6 +2520,12 @@ ApplicationWindow {
             trashBrowser.close()
             Qt.callLater(root.focusFiles)
         }
+        onBrowsingChanged: if (!browsing && opened)
+            Qt.callLater(() => trashRestoreFolder.forceActiveFocus(Qt.OtherFocusReason))
+        Connections {
+            target: fileTasks
+            function onRestoreFolderPicked(folder) { trashRestoreFolder.text = folder }
+        }
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
@@ -2525,14 +2534,32 @@ ApplicationWindow {
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
             }
-            TextField {
-                id: trashRestoreFolder
+            RowLayout {
                 Layout.fillWidth: true
-                objectName: "trash-restore-folder"
-                placeholderText: qsTr("Absolute folder path")
-                Accessible.name: qsTr("Destination folder")
-                selectByMouse: true
-                onAccepted: if (trashRestoreTo.validFolder) trashRestoreTo.accept()
+                TextField {
+                    id: trashRestoreFolder
+                    Layout.fillWidth: true
+                    objectName: "trash-restore-folder"
+                    placeholderText: qsTr("Absolute folder path")
+                    Accessible.name: qsTr("Destination folder")
+                    readOnly: trashRestoreTo.browsing
+                    selectByMouse: true
+                    onAccepted: if (trashRestoreTo.validFolder && !trashRestoreTo.browsing) trashRestoreTo.accept()
+                }
+                Button {
+                    id: trashRestoreBrowse
+                    text: qsTr("Browse…")
+                    Accessible.name: qsTr("Browse for a destination folder")
+                    enabled: !trashRestoreTo.browsing
+                    onClicked: trashRestoreTo.browseError = !fileWindows.browseRestoreFolder(browser, trashRestoreFolder.text)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: trashRestoreTo.browseError
+                text: qsTr("The folder chooser could not open. Enter the destination path.")
+                wrapMode: Text.WordWrap
+                Accessible.role: Accessible.AlertMessage
             }
         }
     }
@@ -4891,6 +4918,7 @@ ApplicationWindow {
             trashRestoreToAccept: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Ok)) : ({}),
             trashRestoreToCancel: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Cancel)) : ({}),
             trashRestoreToField: trashRestoreTo.visible ? box(trashRestoreFolder) : ({}),
+            trashRestoreToBrowse: trashRestoreTo.visible ? box(trashRestoreBrowse) : ({}),
             trashRestoreToFolder: trashRestoreTo.visible ? trashRestoreFolder.text : "",
             trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
             trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),

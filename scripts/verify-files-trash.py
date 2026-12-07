@@ -49,7 +49,7 @@ def fixture(home, trash, volume=None):
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
-             restore_to=False):
+             restore_to=False, browse_restore=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -102,6 +102,120 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if browse_restore:
+        parent = desk.window(FILES)
+        target = (volume or home)/'Picker destination'
+        target.mkdir()
+        moving = home/'Moving folder'
+        moving.mkdir()
+
+        def picker_window():
+            return next((window for window in desk.state()['windows']
+                         if window.get('mapped') and window.get('buffer') and window.get('visible')
+                         and window.get('title', '').startswith('Select Restore Folder')), None)
+
+        def picker_state():
+            return HELPERS.read(desk.run/'restore-folder-chooser.json')
+
+        def picker_control(name):
+            box = wait(lambda: (value := picker_state().get('ui', {}).get(name, {})).get('enabled') and value,
+                       f'chooser control {name} is enabled')
+            desk.click(picker_window(), box)
+
+        def navigate(folder):
+            desk.send('key', 'ctrl+l')
+            wait(lambda: picker_state().get('ui', {}).get('addressFocused'), 'keyboard reaches the chooser address')
+            desk.send('type', '--clearmodifiers', '--', str(folder))
+            wait(lambda: picker_state()['ui']['addressText'] == str(folder), 'the chooser address contains the folder')
+            desk.send('key', 'Return')
+            wait(lambda: (value := picker_state()).get('path') == str(folder) and not value['browser_busy'],
+                 'the chooser lists the entered folder')
+
+        def browse():
+            action('openTrash')
+            page(0, 67)
+            click(entry(report.name)['restoreTo'])
+            wait(lambda: ui()['trashRestoreToVisible'] and ui()['trashRestoreToField']['focused'],
+                 'Restore To opens with a focused path field')
+            original = ui()['trashRestoreToFolder']
+            control('trashRestoreToBrowse')
+            window = wait(lambda: (child := picker_window()) and child['active'] and child['parent'] == parent['id'] and child,
+                          'the active folder chooser is attached to the original Files window')
+            assert window['pid'] == parent['pid'] and window['id'] != parent['id']
+            wait(lambda: (value := picker_state()).get('mode') == 'directory' and value['ui']['active']
+                 and not value['browser_busy'], 'the native folder picker finishes listing')
+            return original
+
+        def selected(folder):
+            wait(lambda: not picker_window() and ui()['trashRestoreToVisible']
+                 and ui()['trashRestoreToFolder'] == str(folder)
+                 and ui()['trashRestoreToAccept']['enabled'],
+                 'the chooser closes and returns its selected folder without starting a task')
+
+        original = browse()
+        navigate(target)
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash-browse-restore.png',
+                    desk.session['host_window'])
+        picker_control('cancel')
+        selected(original)
+        assert (trash/'files/first').is_file() and not list(target.iterdir())
+        control('trashRestoreToCancel')
+        wait(lambda: not ui()['trashRestoreToVisible'] and ui()['trashVisible'],
+             'the Restore To dialog can still be cancelled after the chooser')
+        control('trashClose')
+        wait(lambda: not ui()['trashVisible'], 'the original Trash dialog closes')
+        record('Browse opens the Files folder chooser as an attached window and Cancel preserves the original draft')
+
+        browse()
+        row = wait(lambda: next((row for row in picker_state()['ui']['rows'] if row['name'] == moving.name), None),
+                   'the writable destination is listed in the directory chooser')
+        desk.click(picker_window(), row['geometry'])
+        picker_control('accept')
+        selected(moving)
+        old = home/'Renamed after choosing'
+        moving.rename(old)
+        moving.mkdir()
+        control('trashRestoreToAccept')
+        error('The selected destination folder changed')
+        assert not list(moving.iterdir()) and not list(old.iterdir()) and (trash/'files/first').is_file()
+        record('the selected folder identity survives the picker and rejects a replacement before confirmation')
+
+        browse()
+        navigate(target)
+        picker_control('newFolder')
+        name = wait(lambda: (value := picker_state())['ui']['newFolderOpen'] and value['ui']['folderName'],
+                    'the chooser opens its New Folder dialog')
+        desk.click(picker_window(), name)
+        desk.send('type', '--clearmodifiers', '--', 'Recovered')
+        picker_control('createFolder')
+        output = target/'Recovered'
+        wait(lambda: (value := picker_state())['path'] == str(output) and not value['browser_busy'],
+             'the chooser enters the new folder')
+        picker_control('currentFolder')
+        selected(output)
+        assert not (output/report.name).exists()
+        control('trashRestoreToAccept')
+        error('Restored from Trash.')
+        assert (output/report.name).read_bytes() == b'trashed report' and report.read_bytes() == b'existing original location'
+        control('undoTask')
+        wait(lambda: (trash/'files/first').is_file() and not state()['task_busy'], 'Undo returns the item to Trash')
+        assert not (output/report.name).exists()
+        record('creating and choosing a folder in the picker restores only after explicit confirmation and remains undoable')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '360'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 360 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 360')
+        browse()
+        assert picker_state()['ui']['width'] <= 320
+        picker_control('cancel')
+        selected(original)
+        assert (trash/'files/first').is_file()
+        record('Browse and Cancel remain reachable under the 320-pixel output')
+        return
 
     if restore_to:
         destination = (volume or home)/'Recovered'
@@ -553,19 +667,20 @@ def main():
     parser.add_argument('--purge', action='store_true', help='verify explicit permanent deletion of isolated test items')
     parser.add_argument('--empty', action='store_true', help='verify clearing a confirmed snapshot of isolated test items')
     parser.add_argument('--restore-to', action='store_true', help='verify alternate-folder and orphan Trash restoration')
+    parser.add_argument('--browse-restore', action='store_true', help='verify the attached destination folder chooser')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
-    if sum((args.empty, args.purge, args.undo_restore, args.restore_to)) > 1:
+    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
-                  purge=args.purge, empty=args.empty, restore_to=args.restore_to,
+                  purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -575,7 +690,8 @@ def main():
         print(name, flush=True)
 
     try:
-        with launch(run, home, profile, remote=args.remote_input, demo=False,
+        diagnostics = dict(LUMA_CHOOSER_STATE_LOG=str(run/'restore-folder-chooser.json')) if args.browse_restore else None
+        with launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=diagnostics,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
                 product/'target'/bundle['profile']/'luma-compositor')
@@ -583,7 +699,7 @@ def main():
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
-                         args.restore_to)
+                         args.restore_to, args.browse_restore)
             finally:
                 if client:
                     client.close(control)

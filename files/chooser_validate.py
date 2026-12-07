@@ -25,6 +25,10 @@ def validate(request):
     if mode not in ('open','save','directory')or not isinstance(items,list)or not 1<=len(items)<=64:
         raise ValueError('Choose between one and 64 items.')
     if mode=='save'and len(items)!=1:raise ValueError('Choose one save location.')
+    bind_directory = mode == 'directory' and request.get('bind_directory', False)
+    if bind_directory and len(items) != 1:
+        raise ValueError('Choose one destination folder.')
+    directory = None
     uris=[]
     for item in items:
         path=item['path']
@@ -50,11 +54,21 @@ def validate(request):
             if not(stat.S_ISDIR(target.st_mode)if mode=='directory'else stat.S_ISREG(target.st_mode)):
                 raise ValueError('Choose a folder.'if mode=='directory'else'Choose a regular file.')
             if not os.access(path,os.R_OK|(os.X_OK if mode=='directory'else 0),effective_ids=True):raise ValueError('The selected item is not readable.')
+            if bind_directory:
+                expected = item.get('directory_identity')
+                if not expected or (target.st_dev, target.st_ino) != (expected['dev'], expected['ino']):
+                    raise ValueError('The selected folder changed. Refresh and choose it again.')
+                if not os.access(path, os.W_OK | os.X_OK, effective_ids=True):
+                    raise ValueError('The selected folder is not writable.')
+                directory = dict(path=path, identity=identity(target))
             if identity(os.stat(path))!=identity(target):raise ValueError('The selected target changed during validation. Try again.')
         if identity(os.stat(os.path.dirname(path)))!=parent:raise ValueError('The selected folder changed during validation. Try again.')
         if own is not None and identity(os.lstat(path))!=own:raise ValueError('The selected item changed during validation. Try again.')
         uris.append(Path(path).as_uri())
-    return dict(status='accepted',uris=list(dict.fromkeys(uris)))
+    result = dict(status='accepted',uris=list(dict.fromkeys(uris)))
+    if directory is not None:
+        result['directory'] = directory
+    return result
 
 
 def create_folder(request):

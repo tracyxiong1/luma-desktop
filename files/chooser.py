@@ -83,11 +83,14 @@ class Chooser(QObject):
         if current:directory=os.path.dirname(current)
         if not os.path.isabs(directory):raise ValueError('The initial folder must be absolute')
         self.browser = ChooserBrowser(directory, multiple_files=self.mode == 'open' and self.multiple)
+        self.browser.setParent(self)
         self.browser.filter_rules = self.rules()
         self.browser.directory_only = self.mode in ('directory', 'save-files')
         self._name=os.path.basename(current)if current else request.get('current_name','')
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
         self._folder_draft = None
+        self._bind_directory = self.mode == 'directory' and request.get('bind_directory', False)
+        self.directory_selection = None
         self.ui={};self.workers=set();self.browser.changed.connect(self.changed);self.changed.connect(self.record)
         self.browser.closeReady.connect(self.closed)
 
@@ -204,9 +207,17 @@ class Chooser(QObject):
             if not self._name or self._name in('.','..')or '/'in self._name or '\0'in self._name:
                 self._message='Enter a file name without a path.';self.changed.emit();return
             items=[dict(path=os.path.join(tab.path,self._name))]
-        elif self.mode in ('directory','save-files')and current_folder:items=[dict(path=tab.path)]
+        elif self.mode in ('directory','save-files')and current_folder:
+            items = [dict(path=tab.path)]
+            if self._bind_directory:
+                items[0]['directory_identity'] = tab.directory_identity
         else:
             items=[dict(path=row['_path'],identity=row['_identity'])for row in tab.rows if row['_name']in tab.selection and row.get('_identity')]
+            if self._bind_directory:
+                folders = {row['_path']: row.get('_directory_identity') or row['_identity']
+                           for row in tab.rows if row['_name'] in tab.selection and row.get('_identity')}
+                for item in items:
+                    item['directory_identity'] = folders[item['path']]
             if not self.multiple and len(items)>1:items=[]
             if self.mode=='open'and len(items)==1 and any(row['directory']and row['_path']==items[0]['path']for row in tab.rows):
                 self.browser.go(items[0]['path']);return
@@ -251,6 +262,7 @@ class Chooser(QObject):
 
     def validate(self,confirmation=None):
         request=dict(mode=self.mode,items=self._items)
+        if self._bind_directory:request['bind_directory'] = True
         if self.mode=='save-files':request['files']=self.files
         if confirmation is not None:request['confirmation']=confirmation
         self.run_worker(request, 'The selection could not be checked. Retry or cancel.')
@@ -281,6 +293,8 @@ class Chooser(QObject):
                         self._folder_draft = None
                         self.browser.navigate(result['path'])
                     elif result['status']=='accepted':
+                        if self._bind_directory:
+                            self.directory_selection = result['directory']
                         results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=self.mode in ('save','save-files'))
                         if self.filters:results['current_filter']=self.filters[self.filter_index]
                         self.finish(0,results)
@@ -314,6 +328,22 @@ class Chooser(QObject):
         p=Path(destination);temporary=p.with_suffix('.tmp');temporary.write_text(json.dumps(value,ensure_ascii=True));temporary.replace(p)
 
 
+def load_chooser_window(chooser, appearance, outputs):
+    engine = QQmlApplicationEngine()
+    context = engine.rootContext()
+    context.setContextProperty('theme', appearance)
+    context.setContextProperty('chooser', chooser)
+    context.setContextProperty('browser', chooser.browser)
+    context.setContextProperty('outputs', outputs)
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Chooser.qml'))))
+    if not engine.rootObjects():
+        shiboken6.delete(engine)
+        return None
+    window = engine.rootObjects()[0]
+    chooser.browser.window = window
+    return engine, window
+
+
 def main():
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
@@ -329,12 +359,10 @@ def main():
             os.close(fd)
     app=QGuiApplication(sys.argv);app.setApplicationName('Luma File Chooser');app.setDesktopFileName('org.luma.FileChooser')
     appearance=Appearance(app);outputs=OutputObserver(app);chooser=Chooser(request)
-    engine=QQmlApplicationEngine();engine.rootContext().setContextProperty('theme',appearance)
-    engine.rootContext().setContextProperty('chooser',chooser);engine.rootContext().setContextProperty('browser',chooser.browser);engine.rootContext().setContextProperty('outputs',outputs)
-    engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Chooser.qml'))))
-    if not engine.rootObjects():return 1
-    window = engine.rootObjects()[0]
-    chooser.browser.window = window
+    loaded = load_chooser_window(chooser, appearance, outputs)
+    if loaded is None:
+        return 1
+    engine, window = loaded
     chooser.finished.connect(app.quit)
     parent = ForeignParent(request.get('parent_window', ''))
     if (parent.handle or request.get('x11_parent')) and request.get('modal', True):

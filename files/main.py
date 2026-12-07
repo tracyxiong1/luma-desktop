@@ -1807,6 +1807,7 @@ class FilesWindows(QObject):
             except (OSError, TypeError, AttributeError) as error:
                 print(f'Could not initialize Files window placement: {error}', file=sys.stderr)
         self.opened = {}
+        self.restore_pickers = {}
         self.folder_drop = FolderDrop(self)
         self.closing = set()
         self.quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), self)
@@ -1886,6 +1887,7 @@ class FilesWindows(QObject):
         browser.renderScaleChanged.emit()
         self.opened[slot] = (browser, engine)
         browser.tasks.journalUpdated.connect(lambda journal: self.share_task_journal(slot, journal))
+        browser.tasks.cancelRestoreFolderPicker.connect(lambda: self.cancel_restore_folder_picker(slot))
         if self.session is not None:
             identity = self.session.identity(slot, legacy_primary=starting and slot == 1)
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
@@ -1895,6 +1897,45 @@ class FilesWindows(QObject):
         browser.save_tab_state()
         browser.changed.emit()
         return True
+
+    @Slot(QObject, str, result=bool)
+    def browseRestoreFolder(self, source, folder):
+        slot = source.window_slot
+        if slot not in self.opened or slot in self.closing or slot in self.restore_pickers:
+            return False
+        initial = source.tasks.begin_restore_folder_picker(folder)
+        if initial is None:
+            return False
+        from chooser import Chooser, load_chooser_window
+        chooser = Chooser(dict(mode='directory', bind_directory=True, current_folder=initial,
+                               app_id='Files', title='Select Restore Folder', accept_label='Choose Folder'))
+        loaded = load_chooser_window(chooser, self.appearance, self.outputs)
+        if loaded is None:
+            chooser.cancel()
+            chooser.deleteLater()
+            source.tasks.finish_restore_folder_picker(None)
+            return False
+        engine, window = loaded
+        self.restore_pickers[slot] = chooser, engine
+        chooser.finished.connect(lambda: QTimer.singleShot(0, self, lambda: self.finish_restore_folder_picker(slot)))
+        window.setTransientParent(source.window)
+        window.setModality(Qt.WindowModality.WindowModal)
+        self.outputs.show_fitted_window(window)
+        return True
+
+    def cancel_restore_folder_picker(self, slot):
+        if active := self.restore_pickers.get(slot):
+            active[0].cancel()
+
+    def finish_restore_folder_picker(self, slot):
+        if not (active := self.restore_pickers.pop(slot, None)):
+            return
+        chooser, engine = active
+        selection = chooser.directory_selection
+        shiboken6.delete(engine)
+        shiboken6.delete(chooser)
+        if current := self.opened.get(slot):
+            current[0].tasks.finish_restore_folder_picker(selection)
 
     @Slot(QObject)
     def newWindow(self, source):
@@ -1936,6 +1977,9 @@ class FilesWindows(QObject):
 
     def dispose(self):
         self.thumbnails.stop()
+        for slot in tuple(self.restore_pickers):
+            self.cancel_restore_folder_picker(slot)
+            self.finish_restore_folder_picker(slot)
         for slot in tuple(self.opened):
             self.release(slot)
         self.folder_drop.close()
@@ -1985,4 +2029,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.modules.setdefault('main', sys.modules[__name__])
     raise SystemExit(main())

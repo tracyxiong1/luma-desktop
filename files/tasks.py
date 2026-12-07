@@ -28,6 +28,8 @@ class FileTasks(QObject):
     changed=Signal()
     settled=Signal()
     journalUpdated = Signal(object)
+    cancelRestoreFolderPicker = Signal()
+    restoreFolderPicked = Signal(str)
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
@@ -53,13 +55,16 @@ class FileTasks(QObject):
         self._trash_empty_request = None
         self._trash_empty_plan = None
         self._trash_restore_to = None
+        self._restore_folder_picker = None
         self._queue_view = None
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
     @Property(bool,notify=changed)
-    def busy(self):return self.process is not None or bool(self._sidecars) or bool(self._pending)
+    def busy(self):
+        return (self.process is not None or bool(self._sidecars) or bool(self._pending)
+                or self.trashRestoreBrowsing)
 
     @Property(bool,notify=changed)
     def mutating(self):return bool(self._pending) or any(op in ('enqueue_batch','retry_batch_item')for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in READ_ONLY_TASK_REQUESTS)
@@ -178,7 +183,7 @@ class FileTasks(QObject):
     def dismissTrash(self):
         self._trash_request = None
         self.discardEmptyTrash()
-        self._trash_restore_to = None
+        self.discardRestoreTrashTo()
         self._trash_view = {}
         self._trash_targets.clear()
         self.changed.emit()
@@ -195,7 +200,7 @@ class FileTasks(QObject):
     @Slot(str, result=bool)
     def prepareRestoreTrashTo(self, item_id):
         item = self._trash_targets.get(item_id)
-        if (self.closing or self.trashView['loading'] or not item
+        if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing or not item
                 or (not item.get('original') and 'info_identity' in item)):
             return False
         tab = self.browser.current
@@ -213,10 +218,33 @@ class FileTasks(QObject):
     @Slot()
     def discardRestoreTrashTo(self):
         self._trash_restore_to = None
+        if self.trashRestoreBrowsing:
+            self.cancelRestoreFolderPicker.emit()
+
+    @Property(bool, notify=changed)
+    def trashRestoreBrowsing(self):
+        return self._restore_folder_picker is not None
+
+    def begin_restore_folder_picker(self, folder):
+        if self.closing or not self._trash_restore_to or self.trashRestoreBrowsing:
+            return None
+        self._restore_folder_picker = self._trash_restore_to
+        self.changed.emit()
+        initial = self._restore_folder_picker[1]
+        return folder if self.validRestoreTrashFolder(folder) and folder != display(initial) else initial
+
+    def finish_restore_folder_picker(self, selection):
+        pending, self._restore_folder_picker = self._restore_folder_picker, None
+        if selection and pending and pending is self._trash_restore_to and not self.closing:
+            folder = selection['path']
+            self._trash_restore_to = pending[0], folder, selection['identity']
+            self.restoreFolderPicked.emit(display(folder))
+        self.changed.emit()
+        self.settled.emit()
 
     @Slot(str, result=bool)
     def restoreTrashTo(self, folder):
-        if (self.closing or self.trashView['loading'] or not self._trash_restore_to
+        if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing or not self._trash_restore_to
                 or not self.validRestoreTrashFolder(folder)):
             return False
         item_id, initial, identity = self._trash_restore_to
@@ -1062,6 +1090,7 @@ class FileTasks(QObject):
 
     def shutdown(self):
         self.closing=True;self.cancel()
+        self.discardRestoreTrashTo()
         self.endFileDrag()
         for batch_id in list(self._pending):
             if batch_id!=self._running_batch:self.cancelBatch(batch_id)
