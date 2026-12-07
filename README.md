@@ -680,6 +680,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 用六点手柄把固定项拖向桌面，看到 **Remove from Dock** 后松手即可取消固定。拖回 Dock 附近可取消这次操作，正在运行的应用仍显示在运行区。
 拖动固定、移除或排序时，可在松手前按 **Esc** 撤回操作。
 拖动固定项左侧的六点手柄可以调整顺序。拖到应用条边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left**、**Move Right**，或在侧边 Dock 选择 **Move Up**、**Move Down** 与相邻项交换。更新后的顺序保存在会话配置中。
+跨过多个位置时，可在同一菜单选择 **Move to Start** 或 **Move to End**，直接移到固定区的两端。
 
 在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏时，指针在该边缘中段停留约 0.4 秒可唤出 Dock。设置随会话配置保存。[全屏 Dock 验收](docs/verification/2026-12-06-m1-fullscreen-dock-fae11c0.md)
 从已唤出的 Dock 拖动固定项时，Dock 会保持可见，松手后恢复自动隐藏。

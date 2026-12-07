@@ -91,7 +91,7 @@ def resize_with_confirmation(desk, shell, key, size, ready, *, paused=False):
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
              drag_remove=None, drag_add=None, auto_hide=False, accessibility=None, resize_confirmation=False,
-             open_stopped=False):
+             open_stopped=False, pin_edges=False):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -141,13 +141,14 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         def menu():
             return next((item for item in view().get('window_menus', []) if item['dock_id'] == dock_id), {})
 
+        footer_keys = ('retry_action', 'desktop_action_toggle', 'pin_action', 'pin_move_left', 'pin_move_right',
+                       'pin_move_start', 'pin_move_end', 'open_action')
+
         def focus_signature(state):
             return (tuple(item['focused'] for item in state['items']),
                     tuple(item['focused'] for item in state['state_controls']),
                     tuple(item['focused'] for item in state['desktop_actions']),
-                    state['desktop_action_toggle']['focused'], state['pin_action']['focused'],
-                    state.get('pin_move_left', {}).get('focused'), state.get('pin_move_right', {}).get('focused'),
-                    state.get('open_action', {}).get('focused'))
+                    tuple(state.get(key, {}).get('focused') for key in footer_keys))
 
         if pointer:
             dock = next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock')
@@ -168,10 +169,9 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             if retry['visible'] and retry['enabled']:
                 initial = retry
             else:
-                footer = [item[key] for key in ('desktop_action_toggle', 'pin_action',
-                                                'pin_move_left', 'pin_move_right')]
+                footer = [item.get(key, {}) for key in footer_keys]
                 controls = item['items'] or item['desktop_actions'] or [control for control in footer
-                                                                        if control['visible'] and control['enabled']]
+                                                                        if control.get('visible') and control.get('enabled')]
                 initial = controls[0] if controls else {}
             return item if initial.get('focused') else None
 
@@ -180,7 +180,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
             assert all(bool(opened.get(key, {}).get('visible')) == present for key, present in moves.items())
-        for _ in range(len(opened['items']) + len(opened['state_controls']) + len(opened['desktop_actions']) + 5):
+        for _ in range(len(opened['items']) + len(opened['state_controls']) + len(opened['desktop_actions'])
+                       + len(footer_keys)):
             info = menu()
             if info[action]['focused']:
                 break
@@ -1021,6 +1022,36 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             saved(second)
             record('the middle pin exposes both directions, scrolls into view at the end and can move back')
 
+        if pin_edges:
+            settings_entry = 'org.luma.Settings.desktop'
+            settings = desk.open_app('System Settings', 'org.luma.Settings')
+            compact_output(desk)
+            settings_id = change_pin(settings_entry, True)
+            original_order = [PROBE_ENTRY, NOTES_ENTRY, settings_entry]
+            saved(original_order)
+            start, end = 'pin_move_start', 'pin_move_end'
+            dock_action(NOTES_ENTRY, 'pin_move_left', 'Move Left', cancel=True, moves={start:False,end:False})
+            dock_action(PROBE_ENTRY, end, 'Move to End', cancel=True, moves={start:False,end:True})
+            saved(original_order)
+            record('adjacent pins retain their one-step commands and cancelling a move to the end preserves the order')
+
+            moves_before = desk.state()['launch_intents']['total_accepted']
+            dock_action(PROBE_ENTRY, end, 'Move to End', moves={start:False,end:True})
+            saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+            moved_key = f'application:{probe_id}'
+            wait(lambda: any(item['key'] == moved_key and item['focused'] and item['in_view']
+                             for item in view()['dock_controls']), 'the moved pin keeps focus inside the compact Dock')
+            record('the keyboard moves the first pin directly to the end and keeps it focused and visible')
+
+            dock_action(PROBE_ENTRY, start, 'Move to Start', pointer=True, moves={start:True,end:False})
+            saved(original_order)
+            assert row(PROBE_ENTRY)['id'] == probe_id and row(NOTES_ENTRY)['id'] == notes_id
+            assert row(settings_entry)['id'] == settings_id and desk.window('org.luma.Settings')['id'] == settings['id']
+            assert desk.state()['launch_intents']['total_accepted'] == moves_before
+            change_pin(settings_entry, False)
+            saved([PROBE_ENTRY, NOTES_ENTRY])
+            record('the pointer moves the pin directly back to the start and preserves the application and other pin identities')
+
         probe_command('new_window')
         wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two real windows share the pinned app row')
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
@@ -1381,13 +1412,15 @@ def main():
     mode.add_argument('--reorder', action='store_true', help='also check changing the order of existing Dock pins')
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     mode.add_argument('--open-stopped', action='store_true', help='open a stopped app from its real Dock menu')
+    mode.add_argument('--pin-edges', action='store_true', help='move a pin to either end of the fixed Dock list')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
     parser.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin confirmation')
     parser.add_argument('--auto-hide', action='store_true', help='test the selected drag with auto-hide enabled')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add or args.open_stopped):
+    if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add
+                                     or args.open_stopped or args.pin_edges):
         parser.error('--resize-confirmation only combines with --from-launcher')
     if args.auto_hide and not (args.drag_remove or args.drag_add):
         parser.error('--auto-hide requires --drag-remove or --drag-add')
@@ -1397,6 +1430,7 @@ def main():
                   from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag,
                   drag_remove=args.drag_remove, drag_add=args.drag_add, auto_hide=args.auto_hide,
                   resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped,
+                  pin_edges=args.pin_edges,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -1457,7 +1491,8 @@ def main():
                         exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
                                  reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove,
                                  drag_add=args.drag_add, auto_hide=args.auto_hide, accessibility=accessibility,
-                                 resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped)
+                                 resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped,
+                                 pin_edges=args.pin_edges)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

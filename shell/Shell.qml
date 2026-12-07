@@ -3143,6 +3143,8 @@ ApplicationWindow {
                                         pin_action: preferenceSnapshot(dockPinButton),
                                         pin_move_left: preferenceSnapshot(dockPinLeftButton),
                                         pin_move_right: preferenceSnapshot(dockPinRightButton),
+                                        pin_move_start: preferenceSnapshot(dockPinStartButton),
+                                        pin_move_end: preferenceSnapshot(dockPinEndButton),
                                         open_action: preferenceSnapshot(dockOpen)}
                                 }
                                 function preferenceSnapshot(button) {
@@ -3181,6 +3183,7 @@ ApplicationWindow {
                                     + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockPinEdges.visible ? dockPinEdges.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockOpen.visible ? dockOpen.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
                                 // A pair of windows can use the remaining preview space when their labels wrap.
@@ -3229,6 +3232,8 @@ ApplicationWindow {
                                 property bool dockPinWasPinned: false
                                 property string dockPinLeft: ""
                                 property string dockPinRight: ""
+                                property string dockPinStart: ""
+                                property string dockPinEnd: ""
                                 property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
                                 property var windowInfo: ({available: false})
@@ -3436,6 +3441,8 @@ ApplicationWindow {
                                     dockPinButton?.cancelConfirmation?.()
                                     dockPinLeftButton?.cancelConfirmation?.()
                                     dockPinRightButton?.cancelConfirmation?.()
+                                    dockPinStartButton?.cancelConfirmation?.()
+                                    dockPinEndButton?.cancelConfirmation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         const item = windowItems.itemAt(i)
                                         if (!keepKeyboardWindowPresses || !item?.activationKey)
@@ -3457,7 +3464,8 @@ ApplicationWindow {
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
                                 function footerControls() {
-                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton, dockOpen]
+                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton,
+                                            dockPinStartButton, dockPinEndButton, dockOpen]
                                         .filter(control => control.visible)
                                 }
                                 function clearRememberedFocus() {
@@ -3664,6 +3672,8 @@ ApplicationWindow {
                                     dockPinWasPinned = applicationInfo.pinned
                                     dockPinLeft = applicationInfo.pin_left || ""
                                     dockPinRight = applicationInfo.pin_right || ""
+                                    dockPinStart = applicationInfo.pin_start || ""
+                                    dockPinEnd = applicationInfo.pin_end || ""
                                     showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
                                     refreshWindowInfo()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
@@ -3700,6 +3710,8 @@ ApplicationWindow {
                                     dockPinId = ""
                                     dockPinLeft = ""
                                     dockPinRight = ""
+                                    dockPinStart = ""
+                                    dockPinEnd = ""
                                     openingKey = ""
                                     pendingAction = ""
                                 }
@@ -4212,6 +4224,34 @@ ApplicationWindow {
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinRightButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinRight, 1)
+                                            }
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        id: dockPinEdges
+                                        Layout.fillWidth: true
+                                        spacing: theme.tokens.space.xs
+                                        visible: windowsMenu.dockPinStart.length > 0 || windowsMenu.dockPinEnd.length > 0
+                                        DockPreferenceButton {
+                                            id: dockPinStartButton
+                                            menu: windowsMenu
+                                            Layout.fillWidth: true
+                                            visible: windowsMenu.dockPinStart.length > 0
+                                            text: qsTr("Move to Start")
+                                            submit: function() {
+                                                return desktop.moveDockPin(windowsMenu, dockPinStartButton, windowsMenu.openingKey,
+                                                    windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinStart, -1, true)
+                                            }
+                                        }
+                                        DockPreferenceButton {
+                                            id: dockPinEndButton
+                                            menu: windowsMenu
+                                            Layout.fillWidth: true
+                                            visible: windowsMenu.dockPinEnd.length > 0
+                                            text: qsTr("Move to End")
+                                            submit: function() {
+                                                return desktop.moveDockPin(windowsMenu, dockPinEndButton, windowsMenu.openingKey,
+                                                    windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinEnd, 1, true)
                                             }
                                         }
                                     }

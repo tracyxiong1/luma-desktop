@@ -1686,13 +1686,15 @@ class Desktop(QObject):
         return error
 
     @Slot(QObject, QObject, str, str, str, str, int, result=str)
-    def moveDockPin(self, popup, item, opening, row_id, desktop_id, neighbor, direction):
+    @Slot(QObject, QObject, str, str, str, str, int, bool, result=str)
+    def moveDockPin(self, popup, item, opening, row_id, desktop_id, anchor, direction, to_edge=False):
         row, error = self.dock_pin_menu_row(popup, item, opening, row_id, desktop_id)
         if error:
             return error
         if not row['pinned']:
             return 'This Dock entry is no longer pinned.'
-        error = self._dock_pins.move(desktop_id, neighbor, direction)
+        move = self._dock_pins.move_to_edge if to_edge else self._dock_pins.move
+        error = move(desktop_id, anchor, direction)
         if not error:
             QTimer.singleShot(0, lambda: self.refresh_dock_pins(desktop_id, row['id']))
         return error
@@ -2434,7 +2436,9 @@ class Desktop(QObject):
                 self._next_dock_id += 1
                 row['id'] = self._next_dock_id
             row.update(pinned=True, can_pin=True, pin_left=pins[index-1] if index else '',
-                       pin_right=pins[index+1] if index+1 < len(pins) else '')
+                       pin_right=pins[index+1] if index+1 < len(pins) else '',
+                       pin_start=pins[0] if index > 1 else '',
+                       pin_end=pins[-1] if index < len(pins)-2 else '')
             pinned_rows.append(row)
             pinned_ids.add(row['id'])
         for row in pending.values():

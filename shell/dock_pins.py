@@ -46,6 +46,17 @@ class DockPins:
             return 'The pinned order changed. Reopen the Dock menu.'
         return self.place(entry, neighbor, direction > 0, tuple(self.entries))
 
+    def move_to_edge(self, entry, anchor, direction):
+        if self.error:
+            return self.error
+        changed = 'The pinned order changed. Reopen the Dock menu.'
+        if direction not in (-1, 1) or entry not in self.entries:
+            return changed
+        edge = 0 if direction < 0 else len(self.entries) - 1
+        if self.entries[edge] != anchor or abs(self.entries.index(entry) - edge) < 2:
+            return changed
+        return self.place(entry, anchor, direction > 0, tuple(self.entries))
+
     def place(self, entry, anchor, after, original):
         if self.error:
             return self.error
