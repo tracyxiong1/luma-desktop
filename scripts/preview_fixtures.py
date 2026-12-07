@@ -122,6 +122,10 @@ def bookmarked_pdf(path, *, positioned=False, links=False, page_label_prefix=Non
             b'<< /Subtype /Link /Rect [60 227 180 267] /A << /S /GoTo /D [5 0 R /FitH 84] >> >>',
             b'<< /Subtype /Link /Rect [78 112 140 160] /Dest [3 0 R /Fit] >>',
         ))
+    write_pdf_objects(path, objects)
+
+
+def write_pdf_objects(path, objects):
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = [0]
     for number, value in enumerate(objects, 1):
@@ -133,6 +137,27 @@ def bookmarked_pdf(path, *, positioned=False, links=False, page_label_prefix=Non
         pdf.extend(b'%010d 00000 n \n' % offset)
     pdf.extend(b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(offsets), xref))
     path.write_bytes(pdf)
+
+
+def pdf_page_text_fixture(path):
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>',
+    ]
+    pages = (
+        b'BT /F1 14 Tf 20 230 Td (Visible page <text>) Tj 0 115 Td (Outside the crop) Tj ET\n',
+        b'BT /F1 14 Tf 20 230 Td (Second page line) Tj ET\n',
+        b'1 0 0 rg 0 0 300 400 re f\n',
+    )
+    for index, paint in enumerate(pages):
+        crop = b' /CropBox [0 0 220 300]' if index == 0 else b''
+        objects.extend((
+            b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400]' + crop
+            + b' /Resources << /Font << /F1 9 0 R >> >> /Contents %d 0 R >>' % (index * 2 + 4),
+            b'<< /Length %d >>\nstream\n' % len(paint) + paint + b'endstream',
+        ))
+    objects.append(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    write_pdf_objects(path, objects)
 
 
 def create(directory, *, third_page=False, search_text=False, protected=False, center_marker=False):

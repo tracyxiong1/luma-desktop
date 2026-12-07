@@ -28,6 +28,8 @@ MAX_OUTLINE_DEPTH = 12
 MAX_PAGE_LINKS = 256
 MAX_PAGE_LABEL_CHARS = 96
 MAX_PAGE_LABEL_SCAN = 4096
+# PDF permission bit 5 allows extraction for ordinary copying.
+PDF_COPY_PERMISSION = 1 << 4
 MAX_PASSWORD_CHARS = 256
 SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
@@ -213,6 +215,31 @@ def find_pdf_label(data, label, start, password):
     return dict(status='ready', page=None, limited=count > MAX_PAGE_LABEL_SCAN)
 
 
+def read_pdf_page_text(data, index, password):
+    sys.path.insert(0, str(ROOT/'scripts'))
+    from pdf_search_extract import load_pdfium
+    pdfium = load_pdfium()
+    raw = pdfium.raw
+    with open_pdf(pdfium, data, password) as document:
+        if not raw.FPDF_GetDocPermissions(document) & PDF_COPY_PERMISSION:
+            raise ValueError('This PDF restricts copying its text.')
+        if type(index) is not int or not 0 <= index < len(document):
+            raise ValueError('This PDF page is outside the document.')
+        with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
+            left, bottom, right, top = page.get_bbox()
+            count = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, None, 0)
+            if count < 0:
+                raise ValueError('This PDF page text could not be read.')
+            length = min(count, TEXT_CHARS)
+            buffer = (ctypes.c_ushort * (length + 1))()
+            copied = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer, len(buffer))
+            if not 0 <= copied <= len(buffer):
+                raise ValueError('This PDF page text could not be read.')
+            value = ctypes.string_at(buffer, min(copied, TEXT_CHARS) * 2).decode('utf-16-le', errors='replace').rstrip('\0')
+    value = value.replace('\r\n', '\n').replace('\r', '\n').replace('\0', '\ufffd').strip()
+    return dict(status='ready', page=index + 1, text=value, limited=count > TEXT_CHARS)
+
+
 def match_rect(raw, page, bounds):
     left, bottom, right, top = bounds
     if not all(map(math.isfinite, bounds)):
@@ -375,7 +402,8 @@ def preview(request):
     searching = 'query' in request
     outlining = request.get('outline') is True
     labeling = 'page_label_query' in request
-    pdf_metadata = searching or outlining or labeling
+    reading_page_text = request.get('pdf_page_text') is True
+    pdf_metadata = searching or outlining or labeling or reading_page_text
     playing = request.get('animation', False)
     password = request.get('password')
     if 'password' in request and not valid_pdf_password(password):
@@ -387,7 +415,8 @@ def preview(request):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
-        if ((password is not None or outlining or labeling or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
+        if ((password is not None or outlining or labeling or reading_page_text or request.get('expected_kind') == 'pdf')
+                and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
         if ((playing and (clipboard or pdf_metadata or password is not None or 'target_identity' not in request))
@@ -409,6 +438,8 @@ def preview(request):
         try:
             is_pdf=head.lstrip().startswith(b'%PDF-')
             if pdf_metadata and not is_pdf:
+                if reading_page_text:
+                    raise ValueError('Page Text is available for PDF previews only.')
                 if labeling:
                     raise ValueError('Page labels are available for PDF previews only.')
                 raise ValueError('Find is available for PDF previews only.' if searching
@@ -455,6 +486,8 @@ def preview(request):
                         result = pdf_outline(bytes(data), password)
                     elif labeling:
                         result = find_pdf_label(bytes(data), request['page_label_query'], request.get('page'), password)
+                    elif reading_page_text:
+                        result = read_pdf_page_text(bytes(data), request.get('page'), password)
                     elif vector:
                         from PySide6.QtGui import QGuiApplication
                         from preview_svg import decode_svg

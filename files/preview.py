@@ -37,6 +37,7 @@ class Preview(QObject):
     outlineChanged = Signal()
     pageLabelLookupChanged = Signal()
     pageLabelLookupFinished = Signal(bool, str)
+    pdfPageTextChanged = Signal()
     fileNavigationChanged = Signal()
 
     def __init__(self,browser,clipboard):
@@ -61,6 +62,8 @@ class Preview(QObject):
         self._outline_worker = None
         self._outline = {}
         self._page_label_worker = None
+        self._pdf_text_worker = None
+        self._pdf_page_text = {}
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._fit_pdf_width = False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
@@ -139,6 +142,11 @@ class Preview(QObject):
     @Property(bool, notify=pageLabelLookupChanged)
     def pageLabelLookupBusy(self):
         return self._page_label_worker is not None
+
+    @Property('QVariantMap', notify=pdfPageTextChanged)
+    def pdfPageTextView(self):
+        return dict(busy=self._pdf_text_worker is not None, text=self._pdf_page_text.get('text', ''),
+                    message=self._pdf_page_text.get('message', ''), limited=self._pdf_page_text.get('limited', False))
 
     @Property(str,notify=changed)
     def details(self):
@@ -399,6 +407,7 @@ class Preview(QObject):
         self._find_scope += 1
         self.clearFind()
         self.cancel_page_label_lookup()
+        self.clearPdfPageText()
         previous, self._outline = self._outline, {}
         if self._outline_worker is not None:
             self.cancelOutline()
@@ -417,6 +426,52 @@ class Preview(QObject):
         if worker is not None:
             worker.kill()
             self.pageLabelLookupChanged.emit()
+
+    @Slot()
+    def clearPdfPageText(self):
+        worker, self._pdf_text_worker = self._pdf_text_worker, None
+        result, self._pdf_page_text = self._pdf_page_text, {}
+        if worker is not None:
+            worker.kill()
+        if worker is not None or result:
+            self.pdfPageTextChanged.emit()
+
+    @Slot()
+    def loadPdfPageText(self):
+        row = self.current_pdf()
+        target = self._target_identity
+        if (row is None or target is None or self.status != 'ready'
+                or self._pdf_text_worker is not None or self._pdf_page_text):
+            return
+        worker = QProcess(self)
+        self._pdf_text_worker = worker
+        revision = self.viewRevision
+
+        def complete(value, error):
+            if self._pdf_text_worker is not worker:
+                return
+            self._pdf_text_worker = None
+            if self.viewRevision == revision and self.current_pdf() is not None and self._target_identity == target:
+                if error or value.get('status') != 'ready' or value.get('target_identity') != target:
+                    self._pdf_page_text = dict(message=error or value.get('message', 'Could not read this PDF page.'))
+                else:
+                    text = value.get('text')
+                    limited = value.get('limited')
+                    if (not isinstance(text, str) or len(text) > TEXT_CHARS or '\0' in text
+                            or not isinstance(limited, bool) or value.get('page') != self.page):
+                        self._pdf_page_text = dict(message='The PDF page text response is invalid.')
+                    else:
+                        message = 'Page text is truncated.' if limited else ''
+                        if not text:
+                            message = 'This page has no selectable text.'
+                        self._pdf_page_text = dict(text=text, limited=limited, message=message)
+            self.pdfPageTextChanged.emit()
+
+        operation = dict(pdf_page_text=True, page=self._page, target_identity=target)
+        if self._pdf_password is not None:
+            operation['password'] = self._pdf_password
+        self.launch_worker(worker, row, operation, complete)
+        self.pdfPageTextChanged.emit()
 
     @Slot(str, result=bool)
     def lookupPageLabel(self, label):
@@ -780,6 +835,7 @@ class Preview(QObject):
             self._view_key = view_key
             self._view_revision += 1
             self._copy_message = ''
+            self.clearPdfPageText()
         if signature != self._signature:
             self._kind_hint = ''
             self._pages_hint = 0
@@ -874,7 +930,9 @@ class Preview(QObject):
         self._watchdogs[process] = timer
         outlining = operation.get('outline') is True
         labeling = 'page_label_query' in operation
-        limit = 4 * 1024 * 1024 if finding or outlining or labeling else 32 * 1024 * 1024
+        reading_page_text = operation.get('pdf_page_text') is True
+        pdf_metadata = finding or outlining or labeling or reading_page_text
+        limit = 4 * 1024 * 1024 if pdf_metadata else 32 * 1024 * 1024
 
         def receive():
             nonlocal error
@@ -896,6 +954,8 @@ class Preview(QObject):
                 error = 'Loading PDF contents took too long. Try again.'
             elif labeling:
                 error = 'Looking up the PDF page label took too long. Try a page number.'
+            elif reading_page_text:
+                error = 'Reading this PDF page text took too long.'
             else:
                 error = 'Preview took too long. Try another file or retry.'
             process.kill()
@@ -923,7 +983,7 @@ class Preview(QObject):
                 except ValueError as exc:
                     problem = str(exc)
             complete(value, problem)
-            if not finding and not outlining and not labeling:
+            if not pdf_metadata:
                 self.changed.emit()
                 self.settled.emit()
 
@@ -957,6 +1017,7 @@ class Preview(QObject):
             pdf_find=find, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
             pdf_outline=self.outlineView, pdf_outline_worker=self._outline_worker.processId() if self._outline_worker else None,
             pdf_page_label_worker=self._page_label_worker.processId() if self._page_label_worker else None,
+            pdf_page_text_worker=self._pdf_text_worker.processId() if self._pdf_text_worker else None,
             copying=self._copying,copy_message=self._copy_message,
             animation_playing=self.animationPlaying, animation_loading=self.animationLoading, animation_message=self._animation_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,

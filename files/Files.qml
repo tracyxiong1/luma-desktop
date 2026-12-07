@@ -766,8 +766,10 @@ ApplicationWindow {
         property bool findOpen: false
         property bool toolsOpen: false
         property bool outlineOpen: false
+        property bool pdfPageTextOpen: false
         property var pageDestination: null
         readonly property bool showFind: findOpen && !toolsOpen && !outlineOpen
+        readonly property bool showPdfPageText: pdfPageTextOpen && !toolsOpen && !outlineOpen
         // Use the heading's space for Find when the viewport can show only a few lines.
         readonly property bool findReplacesHeading: shortPanel && root.height < 130 && showFind
         readonly property bool textFind: filePreview.kind === "text"
@@ -785,13 +787,16 @@ ApplicationWindow {
             : filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired
         readonly property var findView: filePreview.findView
         readonly property var outlineView: filePreview.outlineView
+        readonly property var pdfPageTextView: filePreview.pdfPageTextView
         readonly property int findScope: filePreview.findScope
         readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
         onFindScopeChanged: {
             const hadPanelFocus = (findOpen && findBar.activeFocus) || pdfOutline.activeFocus
+                || (pdfPageTextOpen && previewText.activeFocus)
             pdfRotation = 0
             pdfFitMode = "auto"
             outlineOpen = false
+            pdfPageTextOpen = false
             previewImageScroll.clearPageHistory()
             findOpen = false
             findQuery.text = ""
@@ -848,6 +853,7 @@ ApplicationWindow {
         onClosed: {
             toolsOpen = false
             outlineOpen = false
+            pdfPageTextOpen = false
             previewImageScroll.clearPageHistory()
             if (filePreview.opened) filePreview.close()
             Qt.callLater(root.focusFiles)
@@ -862,6 +868,7 @@ ApplicationWindow {
                 if (previewDialog.toolsOpen) previewDialog.setTools(false)
                 else if (previewDialog.outlineOpen) previewDialog.closeOutline()
                 else if (previewDialog.findOpen) previewDialog.closeFind()
+                else if (previewDialog.pdfPageTextOpen) previewDialog.closePdfPageText()
                 else filePreview.close()
             }
         }
@@ -904,6 +911,7 @@ ApplicationWindow {
         function openFind() {
             if (!canFind) return
             if (outlineOpen) closeOutline()
+            if (pdfPageTextOpen) closePdfPageText()
             toolsOpen = false
             textFindBarLabels = textFind
             findOpen = true
@@ -934,6 +942,7 @@ ApplicationWindow {
                 closeOutline()
                 return
             }
+            if (pdfPageTextOpen) closePdfPageText()
             outlineOpen = true
             toolsOpen = false
             pdfOutline.focusCurrentPage()
@@ -949,6 +958,26 @@ ApplicationWindow {
                 previewPane.forceActiveFocus(Qt.OtherFocusReason)
                 focusContent()
             }
+        }
+        function togglePdfPageText() {
+            if (pdfPageTextOpen) {
+                closePdfPageText()
+                return
+            }
+            if (outlineOpen) closeOutline()
+            if (findOpen) closeFind()
+            pdfPageTextOpen = true
+            toolsOpen = false
+            filePreview.loadPdfPageText()
+            Qt.callLater(() => {
+                if (showPdfPageText) previewText.forceActiveFocus(Qt.OtherFocusReason)
+            })
+        }
+        function closePdfPageText() {
+            pdfPageTextOpen = false
+            filePreview.clearPdfPageText()
+            previewPane.forceActiveFocus(Qt.OtherFocusReason)
+            focusContent()
         }
         function changeZoom(value, anchor) {
             const limited = Math.max(0.5, Math.min(8, value))
@@ -1084,7 +1113,10 @@ ApplicationWindow {
                             resetPage()
                             if (previewDialog.toolsOpen)
                                 previewDialog.setTools(false)
-                            previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                            if (previewDialog.showPdfPageText)
+                                previewText.forceActiveFocus(Qt.OtherFocusReason)
+                            else
+                                previewImage.forceActiveFocus(Qt.OtherFocusReason)
                         }
                         function showPageError(message) {
                             errorText = message
@@ -1233,7 +1265,8 @@ ApplicationWindow {
                         rightPadding: 4
                         maximumLineCount: 2
                         elide: Text.ElideRight
-                        text: previewPageNumber.errorText || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
+                        text: previewPageNumber.errorText || (previewDialog.pdfPageTextOpen && previewDialog.pdfPageTextView.limited
+                            ? previewDialog.pdfPageTextView.message : "") || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
                             : filePreview.busy ? "Loading preview…" : filePreview.message)
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
@@ -1271,6 +1304,28 @@ ApplicationWindow {
                         visible: previewDialog.textFind
                         onToggled: if (checked)
                             previewTextScroll.contentItem.contentX = previewTextScroll.contentItem.originX
+                    }
+                    Button {
+                        id: previewPdfPageText
+                        text: "Page Text"
+                        visible: filePreview.kind === "pdf" && !filePreview.passwordRequired
+                        enabled: previewDialog.pdfPageTextOpen || filePreview.status === "ready"
+                        checkable: true
+                        checked: previewDialog.pdfPageTextOpen
+                        onClicked: previewDialog.togglePdfPageText()
+                    }
+                    Button {
+                        id: previewPdfCopyText
+                        text: "Copy Text"
+                        visible: previewDialog.pdfPageTextOpen
+                        enabled: previewText.length > 0
+                        focusPolicy: Qt.TabFocus
+                        onClicked: {
+                            const fullPage = !previewText.selectedText.length
+                            if (fullPage) previewText.selectAll()
+                            previewText.copy()
+                            if (fullPage) previewText.deselect()
+                        }
                     }
                     Button {
                         id: previewFind
@@ -1515,8 +1570,13 @@ ApplicationWindow {
                         && (contentWidth > width || contentHeight > height)
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
-                    visible: !filePreview.passwordRequired && (filePreview.kind === "image" || filePreview.kind === "pdf")
+                    visible: !previewDialog.showPdfPageText && !filePreview.passwordRequired
+                        && (filePreview.kind === "image" || filePreview.kind === "pdf")
                     enabled: !previewDialog.toolsOpen && !previewDialog.outlineOpen
+                    onVisibleChanged: if (visible) {
+                        Qt.callLater(reframe)
+                        Qt.callLater(revealPageDestination)
+                    }
                     clip: true
                     acceptedButtons: Qt.NoButton
                     contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
@@ -1862,14 +1922,14 @@ ApplicationWindow {
                 ScrollView {
                     id: previewTextScroll
                     anchors.fill: parent
-                    visible: filePreview.kind === "text"
+                    visible: filePreview.kind === "text" || previewDialog.showPdfPageText
                     enabled: !previewDialog.toolsOpen
                     clip: true
                     onHeightChanged: if (previewDialog.findReplacesHeading) Qt.callLater(revealMatch)
-                    contentWidth: previewWrap.checked ? availableWidth
+                    contentWidth: previewDialog.showPdfPageText || previewWrap.checked ? availableWidth
                         : Math.max(availableWidth, previewText.contentWidth + previewText.leftPadding + previewText.rightPadding)
                     ScrollBar.horizontal: ScrollBar {
-                        policy: previewWrap.checked ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
+                        policy: previewDialog.showPdfPageText || previewWrap.checked ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded
                     }
                     property int highlightedStart: -1
                     property int highlightedEnd: -1
@@ -1903,16 +1963,19 @@ ApplicationWindow {
 
                     TextArea {
                         id: previewText
-                        text: filePreview.text
+                        text: previewDialog.pdfPageTextOpen ? previewDialog.pdfPageTextView.text : filePreview.text
+                        placeholderText: previewDialog.showPdfPageText
+                            ? (previewDialog.pdfPageTextView.busy || filePreview.busy ? "Reading page text…" : previewDialog.pdfPageTextView.message) : ""
                         textFormat: TextEdit.PlainText
                         readOnly: true
                         selectByMouse: true
-                        persistentSelection: previewDialog.findOpen
-                        wrapMode: previewWrap.checked ? TextEdit.Wrap : TextEdit.NoWrap
+                        persistentSelection: previewDialog.findOpen || previewDialog.pdfPageTextOpen
+                        wrapMode: previewDialog.showPdfPageText || previewWrap.checked ? TextEdit.Wrap : TextEdit.NoWrap
                         font: theme.editorFont
                         color: theme.tokens.colors.text
-                        Accessible.name: "File preview text"
-                        Accessible.description: filePreview.name
+                        Accessible.name: previewDialog.showPdfPageText ? "PDF page text" : "File preview text"
+                        Accessible.description: previewDialog.showPdfPageText
+                            ? filePreview.name + ", page " + filePreview.page + ". " + placeholderText : filePreview.name
                         Binding { target: previewText; property: "topPadding"; value: 0; when: previewDialog.findReplacesHeading }
                         Binding { target: previewText; property: "bottomPadding"; value: 0; when: previewDialog.findReplacesHeading }
                     }
@@ -2063,6 +2126,9 @@ ApplicationWindow {
     }
     Connections {
         target: filePreview
+        function onSettled() {
+            if (previewDialog.pdfPageTextOpen) filePreview.loadPdfPageText()
+        }
         function onChanged() {
             if (filePreview.opened) {
                 const kind = filePreview.kind
@@ -5827,7 +5893,10 @@ ApplicationWindow {
                 controls: box(pageControls), label: box(detailsPageLabel),
                 first: box(detailsFirst), previous: box(detailsPrevious), next: box(detailsNext), last: box(detailsLast)
             } : {},
-            previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
+            previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewDialog.textFind ? previewText.text.slice(0,512) : "", previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
+            previewPdfPageText: box(previewPdfPageText), previewPdfCopyText: box(previewPdfCopyText),
+            previewPdfPageTextOpen: previewDialog.pdfPageTextOpen,
+            previewPdfPageTextMessage: previewDialog.pdfPageTextView.message,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit),
             previewImageScroll: {x: previewImageScroll.contentX, y: previewImageScroll.contentY,
                 width: previewImageScroll.contentWidth, height: previewImageScroll.contentHeight, moving: previewImageScroll.moving,

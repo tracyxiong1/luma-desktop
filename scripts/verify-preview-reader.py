@@ -20,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import animated, bookmarked_pdf, create, oriented_jpeg, oriented_raster, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, bookmarked_pdf, create, oriented_jpeg, oriented_raster, pdf_page_text_fixture, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -408,6 +408,18 @@ def main():
             assert read(labelled.name, page_label_query='i', target_identity=target)['status'] == 'error'
             assert not read('03-pages.pdf')['has_page_labels']
             check('PDF page labels preserve Unicode, decimal restarts and exact case, and lookups remain bound to the document')
+            page_text = folder/'page-text.pdf'
+            pdf_page_text_fixture(page_text)
+            for index, expected_page_text in enumerate(('Visible page <text>', 'Second page line', '')):
+                value = read(page_text.name, pdf_page_text=True, page=index, target_identity=identity(page_text))
+                assert value['status'] == 'ready' and value['page'] == index + 1
+                assert value['text'] == expected_page_text and not value['limited'] and 'image' not in value, value
+            assert read(page_text.name, pdf_page_text=True, target_identity=target)['status'] == 'error'
+            assert read(page_text.name, pdf_page_text=True, page=3, target_identity=identity(page_text))['status'] == 'error'
+            assert read('15-protected.pdf', pdf_page_text=True, target_identity=target)['status'] == 'password_required'
+            unlocked = read('15-protected.pdf', pdf_page_text=True, password=PROTECTED_PASSWORD, target_identity=target)
+            assert unlocked['status'] == 'ready' and unlocked['text'], unlocked
+            check('PDF page text is copied only from the visible crop and requires the original identity and password')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'

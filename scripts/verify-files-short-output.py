@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from preview_fixtures import PROTECTED_PASSWORD, bookmarked_pdf, create
+from preview_fixtures import PROTECTED_PASSWORD, bookmarked_pdf, create, pdf_page_text_fixture
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -630,7 +630,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
                  + view['previewToolsViewport']['height'] / 2, 'the document toolbar scrolls into view')
             click('previewPageNumber')
             wait(lambda: ui()['previewPageNumber']['focused'], 'the page field is focused')
-            for _ in range(12):
+            for _ in range(16):
                 if ui()[control]['focused']:
                     break
                 desk.send('key', 'Tab')
@@ -643,7 +643,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
             wait(lambda: ui()['previewOutlineOpen'] and ui()['previewOutline']['focused']
                  and len(state()['preview']['pdf_outline']['entries']) == entries, 'short Tools opens the original PDF bookmarks')
 
-        desk.send('key', 'End', 'Up', 'Up', 'space')
+        desk.send('key', 'End', 'Up', 'Up', 'Up', 'space')
         ready('21-outline.pdf', 'pdf', page=1)
         open_contents()
         desk.send('key', 'End')
@@ -663,7 +663,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
 
         desk.send('key', 'Escape')
         wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'the short Files list regains focus')
-        desk.send('key', 'End', 'Up', 'space')
+        desk.send('key', 'End', 'Up', 'Up', 'space')
         ready('23-outline-positions.pdf', 'pdf', page=1)
         open_contents(5)
         desk.send('key', 'Home', 'Down', 'Return')
@@ -695,7 +695,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         record('short Tools restores both reading positions from PDF history without rerendering')
         desk.send('key', 'Escape')
         wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'closing history returns to the list')
-        desk.send('key', 'End', 'space')
+        desk.send('key', 'End', 'Up', 'space')
         ready('25-labelled-pages.pdf', 'pdf', page=1)
         click('previewTools')
         wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus before page entry')
@@ -711,6 +711,21 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
              'entering a page label on a short screen returns to the resolved page')
         result['short_pdf_page_label'] = dict(label=state()['preview']['page_label'], page=state()['preview']['page'])
         record('short Tools accepts a printed numeric PDF label and returns to the corresponding physical page')
+        desk.send('key', 'Escape')
+        wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'the labelled PDF closes')
+        desk.send('key', 'End', 'space')
+        ready('26-page-text.pdf', 'pdf', page=1)
+        focus_pdf_tool('previewPdfPageText')
+        click('previewPdfPageText')
+        wait(lambda: (view := ui())['previewPdfPageTextOpen'] and not view['previewToolsOpen']
+             and view['previewReadOnly'] and view['previewTextLength'] == len('Visible page <text>'),
+             'short Tools can read the current PDF page as selectable text')
+        result['short_pdf_page_text'] = dict(length=ui()['previewTextLength'], page=state()['preview']['page'])
+        shot('preview-pdf-page-text-short.png')
+        desk.send('key', 'Escape')
+        wait(lambda: not ui()['previewPdfPageTextOpen'] and state()['preview']['page'] == 1,
+             'Escape restores the short PDF page')
+        record('short Tools opens and closes the read-only PDF Page Text view')
 
 
 def main():
@@ -735,6 +750,7 @@ def main():
             bookmarked_pdf(home/'21-outline.pdf')
             bookmarked_pdf(home/'23-outline-positions.pdf', positioned=True)
             bookmarked_pdf(home/'25-labelled-pages.pdf', page_label_prefix='#A-')
+            pdf_page_text_fixture(home/'26-page-text.pdf')
         shutil.rmtree(fixture)
     else:
         for name in ('A-first/Inside', 'B-second'):

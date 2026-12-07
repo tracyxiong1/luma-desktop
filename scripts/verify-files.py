@@ -375,7 +375,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
-            from preview_fixtures import animated, bookmarked_pdf, create
+            from preview_fixtures import animated, bookmarked_pdf, create, pdf_page_text_fixture
             preview_folder=fixture/'Preview'
             preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find,
                                     protected=args.preview_password)
@@ -414,6 +414,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 bookmarked_pdf(preview_folder/'23-outline-positions.pdf', positioned=True)
                 bookmarked_pdf(preview_folder/'24-local-links.pdf', positioned=True, links=True)
                 bookmarked_pdf(preview_folder/'25-labelled-pages.pdf', page_label_prefix='#A-')
+                pdf_page_text_fixture(preview_folder/'26-page-text.pdf')
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -461,8 +462,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _animation_target=None
     _outline_target=None
     _page_label_target=None
+    _page_text_target=None
     def _preview_loads(*args,**kwargs):
-        global _find_target,_animation_target,_outline_target,_page_label_target
+        global _find_target,_animation_target,_outline_target,_page_label_target,_page_text_target
         value=_loads(*args,**kwargs)
         if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
             _find_target=value.get('path')
@@ -472,6 +474,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             _outline_target=value.get('path')
         if isinstance(value,dict) and 'page_label_query' in value and 'parent_pid' in value:
             _page_label_target=value.get('path')
+        if isinstance(value,dict) and value.get('pdf_page_text') is True and 'parent_pid' in value:
+            _page_text_target=value.get('path')
         return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -489,6 +493,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if path==_animation_target and (_preview_gate/'arm-animation').exists():_hold('after_animation_read')
             if path==_outline_target and (_preview_gate/'arm-outline').exists():_hold('after_outline_read')
             if path==_page_label_target and (_preview_gate/'arm-page-label').exists():_hold('after_page_label_read')
+            if path==_page_text_target and (_preview_gate/'arm-page-text').exists():_hold('after_page_text_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -4744,6 +4749,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         return value
                     return wait(coherent,'actual preview '+name,25)
                 if args.preview_pdf_outline:
+                    def held_pdf_job(stage):
+                        hold = read('preview-gate-control/held.json')
+                        if hold.get('stage') != stage or hold.get('parent') != app_pid:
+                            return None
+                        child = _transport.identity(hold['pid'])
+                        return hold if child and child['start_ticks'] == hold['start_ticks'] else None
+
                     choose('21-outline.pdf', False)
                     ev('key', 'space')
                     pdf = preview_ready('21-outline.pdf', 'pdf')
@@ -4766,6 +4778,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: not (proc := _transport.identity(hold['pid'])) or proc['start_ticks'] != hold['start_ticks'],
                          'switching files retires the stopped contents worker')
                     (preview_gate/'arm-outline').unlink()
+                    wait(lambda: files()['ui']['previewImageStatus'] == 1, 'the page without bookmarks is painted')
                     click('previewContents')
                     wait(lambda: (ui := files()['ui'])['previewOutlineOpen'] and ui['previewOutlineStatus'] == 'No page bookmarks.',
                          'a PDF without bookmarks has a usable empty panel')
@@ -5013,15 +5026,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                     (preview_gate/'arm-page-label').touch()
                     enter_page_label('i')
-                    def held_page_label():
-                        try:
-                            hold = json.loads((preview_gate/'held.json').read_text())
-                        except (OSError, ValueError):
-                            return None
-                        if (hold.get('stage') == 'after_page_label_read'
-                                and hold['pid'] == files()['preview']['pdf_page_label_worker']):
-                            return hold
-                    held = wait(held_page_label, 'the real label worker is paused after reading the source')
+                    held = wait(lambda: held_pdf_job('after_page_label_read'),
+                                'the real label worker is paused after reading the source')
                     click('previewPrevious')
                     changed = preview_ready('24-local-links.pdf', 'pdf')
                     assert not changed['preview']['has_page_labels'] and not changed['preview']['pdf_page_label_worker']
@@ -5032,6 +5038,79 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the page label fixture restores the file list')
                     record('a stopped lookup is retired on file switch and cannot publish into the next PDF')
+
+                    page_text_name = '26-page-text.pdf'
+                    choose(page_text_name, False)
+                    ev('key', 'space')
+                    preview_ready(page_text_name, 'pdf')
+                    click('previewPdfFit')
+                    wait(lambda: (value := files())['ui']['previewPdfFitMode'] == 'width'
+                         and not value['preview']['busy'] and value['ui']['previewImageStatus'] == 1
+                         and abs(value['ui']['previewImagePainted']['width'] - value['ui']['previewViewport']['width']) < 2,
+                         'the PDF page text source is painted at the width fit')
+                    before_pan = files()['ui']['previewImageScroll']['y']
+                    click_box(files()['ui']['previewViewport'])
+                    ev('key', 'Down')
+                    source = wait(lambda: view if (view := files()['ui']['previewImageScroll'])['y'] > before_pan + 30 else None,
+                                  'the visual PDF page has a scrolled reading position')
+                    click('previewPdfPageText')
+                    def page_text_ready(page, expected):
+                        value = files()
+                        ui, info = value['ui'], value['preview']
+                        return (ui['previewPdfPageTextOpen'] and info['page'] == page
+                                and ui['previewTextLength'] == len(expected) and not info['pdf_page_text_worker'])
+                    visible_text = 'Visible page <text>'
+                    wait(lambda: page_text_ready(1, visible_text), 'the page text view contains only text inside the crop')
+                    actor.node('PDF page text', 'text', focused=True)
+                    assert files()['ui']['previewReadOnly'] and not files()['ui']['previewTextPrefix']
+                    before_copy = control.request('metrics')['clipboard_generation']
+                    ev('key', 'ctrl+a', 'ctrl+c')
+                    wait(lambda: control.request('metrics')['clipboard_generation'] > before_copy, 'the selected PDF text reaches the clipboard')
+                    capture(session['display'], session['xauthority'], run/'preview-pdf-page-text.png', session['host_window'])
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewPdfPageTextOpen'] and files()['preview']['page'] == 1
+                         and abs(files()['ui']['previewImageScroll']['y'] - source['y']) <= 2,
+                         'closing the page text returns to the original raster and reading position')
+                    ev('key', 'Escape')
+                    wait(lambda: files()['ui']['listingFocused'], 'the file list returns after dismissing the PDF')
+                    ev('key', 'ctrl+l', 'ctrl+a', 'ctrl+v')
+                    wait(lambda: files()['ui']['addressText'] == visible_text,
+                         'the copied crop text, including literal angle brackets, pastes exactly')
+                    ev('key', 'Escape')
+                    wait(lambda: files()['ui']['listingFocused'], 'the address field returns focus to Files')
+                    record('PDF Page Text is read-only and accessible, copies exact visible text, and restores the original reading position')
+
+                    choose(page_text_name, False)
+                    ev('key', 'space')
+                    preview_ready(page_text_name, 'pdf')
+                    (preview_gate/'arm-page-text').touch()
+                    click('previewPdfPageText')
+                    held_text = wait(lambda: held_pdf_job('after_page_text_read'),
+                                     'the active PDF text reader pauses after reading the first page file')
+                    (preview_gate/'arm-page-text').unlink()
+                    click('previewPageNext')
+                    wait(lambda: page_text_ready(2, 'Second page line'), 'page two gets its own text')
+                    wait(lambda: not Path(f"/proc/{held_text['pid']}").exists(), 'the obsolete page text worker has been retired')
+                    click('previewPdfCopyText')
+                    click('previewPageNext')
+                    wait(lambda: page_text_ready(3, '') and
+                         files()['ui']['previewPdfPageTextMessage'] == 'This page has no selectable text.',
+                         'an image-only page clears the previous selectable text')
+                    assert not files()['ui']['previewPdfCopyText']['enabled']
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewPdfPageTextOpen'] and files()['preview']['page'] == 3,
+                         'Escape returns to the image-only page')
+                    ev('key', 'Escape')
+                    wait(lambda: files()['ui']['listingFocused'], 'the file list returns after page text')
+                    ev('key', 'ctrl+l', 'ctrl+a', 'ctrl+v')
+                    wait(lambda: files()['ui']['addressText'] == 'Second page line',
+                         'Copy Text copies the whole current page and the empty page leaves that clipboard alone')
+                    ev('key', 'Escape')
+                    wait(lambda: files()['ui']['listingFocused'], 'the address field returns to the list after the second copy')
+                    assert digest(preview_folder/page_text_name) == preview_hashes[page_text_name]
+                    result['pdf_page_text'] = dict(copied=[visible_text, 'Second page line'], cancelled_worker=held_text,
+                                                   empty_page=3, restored_offset=source['y'])
+                    record('PDF page text retires stale readers, copies the current page and clears selectable text on an image-only page')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')
