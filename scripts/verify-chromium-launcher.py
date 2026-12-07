@@ -47,6 +47,59 @@ class Page(BaseHTTPRequestHandler):
         pass
 
 
+def record_restart_failure(desk, lock, diagnostics):
+    try:
+        diagnostics['profile_lock_pid'] = int(lock.readlink().name.rsplit('-', 1)[-1])
+    except FileNotFoundError:
+        diagnostics['profile_lock_pid'] = None
+    except (OSError, ValueError) as error:
+        diagnostics['profile_lock_error'] = str(error)
+
+    pids = {diagnostics.get('profile_lock_pid')} - {None}
+    try:
+        service = json.loads((desk.run/'application-service-state.json').read_text())
+        launches = [item for item in service['launches'] if item['desktop_id'] == DESKTOP_ID]
+        pids.update(item['pid'] for item in launches if item['pid'] is not None)
+        diagnostics['application_service'] = {
+            'worker_status': service['worker_status'],
+            'control_status': service['control_status'],
+            'launches': launches,
+            'catalog_entry': next((item for item in service['catalog']
+                                   if item['desktop_id'] == DESKTOP_ID), None),
+        }
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        diagnostics['application_service_error'] = str(error)
+    else:
+        instance = launches[-1].get('instance') if launches else None
+        if instance:
+            output = desk.run/'applications'/instance/'output.log'
+            try:
+                with output.open('rb') as log:
+                    size = log.seek(0, 2)
+                    log.seek(max(0, size - 4096))
+                    diagnostics['browser_output_tail'] = log.read(4096).decode(errors='replace')
+            except OSError as error:
+                diagnostics['browser_output_error'] = str(error)
+    try:
+        shell = json.loads((desk.run/'shell-state.json').read_text())
+        diagnostics['launcher'] = {
+            'service_ready': shell.get('application_service_ready'),
+            'popup_visible': shell.get('catalog_popup_visible'),
+            'actions': shell.get('switcher_ui', {}).get('catalog_actions', {}),
+        }
+    except (OSError, ValueError) as error:
+        diagnostics['launcher_error'] = str(error)
+    try:
+        state = desk.state()
+        diagnostics['windows'] = [
+            {key: window.get(key) for key in
+             ('id', 'app_id', 'pid', 'backend', 'mapped', 'visible', 'buffer', 'active')}
+            for window in state['windows'] if window['active'] or window['pid'] in pids
+        ]
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        diagnostics['window_state_error'] = str(error)
+
+
 async def open_link(portal, session, url):
     bus = await portal['MessageBus'](bus_address=session['dbus_address']).connect()
     try:
@@ -121,16 +174,24 @@ def install_explicit_default(profile, browser):
 
 
 def verify_reopened_zoom(desk, profile, binary, url, zoom):
-    desk.request_app(DESKTOP_ID)
     lock = profile/'config/luma-chromium/SingletonLock'
 
     def active_browser():
         if not lock.is_symlink():
             return None
-        pid = int(lock.readlink().name.rsplit('-', 1)[-1])
+        try:
+            pid = int(lock.readlink().name.rsplit('-', 1)[-1])
+        except FileNotFoundError:
+            return None
         return pid if any(w['active'] and w['pid'] == pid for w in desk.state()['windows']) else None
 
-    pid = wait(active_browser, 'the restarted Chromium owns the active Wayland window')
+    try:
+        desk.request_app(DESKTOP_ID)
+        pid = wait(active_browser, 'the restarted Chromium owns the active Wayland window')
+    except Exception as error:
+        diagnostics = zoom['restart_failure'] = {'error': str(error)}
+        record_restart_failure(desk, lock, diagnostics)
+        raise
     assert pid != zoom['first_pid'] and Path(f'/proc/{pid}/exe').resolve(strict=True) == binary
     zoom['restarted_pid'] = pid
     desk.send('key', 'ctrl+l')
