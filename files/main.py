@@ -24,6 +24,7 @@ from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySe
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
+from desktop_catalog import normalize_uri
 from filename_jump import find_name_prefix, fold_name
 from output_observer import OutputObserver
 from profile_record import read_private_json, write_private_json
@@ -272,6 +273,8 @@ class Browser(QAbstractListModel):
         self._process = None
         self._tab_probe = None
         self._favorite_probe = self._favorite_reader = None
+        self._address_probe = self._address_reader = None
+        self._address_error = ''
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
         self._favorites = favorites
@@ -390,6 +393,12 @@ class Browser(QAbstractListModel):
 
     @Property(bool, notify=changed)
     def busy(self): return self.current.loading
+
+    @Property(bool, notify=changed)
+    def addressPending(self): return self._address_probe is not None
+
+    @Property(str, notify=changed)
+    def addressError(self): return self._address_error
 
     @Property(int, notify=changed)
     def generation(self): return self._generation
@@ -577,6 +586,7 @@ class Browser(QAbstractListModel):
             self._navigation_revision += 1
             self._selection_revision += 1
             self.cancel_favorite_probe()
+            self.clear_address_request()
             self.save_tab_state()
             self.nameFilterChanged.emit()
             self.pathChanged.emit()
@@ -838,7 +848,7 @@ class Browser(QAbstractListModel):
             self.changed.emit()
             QTimer.singleShot(0, self.closeReady.emit)
 
-    def start_drop_reader(self, process, path, operation, pending, completed):
+    def start_metadata_reader(self, process, path, operation, pending, completed):
         self._readers.add(process)
         request = {'path': path, 'parent_pid': os.getpid(), operation: True}
 
@@ -931,8 +941,8 @@ class Browser(QAbstractListModel):
             self.favoriteDropProbeFinished.emit(probe.area, probe.index)
 
         timeout.start()
-        self.start_drop_reader(process, probe.path, 'favorite_drop_probe',
-                               lambda: self._favorite_probe is probe, completed)
+        self.start_metadata_reader(process, probe.path, 'favorite_drop_probe',
+                                   lambda: self._favorite_probe is probe, completed)
 
     def cancel_tab_probe(self):
         probe, self._tab_probe = self._tab_probe, None
@@ -971,7 +981,7 @@ class Browser(QAbstractListModel):
                                             writable=bool(tab.directory_identity and not tab.read_only)))
                     self.publish()
                     self.tabDropProbeFinished.emit(identity)
-        self.start_drop_reader(process, path, 'drop_probe', lambda: self._tab_probe is probe, completed)
+        self.start_metadata_reader(process, path, 'drop_probe', lambda: self._tab_probe is probe, completed)
         return True
 
     @Slot()
@@ -1121,7 +1131,7 @@ class Browser(QAbstractListModel):
     def scanOptions(self):
         return {'describe_types': True}
 
-    def navigate(self, path, *, history_position=None, parent_reveal=None):
+    def navigate(self, path, *, history_position=None, parent_reveal=None, reveal_entry=None):
         if self._closing: return
         tab = self.current
         if tab.directory_identity is not None and not tab.selection_pending:
@@ -1143,6 +1153,9 @@ class Browser(QAbstractListModel):
         else:
             tab.position = history_position
         selection = tab.history_selections.get(tab.position)
+        if reveal_entry is not None:
+            selection = SelectionState((reveal_entry,), reveal_entry, reveal_entry)
+            tab.hidden |= reveal_entry[0].startswith('.')
         had_rows = bool(tab.rows)
         if had_rows:
             self.beginResetModel()
@@ -1175,6 +1188,87 @@ class Browser(QAbstractListModel):
             self.refresh()
         else:
             self.navigate(resolved)
+
+    def clear_address_request(self):
+        changed = self._address_probe is not None or bool(self._address_error)
+        self._address_probe = None
+        self._address_error = ''
+        if self._address_reader is not None:
+            self._address_reader.kill()
+        return changed
+
+    @Slot()
+    def cancelAddress(self):
+        if self.clear_address_request():
+            self.publish()
+
+    @Slot(str)
+    def openAddress(self, path):
+        if self._closing:
+            return
+        self.clear_address_request()
+        if path.lower().startswith('file:/'):
+            try:
+                _, path = normalize_uri(path)
+            except ValueError:
+                self._address_error = 'Enter a valid local file URL.'
+                self.publish()
+                return
+        if '\0' in path:
+            self._address_error = 'The path is not valid.'
+            self.publish()
+            return
+        if not path:
+            self.publish()
+            return
+        resolved = os.path.abspath(os.path.join(self.current.path, os.path.expanduser(path)))
+        if path.endswith('/') or resolved == self.current.path:
+            self.go(resolved)
+            return
+        self._address_probe = (resolved, self._navigation_revision)
+        self.start_address_reader()
+        self.publish()
+
+    def start_address_reader(self):
+        probe = self._address_probe
+        # A stalled mount can delay termination. Only start the latest request
+        # after the previous worker exits.
+        if self._closing or probe is None or self._address_reader is not None:
+            return
+        path, revision = probe
+        process = self._address_reader = QProcess(self)
+
+        def completed(reply):
+            self._address_reader = None
+            if self._address_probe is not probe:
+                self.start_address_reader()
+                return
+            self._address_probe = None
+            if revision != self._navigation_revision:
+                self.publish()
+                return
+            if reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
+                self.reveal_address_entry(path, identity)
+            else:
+                self.go(path)
+
+        self.start_metadata_reader(process, path, 'address_probe',
+                                   lambda: self._address_probe is probe, completed)
+
+    def reveal_address_entry(self, path, identity):
+        folder, name = os.path.split(path)
+        entry = self.selection_entry(dict(_name=name, _identity=identity))
+        tab = self.current
+        if folder != tab.path:
+            self.navigate(folder, reveal_entry=entry)
+            return
+        tab.name_filter = ''
+        tab.hidden |= name.startswith('.')
+        tab.saved_selection = SelectionState((entry,), entry, entry)
+        tab.selection_pending = True
+        tab.selection_dirty = False
+        self.publish(path=True)
+        self.refresh()
 
     @Slot()
     def back(self):
@@ -1541,6 +1635,7 @@ class Browser(QAbstractListModel):
         if self.opener is not None:self.opener.cancel()
         self.cancel()
         self.cancel_favorite_probe()
+        self.clear_address_request()
         for process in tuple(self._readers):
             if shiboken6.isValid(process): process.kill()
         if self.closingReady:

@@ -20,7 +20,8 @@ ApplicationWindow {
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property QtObject popupForAddress: null
     property bool nameFilterOpen: false
-    readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
+    readonly property string browsingStatus: browser.addressPending ? qsTr("Finding path…")
+        : browser.busy ? qsTr("Loading…") : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
         || batchRenameDialog.visible
@@ -2579,8 +2580,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !root.shortBrowser || !root.nameFilterOpen
                     fileBrowser: browser
+                    revealEntries: true
                     onSubmitted: listing.forceActiveFocus()
-                    Keys.onEscapePressed: { address.resetDraft(); listing.forceActiveFocus(); }
+                    Keys.onEscapePressed: { browser.cancelAddress(); address.resetDraft(); listing.forceActiveFocus(); }
                 }
                 ToolButton { id: refresh; visible: !root.shortBrowser; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
                 ToolButton {
@@ -3643,7 +3645,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     visible: text.length > 0
-                    text: [browser.tabSessionError, browser.favoriteWarning, fileWindows.viewWarning,
+                    text: [browser.tabSessionError, browser.favoriteWarning, fileWindows.viewWarning, browser.addressError,
                            browser.error].filter(message => message.length > 0).join("\n")
                     textFormat: Text.PlainText
                     color: theme.tokens.colors.errorStrong
@@ -4559,6 +4561,7 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            addressPending: browser.addressPending, addressError: browser.addressError,
             addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,
             nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
             nameFilterSelection: nameFilterInput.selectedText, nameFilterHovered: nameFilterButton.hovered,

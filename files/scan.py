@@ -415,6 +415,15 @@ def main():
 
     try:
         path = request['path']
+        if request.get('address_probe'):
+            try:
+                entry = os.lstat(path)
+                is_directory = stat.S_ISDIR(entry.st_mode) or (stat.S_ISLNK(entry.st_mode) and os.path.isdir(path))
+            except OSError:
+                emit(dict(event='address_probe'))
+            else:
+                emit(dict(event='address_probe', identity=None if is_directory else stat_identity(entry)))
+            return 0
         if request.get('favorite_drop_probe'):
             emit(directory_target(path))
             return 0

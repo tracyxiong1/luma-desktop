@@ -4,6 +4,7 @@ import QtQuick.Controls
 TextField {
     id: address
     required property var fileBrowser
+    property bool revealEntries: false
     property bool edited: false
     signal submitted()
 
@@ -17,13 +18,22 @@ TextField {
     }
 
     Component.onCompleted: resetDraft()
-    onTextEdited: edited = true
+    onTextEdited: {
+        edited = true
+        if (revealEntries) fileBrowser.cancelAddress()
+    }
     onAccepted: {
-        if (edited || text !== fileBrowser.path)
-            fileBrowser.go(text)
-        else
+        if (edited || text !== fileBrowser.path) {
+            if (revealEntries) fileBrowser.openAddress(text)
+            else fileBrowser.go(text)
+        } else {
+            if (revealEntries) fileBrowser.cancelAddress()
             fileBrowser.refresh()
-        resetDraft()
+        }
+        if (revealEntries && fileBrowser.addressPending)
+            edited = false
+        else
+            resetDraft()
         submitted()
     }
 
