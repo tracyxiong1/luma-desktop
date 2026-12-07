@@ -234,17 +234,23 @@ class TabSession(QObject):
         return self.error
 
     def update(self, slot, tabs, active):
+        self.update_windows({slot: (tabs, active)})
+
+    def update_windows(self, windows):
         if not self.writable:
             return
-        if not all(valid_path(tab.history[tab.position]) for tab in tabs):
-            self.unsaved.add(slot)
+        unsaved = {slot for slot, (tabs, _) in windows.items()
+                   if not all(valid_path(tab.history[tab.position]) for tab in tabs)}
+        self.unsaved.difference_update(windows)
+        self.unsaved.update(unsaved)
+        if unsaved:
             return
-        self.unsaved.discard(slot)
-        saved = []
-        for tab in tabs:
-            history, position = bounded_history(tab.history, tab.position)
-            saved.append(replace(tab, history=history, position=position))
-        self.windows[slot] = (tuple(saved), active)
+        for slot, (tabs, active) in windows.items():
+            saved = []
+            for tab in tabs:
+                history, position = bounded_history(tab.history, tab.position)
+                saved.append(replace(tab, history=history, position=position))
+            self.windows[slot] = (tuple(saved), active)
         self.save()
 
     def close(self, slot):

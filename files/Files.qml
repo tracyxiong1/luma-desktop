@@ -19,7 +19,7 @@ ApplicationWindow {
     readonly property bool shortBrowser: height < 262
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property QtObject popupForAddress: null
-    property bool nameFilterOpen: false
+    property bool nameFilterOpen: browser.nameFilter.length > 0
     readonly property string browsingStatus: browser.addressPending ? qsTr("Finding path…")
         : browser.busy ? qsTr("Loading…") : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
@@ -209,6 +209,17 @@ ApplicationWindow {
             } else {
                 pressActionKey(event)
             }
+        }
+    }
+    component TabContextAction: ContextAction {
+        id: tabAction
+        keyboardMenu: tabContext
+        included: true
+        hoverEnabled: false
+        HoverHandler { id: pointerHover; enabled: tabAction.enabled }
+        background: Rectangle {
+            color: tabAction.highlighted || tabAction.down ? tabAction.palette.highlight
+                : pointerHover.hovered ? tabAction.palette.alternateBase : "transparent"
         }
     }
     component ContentMenuAction: ContextAction {
@@ -455,21 +466,23 @@ ApplicationWindow {
             else root.focusFiles()
         })
 
-        ContextAction {
+        TabContextAction {
             id: closeOtherTabs
-            keyboardMenu: tabContext
-            included: true
             text: qsTr("Close Other Tabs")
             enabled: tabContext.current
             onTriggered: tabContext.closeTabs(false)
         }
-        ContextAction {
+        TabContextAction {
             id: closeRightTabs
-            keyboardMenu: tabContext
-            included: true
             text: qsTr("Close Tabs to the Right")
             enabled: tabContext.current && tabContext.order.indexOf(tabContext.target) < tabContext.order.length - 1
             onTriggered: tabContext.closeTabs(true)
+        }
+        TabContextAction {
+            id: moveTabWindow
+            text: qsTr("Move Tab to New Window")
+            enabled: tabContext.current
+            onTriggered: if (tabContext.current) fileWindows.moveTabToNewWindow(browser, tabContext.target)
         }
     }
     Menu {
@@ -6060,7 +6073,8 @@ ApplicationWindow {
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabContext: {opened: tabContext.opened, target: tabContext.target,
-                others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled},
+                others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
+                moveWindow: box(moveTabWindow)},
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,

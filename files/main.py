@@ -262,7 +262,7 @@ class Browser(QAbstractListModel):
     EntryRole = int(Qt.UserRole) + 1
 
     def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
-                 favorites=None):
+                 favorites=None, initial_tab=None):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
@@ -270,7 +270,10 @@ class Browser(QAbstractListModel):
         self._tab_session = tab_session
         self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
-        if saved:
+        if initial_tab is not None:
+            self._active = 0
+            self._tabs = [initial_tab]
+        elif saved:
             tabs, self._active = saved
             self._tabs = [Tab.from_state(identity, state) for identity, state in enumerate(tabs, 1)]
         else:
@@ -626,14 +629,15 @@ class Browser(QAbstractListModel):
         return text + (' · Read-only folder' if tab.read_only else '') + (
             ' · Refresh to check for changes' if not tab.watching and not tab.loading and not tab.error else '')
 
-    def publish(self, path=False, tabs=False):
+    def publish(self, path=False, tabs=False, *, save=True):
         self.events = self.events[-32:]
         if path:
             self._navigation_revision += 1
             self._selection_revision += 1
             self.cancel_favorite_probe()
             self.clear_address_request()
-            self.save_tab_state()
+            if save:
+                self.save_tab_state()
             self.nameFilterChanged.emit()
             self.pathChanged.emit()
             self._crumb_model.update(self.current.path)
@@ -648,13 +652,14 @@ class Browser(QAbstractListModel):
 
     def save_tab_state(self):
         if self._tab_session:
-            self._view_checkpoint.stop()
-            for tab in self._tabs:
-                self.capture_selection(tab)
-            self._tab_session.update(self.window_slot, [
-                TabState(tuple(tab.history), tab.position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
-                for tab in self._tabs
-            ], self._active)
+            self._tab_session.update(self.window_slot, *self.tab_state())
+
+    def tab_state(self):
+        self._view_checkpoint.stop()
+        for tab in self._tabs:
+            self.capture_selection(tab)
+        return [TabState(tuple(tab.history), tab.position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
+                for tab in self._tabs], self._active
 
     @staticmethod
     def selection_entry(row):
@@ -1727,14 +1732,7 @@ class Browser(QAbstractListModel):
     def closeTab(self):
         if len(self._tabs) == 1: return False
         self.remember_closed_tab(self._active)
-        self.cancel()
-        self.beginResetModel()
-        self._tabs.pop(self._active)
-        self._active = min(self._active, len(self._tabs)-1)
-        self.current.loading = True
-        self.endResetModel()
-        self.publish(path=True, tabs=True)
-        self.refresh()
+        self.remove_tabs({self._active}, min(self._active, len(self._tabs) - 2))
         return True
 
     def remember_closed_tab(self, index):
@@ -1759,23 +1757,27 @@ class Browser(QAbstractListModel):
             position for position in range(len(self._tabs)) if position != index]
         if not removed:
             return False
-        switching = retained is not self.current
         for position in reversed(removed):
             self.remember_closed_tab(position)
+        self.remove_tabs(set(removed), index if right_only else 0)
+        return True
+
+    def remove_tabs(self, positions, active, *, save=True):
+        remaining = [tab for index, tab in enumerate(self._tabs) if index not in positions]
+        switching = remaining[active] is not self.current
         if switching:
             self.cancel()
             self.beginResetModel()
-            retained.loading = True
-        self._tabs = self._tabs[:index + 1] if right_only else [retained]
-        self._active = index if right_only else 0
+            remaining[active].loading = True
+        self._tabs = remaining
+        self._active = active
         if switching:
             self.endResetModel()
-        else:
+        elif save:
             self.save_tab_state()
-        self.publish(path=switching, tabs=True)
+        self.publish(path=switching, tabs=True, save=save)
         if switching:
             self.refresh()
-        return True
 
     @Slot()
     def taskSettled(self):
@@ -1932,9 +1934,9 @@ class FilesWindows(QObject):
             if slot != source:
                 browser.tasks.receive_journal(journal)
 
-    def open(self, initial, slot, *, starting=False, reveal=None):
+    def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
-                          reveal=reveal, favorites=self.favorites)
+                          reveal=reveal, favorites=self.favorites, initial_tab=initial_tab)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))
@@ -1970,7 +1972,8 @@ class FilesWindows(QObject):
             browser.window.show()
         else:
             self.outputs.show_fitted_window(browser.window)
-        browser.save_tab_state()
+        if initial_tab is None:
+            browser.save_tab_state()
         browser.changed.emit()
         return True
 
@@ -2022,14 +2025,41 @@ class FilesWindows(QObject):
         if target := source.selected_folder_target(index):
             self.open_new_window(source, target['path'])
 
-    def open_new_window(self, source, path):
+    @Slot(QObject, int)
+    def moveTabToNewWindow(self, source, identity):
+        if source.window_slot in self.closing or source._closing or len(source._tabs) < 2:
+            return
+        selected = source.tab_by_id(identity)
+        if selected is None:
+            return
+        if self.session and self.session.writable and any(not valid_path(tab.path) for tab in source._tabs):
+            source.current.error = 'A folder path is too long to save the tabs for this Files window.'
+            source.publish()
+            return
+        if not selected.selection_pending:
+            source.capture_selection(selected, force=True)
+        moved = Tab.from_state(1, TabState(tuple(selected.history), selected.position, selected.hidden,
+                                           selected.sort, selected.descending, selected.saved_selection))
+        moved.name_filter = selected.name_filter
+        moved.history_views = dict(selected.history_views)
+        slot = self.open_new_window(source, moved.path, initial_tab=moved)
+        if slot is None:
+            return
+        index = source._tabs.index(selected)
+        active = min(source._active - int(index < source._active), len(source._tabs) - 2)
+        source.remove_tabs({index}, active, save=False)
+        if self.session:
+            destination, _ = self.opened[slot]
+            self.session.update_windows({source.window_slot: source.tab_state(), slot: destination.tab_state()})
+
+    def open_new_window(self, source, path, *, initial_tab=None):
         if source.window_slot in self.closing or source._closing:
             return
         slot = next((n for n in range(1, MAX_WINDOWS + 1) if n not in self.opened), None)
         if slot is None:
             source.current.error = f'You can have up to {MAX_WINDOWS} Files windows.'
-        elif self.open(path, slot):
-            return
+        elif self.open(path, slot, initial_tab=initial_tab):
+            return slot
         else:
             source.current.error = 'Could not open a new Files window.'
         source.publish()
