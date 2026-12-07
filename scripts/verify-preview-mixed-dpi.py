@@ -256,16 +256,21 @@ def exercise_compact_toolbar(desk, record, report):
         assert last['preview']['generation'] == first['preview']['generation'], (first['preview'], last['preview'])
         return last
 
+    def configured_window():
+        window = desk.window(FILES)
+        frame = files().get('ui', {}).get('resizeFrame', {})
+        if (window and window['id'] == original['id'] and window['active'] and not window['layout_pending']
+                and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])):
+            return window
+
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width * 2), str(height)],
                        env=desk.env, check=True, timeout=5)
 
         def fitted():
             left = desk.state()['outputs'][0]
-            window = desk.window(FILES)
-            frame = files().get('ui', {}).get('resizeFrame', {})
-            if ((left['width'], left['height']) == (width, height) and window and not window['layout_pending']
-                    and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])
+            window = configured_window()
+            if ((left['width'], left['height']) == (width, height) and window
                     and window['width'] == min(original['width'], width)):
                 return window
 
@@ -300,7 +305,11 @@ def exercise_compact_toolbar(desk, record, report):
     desk.send('key', 'Home', 'Down')
     wait(lambda: selected() == ['preview.pdf'], 'the keyboard selects the middle PDF')
     desk.send('key', 'space')
-    wide = toolbar('initial', ready())
+    initial = ready()
+    # The window returned by the Launcher may have a provisional size until its first layout settles.
+    original = wait(configured_window, 'the original Files window finishes its first configured preview')
+    wide = toolbar('initial', initial)
+    assert original['width'] == report['toolbar_geometry']['initial']['window_width']
     narrow = resize(320, 480)
     assert (narrow['id'], narrow['pid'], narrow['width'], narrow['height']) == (original['id'], original['pid'], 320, 332)
     toolbar('narrow-before-render', files())
