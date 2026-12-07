@@ -90,7 +90,8 @@ def resize_with_confirmation(desk, shell, key, size, ready, *, paused=False):
             desk.send('keyup', key)
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
-             drag_remove=None, drag_add=None, auto_hide=False, accessibility=None, resize_confirmation=False):
+             drag_remove=None, drag_add=None, auto_hide=False, accessibility=None, resize_confirmation=False,
+             open_stopped=False):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -145,7 +146,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                     tuple(item['focused'] for item in state['state_controls']),
                     tuple(item['focused'] for item in state['desktop_actions']),
                     state['desktop_action_toggle']['focused'], state['pin_action']['focused'],
-                    state.get('pin_move_left', {}).get('focused'), state.get('pin_move_right', {}).get('focused'))
+                    state.get('pin_move_left', {}).get('focused'), state.get('pin_move_right', {}).get('focused'),
+                    state.get('open_action', {}).get('focused'))
 
         if pointer:
             dock = next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock')
@@ -1136,6 +1138,27 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             wait(lambda: pin_menu() is None, 'Escape closes the original stopped pin menu')
             record('closing the final pinned window focuses Remove from Dock and an old Enter release keeps the pin')
 
+        if open_stopped:
+            launch_count = desk.state()['launch_intents']['total_accepted']
+            dock_action(PROBE_ENTRY, 'open_action', 'Open', cancel=True)
+            assert not desk.window(PROBE) and desk.state()['launch_intents']['total_accepted'] == launch_count
+            record('holding Open and cancelling the stopped pin menu leaves the application stopped')
+            prior_pid = original_pid
+            for pointer in (False, True):
+                assert dock_action(PROBE_ENTRY, 'open_action', 'Open', pointer=pointer) == probe_id
+                launched = state(PROBE_ENTRY, 'running')
+                assert launched['id'] == probe_id
+                active = wait(lambda: w if (w := desk.window(PROBE)) and w['active'] else None,
+                              'Open from the stopped pin maps and activates the new application')
+                assert active['pid'] != prior_pid
+                prior_pid = active['pid']
+                saved([PROBE_ENTRY, NOTES_ENTRY])
+                desk.send('key', 'ctrl+q')
+                state(PROBE_ENTRY, 'stopped')
+                wait(lambda: not desk.window(PROBE), 'the opened app exits before the next invocation')
+                method = 'Pointer' if pointer else 'Keyboard'
+                record(f'{method} Open launches a new process on the original Dock pin and preserves the pin order')
+
         launch_entry_from_dock(PROBE_ENTRY, PROBE)
         assert state(PROBE_ENTRY, 'running')['id'] == probe_id
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
@@ -1159,6 +1182,17 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         entry.unlink()
         missing = state(PROBE_ENTRY, 'unavailable')
         assert missing['id'] == stopped['id'] and not missing['entry_fingerprint']
+        if open_stopped:
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Down')
+            menu = wait(lambda: next((item for item in view()['window_menus'] if item['dock_id'] == missing['id']
+                                      and item['visible'] and item['native_focused']), None),
+                        'the unavailable pin retains its menu')
+            assert not menu['open_action']['visible']
+            desk.send('key', 'Escape')
+            wait(lambda: not any(item['visible'] for item in view()['window_menus']),
+                 'the unavailable pin menu closes')
+            record('the context menu leaves Open hidden while the pinned application is unavailable')
         focus_button(PROBE_ENTRY)
         desk.send('key', 'space')
         assert not desk.window(PROBE)
@@ -1346,13 +1380,14 @@ def main():
     mode.add_argument('--from-launcher', action='store_true', help='check pinning from Launcher before launch')
     mode.add_argument('--reorder', action='store_true', help='also check changing the order of existing Dock pins')
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
+    mode.add_argument('--open-stopped', action='store_true', help='open a stopped app from its real Dock menu')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
     parser.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin confirmation')
     parser.add_argument('--auto-hide', action='store_true', help='test the selected drag with auto-hide enabled')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add):
+    if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add or args.open_stopped):
         parser.error('--resize-confirmation only combines with --from-launcher')
     if args.auto_hide and not (args.drag_remove or args.drag_add):
         parser.error('--auto-hide requires --drag-remove or --drag-add')
@@ -1361,7 +1396,7 @@ def main():
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
                   from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag,
                   drag_remove=args.drag_remove, drag_add=args.drag_add, auto_hide=args.auto_hide,
-                  resize_confirmation=args.resize_confirmation,
+                  resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -1422,7 +1457,7 @@ def main():
                         exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
                                  reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove,
                                  drag_add=args.drag_add, auto_hide=args.auto_hide, accessibility=accessibility,
-                                 resize_confirmation=args.resize_confirmation)
+                                 resize_confirmation=args.resize_confirmation, open_stopped=args.open_stopped)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

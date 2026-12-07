@@ -3142,7 +3142,8 @@ ApplicationWindow {
                                         desktop_action_toggle: actionToggle,
                                         pin_action: preferenceSnapshot(dockPinButton),
                                         pin_move_left: preferenceSnapshot(dockPinLeftButton),
-                                        pin_move_right: preferenceSnapshot(dockPinRightButton)}
+                                        pin_move_right: preferenceSnapshot(dockPinRightButton),
+                                        open_action: preferenceSnapshot(dockOpen)}
                                 }
                                 function preferenceSnapshot(button) {
                                     const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
@@ -3180,6 +3181,7 @@ ApplicationWindow {
                                     + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockOpen.visible ? dockOpen.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
                                 // A pair of windows can use the remaining preview space when their labels wrap.
                                 readonly property real preferredWindowListHeight: windowItems.count <= 2
@@ -3430,6 +3432,7 @@ ApplicationWindow {
                                     // The repeater can still reference a delegate whose QML methods
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
+                                    dockOpen?.cancelActivation?.()
                                     dockPinButton?.cancelConfirmation?.()
                                     dockPinLeftButton?.cancelConfirmation?.()
                                     dockPinRightButton?.cancelConfirmation?.()
@@ -3454,7 +3457,7 @@ ApplicationWindow {
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
                                 function footerControls() {
-                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
+                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton, dockOpen]
                                         .filter(control => control.visible)
                                 }
                                 function clearRememberedFocus() {
@@ -4211,6 +4214,20 @@ ApplicationWindow {
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinRight, 1)
                                             }
                                         }
+                                    }
+                                    DockMenuLaunchItem {
+                                        id: dockOpen
+                                        menu: windowsMenu
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.samePinnedApplication && windowsMenu.desktopActionOwnerAvailable
+                                            && applicationInfo.launch_state === "stopped" && launchFingerprint.length > 0
+                                            && launchFingerprint === applicationInfo.entry_fingerprint
+                                        text: qsTr("Open")
+                                        Accessible.description: qsTr("Open %1 from the Dock.").arg(applicationInfo.name)
+                                        launchTarget: windowsMenu.dockActionDesktop
+                                        launchFingerprint: windowsMenu.dockActionFingerprint
+                                        launchOwnerKey: "dock-open:" + windowsMenu.dockActionRow + ":" + windowsMenu.dockActionInstance
+                                        launchError: qsTr("Could not open the application.")
                                     }
                                     Item {
                                         Layout.fillWidth: true
