@@ -77,6 +77,13 @@ def exercise(desk, home, record):
         expect(path)
         wait(lambda: not menu() and ui()['listingFocused'], 'the history closes and Files list regains focus')
 
+    def filter_history(query, *, backwards, count):
+        wait(lambda: (view := menu()) and view['filter']['focused'], 'the history filter has focus')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', query)
+        wait(lambda: (view := menu()) and view['query'] == query, 'the history captures the query')
+        return expect_menu(backwards, count)
+
     expect(home)
     go(first)
     row = wait(lambda: next((item['geometry'] for item in ui().get('visibleRows', ())
@@ -100,6 +107,32 @@ def exercise(desk, home, record):
     expect(latest)
     wait(lambda: not menu() and ui()['listingFocused'], 'the keyboard jump returns to the file list')
     record('the Forward shortcut and keyboard choose a later entry without truncating history')
+
+    back_menu(3)
+    desk.send('key', 'Tab')
+    filter_history('missing-history-entry', backwards=True, count=0)
+    desk.send('key', 'Return')
+    expect(latest)
+    assert menu()['count'] == 0 and not ui()['nameFilterOpen']
+    filter_history('  TARGET/shared  ', backwards=True, count=1)
+    path_entry(second)
+    desk.send('key', 'Down')
+    wait(lambda: (view := menu()) and any(row['geometry']['focused'] for row in view['rows']),
+         'Down moves focus to the matching location')
+    desk.send('key', 'Return')
+    expect(second)
+    wait(lambda: not menu() and ui()['listingFocused'], 'the filtered jump returns to the file list')
+    record('Tab searches the full path case-insensitively and activates the original Back entry')
+
+    desk.send('key', 'alt+shift+Right')
+    assert expect_menu(False, 1)['query'] == ''
+    desk.send('key', 'ctrl+f')
+    filter_history('current', backwards=False, count=1)
+    assert not ui()['nameFilterOpen']
+    desk.send('key', 'Return')
+    expect(latest)
+    wait(lambda: not menu() and ui()['listingFocused'], 'the filtered Forward jump returns to the file list')
+    record('Ctrl+F filters Forward history and Enter selects its first match')
 
     move_to(ui()['back'])
     desk.send('mousedown', 1)
@@ -164,9 +197,14 @@ def exercise(desk, home, record):
     else:
         raise AssertionError('Forward History… did not receive compact Actions focus')
     desk.send('key', 'Return')
-    expect_menu(False, count)
+    view = expect_menu(False, count)
+    desk.click(desk.window(FILES), view['filter'])
+    view = filter_history('Source/Shared', backwards=False, count=1)
+    matching = path_entry(first)
+    assert matching['y'] >= view['viewport']['y']
+    assert matching['y'] + matching['height'] <= view['viewport']['y'] + view['viewport']['height']
     choose(first)
-    record('compact Actions opens history and a visible history row stays clickable')
+    record('compact Actions opens history and the filtered location remains visible and clickable')
 
     go(branch)
     wait(lambda: not ui().get('forward', {}).get('enabled', True), 'the old forward branch is no longer available')

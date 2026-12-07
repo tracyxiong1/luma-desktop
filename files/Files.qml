@@ -323,7 +323,7 @@ ApplicationWindow {
     }
     Popup {
         id: navigationHistory
-        parent: root.contentItem
+        parent: Overlay.overlay
         popupType: Popup.Item
         margins: 4
         padding: 4
@@ -332,9 +332,14 @@ ApplicationWindow {
         dim: false
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width: Math.min(432, parent.width - 2 * margins)
-        height: Math.min(entries.length * entryHeight + 2 * padding, 320, parent.height - 2 * margins)
+        height: Math.min(entries.length * entryHeight + historyFilter.height + 4 + 2 * padding,
+                         320, parent.height - 2 * margins)
         readonly property int entryHeight: 32
         property var entries: []
+        readonly property var matches: {
+            const query = historyFilter.text.trim().toLowerCase()
+            return query ? entries.filter(entry => entry.path.toLowerCase().includes(query)) : entries
+        }
         property string revision: ""
         property bool backwards: false
         property bool visited: false
@@ -356,7 +361,7 @@ ApplicationWindow {
         }
         function visit(index) {
             if (!opened || !root.active || revision !== browser.navigationRevision) return
-            const entry = entries[index]
+            const entry = matches[index]
             if (!entry) return
             visited = true
             if (!browser.visitHistory(revision, entry.position)) visited = false
@@ -364,6 +369,7 @@ ApplicationWindow {
         }
         onOpened: historyList.moveTo(0)
         onClosed: {
+            historyFilter.clear()
             entries = []
             revision = ""
             if (visited && root.active) Qt.callLater(root.focusFiles)
@@ -373,64 +379,116 @@ ApplicationWindow {
             enabled: navigationHistory.visible
             function onPathChanged() { navigationHistory.close() }
         }
-        contentItem: ListView {
-            id: historyList
-            clip: true
-            focus: true
-            keyNavigationEnabled: false
-            model: navigationHistory.entries
-            boundsBehavior: Flickable.StopAtBounds
-            Accessible.role: Accessible.List
-            Accessible.name: navigationHistory.backwards ? qsTr("Back history") : qsTr("Forward history")
-            ScrollBar.vertical: ScrollBar {}
-            function moveTo(index) {
-                if (count === 0) return
-                currentIndex = Math.max(0, Math.min(index, count - 1))
-                positionViewAtIndex(currentIndex, ListView.Contain)
-                forceLayout()
-                if (currentItem) currentItem.forceActiveFocus(Qt.TabFocusReason)
-            }
-            Keys.onPressed: event => {
-                let index = currentIndex
-                const page = Math.max(1, Math.floor(height / navigationHistory.entryHeight))
-                switch (event.key) {
-                case Qt.Key_Up: index--; break
-                case Qt.Key_Down: index++; break
-                case Qt.Key_Home: index = 0; break
-                case Qt.Key_End: index = count - 1; break
-                case Qt.Key_PageUp: index -= page; break
-                case Qt.Key_PageDown: index += page; break
-                case Qt.Key_Return:
-                case Qt.Key_Enter:
-                    if (!event.isAutoRepeat) navigationHistory.visit(index)
+        contentItem: Item {
+            TextField {
+                id: historyFilter
+                anchors.left: parent.left
+                anchors.right: parent.right
+                placeholderText: qsTr("Filter history by path")
+                Accessible.name: placeholderText
+                onTextEdited: historyList.positionViewAtBeginning()
+                Keys.onPressed: event => {
+                    if (inputMethodComposing) return
+                    switch (event.key) {
+                    case Qt.Key_Down:
+                    case Qt.Key_Tab:
+                        historyList.moveTo(0)
+                        break
+                    case Qt.Key_Up:
+                    case Qt.Key_Backtab:
+                        historyList.moveTo(historyList.count - 1)
+                        break
+                    case Qt.Key_Return:
+                    case Qt.Key_Enter:
+                        if (!event.isAutoRepeat) navigationHistory.visit(0)
+                        break
+                    default: return
+                    }
                     event.accepted = true
-                    return
-                default: return
                 }
-                event.accepted = true
-                moveTo(index)
             }
-            delegate: ItemDelegate {
-                id: entry
-                required property int index
-                required property var modelData
-                width: historyList.width - (historyList.ScrollBar.vertical.visible ? historyList.ScrollBar.vertical.width : 0)
+            Label {
+                anchors.top: historyList.top
+                anchors.left: parent.left
+                anchors.leftMargin: 8
                 height: navigationHistory.entryHeight
-                text: modelData.path
-                highlighted: ListView.isCurrentItem
-                Accessible.role: Accessible.ListItem
-                Accessible.name: text
-                Accessible.selectable: true
-                Accessible.selected: highlighted
-                Accessible.onPressAction: navigationHistory.visit(index)
-                onClicked: navigationHistory.visit(index)
-                contentItem: Label {
-                    text: entry.text
-                    textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
-                    verticalAlignment: Text.AlignVCenter
-                    color: entry.highlighted ? entry.palette.highlightedText : entry.palette.text
-                    Accessible.ignored: true
+                visible: historyList.count === 0
+                text: qsTr("No matching locations")
+                verticalAlignment: Text.AlignVCenter
+            }
+            ListView {
+                id: historyList
+                anchors.top: historyFilter.bottom
+                anchors.topMargin: 4
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                clip: true
+                keyNavigationEnabled: false
+                model: navigationHistory.matches
+                boundsBehavior: Flickable.StopAtBounds
+                Accessible.role: Accessible.List
+                Accessible.name: navigationHistory.backwards ? qsTr("Back history") : qsTr("Forward history")
+                ScrollBar.vertical: ScrollBar {}
+                function moveTo(index) {
+                    if (count === 0) return
+                    currentIndex = Math.max(0, Math.min(index, count - 1))
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+                    forceLayout()
+                    if (currentItem) currentItem.forceActiveFocus(Qt.TabFocusReason)
+                }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) {
+                        if (!event.isAutoRepeat) historyFilter.forceActiveFocus(Qt.ShortcutFocusReason)
+                        event.accepted = true
+                        return
+                    }
+                    let index = currentIndex
+                    const page = Math.max(1, Math.floor(height / navigationHistory.entryHeight))
+                    switch (event.key) {
+                    case Qt.Key_Tab:
+                    case Qt.Key_Backtab:
+                        historyFilter.forceActiveFocus(Qt.TabFocusReason)
+                        event.accepted = true
+                        return
+                    case Qt.Key_Up: index--; break
+                    case Qt.Key_Down: index++; break
+                    case Qt.Key_Home: index = 0; break
+                    case Qt.Key_End: index = count - 1; break
+                    case Qt.Key_PageUp: index -= page; break
+                    case Qt.Key_PageDown: index += page; break
+                    case Qt.Key_Return:
+                    case Qt.Key_Enter:
+                        if (!event.isAutoRepeat) navigationHistory.visit(index)
+                        event.accepted = true
+                        return
+                    default: return
+                    }
+                    event.accepted = true
+                    moveTo(index)
+                }
+                delegate: ItemDelegate {
+                    id: entry
+                    required property int index
+                    required property var modelData
+                    width: historyList.width - (historyList.ScrollBar.vertical.visible ? historyList.ScrollBar.vertical.width : 0)
+                    height: navigationHistory.entryHeight
+                    text: modelData.path
+                    highlighted: ListView.isCurrentItem
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: text
+                    Accessible.selectable: true
+                    Accessible.selected: highlighted
+                    Accessible.onPressAction: navigationHistory.visit(index)
+                    onClicked: navigationHistory.visit(index)
+                    contentItem: Label {
+                        text: entry.text
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        verticalAlignment: Text.AlignVCenter
+                        color: entry.highlighted ? entry.palette.highlightedText : entry.palette.text
+                        Accessible.ignored: true
+                    }
                 }
             }
         }
@@ -6408,7 +6466,8 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             navigationHistory: navigationHistory.opened ? {backwards: navigationHistory.backwards,
                 count: historyList.count, current: historyList.currentIndex, contentY: historyList.contentY,
-                rows: navigationChoices, viewport: box(historyList)} : null,
+                rows: navigationChoices, viewport: box(historyList), filter: box(historyFilter),
+                query: historyFilter.text} : null,
             compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             fileActionsButton: box(actionsButton),
