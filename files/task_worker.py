@@ -263,6 +263,14 @@ def to_trash(source, mutate=rename_new, prepared=None):
 
 
 def trash_info_matches(item, *, allow_missing=False):
+    if item.get('metadata_missing'):
+        try:
+            os.lstat(item['info'])
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
     try:
         fd = os.open(item['info'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(fd, 'rb') as stream:
@@ -286,8 +294,9 @@ def restore_trash(item, destination, mutate=rename_new, *, allow_missing_info=Fa
     mutate(item['path'],destination)
     if not trash_info_matches(item, allow_missing=allow_missing_info):
         raise ValueError('Trash information changed during restoration; it has been kept')
-    Path(item['info']).unlink(missing_ok=True)
-    sync_directory(Path(item['info']).parent)
+    if not item.get('metadata_missing'):
+        Path(item['info']).unlink(missing_ok=True)
+        sync_directory(Path(item['info']).parent)
 
 
 def file_attributes(path):
@@ -672,7 +681,7 @@ class Task:
         if bindings is None:
             secure_dir(info.parent)
             secure_dir(target.parent)
-        if exists(target) or (exists(info) and not allow_existing_info):
+        if exists(target) or (exists(info) and (item.get('metadata_missing') or not allow_existing_info)):
             raise DestinationOccupied('The original Trash slot is occupied; nothing was overwritten.')
 
         created = False
@@ -683,6 +692,10 @@ class Task:
                 check_directory_bindings(item)
             except ValueError as error:
                 raise DestinationOccupied(changed) from error
+            if item.get('metadata_missing'):
+                if not trash_info_matches(item):
+                    raise DestinationOccupied('Trash metadata is occupied; nothing was overwritten.')
+                return
             temporary = info.with_name('.luma-trashinfo-' + uuid.uuid4().hex)
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
@@ -977,16 +990,21 @@ class Task:
             return
         if request['operation'] == 'restore_trash':
             from trash_entries import restore_entry
-            item, destination, _ = restore_entry(request['trash_entry'])
+            folder = request.get('restore_folder')
+            item, destination, _ = restore_entry(request['trash_entry'], folder)
+            changed = ('The selected destination folder changed. Open Restore To again.' if folder is not None
+                       else 'The original folder changed. Refresh Trash and try again.')
             if str(destination) != request['destination']:
-                raise ValueError('The original folder changed. Refresh Trash and try again.')
-            opened = self.open_destination_parent(destination.parent, request['target_parent_identity'],
-                                                  'The original folder changed. Refresh Trash and try again.')
+                raise ValueError(changed)
+            opened = self.open_destination_parent(destination.parent, request['target_parent_identity'], changed)
             if exists(destination):
-                raise ValueError('The original location is occupied. The item remains in Trash.')
+                location = 'The selected destination' if folder is not None else 'The original location'
+                raise ValueError(location+' is occupied. The item remains in Trash.')
             if opened.st_dev != item['identity']['dev']:
                 self.restore_across_filesystems(item, destination)
                 return
+            if folder is not None:
+                reject_mounts(item['path'])
             self.channel.poll()
             self.update('committing')
             self.restore(item, destination, publish_to_destination=True)

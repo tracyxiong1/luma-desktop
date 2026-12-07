@@ -52,6 +52,7 @@ class FileTasks(QObject):
         self._trash_targets = {}
         self._trash_empty_request = None
         self._trash_empty_plan = None
+        self._trash_restore_to = None
         self._queue_view = None
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
@@ -167,7 +168,8 @@ class FileTasks(QObject):
                 self._trash_targets[item_id] = item
                 rows.append(dict(id=item_id, position=position, name=display(Path(original or item['path']).name),
                                  location=display(original), deleted=item.get('deletion', ''),
-                                 can_restore=bool(original)))
+                                 can_restore=bool(original),
+                                 can_restore_to=bool(original) or 'info_identity' not in item))
             self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'], items=rows)
 
         self.sidecar(dict(operation='trash_page', id=request, page=page), returned)
@@ -176,6 +178,7 @@ class FileTasks(QObject):
     def dismissTrash(self):
         self._trash_request = None
         self.discardEmptyTrash()
+        self._trash_restore_to = None
         self._trash_view = {}
         self._trash_targets.clear()
         self.changed.emit()
@@ -187,6 +190,44 @@ class FileTasks(QObject):
             return False
         self._message = ''
         self.enqueue('restore_trash', [item])
+        return True
+
+    @Slot(str, result=bool)
+    def prepareRestoreTrashTo(self, item_id):
+        item = self._trash_targets.get(item_id)
+        if (self.closing or self.trashView['loading'] or not item
+                or (not item.get('original') and 'info_identity' in item)):
+            return False
+        tab = self.browser.current
+        self._trash_restore_to = item_id, tab.path, tab.directory_identity
+        return True
+
+    @Slot(result=str)
+    def restoreTrashFolder(self):
+        return display(self._trash_restore_to[1]) if self._trash_restore_to else ''
+
+    @Slot(str, result=bool)
+    def validRestoreTrashFolder(self, folder):
+        return os.path.isabs(folder) and '\0' not in folder
+
+    @Slot()
+    def discardRestoreTrashTo(self):
+        self._trash_restore_to = None
+
+    @Slot(str, result=bool)
+    def restoreTrashTo(self, folder):
+        if (self.closing or self.trashView['loading'] or not self._trash_restore_to
+                or not self.validRestoreTrashFolder(folder)):
+            return False
+        item_id, initial, identity = self._trash_restore_to
+        if not (item := self._trash_targets.get(item_id)):
+            return False
+        options = dict(restore_folder=folder)
+        if folder == display(initial):
+            options.update(restore_folder=initial, restore_folder_identity=identity)
+        self.discardRestoreTrashTo()
+        self._message = ''
+        self.enqueue('restore_trash', [item], **options)
         return True
 
     @Slot(str, result=bool)

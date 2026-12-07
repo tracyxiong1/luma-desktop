@@ -185,8 +185,32 @@ def current_entry(selected):
     return current, base, home
 
 
-def restore_entry(selected):
+def restore_entry(selected, folder=None, folder_identity=None):
     current, base, home = current_entry(selected)
+    if folder is not None:
+        if not os.path.isabs(folder) or '\0' in folder:
+            raise ValueError('Enter an absolute destination folder path.')
+        try:
+            parent = Path(folder).resolve(strict=True)
+            parent_identity = stat_identity(parent.lstat())
+        except (OSError, RuntimeError) as error:
+            raise ValueError('The selected destination folder is no longer available.') from error
+        if not stat.S_ISDIR(parent_identity['mode']):
+            raise ValueError('Choose a folder for the restored item.')
+        if folder_identity and any(parent_identity[key] != folder_identity[key] for key in ('dev', 'ino')):
+            raise ValueError('The selected destination folder changed. Open Restore To again.')
+        for root, _, _ in trash_roots():
+            if open_trash(root) and parent.is_relative_to(root.resolve()):
+                raise ValueError('Choose a destination outside Trash.')
+        if current.get('info_text'):
+            name = Path(current['original']).name
+        elif 'info_identity' not in current and 'info_identity' not in selected:
+            name = Path(current['path']).name
+            current['metadata_missing'] = True
+        else:
+            raise ValueError('The Trash information could not be verified. The item has been kept.')
+        current['trash_directories'] = directory_bindings(current)
+        return current, parent/name, parent_identity
     if not current.get('info_text'):
         raise ValueError('The original location is unavailable.')
     original = Path(current['original'])

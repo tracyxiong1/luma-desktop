@@ -395,9 +395,12 @@ def enqueue(request,channel,directory):
             continue
         if operation == 'restore_trash':
             from trash_entries import restore_entry
-            current, destination, parent = restore_entry(item)
+            folder = request.get('restore_folder')
+            current, destination, parent = restore_entry(item, folder, request.get('restore_folder_identity'))
             child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
                          destination=str(destination), trash_entry=item, target_parent_identity=parent)
+            if folder is not None:
+                child['restore_folder'] = folder
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         if operation == 'purge_trash':

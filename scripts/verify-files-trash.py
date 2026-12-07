@@ -48,7 +48,8 @@ def fixture(home, trash, volume=None):
     return report, raw, stale
 
 
-def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False):
+def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
+             restore_to=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -101,6 +102,118 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if restore_to:
+        destination = (volume or home)/'Recovered'
+        destination.mkdir()
+        same_device = destination.stat().st_dev == (trash/'files').stat().st_dev
+        missing_original = raw.parent/'Missing folder'/raw.name
+        raw_info = trash/'info/second.trashinfo'
+        raw_info.write_text('[Trash Info]\nPath='+quote_from_bytes(os.fsencode(missing_original))
+                            +'\nDeletionDate=2026-12-07T11:59:00\n')
+        raw_metadata = raw_info.read_bytes()
+        drawn_name = os.fsencode(raw.name).decode('utf-8', 'replace')
+        orphan = trash/'files/Unpaired.bin'
+        orphan_ino = orphan.stat().st_ino
+
+        def open_to(name):
+            button = wait(lambda: (row := entry(name))['restoreTo'].get('enabled') and row['restoreTo'],
+                          f'Restore To is available for {name}')
+            click(button)
+            wait(lambda: ui()['trashRestoreToVisible'] and ui()['trashRestoreToField']['focused'],
+                 'the destination field is focused')
+            assert ui()['trashRestoreToFolder'] == str(home)
+
+        def edit(folder):
+            desk.send('key', 'ctrl+a')
+            desk.send('type', '--clearmodifiers', '--', str(folder))
+            wait(lambda: ui()['trashRestoreToFolder'] == str(folder), 'the destination path is entered')
+
+        def send_to(folder):
+            edit(folder)
+            control('trashRestoreToAccept')
+            wait(lambda: not ui()['trashVisible'] and not ui()['trashRestoreToVisible'],
+                 'the alternate-folder restore is submitted')
+
+        action('openTrash')
+        page(0, 67)
+        open_to(report.name)
+        edit('relative/folder')
+        assert not ui()['trashRestoreToAccept']['enabled']
+        control('trashRestoreToCancel')
+        wait(lambda: not ui()['trashRestoreToVisible'] and ui()['trashVisible'],
+             'cancelling returns to the same Trash page')
+        assert (trash/'files/first').read_bytes() == b'trashed report'
+        record('the destination opens at the current folder, rejects relative paths, and Cancel keeps the item')
+
+        open_to(drawn_name)
+        open_result = destination/raw.name
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash-restore-to.png',
+                    desk.session['host_window'])
+        send_to(destination)
+        error('Restored from Trash.')
+        assert open_result.read_bytes() == b'raw pathname' and not raw_info.exists()
+        assert not missing_original.exists() and not missing_original.parent.exists()
+        control('undoTask')
+        wait(lambda: (trash/'files/second').is_file() and not state()['task_busy'],
+             'Undo restores the original Trash slot')
+        assert not open_result.exists() and raw_info.read_bytes() == raw_metadata
+        record('a missing original parent is bypassed, the raw filename is preserved and Undo restores its exact metadata')
+
+        action('openTrash')
+        page(0, 67)
+        open_to(report.name)
+        existing = destination/report.name
+        existing.write_bytes(b'keep this destination')
+        send_to(destination)
+        error('The selected destination is occupied')
+        assert existing.read_bytes() == b'keep this destination' and report.read_bytes() == b'existing original location'
+        assert (trash/'files/first').read_bytes() == b'trashed report'
+        record('the alternate restore preserves both ends when the chosen name is occupied')
+
+        action('openTrash')
+        page(0, 67)
+        open_to(report.name)
+        send_to(trash/'files')
+        error('Choose a destination outside Trash')
+        assert (trash/'files/first').read_bytes() == b'trashed report'
+        record('the restore declines an explicit path inside the Trash store')
+
+        action('openTrash')
+        page(0, 67)
+        control('trashNext')
+        page(1, 67)
+        assert not entry(orphan.name)['restore']
+        open_to(orphan.name)
+        send_to(destination)
+        error('Restored from Trash.')
+        recovered = destination/orphan.name
+        assert recovered.read_bytes() == b'recoverable emergency data'
+        orphan_info = trash/'info/Unpaired.bin.trashinfo'
+        assert not orphan_info.exists() and not orphan.exists()
+        if same_device:
+            assert recovered.stat().st_ino == orphan_ino
+        control('undoTask')
+        wait(lambda: orphan.is_file() and not state()['task_busy'], 'Undo puts the orphan back')
+        assert orphan.read_bytes() == b'recoverable emergency data'
+        assert not recovered.exists() and not orphan_info.exists()
+        record('the orphan can be rescued under its stored name and undone without synthesizing Trash information')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, 67)
+        open_to(report.name)
+        control('trashRestoreToCancel')
+        wait(lambda: not ui()['trashRestoreToVisible'] and ui()['trashVisible'],
+             'the compact destination dialog dismisses through its visible button')
+        assert not list(destination.glob('.luma-task-*')) and not list(trash.glob('.luma-retired-*'))
+        record('the 320 × 240 destination field and Cancel remain reachable and no transfer stage remains')
+        return
 
     if empty:
         files = trash/'files'
@@ -439,19 +552,20 @@ def main():
     parser.add_argument('--undo-restore', action='store_true')
     parser.add_argument('--purge', action='store_true', help='verify explicit permanent deletion of isolated test items')
     parser.add_argument('--empty', action='store_true', help='verify clearing a confirmed snapshot of isolated test items')
+    parser.add_argument('--restore-to', action='store_true', help='verify alternate-folder and orphan Trash restoration')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
-    if args.empty and (args.purge or args.undo_restore):
-        parser.error('--empty uses a separate Trash fixture')
+    if sum((args.empty, args.purge, args.undo_restore, args.restore_to)) > 1:
+        parser.error('each specialized workflow uses a separate Trash fixture')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
-                  purge=args.purge, empty=args.empty,
+                  purge=args.purge, empty=args.empty, restore_to=args.restore_to,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -468,7 +582,8 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
-                         args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty)
+                         args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
+                         args.restore_to)
             finally:
                 if client:
                     client.close(control)

@@ -2462,6 +2462,19 @@ ApplicationWindow {
                             onClicked: root.restoreTrashItem(modelData.id)
                         }
                         Button {
+                            objectName: "restore-trash-to-" + modelData.id
+                            text: qsTr("Restore To…")
+                            Accessible.description: modelData.name
+                            visible: modelData.can_restore_to
+                            enabled: !trashBrowser.view.loading
+                            onClicked: {
+                                if (!fileTasks.prepareRestoreTrashTo(modelData.id)) return
+                                trashRestoreTo.itemName = modelData.name
+                                trashRestoreFolder.text = fileTasks.restoreTrashFolder()
+                                trashRestoreTo.open()
+                            }
+                        }
+                        Button {
                             objectName: "delete-trash-" + modelData.id
                             text: trashBrowser.shortPanel ? qsTr("Delete…") : qsTr("Delete Permanently…")
                             Accessible.name: qsTr("Delete permanently")
@@ -2476,6 +2489,50 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+        }
+    }
+    FileTaskDialog {
+        id: trashRestoreTo
+        property string itemName
+        readonly property bool validFolder: fileTasks.validRestoreTrashFolder(trashRestoreFolder.text)
+        title: qsTr("Restore To")
+        shortHeading: qsTr("Restore %1 to folder").arg(itemName)
+        regularWidth: Math.min(500, root.contentItem.width - 24)
+        regularHeight: Math.min(180, root.contentItem.height - 16)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            const button = standardButton(Dialog.Ok)
+            button.text = qsTr("Restore")
+            button.enabled = Qt.binding(() => trashRestoreTo.validFolder)
+            trashRestoreFolder.forceActiveFocus(Qt.OtherFocusReason)
+            trashRestoreFolder.selectAll()
+        }
+        onRejected: {
+            fileTasks.discardRestoreTrashTo()
+            Qt.callLater(() => trashContents.forceActiveFocus(Qt.OtherFocusReason))
+        }
+        onAccepted: {
+            if (!fileTasks.restoreTrashTo(trashRestoreFolder.text)) return
+            trashBrowser.close()
+            Qt.callLater(root.focusFiles)
+        }
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                visible: !trashRestoreTo.shortPanel
+                text: trashRestoreTo.itemName
+                textFormat: Text.PlainText
+                elide: Text.ElideMiddle
+            }
+            TextField {
+                id: trashRestoreFolder
+                Layout.fillWidth: true
+                objectName: "trash-restore-folder"
+                placeholderText: qsTr("Absolute folder path")
+                Accessible.name: qsTr("Destination folder")
+                selectByMouse: true
+                onAccepted: if (trashRestoreTo.validFolder) trashRestoreTo.accept()
             }
         }
     }
@@ -4789,10 +4846,12 @@ ApplicationWindow {
                     if (!row.objectName || row.objectName.indexOf("trash-item-") !== 0) continue;
                     const actions = row.children.find(item => item.objectName === "trash-item-actions");
                     if (!actions) continue;
-                    const restore = actions.children.find(item => item.objectName && item.objectName.indexOf("restore-trash-") === 0);
+                    const restore = actions.children.find(item => item.objectName === "restore-trash-" + row.modelData.id);
+                    const restoreTo = actions.children.find(item => item.objectName === "restore-trash-to-" + row.modelData.id);
                     const purge = actions.children.find(item => item.objectName && item.objectName.indexOf("delete-trash-") === 0);
                     trashRows.push({name: row.modelData.name, location: row.modelData.location,
                         deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
+                        restoreTo: restoreTo && restoreTo.visible ? box(restoreTo) : ({}),
                         purge: purge ? box(purge) : ({})});
                 }
             }
@@ -4828,6 +4887,11 @@ ApplicationWindow {
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
             emptyTrash: trashBrowser.visible ? box(emptyTrash) : ({}),
             emptyTrashCount: trashDelete.visible ? trashDelete.emptyCount : 0,
+            trashRestoreToVisible: trashRestoreTo.visible,
+            trashRestoreToAccept: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Ok)) : ({}),
+            trashRestoreToCancel: trashRestoreTo.visible ? box(trashRestoreTo.standardButton(Dialog.Cancel)) : ({}),
+            trashRestoreToField: trashRestoreTo.visible ? box(trashRestoreFolder) : ({}),
+            trashRestoreToFolder: trashRestoreTo.visible ? trashRestoreFolder.text : "",
             trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
             trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),
             trashDeleteCancel: trashDelete.visible ? box(trashDeleteCancel) : ({}),

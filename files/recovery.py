@@ -123,11 +123,15 @@ def inspect(request, channel, directory):
                 if info:
                     item=trash_item_at_location(info, binding)
                     check_directory_bindings(item)
-                    if not item.get('info_text'):raise Blocked('Trash metadata is incomplete. Inspect its recorded locations manually.')
+                    missing = item.get('metadata_missing', False)
+                    if not missing and not item.get('info_text'):
+                        raise Blocked('Trash metadata is incomplete. Inspect its recorded locations manually.')
                     meta=Path(item['info'])
-                    current=meta.read_text() if meta.exists() else None
+                    if missing and not w.trash_info_matches(item):
+                        raise Blocked('Trash metadata was added. Recovery has kept the item.')
+                    current=meta.read_text() if not missing and meta.exists() else None
                     plan.setdefault('metadata',{})[str(meta)]=current
-                    if current is None and info['action']=='trash':
+                    if not missing and current is None and info['action']=='trash':
                         plan.setdefault('warnings',[]).append('Trash information is missing. Recovery uses the task record for the original location.')
                     if current is not None and current!=item['info_text']:
                         raise Blocked('Trash metadata changed. Recovery has kept the item.')
@@ -202,7 +206,7 @@ def apply(request, channel, directory):
             if info and info['action']=='trash':
                 item=trash_item_at_location(info, binding);meta=Path(item['info'])
                 check_directory_bindings(item)
-                if not w.exists(item['path']) and w.trash_info_matches(item):
+                if not item.get('metadata_missing') and not w.exists(item['path']) and w.trash_info_matches(item):
                     meta.unlink();w.sync_directory(meta.parent)
         if value.get('retired') and not value.get('retired_removed'):
             retirement = w.recorded_retirement(value)
