@@ -1083,7 +1083,10 @@ def undo(request, channel, directory):
         if operation in ('copy', 'mkdir'):
             value['undo_trash'] = task.trash(output, 'undo_trash', expected_source=current, expected_contents=value)
         elif operation == 'trash':
-            task.restore(value['trash'], source, expected_source=current, expected_contents=value)
+            # The completed Trash output was already checked against its inode,
+            # metadata and content digest. Returning it to Trash updates ctime.
+            item = dict(value['trash'], identity=current)
+            task.restore(item, source, expected_contents=value)
         elif operation == 'restore_trash':
             task.retrash(output, value['restored_trash'], expected_source=current, expected_contents=value)
         elif value.get('source_trash'):
