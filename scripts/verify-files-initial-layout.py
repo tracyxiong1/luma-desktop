@@ -370,13 +370,15 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     def toolbar_focus(control):
         desk.send('key', 'ctrl+l')
         wait(lambda: ui()['address']['focused'], 'the address field has keyboard focus')
-        steps = [
-            ('Refresh', lambda view: view['refresh']['focused']),
+        steps = [('Refresh', lambda view: view['refresh']['focused'])]
+        if ui().get('nameFilterButton'):
+            steps.append(('Filter folder names', lambda view: view['nameFilterButton']['focused']))
+        steps.extend((
             ('the active tab', lambda view: any(tab['geometry']['focused'] for tab in view['tabTargets'])),
             ('New tab', lambda view: view['newTab']['focused']),
             ('Close tab', lambda view: view['closeTab']['focused']),
             ('Places', lambda view: view['compactPlacesButton']['focused']),
-        ]
+        ))
         if control == 'compactActionsButton':
             steps.append(('Actions', lambda view: view['compactActionsButton']['focused']))
         for label, focused in steps:
