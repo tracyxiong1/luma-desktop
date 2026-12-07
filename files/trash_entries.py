@@ -1,5 +1,6 @@
-"""Read existing freedesktop Trash entries without creating or opening their payloads."""
+"""Read and validate existing freedesktop Trash entries."""
 
+from contextlib import ExitStack
 from datetime import datetime
 from hashlib import sha256
 import os
@@ -114,6 +115,7 @@ def entry(root, base, home, name, identity):
     value = dict(path=str(path), identity=identity, info=str(info))
     try:
         if private_directory(info.parent):
+            value['info_identity'] = stat_identity(info.lstat())
             value.update(read_info(info, base, home))
     except (OSError, ValueError, KeyError):
         pass
@@ -150,7 +152,7 @@ def snapshot(channel, page):
     return dict(page=page, pages=pages, total=len(rows), items=rows[page*PAGE_SIZE:(page+1)*PAGE_SIZE])
 
 
-def restore_entry(selected):
+def current_entry(selected):
     path = Path(selected['path'])
     root = path.parent.parent
     if not path.name or path.parent != root/'files' or not open_trash(root):
@@ -164,9 +166,15 @@ def restore_entry(selected):
         current = entry(root, base, home, path.name, stat_identity(path.lstat()))
     except OSError as error:
         raise ValueError('The Trash item has changed. Refresh Trash and try again.') from error
-    if (not current.get('info_text') or any(current.get(key) != selected.get(key)
-                                           for key in ('identity', 'original', 'info_digest'))):
+    if any(current.get(key) != selected.get(key) for key in ('identity', 'original', 'info_digest')):
         raise ValueError('The Trash item has changed. Refresh Trash and try again.')
+    return current, base, home
+
+
+def restore_entry(selected):
+    current, base, home = current_entry(selected)
+    if not current.get('info_text'):
+        raise ValueError('The original location is unavailable.')
     original = Path(current['original'])
     try:
         parent = original.parent.resolve(strict=True)
@@ -177,3 +185,107 @@ def restore_entry(selected):
         raise ValueError('The original folder is no longer available.')
     current['trash_directories'] = directory_bindings(current)
     return current, parent/original.name, parent_identity
+
+
+def deletion_entry(selected):
+    current, _, _ = current_entry(selected)
+    metadata = current.get('info_identity')
+    if metadata != selected.get('info_identity'):
+        raise ValueError('The Trash information changed. Refresh Trash and try again.')
+    if metadata is not None:
+        info = Path(current['info']).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat_identity(info) != metadata):
+            raise ValueError('The Trash information is not a regular file you own.')
+    current['trash_directories'] = directory_bindings(current)
+    expected = selected.get('trash_directories')
+    if expected is not None and current['trash_directories'] != expected:
+        raise ValueError('The Trash location changed. Refresh Trash and try again.')
+    return current
+
+
+def mount_id(fd):
+    with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as info:
+        for key, _, value in (line.partition(':') for line in info):
+            if key == 'mnt_id':
+                return int(value)
+    raise ValueError('Could not verify the Trash mount.')
+
+
+def remove_tree(parent, name, expected, mount, poll, unlinked):
+    def checked_entry(directory, filename, identity):
+        actual = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+        if stat_identity(actual) != identity:
+            raise ValueError('A Trash item changed during deletion. The replacement has been kept.')
+        return actual
+
+    poll()
+    actual = checked_entry(parent, name, expected)
+    if not stat.S_ISDIR(expected['mode']):
+        os.unlink(name, dir_fd=parent)
+        if actual.st_nlink > 1:
+            unlinked.add((expected['dev'], expected['ino']))
+        return
+
+    fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if stat_identity(os.fstat(fd)) != expected:
+            raise ValueError('A Trash folder changed during deletion.')
+        if mount_id(fd) != mount:
+            raise ValueError('A mounted filesystem overlaps the Trash item. Its files have been kept.')
+        with os.scandir(fd) as entries:
+            children = [(item.name, stat_identity(item.stat(follow_symlinks=False))) for item in entries]
+        for child, identity in children:
+            # Unlinking another name for this inode may have changed only ctime.
+            current = stat_identity(os.stat(child, dir_fd=fd, follow_symlinks=False))
+            key = identity['dev'], identity['ino']
+            if key in unlinked and all(current[k] == value for k, value in identity.items() if k != 'ctime'):
+                identity = current
+            remove_tree(fd, child, identity, mount, poll, unlinked)
+        current = stat_identity(os.fstat(fd))
+        checked_entry(parent, name, current)
+        os.fsync(fd)
+        os.rmdir(name, dir_fd=parent)
+    finally:
+        os.close(fd)
+
+
+def delete_entry(selected, poll, before_delete):
+    from task_worker import reject_mounts
+
+    item = deletion_entry(selected)
+    source, info = Path(item['path']), Path(item['info'])
+    directories = item['trash_directories']
+    reject_mounts(source)
+    with ExitStack() as opened:
+        def open_directory(path, binding):
+            fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+            opened.callback(os.close, fd)
+            value = os.fstat(fd)
+            if (value.st_dev, value.st_ino) != (binding['dev'], binding['ino']):
+                raise ValueError('The Trash location changed. Refresh Trash and try again.')
+            return fd
+
+        files = open_directory(source.parent, directories['files'])
+        infos = open_directory(info.parent, directories['info'])
+
+        def metadata_identity():
+            try:
+                return stat_identity(os.stat(info.name, dir_fd=infos, follow_symlinks=False))
+            except FileNotFoundError:
+                return None
+
+        expected_metadata = item.get('info_identity')
+        if metadata_identity() != expected_metadata:
+            raise ValueError('The Trash information changed. Refresh Trash and try again.')
+        if expected_metadata is not None:
+            reject_mounts(info)
+        poll()
+        before_delete()
+        remove_tree(files, source.name, item['identity'], mount_id(files), poll, set())
+        os.fsync(files)
+        if expected_metadata is not None:
+            if metadata_identity() != expected_metadata:
+                raise ValueError('The payload was deleted. Changed Trash information has been kept.')
+            os.unlink(info.name, dir_fd=infos)
+            os.fsync(infos)

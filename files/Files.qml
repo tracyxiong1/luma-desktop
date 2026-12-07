@@ -2427,15 +2427,65 @@ ApplicationWindow {
                         text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
                         textFormat: Text.PlainText
                     }
-                    Button {
-                        objectName: "restore-trash-" + modelData.id
-                        text: qsTr("Restore")
-                        Accessible.description: modelData.location
-                        visible: modelData.can_restore
-                        enabled: !trashBrowser.view.loading
-                        onClicked: root.restoreTrashItem(modelData.id)
+                    RowLayout {
+                        objectName: "trash-item-actions"
+                        Button {
+                            objectName: "restore-trash-" + modelData.id
+                            text: qsTr("Restore")
+                            Accessible.description: modelData.location
+                            visible: modelData.can_restore
+                            enabled: !trashBrowser.view.loading
+                            onClicked: root.restoreTrashItem(modelData.id)
+                        }
+                        Button {
+                            objectName: "delete-trash-" + modelData.id
+                            text: qsTr("Delete Permanently…")
+                            Accessible.description: modelData.name
+                            enabled: !trashBrowser.view.loading
+                            onClicked: {
+                                trashDelete.itemId = modelData.id
+                                trashDelete.itemName = modelData.name
+                                trashDelete.open()
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+    FileTaskDialog {
+        id: trashDelete
+        property string itemId
+        property string itemName
+        title: qsTr("Delete Permanently")
+        shortHeading: itemName
+        regularWidth: Math.min(440, root.contentItem.width - 24)
+        regularHeight: Math.min(174, root.contentItem.height - 16)
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            standardButton(Dialog.Ok).text = qsTr("Delete")
+            standardButton(Dialog.Cancel).forceActiveFocus(Qt.OtherFocusReason)
+        }
+        onAccepted: {
+            if (fileTasks.deleteTrashItem(itemId)) {
+                trashBrowser.close()
+                Qt.callLater(root.focusFiles)
+            }
+        }
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                visible: !trashDelete.shortPanel
+                text: trashDelete.itemName
+                textFormat: Text.PlainText
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This will permanently delete the item from Trash.")
+                wrapMode: Text.WordWrap
             }
         }
     }
@@ -4691,9 +4741,13 @@ ApplicationWindow {
             if (trashBrowser.visible) {
                 for (let row of trashContents.view.contentItem.children) {
                     if (!row.objectName || row.objectName.indexOf("trash-item-") !== 0) continue;
-                    const restore = row.children.find(item => item.objectName && item.objectName.indexOf("restore-trash-") === 0);
+                    const actions = row.children.find(item => item.objectName === "trash-item-actions");
+                    if (!actions) continue;
+                    const restore = actions.children.find(item => item.objectName && item.objectName.indexOf("restore-trash-") === 0);
+                    const purge = actions.children.find(item => item.objectName && item.objectName.indexOf("delete-trash-") === 0);
                     trashRows.push({name: row.modelData.name, location: row.modelData.location,
-                        deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({})});
+                        deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
+                        purge: purge ? box(purge) : ({})});
                 }
             }
             const batchView = batchDetailsViewport.view;
@@ -4726,6 +4780,9 @@ ApplicationWindow {
             fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
             trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
+            trashDeleteVisible: trashDelete.visible, trashDeleteName: trashDelete.visible ? trashDelete.itemName : "",
+            trashDeleteAccept: trashDelete.visible ? box(trashDelete.standardButton(Dialog.Ok)) : ({}),
+            trashDeleteCancel: trashDelete.visible ? box(trashDelete.standardButton(Dialog.Cancel)) : ({}),
             trashNext: trashBrowser.visible ? box(trashNext) : ({}),
             trashClose: trashBrowser.visible ? box(trashBrowser.standardButton(Dialog.Close)) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,

@@ -500,7 +500,7 @@ class Task:
             if cancelled:
                 self.channel.cancelled = True
             state = 'cancelled' if cancelled else 'failed'
-            if self.value['mutations']:
+            if self.value['mutations'] or self.value.get('permanent_delete_started'):
                 state = 'needs_attention'
             final.update(message=task_error_message(error), undo_available=False)
 
@@ -964,6 +964,12 @@ class Task:
 
     def run(self, request):
         if request.get('preflight_error'):raise ValueError(request['preflight_error'])
+        if request['operation'] == 'purge_trash':
+            from trash_entries import delete_entry
+            delete_entry(request['trash_entry'], self.channel.poll,
+                         lambda: self.update('committing', permanent_delete_started=True))
+            self.update('completed', message='Deleted permanently.')
+            return
         if request['operation'] == 'mkdir':
             self.create_folder(request)
             return

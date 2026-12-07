@@ -20,7 +20,8 @@ BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual 
 READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
 def operation_name(operation):
-    return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash'}.get(operation, operation)
+    return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash',
+            'purge_trash': 'Delete permanently'}.get(operation, operation)
 
 
 class FileTasks(QObject):
@@ -161,8 +162,7 @@ class FileTasks(QObject):
             for position, item in enumerate(snapshot['items']):
                 item_id = str(uuid.uuid4())
                 original = item.get('original', '')
-                if original:
-                    self._trash_targets[item_id] = item
+                self._trash_targets[item_id] = item
                 rows.append(dict(id=item_id, position=position, name=display(Path(original or item['path']).name),
                                  location=display(original), deleted=item.get('deletion', ''),
                                  can_restore=bool(original)))
@@ -179,10 +179,19 @@ class FileTasks(QObject):
 
     @Slot(str, result=bool)
     def restoreTrashItem(self, item_id):
-        if self.closing or self._trash_request is not None or not (item := self._trash_targets.get(item_id)):
+        if (self.closing or self._trash_request is not None
+                or not (item := self._trash_targets.get(item_id)) or not item.get('original')):
             return False
         self._message = ''
         self.enqueue('restore_trash', [item])
+        return True
+
+    @Slot(str, result=bool)
+    def deleteTrashItem(self, item_id):
+        if self.closing or self._trash_request is not None or not (item := self._trash_targets.get(item_id)):
+            return False
+        self._message = ''
+        self.enqueue('purge_trash', [item])
         return True
 
     @Property(int,notify=changed)

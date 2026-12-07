@@ -48,7 +48,7 @@ def fixture(home, trash, volume=None):
     return report, raw, stale
 
 
-def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None):
+def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -101,6 +101,101 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None):
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if purge:
+        def begin_delete(name):
+            button = wait(lambda: (row := entry(name))['purge'].get('enabled') and row['purge'],
+                          f'Delete Permanently is enabled for {name}')
+            click(button)
+            wait(lambda: ui()['trashDeleteVisible'] and ui()['trashDeleteName'] == name,
+                 'the confirmation names the selected Trash item')
+
+        def confirm():
+            control('trashDeleteAccept')
+            wait(lambda: not ui()['trashDeleteVisible'] and not ui()['trashVisible'],
+                 'the confirmation and Trash close')
+
+        action('openTrash')
+        page(0, 67)
+        begin_delete(report.name)
+        assert ui()['trashDeleteCancel']['focused']
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash-delete.png',
+                    desk.session['host_window'])
+        desk.send('key', 'Return')
+        wait(lambda: not ui()['trashDeleteVisible'], 'Return activates the focused Cancel button')
+        assert ui()['trashVisible'] and (trash/'files/first').is_file()
+        assert (trash/'info/first.trashinfo').read_bytes() == original_report_info
+        record('the displayed Trash name and default Cancel are verified with real keyboard input')
+
+        begin_delete(stale.name)
+        changed = trash/'info/third.trashinfo'
+        changed.write_text(changed.read_text().replace('Stale.txt', 'New.txt'))
+        confirm()
+        error('The Trash item has changed')
+        assert (trash/'files/third').read_bytes() == b'keep the changed metadata'
+        assert 'New.txt' in changed.read_text()
+        record('a metadata change after confirmation was opened preserves the original payload')
+
+        action('openTrash')
+        page(0, 67)
+        begin_delete(report.name)
+        source = trash/'files/first'
+        moved = home/'moved-original.txt'
+        source.rename(moved)
+        source.write_bytes(b'replacement payload')
+        confirm()
+        error('The Trash item has changed')
+        assert source.read_bytes() == b'replacement payload' and moved.read_bytes() == b'trashed report'
+        assert (trash/'info/first.trashinfo').read_bytes() == original_report_info
+        record('a replaced Trash payload is preserved with the original item and metadata')
+
+        source.unlink()
+        tree = source
+        tree.mkdir()
+        nested = tree/'nested'
+        nested.mkdir()
+        (tree/'linked-dir').symlink_to(report.parent, target_is_directory=True)
+        (nested/'data').write_bytes(b'hardlink contents')
+        (tree/'another-link').hardlink_to(nested/'data')
+        action('openTrash')
+        page(0, 67)
+        begin_delete(report.name)
+        confirm()
+        error('Deleted permanently.')
+        assert not tree.exists() and not (trash/'info/first.trashinfo').exists()
+        assert report.read_bytes() == b'existing original location' and moved.read_bytes() == b'trashed report'
+        assert not ui()['undoTask'].get('enabled')
+        batch = next(row for row in state()['batches'] if row['operation'] == 'purge_trash')
+        assert batch['state'] == 'completed' and not batch['can_undo_completed']
+        record('permanent deletion removes the directory, hard links and matched metadata without following symlinks')
+
+        action('openTrash')
+        page(0, 66)
+        control('trashNext')
+        page(1, 66)
+        assert not entry('Unpaired.bin')['restore']
+        begin_delete('Unpaired.bin')
+        confirm()
+        error('Deleted permanently.')
+        assert not (trash/'files/Unpaired.bin').exists()
+        assert changed.is_file() and (trash/'files/third').is_file()
+        record('an orphan without original metadata can be deleted without affecting its neighbors')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, 65)
+        begin_delete(os.fsencode(raw.name).decode('utf-8', 'replace'))
+        control('trashDeleteCancel')
+        wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'],
+             'the compact confirmation closes through its visible Cancel button')
+        assert (trash/'files/second').read_bytes() == b'raw pathname'
+        record('the short confirmation fits the window and its Cancel retains the selected item')
+        return
 
     action('openTrash')
     page(0, 67)
@@ -241,14 +336,17 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
     parser.add_argument('--undo-restore', action='store_true')
+    parser.add_argument('--purge', action='store_true', help='verify explicit permanent deletion of isolated test items')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
+    if args.purge and (args.undo_restore or args.cross_volume is not None):
+        parser.error('--purge uses a separate Trash fixture')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
+    result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None, purge=args.purge,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -265,7 +363,7 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
-                         args.screenshot, args.undo_restore, args.cross_volume)
+                         args.screenshot, args.undo_restore, args.cross_volume, args.purge)
             finally:
                 if client:
                     client.close(control)

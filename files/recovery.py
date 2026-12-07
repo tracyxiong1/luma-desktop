@@ -53,6 +53,10 @@ def inspect(request, channel, directory):
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');raw=path.read_bytes();value=json.loads(raw)
     plan=dict(target_id=task_id,actions=[],locations={},parents={},journal_sha256=hashlib.sha256(raw).hexdigest(),can_apply=False,message='')
+    if value.get('operation') == 'purge_trash' and value.get('state') in ('committing', 'needs_attention'):
+        plan.update(can_apply=True, message='Permanent deletion stopped. Review the remaining item in Trash. '
+                    'Confirm to close this receipt without deleting any more files.')
+        return seal_plan(plan)
     if w.retirement_pending(value):
         try:
             directory = w.checked_retirement(value)
@@ -162,6 +166,10 @@ def apply(request, channel, directory):
     binding = value.get('relocated_destination')
     task=object.__new__(w.Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
+    if value['operation'] == 'purge_trash':
+        channel.poll()
+        task.update('recovered', undo_available=False, message='Deletion reviewed. Remaining files were kept.')
+        return
     if w.retirement_pending(value):
         task.finish_retirement()
         return

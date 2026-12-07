@@ -157,7 +157,8 @@ def summary(db,batch_id):
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
-    value['can_undo_completed'] = bool(counts.get('completed') and not value['remaining']
+    value['can_undo_completed'] = bool(value['operation'] != 'purge_trash'
+                                       and counts.get('completed') and not value['remaining']
                                        and not counts.get('running') and not counts.get('needs_attention'))
     retry = db.execute('SELECT item FROM retries WHERE batch=?', (batch_id,)).fetchone()
     if retry is not None:
@@ -272,13 +273,14 @@ def history_view(directory, idle=False, page=None):
 
 def enqueue(request,channel,directory):
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
-    if operation not in ('copy','move','rename','trash','mkdir','restore_trash'):raise ValueError('Unknown batch operation')
+    if operation not in ('copy','move','rename','trash','mkdir','restore_trash','purge_trash'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     batch_rename = request.get('batch_rename_folder')
     if operation == 'rename' and len(items) != 1 and batch_rename is None:
         raise ValueError('Rename one item at a time')
     if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
     if operation == 'restore_trash' and len(items) != 1:raise ValueError('Restore one Trash item at a time')
+    if operation == 'purge_trash' and len(items) != 1:raise ValueError('Confirm one Trash item at a time')
     duplicate = request.get('duplicate_folder')
     clipboard = request.get('clipboard_destination')
     in_place = duplicate if batch_rename is None else batch_rename
@@ -338,6 +340,13 @@ def enqueue(request,channel,directory):
             current, destination, parent = restore_entry(item)
             child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
                          destination=str(destination), trash_entry=item, target_parent_identity=parent)
+            rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
+            continue
+        if operation == 'purge_trash':
+            from trash_entries import deletion_entry
+            current = deletion_entry(item)
+            child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
+                         trash_entry=current)
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         source=os.path.abspath(item['source'])
