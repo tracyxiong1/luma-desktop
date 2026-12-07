@@ -643,7 +643,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
             wait(lambda: ui()['previewOutlineOpen'] and ui()['previewOutline']['focused']
                  and len(state()['preview']['pdf_outline']['entries']) == entries, 'short Tools opens the original PDF bookmarks')
 
-        desk.send('key', 'End', 'Up', 'space')
+        desk.send('key', 'End', 'Up', 'Up', 'space')
         ready('21-outline.pdf', 'pdf', page=1)
         open_contents()
         desk.send('key', 'End')
@@ -663,7 +663,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
 
         desk.send('key', 'Escape')
         wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'the short Files list regains focus')
-        desk.send('key', 'End', 'space')
+        desk.send('key', 'End', 'Up', 'space')
         ready('23-outline-positions.pdf', 'pdf', page=1)
         open_contents(5)
         desk.send('key', 'Home', 'Down', 'Return')
@@ -693,6 +693,24 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         assert state()['preview']['page'] == 2 and state()['preview']['generation'] == generation
         result['short_pdf_history'] = [restored['y'], resumed['y']]
         record('short Tools restores both reading positions from PDF history without rerendering')
+        desk.send('key', 'Escape')
+        wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'closing history returns to the list')
+        desk.send('key', 'End', 'space')
+        ready('25-labelled-pages.pdf', 'pdf', page=1)
+        click('previewTools')
+        wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools takes focus before page entry')
+        desk.send('key', 'Page_Down')
+        wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
+             + view['previewToolsViewport']['height'] / 2, 'the compact page field scrolls into view')
+        click('previewPageNumber')
+        wait(lambda: ui()['previewPageNumber']['focused'] and tool_in_view('previewPageNumber')
+             and ui()['previewPageNumberText'] == 'i', 'the focused compact field shows the Roman page label')
+        desk.send('key', 'ctrl+a', '1', 'Return')
+        ready('25-labelled-pages.pdf', 'pdf', page=2)
+        wait(lambda: not ui()['previewToolsOpen'] and state()['preview']['page_label'] == '1',
+             'entering a page label on a short screen returns to the resolved page')
+        result['short_pdf_page_label'] = dict(label=state()['preview']['page_label'], page=state()['preview']['page'])
+        record('short Tools accepts a printed numeric PDF label and returns to the corresponding physical page')
 
 
 def main():
@@ -716,6 +734,7 @@ def main():
         if args.pdf_outline:
             bookmarked_pdf(home/'21-outline.pdf')
             bookmarked_pdf(home/'23-outline-positions.pdf', positioned=True)
+            bookmarked_pdf(home/'25-labelled-pages.pdf', page_label_prefix='#A-')
         shutil.rmtree(fixture)
     else:
         for name in ('A-first/Inside', 'B-second'):

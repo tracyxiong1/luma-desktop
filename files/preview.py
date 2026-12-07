@@ -14,7 +14,7 @@ from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
                             MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS, MAX_RENDER,
                             MAX_OUTLINE_DEPTH, MAX_OUTLINE_ENTRIES, MAX_OUTLINE_TITLE, MAX_PAGE_LINKS, MIN_FRAME_DELAY, TEXT_CHARS,
-                            valid_pdf_password, valid_query)
+                            valid_page_label, valid_pdf_password, valid_query)
 from scan import display
 
 
@@ -35,6 +35,8 @@ class Preview(QObject):
     settled=Signal()
     findChanged = Signal()
     outlineChanged = Signal()
+    pageLabelLookupChanged = Signal()
+    pageLabelLookupFinished = Signal(bool, str)
     fileNavigationChanged = Signal()
 
     def __init__(self,browser,clipboard):
@@ -58,6 +60,7 @@ class Preview(QObject):
         self._find_revision = 0
         self._outline_worker = None
         self._outline = {}
+        self._page_label_worker = None
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._fit_pdf_width = False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
@@ -124,6 +127,19 @@ class Preview(QObject):
     def page(self):return self._page+1
     @Property(int,notify=changed)
     def pages(self):return self._result.get('pages',self._pages_hint)
+    @Property(str, notify=changed)
+    def pageLabel(self):
+        label = self._result.get('page_label', '')
+        return label if valid_page_label(label) else ''
+
+    @Property(bool, notify=changed)
+    def hasPageLabels(self):
+        return self._result.get('has_page_labels') is True
+
+    @Property(bool, notify=pageLabelLookupChanged)
+    def pageLabelLookupBusy(self):
+        return self._page_label_worker is not None
+
     @Property(str,notify=changed)
     def details(self):
         value=self._result
@@ -356,6 +372,7 @@ class Preview(QObject):
 
     def open_page(self, row, page):
         if page != self.page:
+            self.cancel_page_label_lookup()
             self._page = page - 1
             self.start(row, copy_image=False)
 
@@ -381,6 +398,7 @@ class Preview(QObject):
     def reset_find_scope(self):
         self._find_scope += 1
         self.clearFind()
+        self.cancel_page_label_lookup()
         previous, self._outline = self._outline, {}
         if self._outline_worker is not None:
             self.cancelOutline()
@@ -393,6 +411,50 @@ class Preview(QObject):
         if worker is not None:
             worker.kill()
             self.outlineChanged.emit()
+
+    def cancel_page_label_lookup(self):
+        worker, self._page_label_worker = self._page_label_worker, None
+        if worker is not None:
+            worker.kill()
+            self.pageLabelLookupChanged.emit()
+
+    @Slot(str, result=bool)
+    def lookupPageLabel(self, label):
+        row = self.current_pdf()
+        target = self._target_identity
+        if (row is None or not self.hasPageLabels or self.busy or target is None
+                or self._page_label_worker is not None or not valid_page_label(label)):
+            return False
+        worker = QProcess(self)
+        self._page_label_worker = worker
+        revision = self.viewRevision
+
+        def complete(value, error):
+            if self._page_label_worker is not worker:
+                return
+            self._page_label_worker = None
+            self.pageLabelLookupChanged.emit()
+            selected = self.current_pdf()
+            if selected is None or self.viewRevision != revision or self._target_identity != target:
+                return
+            if error or value.get('status') != 'ready' or value.get('target_identity') != target:
+                self.pageLabelLookupFinished.emit(False, error or value.get('message', 'The page label could not be read.'))
+                return
+            page = value.get('page')
+            if type(page) is int and 1 <= page <= self.pages:
+                self.open_page(selected, page)
+                self.pageLabelLookupFinished.emit(True, '')
+            elif value.get('limited') is True:
+                self.pageLabelLookupFinished.emit(False, 'Page label not found in the 4,096 pages checked.')
+            else:
+                self.pageLabelLookupFinished.emit(False, 'Page label not found.')
+
+        operation = dict(page_label_query=label, page=self._page, target_identity=target)
+        if self._pdf_password is not None:
+            operation['password'] = self._pdf_password
+        self.launch_worker(worker, row, operation, complete)
+        self.pageLabelLookupChanged.emit()
+        return True
 
     @staticmethod
     def valid_destination(position):
@@ -811,7 +873,8 @@ class Preview(QObject):
         timer.setInterval(15000)
         self._watchdogs[process] = timer
         outlining = operation.get('outline') is True
-        limit = 4 * 1024 * 1024 if finding or outlining else 32 * 1024 * 1024
+        labeling = 'page_label_query' in operation
+        limit = 4 * 1024 * 1024 if finding or outlining or labeling else 32 * 1024 * 1024
 
         def receive():
             nonlocal error
@@ -831,6 +894,8 @@ class Preview(QObject):
                 error = 'PDF search took too long. Try a more specific query.'
             elif outlining:
                 error = 'Loading PDF contents took too long. Try again.'
+            elif labeling:
+                error = 'Looking up the PDF page label took too long. Try a page number.'
             else:
                 error = 'Preview took too long. Try another file or retry.'
             process.kill()
@@ -858,7 +923,7 @@ class Preview(QObject):
                 except ValueError as exc:
                     problem = str(exc)
             complete(value, problem)
-            if not finding and not outlining:
+            if not finding and not outlining and not labeling:
                 self.changed.emit()
                 self.settled.emit()
 
@@ -891,6 +956,7 @@ class Preview(QObject):
             page=self.page,pages=self.pages,image_url=self.imageUrl,text_length=len(text),text_sha256=hashlib.sha256(text.encode()).hexdigest(),text_prefix=text[:512],
             pdf_find=find, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
             pdf_outline=self.outlineView, pdf_outline_worker=self._outline_worker.processId() if self._outline_worker else None,
+            pdf_page_label_worker=self._page_label_worker.processId() if self._page_label_worker else None,
             copying=self._copying,copy_message=self._copy_message,
             animation_playing=self.animationPlaying, animation_loading=self.animationLoading, animation_message=self._animation_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,

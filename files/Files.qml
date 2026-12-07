@@ -1056,44 +1056,82 @@ ApplicationWindow {
                         id: previewPageNumber
                         objectName: "previewPageNumber"
                         visible: previewDialog.paged && filePreview.pages > 0
-                        readOnly: filePreview.busy || browser.busy
+                        readOnly: filePreview.busy || browser.busy || filePreview.pageLabelLookupBusy
                         property int viewRevision: filePreview.viewRevision
+                        readonly property bool labelMode: filePreview.hasPageLabels
+                        readonly property string pageLabel: filePreview.pageLabel
+                        readonly property string labelHelp: "Enter a page label, or # followed by the page number."
                         property string errorText: ""
                         Layout.preferredWidth: 58
                         Layout.minimumWidth: 44
                         Layout.fillHeight: true
                         horizontalAlignment: TextInput.AlignHCenter
                         selectByMouse: true
-                        inputMethodHints: Qt.ImhDigitsOnly
+                        inputMethodHints: labelMode ? Qt.ImhNoPredictiveText : Qt.ImhDigitsOnly
                         Accessible.name: previewDialog.pageFormat + " page number"
-                        Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". Press Enter to go to a page."
+                        Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". "
+                            + (labelMode ? (pageLabel ? "Page label " + pageLabel + ". " : "") + labelHelp : "Press Enter to go to a page.")
+                        ToolTip.visible: labelMode && hovered
+                        ToolTip.text: labelHelp
                         function resetPage() {
-                            text = String(filePreview.page)
+                            if (labelMode && pageLabel)
+                                text = pageLabel.startsWith("#") ? "#" + pageLabel : pageLabel
+                            else
+                                text = (labelMode ? "#" : "") + filePreview.page
                             errorText = ""
+                        }
+                        function finishPageJump() {
+                            resetPage()
+                            if (previewDialog.toolsOpen)
+                                previewDialog.setTools(false)
+                            previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                        }
+                        function showPageError(message) {
+                            errorText = message
+                            Accessible.announce(message, Accessible.Polite)
                         }
                         Component.onCompleted: resetPage()
                         onViewRevisionChanged: resetPage()
-                        onActiveFocusChanged: if (!activeFocus) resetPage()
+                        onLabelModeChanged: if (!activeFocus) resetPage()
+                        onPageLabelChanged: if (!activeFocus) resetPage()
+                        onActiveFocusChanged: if (!activeFocus && !filePreview.pageLabelLookupBusy) resetPage()
                         onTextEdited: errorText = ""
                         onAccepted: {
                             if (readOnly)
                                 return
                             const value = text.trim()
-                            const page = Number(value)
-                            if (!/^[0-9]+$/.test(value) || page < 1 || page > filePreview.pages) {
-                                errorText = "Enter a page from 1 to " + filePreview.pages + "."
-                                Accessible.announce(errorText, Accessible.Polite)
+                            if (labelMode && (!value.startsWith("#") || value.startsWith("##"))) {
+                                if (!filePreview.lookupPageLabel(value.startsWith("##") ? value.slice(1) : value))
+                                    showPageError(labelHelp)
                                 return
                             }
-                            if (filePreview.goToPage(page)) {
-                                resetPage()
-                                if (previewDialog.toolsOpen)
-                                    previewDialog.setTools(false)
-                                previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                            const number = labelMode ? value.slice(1) : value
+                            const page = Number(number)
+                            if (!/^[0-9]+$/.test(number) || page < 1 || page > filePreview.pages) {
+                                showPageError(labelMode ? "Enter a page number from #1 to #" + filePreview.pages + "."
+                                                        : "Enter a page from 1 to " + filePreview.pages + ".")
+                                return
+                            }
+                            if (filePreview.goToPage(page))
+                                finishPageJump()
+                        }
+                        Connections {
+                            target: filePreview
+                            function onPageLabelLookupFinished(success, message) {
+                                if (!success)
+                                    previewPageNumber.showPageError(message)
+                                else if (root.active && previewDialog.activeFocus)
+                                    previewPageNumber.finishPageJump()
+                                else
+                                    previewPageNumber.resetPage()
                             }
                         }
                     }
-                    Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
+                    Label {
+                        visible: previewPageNumber.visible
+                        text: previewPageNumber.labelMode ? "(" + filePreview.page + "/" + filePreview.pages + ")" : "of " + filePreview.pages
+                        color: theme.tokens.colors.muted
+                    }
                     Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
                     Button { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                     Button { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
@@ -1195,7 +1233,8 @@ ApplicationWindow {
                         rightPadding: 4
                         maximumLineCount: 2
                         elide: Text.ElideRight
-                        text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message)
+                        text: previewPageNumber.errorText || (filePreview.pageLabelLookupBusy ? "Looking up page label…"
+                            : filePreview.busy ? "Loading preview…" : filePreview.message)
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                         color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted

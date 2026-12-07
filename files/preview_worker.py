@@ -26,6 +26,8 @@ MAX_OUTLINE_ENTRIES = 256
 MAX_OUTLINE_TITLE = 160
 MAX_OUTLINE_DEPTH = 12
 MAX_PAGE_LINKS = 256
+MAX_PAGE_LABEL_CHARS = 96
+MAX_PAGE_LABEL_SCAN = 4096
 MAX_PASSWORD_CHARS = 256
 SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
@@ -164,8 +166,10 @@ def pdf(data,width,height,page_index,password=None):
             frame = [*page.get_bbox(), page.get_rotation()]
         except pdfium.PdfiumError:
             frame = None
+        page_label, has_labels = pdf_page_label(pdfium.raw, document, page_index)
         return png_result(image, kind='pdf', page=page_index, pages=count, width=pw, height=ph, message='',
-                          renderer=str(pdfium.PDFIUM_INFO), page_frame=frame, page_links=pdf_page_links(pdfium, document, page))
+                          renderer=str(pdfium.PDFIUM_INFO), page_frame=frame, page_links=pdf_page_links(pdfium, document, page),
+                          page_label=page_label, has_page_labels=has_labels)
     finally:
         if bitmap is not None:bitmap.close()
         if page is not None:page.close()
@@ -174,6 +178,39 @@ def pdf(data,width,height,page_index,password=None):
 
 def valid_query(query):
     return isinstance(query, str) and 0 < len(query) <= MAX_QUERY and query.isprintable() and bool(query.strip())
+
+
+def valid_page_label(label):
+    return (isinstance(label, str) and 0 < len(label) <= MAX_PAGE_LABEL_CHARS
+            and label.isprintable() and label == label.strip())
+
+
+def pdf_page_label(raw, document, index):
+    size = raw.FPDF_GetPageLabel(document, index, None, 0)
+    if not 2 < size <= MAX_PAGE_LABEL_CHARS * 4 + 2 or size % 2:
+        return '', size != 0
+    buffer = ctypes.create_string_buffer(size)
+    if raw.FPDF_GetPageLabel(document, index, buffer, size) != size:
+        return '', True
+    label = buffer.raw[:-2].decode('utf-16-le', errors='replace').strip()
+    return (label if valid_page_label(label) else ''), True
+
+
+def find_pdf_label(data, label, start, password):
+    if not valid_page_label(label):
+        raise ValueError('Enter a PDF page label of up to 96 characters.')
+    sys.path.insert(0, str(ROOT/'scripts'))
+    from pdf_search_extract import load_pdfium
+    pdfium = load_pdfium()
+    with open_pdf(pdfium, data, password) as document:
+        count = len(document)
+        if type(start) is not int or not 0 <= start < count:
+            raise ValueError('The starting page is outside the PDF.')
+        for offset in range(min(count, MAX_PAGE_LABEL_SCAN)):
+            index = (start + offset) % count
+            if pdf_page_label(pdfium.raw, document, index)[0] == label:
+                return dict(status='ready', page=index + 1, limited=False)
+    return dict(status='ready', page=None, limited=count > MAX_PAGE_LABEL_SCAN)
 
 
 def match_rect(raw, page, bounds):
@@ -337,6 +374,8 @@ def preview(request):
     clipboard=request.get('clipboard',False)
     searching = 'query' in request
     outlining = request.get('outline') is True
+    labeling = 'page_label_query' in request
+    pdf_metadata = searching or outlining or labeling
     playing = request.get('animation', False)
     password = request.get('password')
     if 'password' in request and not valid_pdf_password(password):
@@ -348,10 +387,10 @@ def preview(request):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
-        if ((password is not None or outlining or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
+        if ((password is not None or outlining or labeling or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
-        if ((playing and (clipboard or searching or outlining or password is not None or 'target_identity' not in request))
+        if ((playing and (clipboard or pdf_metadata or password is not None or 'target_identity' not in request))
                 or target != request.get('target_identity', target)):
             raise ValueError('The image changed. Reopen its preview and try again.')
         if target != request.get('listed_target_identity', target):
@@ -369,13 +408,15 @@ def preview(request):
             width = height = THUMBNAIL_EDGE
         try:
             is_pdf=head.lstrip().startswith(b'%PDF-')
-            if (searching or outlining) and not is_pdf:
+            if pdf_metadata and not is_pdf:
+                if labeling:
+                    raise ValueError('Page labels are available for PDF previews only.')
                 raise ValueError('Find is available for PDF previews only.' if searching
                                  else 'Contents are available for PDF previews only.')
             if password is not None and (not is_pdf or clipboard):
                 raise ValueError('The selected item is no longer a PDF preview.')
             image_format = ''
-            if not searching and not outlining:
+            if not pdf_metadata:
                 preload_qt()
                 from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice
                 from PySide6.QtGui import QImageReader
@@ -412,6 +453,8 @@ def preview(request):
                         result = find_pdf(bytes(data), request['query'], password)
                     elif outlining:
                         result = pdf_outline(bytes(data), password)
+                    elif labeling:
+                        result = find_pdf_label(bytes(data), request['page_label_query'], request.get('page'), password)
                     elif vector:
                         from PySide6.QtGui import QGuiApplication
                         from preview_svg import decode_svg

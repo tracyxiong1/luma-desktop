@@ -397,6 +397,17 @@ def main():
             assert all(abs(third[0][key] - expected) < .001 for key, expected in
                        dict(x=.3, y=.29, width=.2, height=.31).items()), third
             check('PDF link regions follow the page crop and rotation and carry only visible local navigation')
+            labelled = folder/'labelled-pages.pdf'
+            bookmarked_pdf(labelled, page_label_prefix='#附录-')
+            numbered = [read(labelled.name, page=index) for index in range(3)]
+            assert all(value['has_page_labels'] for value in numbered)
+            assert [value['page_label'] for value in numbered] == ['i', '1', '#附录-7']
+            for label, page in [('1', 2), ('#附录-7', 3), ('i', 1), ('I', None)]:
+                value = read(labelled.name, page_label_query=label, page=2, target_identity=identity(labelled))
+                assert value['status'] == 'ready' and value['page'] == page and not value['limited'] and 'image' not in value
+            assert read(labelled.name, page_label_query='i', target_identity=target)['status'] == 'error'
+            assert not read('03-pages.pdf')['has_page_labels']
+            check('PDF page labels preserve Unicode, decimal restarts and exact case, and lookups remain bound to the document')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'

@@ -413,6 +413,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 shutil.copyfile(preview_folder/'03-pages.pdf', preview_folder/'22-no-outline.pdf')
                 bookmarked_pdf(preview_folder/'23-outline-positions.pdf', positioned=True)
                 bookmarked_pdf(preview_folder/'24-local-links.pdf', positioned=True, links=True)
+                bookmarked_pdf(preview_folder/'25-labelled-pages.pdf', page_label_prefix='#A-')
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -459,8 +460,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _find_target=None
     _animation_target=None
     _outline_target=None
+    _page_label_target=None
     def _preview_loads(*args,**kwargs):
-        global _find_target,_animation_target,_outline_target
+        global _find_target,_animation_target,_outline_target,_page_label_target
         value=_loads(*args,**kwargs)
         if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
             _find_target=value.get('path')
@@ -468,6 +470,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             _animation_target=value.get('path')
         if isinstance(value,dict) and value.get('outline') is True and 'parent_pid' in value:
             _outline_target=value.get('path')
+        if isinstance(value,dict) and 'page_label_query' in value and 'parent_pid' in value:
+            _page_label_target=value.get('path')
         return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -484,6 +488,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if path==_find_target and (_preview_gate/'arm-find').exists():_hold('after_find_read')
             if path==_animation_target and (_preview_gate/'arm-animation').exists():_hold('after_animation_read')
             if path==_outline_target and (_preview_gate/'arm-outline').exists():_hold('after_outline_read')
+            if path==_page_label_target and (_preview_gate/'arm-page-label').exists():_hold('after_page_label_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -4971,6 +4976,62 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the reopened PDF restores the list')
+
+                    labelled_name = '25-labelled-pages.pdf'
+                    choose(labelled_name, False)
+                    ev('key', 'space')
+                    preview_ready(labelled_name, 'pdf')
+
+                    def page_label_ready(page, label, field):
+                        view = preview_ready(labelled_name, 'pdf')
+                        return view if (view['preview']['page'] == page and view['preview']['page_label'] == label
+                                        and view['ui']['previewPageNumberText'] == field) else None
+
+                    def enter_page_label(value):
+                        click('previewPageNumber')
+                        actor.node('PDF page number', 'text', focused=True)
+                        ev('key', 'ctrl+a')
+                        ev('type', '--clearmodifiers', value)
+                        ev('key', 'Return')
+
+                    wait(lambda: page_label_ready(1, 'i', 'i'), 'the Roman page label appears with the actual page index')
+                    enter_page_label('1')
+                    wait(lambda: page_label_ready(2, '1', '1'), 'a numeric document label selects page two')
+                    chapter_pixels((0, 0, 255), 'preview-pdf-numbered-label.png')
+                    enter_page_label('absent')
+                    wait(lambda: files()['ui']['previewPageNumberError'] == 'Page label not found.'
+                         and files()['preview']['page'] == 2, 'the missing label leaves the current page intact')
+                    enter_page_label('#3')
+                    wait(lambda: page_label_ready(3, '#A-7', '##A-7'), 'a physical index reaches the appendix')
+                    enter_page_label('i')
+                    wait(lambda: page_label_ready(1, 'i', 'i'), 'Roman numerals select the front matter')
+                    enter_page_label('##A-7')
+                    wait(lambda: page_label_ready(3, '#A-7', '##A-7'), 'a literal hash prefix reaches its labelled page')
+                    chapter_pixels((0, 255, 0), 'preview-pdf-appendix-label.png')
+                    assert digest(preview_folder/labelled_name) == preview_hashes[labelled_name]
+                    record('PDF page entry distinguishes printed numeric labels, physical indexes and prefixed appendix labels')
+
+                    (preview_gate/'arm-page-label').touch()
+                    enter_page_label('i')
+                    def held_page_label():
+                        try:
+                            hold = json.loads((preview_gate/'held.json').read_text())
+                        except (OSError, ValueError):
+                            return None
+                        if (hold.get('stage') == 'after_page_label_read'
+                                and hold['pid'] == files()['preview']['pdf_page_label_worker']):
+                            return hold
+                    held = wait(held_page_label, 'the real label worker is paused after reading the source')
+                    click('previewPrevious')
+                    changed = preview_ready('24-local-links.pdf', 'pdf')
+                    assert not changed['preview']['has_page_labels'] and not changed['preview']['pdf_page_label_worker']
+                    wait(lambda: not Path(f"/proc/{held['pid']}").exists(), 'changing document retires the held label worker')
+                    (preview_gate/'arm-page-label').unlink()
+                    result['pdf_page_labels'] = dict(labels=['i', '1', '#A-7'], cancelled_worker=held)
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the page label fixture restores the file list')
+                    record('a stopped lookup is retired on file switch and cannot publish into the next PDF')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')

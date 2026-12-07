@@ -74,10 +74,14 @@ def oriented_raster(path, orientation, *, animated=False):
         quadrant_image(EXIF_RGBA).save(path, lossless=True, exif=exif)
 
 
-def bookmarked_pdf(path, *, positioned=False, links=False):
+def bookmarked_pdf(path, *, positioned=False, links=False, page_label_prefix=None):
     chapter = ('\ufeff中文章节').encode('utf-16-be').hex().encode()
+    labels = b''
+    if page_label_prefix is not None:
+        prefix = ('\ufeff' + page_label_prefix).encode('utf-16-be').hex().encode()
+        labels = b' /PageLabels << /Nums [0 << /S /r >> 1 << /S /D >> 2 << /P <' + prefix + b'> /S /D /St 7 >>] >>'
     objects = [
-        b'<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>',
+        b'<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R' + labels + b' >>',
         b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>',
     ]
     for stream_id, rgb in ((4, b'1 0 0'), (6, b'0 0 1'), (8, b'0 1 0')):
