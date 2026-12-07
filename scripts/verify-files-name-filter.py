@@ -129,7 +129,7 @@ def exercise(desk, home, record, *, screenshot):
     wait(lambda: not view()['operationVisible'], 'the rename dialog closes without changing the source')
     desk.send('key', 'alt+Left')
     APP['expect_tabs'](desk.run, [home, home], 0)
-    ready('')
+    assert selection(ready('Review', desc)) == {REVIEW[1]}
     filter_names('CAFÉ', ('Cafe\u0301 [draft].txt',), paste=True)
     filter_names('[draft]', ('Cafe\u0301 [draft].txt',))
     filter_names('STRASSE', ('Straße.txt',))
@@ -167,10 +167,42 @@ def exercise(desk, home, record, *, screenshot):
     wait(copied.is_file, 'the actual Clipboard copy writes the matching file')
     ready('', (REVIEW[1],))
     assert copied.read_bytes() == (home/REVIEW[1]).read_bytes()
+    record('copy uses only the visible selection and navigation starts the next folder with a cleared filter')
+
+    filter_names('No match', ())
+    desk.send('key', 'Return', 'key', 'alt+Left')
+    APP['expect_tabs'](desk.run, [home, home], 0)
+    assert selection(ready('Review 2', (REVIEW[1],))) == {REVIEW[1]}
+    assert view()['nameFilterOpen'] and view()['listingFocused']
+    desk.send('key', 'alt+Right')
+    APP['expect_tabs'](desk.run, [destination, home], 0)
+    assert not selection(ready('No match', ()))
+    assert view()['emptyListingText'] == 'No matching names' and view()['listingFocused']
+    record('Back and Forward restore each visit’s filter, selection and keyboard focus')
+
+    desk.send('key', 'ctrl+w')
+    APP['expect_tabs'](desk.run, [home], 0)
+    assert len(ready('')['rows']) == len(initial['rows']) + 2 and not view()['nameFilterOpen']
+    desk.send('key', 'ctrl+shift+t')
+    APP['expect_tabs'](desk.run, [destination, home], 0)
+    assert not selection(ready('No match', ()))
     desk.send('key', 'alt+Left')
     APP['expect_tabs'](desk.run, [home, home], 0)
-    assert not view()['nameFilterOpen'] and len(ready('')['rows']) == len(initial['rows']) + 2
-    record('copy uses only the visible selection and navigation starts the next folder with a cleared filter')
+    assert selection(ready('Review 2', (REVIEW[1],))) == {REVIEW[1]}
+    record('reopening a tab restores its filter, distinct history views and original tab order')
+
+    APP['navigate'](desk, source)
+    APP['expect_tabs'](desk.run, [source, home], 0)
+    ready('')
+    desk.send('key', 'alt+Right')
+    APP['expect_tabs'](desk.run, [source, home], 0)
+    ready('')
+    desk.send('key', 'alt+Left')
+    APP['expect_tabs'](desk.run, [home, home], 0)
+    ready('Review 2', (REVIEW[1],))
+    desk.send('key', 'Escape')
+    assert len(ready('')['rows']) == len(initial['rows']) + 2 and not view()['nameFilterOpen']
+    record('a new branch clears the filter for the new visit and discards the old Forward view')
 
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
