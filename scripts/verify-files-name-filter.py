@@ -170,14 +170,17 @@ def exercise(desk, home, record, *, screenshot):
     record('copy uses only the visible selection and navigation starts the next folder with a cleared filter')
 
     filter_names('No match', ())
-    desk.send('key', 'Return', 'key', 'alt+Left')
+    desk.send('key', 'Return')
+    wait(lambda: view()['listingFocused'], 'the empty filtered list takes keyboard focus')
+    desk.send('key', 'alt+Left')
     APP['expect_tabs'](desk.run, [home, home], 0)
     assert selection(ready('Review 2', (REVIEW[1],))) == {REVIEW[1]}
     assert view()['nameFilterOpen'] and view()['listingFocused']
     desk.send('key', 'alt+Right')
     APP['expect_tabs'](desk.run, [destination, home], 0)
     assert not selection(ready('No match', ()))
-    assert view()['emptyListingText'] == 'No matching names' and view()['listingFocused']
+    wait(lambda: view()['emptyListingText'] == 'No matching names' and view()['listingFocused'],
+         'the restored empty list reports no matches and retains keyboard focus')
     record('Back and Forward restore each visit’s filter, selection and keyboard focus')
 
     desk.send('key', 'ctrl+w')
