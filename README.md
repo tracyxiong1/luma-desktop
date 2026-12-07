@@ -991,6 +991,8 @@ Files 可用 **New Window** 或 `Ctrl+N` 打开独立窗口。自动重开时会
 
 Files 的 **Icons** 按钮或 **Ctrl+1** 切换到图标网格，**List** 按钮或 **Ctrl+2** 切回列表。窄屏在 **Actions** 中切换。两个视图共享当前选区和排序，网格支持方向键和拖放文件夹。视图偏好在同一配置的 Files 窗口间同步，并在应用重开后恢复。[图标网格验证](docs/verification/2026-12-07-m2-files-icon-view-18a857d.md)
 
+在 Files 中按 **Ctrl+F** 或点击 **Filter**，可以按名称筛选当前文件夹。列表和图标视图共用结果，每个标签保留各自的筛选。按 **Enter** 返回结果，按 **Esc** 恢复完整目录。[文件名筛选验收](docs/verification/2026-12-07-m2-files-name-filter-0d5b33f.md)
+
 图标网格为可见的常见位图显示缩略图，例如 PNG、JPEG 和 WebP。图片保留原比例和方向，滚动时按需加载。无法读取、损坏或超过 16 MiB 的图片显示普通图标。缩略图缓存在 Files 进程内。[图片缩略图验收](docs/verification/2026-12-07-m2-files-image-thumbnails-5d16365.md)
 
 图标视图可从工具栏选择 **Small Icons**、**Medium Icons** 或 **Large Icons**。窗口宽度小于 620 像素时，可在 **Actions** 中放大或缩小图标。调整大小时保留选区和当前浏览位置，同一配置的窗口共享大小设置。[图标大小验收](docs/verification/2026-12-07-m2-files-icon-size-a9f01f8.md)
