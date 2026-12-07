@@ -74,7 +74,7 @@ def oriented_raster(path, orientation, *, animated=False):
         quadrant_image(EXIF_RGBA).save(path, lossless=True, exif=exif)
 
 
-def bookmarked_pdf(path, *, positioned=False):
+def bookmarked_pdf(path, *, positioned=False, links=False):
     chapter = ('\ufeff中文章节').encode('utf-16-be').hex().encode()
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>',
@@ -82,7 +82,9 @@ def bookmarked_pdf(path, *, positioned=False):
     ]
     for stream_id, rgb in ((4, b'1 0 0'), (6, b'0 0 1'), (8, b'0 1 0')):
         crop = ' /CropBox [20 40 220 280] /Rotate 90' if positioned and stream_id == 8 else ''
-        page = f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Contents {stream_id} 0 R{crop} >>'.encode()
+        annotations = {4: '17 0 R 18 0 R 19 0 R 20 0 R', 6: '21 0 R', 8: '22 0 R'}
+        annots = f' /Annots [{annotations[stream_id]}]' if links else ''
+        page = f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Contents {stream_id} 0 R{crop}{annots} >>'.encode()
         paint = rgb + b' rg 0 0 240 320 re f\n'
         if positioned and stream_id == 6:
             paint += b'1 0 0 rg 0 122 240 58 re f\n1 1 0 rg 0 26 240 55 re f\n'
@@ -105,6 +107,16 @@ def bookmarked_pdf(path, *, positioned=False):
             b'<< /Title (Later chapter) /Parent 10 0 R /A << /S /GoTo /D [5 0 R /FitH 84] >> /Prev 11 0 R /Next 15 0 R >>',
             b'<< /Title (Left column) /Parent 10 0 R /Dest [5 0 R /FitV 84] /Prev 14 0 R >>',
             b'<< /Title (Another document) /Parent 9 0 R /Prev 13 0 R /A << /S /GoToR /F (sample.pdf) /D [1 /Fit] >> >>',
+        ))
+    if links:
+        assert positioned
+        objects.extend((
+            b'<< /Subtype /Link /Rect [60 238 180 280] /Dest [5 0 R /XYZ null 280 null] >>',
+            b'<< /Subtype /Link /Rect [60 180 180 222] /A << /S /URI /URI (https://example.invalid/) >> >>',
+            b'<< /Subtype /Link /Rect [60 122 180 164] /A << /S /GoToR /F (another.pdf) /D [2 /Fit] >> >>',
+            b'<< /Subtype /Link /Rect [60 64 180 106] /F 2 /Dest [7 0 R /Fit] >>',
+            b'<< /Subtype /Link /Rect [60 227 180 267] /A << /S /GoTo /D [5 0 R /FitH 84] >> >>',
+            b'<< /Subtype /Link /Rect [78 112 140 160] /Dest [3 0 R /Fit] >>',
         ))
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = [0]

@@ -13,7 +13,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
                             MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS, MAX_RENDER,
-                            MAX_OUTLINE_DEPTH, MAX_OUTLINE_ENTRIES, MAX_OUTLINE_TITLE, MIN_FRAME_DELAY, TEXT_CHARS,
+                            MAX_OUTLINE_DEPTH, MAX_OUTLINE_ENTRIES, MAX_OUTLINE_TITLE, MAX_PAGE_LINKS, MIN_FRAME_DELAY, TEXT_CHARS,
                             valid_pdf_password, valid_query)
 from scan import display
 
@@ -148,18 +148,18 @@ class Preview(QObject):
         return dict(busy=self._outline_worker is not None, entries=self._outline.get('entries', []),
                     limited=self._outline.get('limited', False), error=self._outline.get('error', ''))
 
-    @Slot(int, result='QVariantMap')
-    def outlinePosition(self, index):
-        entries = self._outline.get('entries', [])
+    @Property('QVariantList', notify=changed)
+    def pageLinks(self):
+        return self._result.get('page_links', [])
+
+    @Slot('QVariantMap', result='QVariantMap')
+    def destinationPosition(self, location):
         frame = self._result.get('page_frame')
-        if (not 0 <= index < len(entries) or entries[index]['page'] != self.page
-                or not isinstance(frame, list) or len(frame) != 5):
+        if not isinstance(frame, list) or len(frame) != 5:
             return {}
         left, bottom, right, top, rotation = frame
         if not all(math.isfinite(value) for value in frame) or right <= left or top <= bottom:
             return {}
-        location = entries[index].get('position', {})
-
         def normalize(x, y):
             fx = None if x is None else max(0, min(1, (x - left) / (right - left)))
             fy = None if y is None else max(0, min(1, (top - y) / (top - bottom)))
@@ -395,7 +395,7 @@ class Preview(QObject):
             self.outlineChanged.emit()
 
     @staticmethod
-    def valid_outline_position(position):
+    def valid_destination(position):
         if not isinstance(position, dict):
             return False
         if set(position) - {'x', 'y', 'right', 'bottom'}:
@@ -403,6 +403,15 @@ class Preview(QObject):
         if ('right' in position or 'bottom' in position) and len(position) != 4:
             return False
         return all(type(coordinate) in (float, int) and math.isfinite(coordinate) for coordinate in position.values())
+
+    @classmethod
+    def valid_page_link(cls, link, pages):
+        return (isinstance(link, dict) and type(link.get('page')) is int and 1 <= link['page'] <= pages
+                and cls.valid_destination(link.get('position'))
+                and all(type(link.get(key)) in (int, float) and 0 <= link[key] <= 1
+                        for key in ('x', 'y', 'width', 'height'))
+                and link['width'] > 0 and link['height'] > 0
+                and link['x'] + link['width'] <= 1 and link['y'] + link['height'] <= 1)
 
     @Slot()
     def loadOutline(self):
@@ -433,7 +442,7 @@ class Preview(QObject):
                              and 0 < len(entry['title']) <= MAX_OUTLINE_TITLE
                              and type(entry.get('page')) is int and 1 <= entry['page'] <= self.pages
                              and type(entry.get('level')) is int and 0 <= entry['level'] < MAX_OUTLINE_DEPTH
-                             and self.valid_outline_position(entry.get('position', {})) for entry in entries)):
+                             and self.valid_destination(entry.get('position', {})) for entry in entries)):
                 self._outline = dict(error='The PDF contents response is invalid.')
             else:
                 self._outline = dict(entries=entries, limited=limited)
@@ -750,6 +759,11 @@ class Preview(QObject):
                     encoded=base64.b64decode(value.pop('image'),validate=True)
                     self.showPng(encoded, str(generation))
                 if not copy_image:
+                    if value.get('kind') == 'pdf' and value.get('status') == 'ready':
+                        links = value.get('page_links', [])
+                        if not isinstance(links, list) or len(links) > MAX_PAGE_LINKS:
+                            links = []
+                        value['page_links'] = [link for link in links if self.valid_page_link(link, value['pages'])]
                     self._result=value
                     self._password_needed = value.get('status') == 'password_required'
                     if value.get('status') != 'ready' or value.get('kind') != 'pdf':

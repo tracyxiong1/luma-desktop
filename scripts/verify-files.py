@@ -412,6 +412,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 bookmarked_pdf(preview_folder/'21-outline.pdf')
                 shutil.copyfile(preview_folder/'03-pages.pdf', preview_folder/'22-no-outline.pdf')
                 bookmarked_pdf(preview_folder/'23-outline-positions.pdf', positioned=True)
+                bookmarked_pdf(preview_folder/'24-local-links.pdf', positioned=True, links=True)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -4873,6 +4874,55 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the positioned fixture restores the file list')
+
+                    link_name = '24-local-links.pdf'
+                    choose(link_name, False)
+                    ev('key', 'space')
+                    preview_ready(link_name, 'pdf')
+                    click('previewPdfFit')
+                    wait(lambda: files()['ui']['previewPdfFitMode'] == 'width' and not files()['preview']['busy'],
+                         'the local links fixture uses width fit')
+                    click('previewPageNext')
+                    anchored_bookmark(2)
+                    click('previewPagePrevious')
+                    anchored_bookmark(1, y=0)
+                    def visible_link():
+                        ui = files()['ui']
+                        link, view = (ui[key] for key in ('previewPdfLink', 'previewViewport'))
+                        if link.get('enabled') and all(view[axis] <= link[axis] + link[size] / 2 < view[axis] + view[size]
+                                                       for axis, size in (('x', 'width'), ('y', 'height'))):
+                            return link
+                    actor.node('Go to PDF page 2', 'link')
+                    link_x, link_y = box_point(wait(visible_link, 'the first PDF link center is visible'))
+                    ev('mousemove', link_x, link_y, 'mousedown', 1)
+                    ev('mousemove', link_x, link_y - 64, 'mouseup', 1)
+                    wait(lambda: files()['preview']['page'] == 1 and files()['ui']['previewImageScroll']['y'] > 30
+                         and not files()['ui']['previewImageScroll']['pointerPanning'],
+                         'starting a drag over a link pans the page without following it')
+                    click_box(wait(visible_link, 'the first PDF link center is visible'))
+                    linked_chapter = anchored_bookmark(2, y=.125)
+                    actor.node(link_name + ', page 2 of 3', 'graphic', focused=True)
+                    ev('key', 'Tab')
+                    actor.node('Go to PDF page 2', 'link', focused=True)
+                    ev('key', 'Return')
+                    linked_section = anchored_bookmark(2, y=.7375)
+                    assert linked_section['generation'] == linked_chapter['generation']
+                    chapter_pixels((255, 255, 0), 'preview-pdf-local-link-section.png')
+                    record('a physical click jumps to a PDF link and keyboard activation follows a same-page link without rendering again')
+
+                    click('previewPageNext')
+                    anchored_bookmark(3)
+                    click('previewRotate')
+                    anchored_bookmark(3, rotation=90)
+                    click_box(wait(visible_link, 'the rotated PDF link center is visible'))
+                    linked_return = anchored_bookmark(1, rotation=90)
+                    assert files()['ui']['previewPdfFitMode'] == 'width'
+                    assert digest(preview_folder/link_name) == preview_hashes[link_name]
+                    result['pdf_local_links'] = [linked_chapter, linked_section, linked_return]
+                    record('a PDF link remains clickable after both crop and rotation and preserves the viewer orientation')
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the local links fixture restores the file list')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')

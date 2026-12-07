@@ -388,6 +388,15 @@ def main():
             cropped = read(positioned.name, page=2)
             assert cropped['status'] == 'ready' and cropped['page_frame'] == [20.0, 40.0, 220.0, 280.0, 90]
             check('the PDF worker preserves positioned local actions and page transforms and excludes cross-document actions')
+            linked = folder/'local-links.pdf'
+            bookmarked_pdf(linked, positioned=True, links=True)
+            first, second, third = (read(linked.name, page=page)['page_links'] for page in range(3))
+            assert [(row['page'], row['position']) for row in first] == [(2, {'y': 280.0})], first
+            assert [(row['page'], row['position']) for row in second] == [(2, {'y': 84.0})], second
+            assert len(third) == 1 and third[0]['page'] == 1 and third[0]['position'] == {}, third
+            assert all(abs(third[0][key] - expected) < .001 for key, expected in
+                       dict(x=.3, y=.29, width=.2, height=.31).items()), third
+            check('PDF link regions follow the page crop and rotation and carry only visible local navigation')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'

@@ -750,7 +750,7 @@ ApplicationWindow {
         property bool findOpen: false
         property bool toolsOpen: false
         property bool outlineOpen: false
-        property var outlineDestination: null
+        property var pageDestination: null
         readonly property bool showFind: findOpen && !toolsOpen && !outlineOpen
         // Use the heading's space for Find when the viewport can show only a few lines.
         readonly property bool findReplacesHeading: shortPanel && root.height < 130 && showFind
@@ -776,7 +776,7 @@ ApplicationWindow {
             pdfRotation = 0
             pdfFitMode = "auto"
             outlineOpen = false
-            outlineDestination = null
+            pageDestination = null
             findOpen = false
             findQuery.text = ""
             if (opened && hadPanelFocus)
@@ -832,7 +832,7 @@ ApplicationWindow {
         onClosed: {
             toolsOpen = false
             outlineOpen = false
-            outlineDestination = null
+            pageDestination = null
             if (filePreview.opened) filePreview.close()
             Qt.callLater(root.focusFiles)
         }
@@ -1452,18 +1452,26 @@ ApplicationWindow {
                             (previewImage.width - previewImage.paintedWidth) / 2 + x * previewImage.paintedWidth,
                             (previewImage.height - previewImage.paintedHeight) / 2 + y * previewImage.paintedHeight)
                     }
-                    function revealOutlineDestination() {
-                        const destination = previewDialog.outlineDestination
+                    function followDestination(entry) {
+                        const position = entry.position
+                        if (!filePreview.goToPage(entry.page)) return false
+                        previewDialog.pageDestination = position && Object.keys(position).length
+                            ? {position, revision: filePreview.viewRevision} : null
+                        Qt.callLater(revealPageDestination)
+                        return true
+                    }
+                    function revealPageDestination() {
+                        const destination = previewDialog.pageDestination
                         if (!destination) return
                         if (destination.revision !== filePreview.viewRevision || filePreview.status === "error") {
-                            previewDialog.outlineDestination = null
+                            previewDialog.pageDestination = null
                             return
                         }
                         if (filePreview.status !== "ready" || previewImage.status !== Image.Ready) return
                         reframe()
                         if (!viewMetrics || viewMetrics.revision !== destination.revision) return
-                        previewDialog.outlineDestination = null
-                        const position = filePreview.outlinePosition(destination.index)
+                        previewDialog.pageDestination = null
+                        const position = filePreview.destinationPosition(destination.position)
                         const hasX = position.x !== undefined
                         const hasY = position.y !== undefined
                         const point = pagePoint(hasX ? position.x : 0.5, hasY ? position.y : 0.5)
@@ -1565,32 +1573,62 @@ ApplicationWindow {
                     MouseArea {
                         id: previewPointerPan
                         property bool panning: false
+                        property bool dragged: false
                         property point lastPosition
+                        property point pressPosition
+                        property var pressedLink: null
+                        property bool pointingAtLink: containsMouse && linkAt(mouseX, mouseY) !== null
                         parent: previewImageScroll
                         anchors.fill: parent
-                        enabled: previewImageScroll.pointerPannable
+                        enabled: previewImageScroll.pointerPannable || pdfPageLinks.count > 0
                         acceptedButtons: Qt.LeftButton
                         preventStealing: true
                         hoverEnabled: true
-                        cursorShape: panning ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                        cursorShape: dragged && panning ? Qt.ClosedHandCursor
+                            : pointingAtLink ? Qt.PointingHandCursor
+                            : previewImageScroll.pointerPannable ? Qt.OpenHandCursor : Qt.ArrowCursor
+                        function linkAt(x, y) {
+                            for (let index = pdfPageLinks.count - 1; index >= 0; --index) {
+                                const link = pdfPageLinks.itemAt(index)
+                                if (link && link.contains(mapToItem(link, x, y))) return link
+                            }
+                            return null
+                        }
+                        function resetPointer() {
+                            pressedLink = null
+                            panning = false
+                            dragged = false
+                        }
                         onPressed: mouse => {
-                            if (mouse.modifiers !== Qt.NoModifier || mouse.source !== Qt.MouseEventNotSynthesized) {
+                            const link = linkAt(mouse.x, mouse.y)
+                            const canPan = previewImageScroll.pointerPannable && mouse.source === Qt.MouseEventNotSynthesized
+                            if (mouse.modifiers !== Qt.NoModifier || (!link && !canPan)) {
                                 mouse.accepted = false
                                 return
                             }
-                            lastPosition = Qt.point(mouse.x, mouse.y)
-                            panning = true
+                            pressedLink = link
+                            pressPosition = lastPosition = Qt.point(mouse.x, mouse.y)
+                            panning = canPan
                             previewImageScroll.cancelFlick()
                             previewImage.forceActiveFocus(Qt.MouseFocusReason)
                         }
                         onPositionChanged: mouse => {
+                            if ((pressedLink || panning) && !dragged
+                                    && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y)
+                                       >= Qt.styleHints.startDragDistance)
+                                dragged = true
                             if (!panning) return
                             previewImageScroll.pan(lastPosition.x - mouse.x, lastPosition.y - mouse.y)
                             lastPosition = Qt.point(mouse.x, mouse.y)
                         }
-                        onReleased: panning = false
-                        onCanceled: panning = false
-                        onEnabledChanged: if (!enabled) panning = false
+                        onReleased: mouse => {
+                            const link = pressedLink
+                            const activate = link && !dragged && link === linkAt(mouse.x, mouse.y)
+                            resetPointer()
+                            if (activate) link.activate()
+                        }
+                        onCanceled: resetPointer()
+                        onEnabledChanged: if (!enabled) resetPointer()
                     }
                     Image {
                         id: previewImage
@@ -1605,7 +1643,7 @@ ApplicationWindow {
                         onStatusChanged: {
                             Qt.callLater(previewImageScroll.reframe)
                             Qt.callLater(previewImageScroll.revealMatch)
-                            Qt.callLater(previewImageScroll.revealOutlineDestination)
+                            Qt.callLater(previewImageScroll.revealPageDestination)
                         }
                         onSourceSizeChanged: Qt.callLater(previewImageScroll.reframe)
                         cache: false
@@ -1629,6 +1667,43 @@ ApplicationWindow {
                                 color: "#ffd34e"
                                 opacity: 0.46
                                 Accessible.ignored: true
+                            }
+                        }
+                        Repeater {
+                            id: pdfPageLinks
+                            model: previewImageScroll.enabled && previewImage.status === Image.Ready
+                                && filePreview.status === "ready" ? filePreview.pageLinks : []
+                            Rectangle {
+                                id: pdfPageLink
+                                required property var modelData
+                                x: (previewImage.width - previewImage.paintedWidth) / 2 + modelData.x * previewImage.paintedWidth
+                                y: (previewImage.height - previewImage.paintedHeight) / 2 + modelData.y * previewImage.paintedHeight
+                                width: modelData.width * previewImage.paintedWidth
+                                height: modelData.height * previewImage.paintedHeight
+                                color: "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: theme.tokens.colors.focus
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Link
+                                Accessible.name: "Go to PDF page " + modelData.page
+                                Accessible.focusable: true
+                                Accessible.onPressAction: activate()
+                                function activate() {
+                                    previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                                    previewImageScroll.followDestination(modelData)
+                                }
+                                onActiveFocusChanged: {
+                                    if (!activeFocus) return
+                                    const center = mapToItem(previewImageScroll, width / 2, height / 2)
+                                    if (center.x < 0 || center.x > previewImageScroll.width
+                                            || center.y < 0 || center.y > previewImageScroll.height) {
+                                        previewImageScroll.pan(center.x - previewImageScroll.width / 2,
+                                                               center.y - previewImageScroll.height / 2)
+                                    }
+                                }
+                                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) activate() }
+                                Keys.onEnterPressed: event => { if (!event.isAutoRepeat) activate() }
+                                Keys.onSpacePressed: event => { if (!event.isAutoRepeat) activate() }
                             }
                         }
                         Keys.onPressed: event => {
@@ -1751,11 +1826,8 @@ ApplicationWindow {
                             positionViewAtIndex(currentIndex, ListView.Contain)
                         }
                         function activate(index) {
-                            if (index < 0 || index >= count || !filePreview.goToPage(model[index].page)) return
-                            previewDialog.outlineDestination = model[index].position === undefined ? null
-                                : {index, revision: filePreview.viewRevision}
+                            if (index < 0 || index >= count || !previewImageScroll.followDestination(model[index])) return
                             previewDialog.closeOutline()
-                            Qt.callLater(previewImageScroll.revealOutlineDestination)
                         }
                         Keys.onPressed: event => {
                             if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
@@ -5389,6 +5461,12 @@ ApplicationWindow {
             let point = item.mapToItem(root.contentItem, 0, 0);
             return {x: point.x + root.contentItem.x, y: point.y + root.contentItem.y, width: item.width, height: item.height, focused: item.activeFocus, enabled: item.enabled};
         }
+        function rotatedBox(item) {
+            if (!item) return {};
+            const rect = item.mapToItem(root.contentItem, Qt.rect(0, 0, item.width, item.height));
+            return {x: rect.x + root.contentItem.x, y: rect.y + root.contentItem.y,
+                    width: rect.width, height: rect.height, focused: item.activeFocus, enabled: item.enabled};
+        }
         function publish() {
             let rows = [];
             let locations = [];
@@ -5626,6 +5704,7 @@ ApplicationWindow {
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
+            previewPdfLink: rotatedBox(pdfPageLinks.itemAt(0)),
             previewPassword: box(pdfPassword),
             previewPasswordPrompt: pdfPassword.visible ? pdfPassword.placeholderText : "",
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,

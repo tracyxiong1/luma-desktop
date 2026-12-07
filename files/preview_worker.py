@@ -25,6 +25,7 @@ MAX_MATCH_RECTS = 32
 MAX_OUTLINE_ENTRIES = 256
 MAX_OUTLINE_TITLE = 160
 MAX_OUTLINE_DEPTH = 12
+MAX_PAGE_LINKS = 256
 MAX_PASSWORD_CHARS = 256
 SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
@@ -164,7 +165,7 @@ def pdf(data,width,height,page_index,password=None):
         except pdfium.PdfiumError:
             frame = None
         return png_result(image, kind='pdf', page=page_index, pages=count, width=pw, height=ph, message='',
-                          renderer=str(pdfium.PDFIUM_INFO), page_frame=frame)
+                          renderer=str(pdfium.PDFIUM_INFO), page_frame=frame, page_links=pdf_page_links(pdfium, document, page))
     finally:
         if bitmap is not None:bitmap.close()
         if page is not None:page.close()
@@ -213,7 +214,7 @@ def find_pdf(data, query, password=None):
         return dict(status='ready', hits=hits, limited=pages < len(document))
 
 
-def outline_location(raw, destination):
+def destination_location(raw, destination):
     mode, params = destination.get_view()
     if mode == raw.PDFDEST_VIEW_XYZ:
         has_x, has_y, has_zoom = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
@@ -231,6 +232,39 @@ def outline_location(raw, destination):
             if left < right and bottom < top:
                 return dict(x=left, y=top, right=right, bottom=bottom)
     return {}
+
+
+def pdf_page_links(pdfium, document, page):
+    raw = pdfium.raw
+    index = ctypes.c_int()
+    link = raw.FPDF_LINK()
+    bounds = raw.FS_RECTF()
+    pages = len(document)
+    links = []
+    for _ in range(MAX_PAGE_LINKS):
+        if not raw.FPDFLink_Enumerate(page, index, link):
+            break
+        action = raw.FPDFLink_GetAction(link)
+        if action and raw.FPDFAction_GetType(action) != raw.PDFACTION_GOTO:
+            continue
+        target = raw.FPDFLink_GetDest(document, link)
+        if not target or not raw.FPDFLink_GetAnnotRect(link, bounds):
+            continue
+        annotation = raw.FPDFLink_GetAnnot(page, link)
+        if not annotation:
+            continue
+        try:
+            flags = raw.FPDFAnnot_GetFlags(annotation)
+        finally:
+            raw.FPDFPage_CloseAnnot(annotation)
+        if flags & (raw.FPDF_ANNOT_FLAG_INVISIBLE | raw.FPDF_ANNOT_FLAG_HIDDEN | raw.FPDF_ANNOT_FLAG_NOVIEW):
+            continue
+        dest = pdfium.PdfDest(target, document)
+        target_page = dest.get_index()
+        box = match_rect(raw, page, (bounds.left, bounds.bottom, bounds.right, bounds.top))
+        if 0 <= target_page < pages and box:
+            links.append(dict(box, page=target_page + 1, position=destination_location(raw, dest)))
+    return links
 
 
 def pdf_outline(data, password=None):
@@ -256,7 +290,7 @@ def pdf_outline(data, password=None):
                 continue
             title = ''.join(char if char.isprintable() else ' ' for char in bookmark.get_title()[:MAX_OUTLINE_TITLE]).strip()
             entry = dict(title=title or f'Page {page + 1}', level=bookmark.level, page=page + 1)
-            if position := outline_location(pdfium.raw, destination):
+            if position := destination_location(pdfium.raw, destination):
                 entry['position'] = position
             entries.append(entry)
     return dict(status='ready', entries=entries, limited=limited)
