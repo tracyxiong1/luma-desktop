@@ -342,11 +342,20 @@ Popup {
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: qsTr("Notifications")
+                    elide: Text.ElideRight
                     Accessible.role: Accessible.Heading
                     color: theme.tokens.colors.text
                     font.pixelSize: theme.tokens.font.subtitle
                     font.bold: true
+                }
+                CenterButton {
+                    visible: !center.searchOpen
+                    text: qsTr("Quiet for 1 hour")
+                    Accessible.name: qsTr("Turn on Do Not Disturb for 1 hour")
+                    revealOnFocus: center.scrollHeader
+                    operation: "quiet_hour"
                 }
                 ToolButton {
                     id: searchButton
@@ -388,6 +397,14 @@ Popup {
                     enabled: center.controller.centerAvailable && center.controller.hasHistory && !center.controller.filtering
                     onEnabledChanged: if (!enabled && activeFocus && quietButton.enabled) quietButton.forceActiveFocus()
                 }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: center.controller.quietUntilMs > 0 && !center.searchOpen
+                text: visible ? qsTr("Do Not Disturb until %1").arg(
+                    Qt.formatTime(new Date(center.controller.quietUntilMs), "HH:mm")) : ""
+                color: theme.tokens.colors.muted
+                wrapMode: Text.WordWrap
             }
             TextField {
                 id: searchField

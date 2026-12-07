@@ -123,6 +123,7 @@ Window {
                 native_focused: notificationCenter ? bridge.windowMenuFocused(notificationCenter) : false,
                 opening: notificationCenter ? bridge.windowMenuOpening(notificationCenter) : "",
                 quiet: notifications.doNotDisturb, count: notificationCenter?.recentCount ?? 0,
+                quiet_until_ms: notifications.quietUntilMs,
                 search_open: notificationCenter?.searchOpen ?? false,
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
             control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,

@@ -29,6 +29,7 @@ class Notifications(QObject):
         self.query = ''
         self.current = {}
         self.quiet = self.has_closed = self.available = False
+        self.quiet_until_ms = 0
         self.quiet_revision = ''
         self.preference_error = ''
         self.pending_quiet = ''
@@ -83,13 +84,13 @@ class Notifications(QObject):
             self.changed.emit()
         self.notice_rows = snapshot.get('history', [])
         history_changed = self.update_history()
-        state = (snapshot.get('quiet', False), snapshot.get('has_history', False),
+        state = (snapshot.get('quiet', False), snapshot.get('quiet_until_ms', 0), snapshot.get('has_history', False),
                  bool(snapshot), snapshot.get('preference_error', ''))
         revision = snapshot.get('quiet_revision', '')
         quiet_changed = revision != self.quiet_revision
         self.quiet_revision = revision
-        if state != (self.quiet, self.has_closed, self.available, self.preference_error):
-            self.quiet, self.has_closed, self.available, self.preference_error = state
+        if state != (self.quiet, self.quiet_until_ms, self.has_closed, self.available, self.preference_error):
+            self.quiet, self.quiet_until_ms, self.has_closed, self.available, self.preference_error = state
             self.centerChanged.emit()
         if quiet_changed:
             self.quietChanged.emit()
@@ -147,6 +148,10 @@ class Notifications(QObject):
     def doNotDisturb(self):
         return self.quiet
 
+    @Property(float, notify=centerChanged)
+    def quietUntilMs(self):
+        return self.quiet_until_ms
+
     @Property(bool, notify=centerChanged)
     def hasHistory(self):
         return self.has_closed
@@ -165,12 +170,12 @@ class Notifications(QObject):
             if self.socket.write(message) != len(message):
                 self.socket.abort()
 
-    def set_quiet_from_launcher(self, identity, enabled, revision):
+    def set_quiet_from_launcher(self, identity, enabled, revision, until_ms):
         if not self.available or self.pending_quiet:
             return False
         self.pending_quiet = identity
         self.quiet_timer.start()
-        self.send('set_quiet_if', id=identity, enabled=enabled, revision=revision)
+        self.send('set_quiet_if', id=identity, enabled=enabled, revision=revision, until_ms=until_ms)
         return True
 
     def finish_quiet(self, status, reply=None):
@@ -201,6 +206,8 @@ class Notifications(QObject):
             return
         if operation in ('quiet', 'resume'):
             self.send('set_quiet', enabled=operation == 'quiet')
+        elif operation == 'quiet_hour':
+            self.send('quiet_hour')
         elif operation == 'clear' and not self.query:
             self.send('clear_history')
         elif operation == 'clear_group' and not self.query:

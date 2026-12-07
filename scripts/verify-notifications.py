@@ -47,7 +47,8 @@ def receipt_time(node):
 
 
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
-                   orca=None, center_height=480, live_center=None, search_center=False, history_navigation=False):
+                   orca=None, center_height=480, live_center=None, search_center=False, history_navigation=False,
+                   timed_quiet=False):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -138,6 +139,9 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                 await exercise_center_search(desk, a11y, record, notify, close, event, note, center_height)
             elif history_navigation:
                 await exercise_history_navigation(desk, a11y, record, notify, event, note, center_height)
+            elif timed_quiet:
+                await exercise_timed_quiet(desk, a11y, record, notify, close, event, banner, shown, note,
+                                           preference, recovery, center_height)
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
             elif compact_center or live_center is not None:
@@ -702,6 +706,119 @@ async def exercise_history_navigation(desk, a11y, record, notify, event, note, h
     desk.send('key', 'Escape')
     wait(note, 'the original editor regains keyboard focus')
     record('closing search restores the existing fold and closing the center restores editor focus')
+
+
+async def exercise_timed_quiet(desk, a11y, record, notify, close, event, banner, shown, note,
+                              preference, phase, height):
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def panel():
+        return shell().get('top_panel', {})
+
+    def center():
+        return panel().get('notification_center', {})
+
+    def deadline():
+        return int(center().get('quiet_until_ms', 0))
+
+    def leave_center():
+        desk.send('key', 'Escape')
+        wait(lambda: not center().get('visible') and panel().get('native_focused'), 'the borrowed bar regains focus')
+        desk.send('key', 'Escape')
+        wait(note, 'the original editor regains keyboard focus')
+
+    def launcher_action(query, key):
+        desk.send('key', 'ctrl+a', 'BackSpace')
+        desk.send('type', '--clearmodifiers', '--', query)
+        wait(lambda: shell().get('catalog_query') == query
+             and [entry.get('system_action') for entry in shell()['filtered_catalog']] == [key], 'the selected Launcher action')
+        original = (shell()['system_actions'].get('last') or {}).get('action_id')
+        desk.send('key', 'Return')
+
+        def applied():
+            action = shell()['system_actions'].get('last') or {}
+            return (action.get('action_id') != original and action.get('consumed')
+                    and action.get('notification_status') == 'applied')
+
+        wait(applied, 'the broker acknowledges the authorized Launcher action')
+
+    if height == 240:
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: panel().get('width') == 320 and desk.state()['outputs'][0]['height'] == 240,
+             'the primary output uses the compact notification center')
+
+    if phase == 'start-timer':
+        await notify('Banner before timed Quiet')
+        shown('Banner before timed Quiet')
+    desk.send('key', 'Super_L+F2')
+    a11y.node('Desktops menu', 'push button', focused=True)
+    desk.send('key', 'Left')
+    a11y.node('Notifications', 'push button', focused=True)
+    desk.send('key', 'Down')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    if phase == 'start-timer':
+        desk.send('key', 'shift+Tab', 'shift+Tab')
+        button = a11y.node('Turn on Do Not Disturb for 1 hour', 'push button', focused=True)
+        before = time.time_ns() // 1_000_000
+        if desk.remote:
+            desk.send('key', 'space')
+        else:
+            x, y, w, h = button['rect']
+            scale = desk.state()['outputs'][0]['scale']
+            desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+        saved = wait(deadline, 'the real hour action sets an absolute expiry')
+        assert before + 3_600_000 <= saved <= time.time_ns() // 1_000_000 + 3_600_000
+        assert center().get('quiet') and preference.read_text() == f'until {saved}\n' and not banner()
+        end_time = time.strftime('%H:%M', time.localtime(saved / 1000))
+        a11y.node(f'Do Not Disturb until {end_time}', 'label')
+        hidden = await notify('Received during timed Quiet', timeout=550)
+        await event(('NotificationClosed', hidden, 1))
+        assert not banner()
+        record('the one-hour control suppresses banners, keeps the notification history and persists the displayed deadline')
+        leave_center()
+
+        root = wait(lambda: next((win for win in desk.state()['windows'] if win.get('shell_panel') == 'dock'
+                                  and win['visible']), None), 'the original Dock stays available')
+        button = wait(lambda: shell()['switcher_ui']['buttons']['launcher'], 'the Launcher entry is visible')
+        desk.click(root, button)
+        wait(lambda: shell().get('catalog_popup_visible') and shell()['switcher_ui']['catalog_popup_native_focused'],
+             'the Launcher has native input focus')
+        launcher_action('> turn off do not disturb', 'system:dnd.off')
+        wait(lambda: not center().get('quiet') and preference.read_bytes() == b'0\n', 'the Launcher turns off timed Quiet')
+        launcher_action('> undo', 'system:undo')
+        wait(lambda: center().get('quiet') and deadline() == saved, 'undo restores the original timed preference')
+        assert preference.read_text() == f'until {saved}\n'
+        record('Launcher undo restores the original expiry without extending the timer')
+        desk.send('key', 'Escape')
+    elif phase == 'reload-timer':
+        assert center().get('quiet') and preference.read_text() == f'until {deadline()}\n'
+        assert deadline() > time.time_ns() // 1_000_000
+        record('a new session on the same profile restores the real saved timed preference')
+        desk.send('key', 'space')
+        wait(lambda: not center().get('quiet') and deadline() == 0, 'the usual switch cancels the timer')
+        assert preference.read_bytes() == b'0\n'
+        record('the regular Do Not Disturb switch cancels a restored timer and clears its saved deadline')
+        leave_center()
+    elif phase == 'expire-timer':
+        assert center().get('quiet') and deadline() > time.time_ns() // 1_000_000
+        hidden = await notify('Suppressed just before expiry')
+        assert not banner()
+        wait(lambda: not center().get('quiet') and deadline() == 0, 'the live timer expires automatically', 35)
+        assert preference.read_bytes() == b'0\n' and not banner()
+        leave_center()
+        fresh = await notify('New banner after timed Quiet')
+        shown('New banner after timed Quiet')
+        await close(fresh)
+        await event(('NotificationClosed', fresh, 3))
+        wait(lambda: not banner(), 'the suppressed notice is never replayed as a banner')
+        await close(hidden)
+        record('expiry automatically restores the next new banner while keeping old suppressed notifications silent')
+    else:
+        assert not center().get('quiet') and deadline() == 0 and preference.read_bytes() == b'0\n'
+        record('startup normalizes an already expired saved timer to an ordinary off preference')
+        leave_center()
 
 
 async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
@@ -1474,6 +1591,7 @@ def main():
     mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
     mode.add_argument('--search-center', action='store_true', help='test filtering the open notification center')
     mode.add_argument('--history-navigation', action='store_true', help='test keyboard navigation across visible notification rows')
+    mode.add_argument('--timed-quiet', action='store_true', help='test timed Do Not Disturb, persisted expiry and undo')
     mode.add_argument('--compact-center', action='store_true', help='test long actions on a compact primary output')
     mode.add_argument('--live-center', action='store_true', help='keep one live notification popup through single-output resize')
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
@@ -1488,17 +1606,17 @@ def main():
     args = parser.parse_args()
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
-    if args.center_height != 480 and not (args.compact_center or args.search_center or args.history_navigation):
-        parser.error('--center-height requires --compact-center, --search-center, or --history-navigation')
+    if args.center_height != 480 and not (args.compact_center or args.search_center or args.history_navigation or args.timed_quiet):
+        parser.error('--center-height requires --compact-center, --search-center, --history-navigation, or --timed-quiet')
     feature = ('notification-live-center' if args.live_center else 'notification-compact' if args.compact_center else
                'notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
                else 'notification-search' if args.search_center else 'notification-navigation' if args.history_navigation
-               else 'notification-center' if args.center else 'notifications')
+               else 'notification-timed-quiet' if args.timed_quiet else 'notification-center' if args.center else 'notifications')
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml',
-              'notifications.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
+              'notifications.py', 'system_actions.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
                'portal_runtime.py', 'validation_dock.py', 'validation_orca.py', 'validation_remote.py', 'capture.py')],
@@ -1518,6 +1636,8 @@ def main():
     profile = base/'profile'
     preference = profile/'config/luma/notification-quiet'
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
+    if args.timed_quiet:
+        phases = ('start-timer', 'reload-timer', 'expire-timer', 'expired-at-startup')
     output_args = ()
     if args.dual_output:
         output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5')
@@ -1541,6 +1661,9 @@ def main():
             phase_run = run if not index else base/phase
             if phase == 'bad-preference':
                 preference.write_bytes(b'invalid\n')
+            if phase in ('expire-timer', 'expired-at-startup'):
+                expiry = time.time_ns() // 1_000_000 + (25_000 if phase == 'expire-timer' else -1000)
+                preference.write_text(f'until {expiry}\n')
             with helpers.launch(phase_run, home, profile, remote=args.remote_input,
                                 extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}, **options) as (process, session):
                 if args.installed_bundle:
@@ -1578,7 +1701,7 @@ def verify_session(session, run, args, result, record, phase, preference):
             asyncio.run(exercise(desk, a11y, record, center=args.center, compact_center=args.compact_center,
                                  recovery=phase, preference=preference, orca=orca, center_height=result['center_height'],
                                  live_center=result['live_center'], search_center=args.search_center,
-                                 history_navigation=args.history_navigation))
+                                 history_navigation=args.history_navigation, timed_quiet=args.timed_quiet))
             if args.expect_deferred_center:
                 opened = bool(args.center or args.compact_center or args.live_center or args.search_center
                               or args.history_navigation or phase or orca)

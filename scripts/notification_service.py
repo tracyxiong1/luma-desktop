@@ -28,6 +28,8 @@ XML = f'''<node><interface name="{INTERFACE}">
 MAX_QUEUE = 32
 MAX_PER_SENDER = 8
 MAX_HISTORY = 64
+HOUR_MS = 60 * 60 * 1000
+MAX_DEADLINE_MS = 9_999_999_999_999
 
 
 def read_quiet(path):
@@ -35,18 +37,23 @@ def read_quiet(path):
     with os.fdopen(fd, 'rb') as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise ValueError('Unexpected preference file type')
-        data = stream.read(3)
-    if data not in (b'1\n', b'0\n'):
-        raise ValueError('Unexpected preference value')
-    return data == b'1\n'
+        data = stream.read(21)
+    if data in (b'1\n', b'0\n'):
+        return data == b'1\n', 0
+    if data.startswith(b'until ') and data.endswith(b'\n'):
+        digits = data[6:-1]
+        if digits.isdigit() and 0 < int(digits) <= MAX_DEADLINE_MS:
+            return True, int(digits)
+    raise ValueError('Unexpected preference value')
 
 
-def save_quiet(path, enabled):
+def save_quiet(path, enabled, until_ms):
     path.parent.mkdir(parents=True, exist_ok=True)
+    value = f'until {until_ms}\n' if until_ms else f'{int(enabled)}\n'
     fd, temporary = tempfile.mkstemp(prefix='.notify-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
-            stream.write(b'1\n' if enabled else b'0\n')
+            stream.write(value.encode('ascii'))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -88,14 +95,17 @@ class NotificationService:
         self.preference_error = ''
         self.quiet_revision = secrets.token_hex(16)
         self.quiet = False
+        self.quiet_until_ms = 0
+        self.quiet_timer = None
         try:
-            self.quiet = read_quiet(preference)
+            self.quiet, self.quiet_until_ms = read_quiet(preference)
         except FileNotFoundError:
             pass
         except (OSError, ValueError):
             self.preference_error = 'load_failed'
         self.next_id = secrets.randbelow(2**32-1) + 1
         self.expiry = {}
+        self.check_quiet_deadline()
 
     def request(self, message):
         if message.message_type != self.dbus.MessageType.METHOD_CALL or message.path != PATH:
@@ -123,6 +133,7 @@ class NotificationService:
         return self.dbus.Message.new_error(message, f'{INTERFACE}.Error.{reason}', reason)
 
     def notify(self, message):
+        self.expire_quiet_if_due()
         app, identity, _, title, body, actions, hints, timeout = message.body
         if timeout < -1 or len(actions) % 2 or len(actions) > 6:
             return self.error(message, 'InvalidRequest')
@@ -189,24 +200,43 @@ class NotificationService:
         history = [row for rows in groups.values() for row in rows]
         notice = self.current()
         self.publish(dict(banner=notice.view() if notice else None, history=history, quiet=self.quiet,
-                          quiet_revision=self.quiet_revision,
+                          quiet_revision=self.quiet_revision, quiet_until_ms=self.quiet_until_ms,
                           has_history=len(self.recent) > len(self.active), preference_error=self.preference_error))
 
-    def set_quiet(self, enabled):
-        if enabled == self.quiet and not self.preference_error:
+    def check_quiet_deadline(self):
+        self.quiet_timer = None
+        if self.quiet_until_ms:
+            remaining = (self.quiet_until_ms - time_ns() // 1_000_000) / 1000
+            if remaining <= 0:
+                self.set_quiet(False)
+            else:
+                # Recheck wall time after suspend or a clock correction.
+                self.quiet_timer = self.loop.call_later(min(remaining, 15), self.check_quiet_deadline)
+
+    def expire_quiet_if_due(self):
+        if self.quiet_until_ms and self.quiet_until_ms <= time_ns() // 1_000_000:
+            self.set_quiet(False)
+
+    def set_quiet(self, enabled, until_ms=0):
+        if (enabled, until_ms) == (self.quiet, self.quiet_until_ms) and not self.preference_error:
             return 'unchanged'
-        self.quiet = enabled
+        if self.quiet_timer is not None:
+            self.quiet_timer.cancel()
+            self.quiet_timer = None
+        self.quiet, self.quiet_until_ms = enabled, until_ms
         if enabled:
             for identity in self.pending:
                 self.start_timeout(self.active[identity])
             self.pending.clear()
         try:
-            save_quiet(self.preference, enabled)
+            save_quiet(self.preference, enabled, until_ms)
             self.preference_error = ''
         except OSError:
             self.preference_error = 'save_failed'
         self.quiet_revision = secrets.token_hex(16)
         self.update_view()
+        if until_ms:
+            self.check_quiet_deadline()
         return self.preference_error or 'applied'
 
     def clear_history(self):
@@ -413,20 +443,26 @@ class NotificationBroker:
     def shell_request(self, message):
         if not isinstance(message, dict):
             return
+        self.service.expire_quiet_if_due()
         operation, ticket, key = (message.get(field) for field in ('operation', 'ticket', 'key'))
         if operation == 'set_quiet' and type(message.get('enabled')) is bool:
             self.service.set_quiet(message['enabled'])
+        elif operation == 'quiet_hour':
+            self.service.set_quiet(True, time_ns() // 1_000_000 + HOUR_MS)
         elif operation == 'set_quiet_if' and type(message.get('enabled')) is bool:
             identity = message.get('id')
             if not (isinstance(identity, str) and len(identity) == 32
                     and all(ch in '0123456789abcdef' for ch in identity)):
                 return None
-            if message.get('revision') != self.service.quiet_revision:
+            enabled = message['enabled']
+            deadline = message.get('until_ms', 0)
+            if (message.get('revision') != self.service.quiet_revision or type(deadline) is not int
+                    or (deadline != 0 and (not enabled or not time_ns() // 1_000_000 < deadline <= MAX_DEADLINE_MS))):
                 return dict(event='quiet_result', id=identity, status='stale')
-            previous = self.service.quiet
-            status = self.service.set_quiet(message['enabled'])
+            previous, previous_deadline = self.service.quiet, self.service.quiet_until_ms
+            status = self.service.set_quiet(enabled, deadline)
             return dict(event='quiet_result', id=identity, status=status,
-                        previous=previous, revision=self.service.quiet_revision)
+                        previous=previous, previous_until_ms=previous_deadline, revision=self.service.quiet_revision)
         elif operation == 'clear_history':
             self.service.clear_history()
         elif operation == 'clear_group_history' and isinstance(ticket, str) and len(ticket) == 64:

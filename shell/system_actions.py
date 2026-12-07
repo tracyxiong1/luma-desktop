@@ -1,6 +1,7 @@
 """Declared Launcher actions with compositor input authority."""
 from dataclasses import dataclass, replace
 import hashlib
+from time import time_ns
 
 from actions import ActionError, canonical_u64
 from workspace_actions import WorkspaceActions
@@ -15,6 +16,7 @@ class Choice:
     keywords: tuple = ()
     quiet: bool | None = None
     quiet_revision: str = ''
+    quiet_until_ms: int = 0
 
     def row(self, revision):
         return dict(desktop_id=self.key, system_action=self.key, name=self.name,
@@ -60,7 +62,7 @@ class SystemActions(WorkspaceActions):
         if self.undo:
             expected, undo = self.undo
             current = self.notifications.quiet_revision if undo.quiet is not None else revision
-            if expected == current:
+            if expected == current and (not undo.quiet_until_ms or undo.quiet_until_ms > time_ns() // 1_000_000):
                 choices.append(undo)
         return choices
 
@@ -134,7 +136,8 @@ class SystemActions(WorkspaceActions):
         if choice.quiet is not None:
             if accepted and message.get('action_state') == 'submitted' and message.get('replayed') is not True:
                 self.feedback = 'Applying Do Not Disturb…'
-                if self.notifications.set_quiet_from_launcher(action.action_id, choice.quiet, choice.quiet_revision):
+                if self.notifications.set_quiet_from_launcher(action.action_id, choice.quiet,
+                                                              choice.quiet_revision, choice.quiet_until_ms):
                     return None
                 return self.notification_reply(action.action_id, 'unavailable')
             return self.notification_reply(action.action_id, 'denied')
@@ -163,10 +166,13 @@ class SystemActions(WorkspaceActions):
             self.feedback = f'Do Not Disturb is {state}.'
             if choice.key != UNDO and reply:
                 previous, revision = reply.get('previous'), reply.get('revision')
-                if (type(previous) is bool and previous != choice.quiet and isinstance(revision, str)
+                deadline = reply.get('previous_until_ms', 0)
+                if (type(previous) is bool and type(deadline) is int
+                        and (previous, deadline) != (choice.quiet, choice.quiet_until_ms) and isinstance(revision, str)
                         and revision and revision != choice.quiet_revision):
                     self.undo = revision, Choice(UNDO, UNDO_QUIET_NAME, choice.operation,
-                                                 keywords=('撤销勿扰',), quiet=previous, quiet_revision=revision)
+                                                 keywords=('撤销勿扰',), quiet=previous, quiet_revision=revision,
+                                                 quiet_until_ms=deadline)
                     self.feedback += ' Undo setting.'
         elif status == 'unchanged':
             self.feedback = f'Do Not Disturb is already {state}.'
