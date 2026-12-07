@@ -3690,12 +3690,76 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('mousemove', round((second['x'] - second['geometry_offset']['x'] + box['x'] + box['width']/2)*scale),
                     round((second['y'] - second['geometry_offset']['y'] + box['y'] + box['height']/2)*scale), 'click', 1)
                 wait(lambda: favorite_paths(files()) == [str(alpha), str(empty)], 'the first window receives the second pin')
+                record('the real toolbar star adds a folder in a second window and the first stays synchronized')
+
+                def second_view():
+                    return read('files-state-2.json')
+
+                def second_alpha():
+                    return next((row['open'] for row in second_view().get('ui', {}).get('favoriteRows', [])
+                                 if row['path'] == str(alpha)), None)
+
+                def ordered(paths):
+                    keys = list(map(str, paths))
+                    wait(lambda: favorite_paths(files()) == keys and favorite_paths(second_view()) == keys,
+                         'both Files windows receive the same favorite order')
+                    assert read('state/luma/files-favorites.json')['paths'] == keys
+
+                reader = reader_view(second_view())
+                target = wait(second_alpha, 'the second sidebar exposes Alpha')
+                ev('mousemove', *box_point(target, second_window()), 'click', 3)
+                menu = wait(lambda: (menu := second_view()['ui']['favoriteOrderMenu'])['opened'] and menu['down']['focused'] and menu,
+                            'the first favorite offers Move Down')
+                assert not menu['up']['enabled']
+                ev('mousemove', *box_point(menu['down'], second_window()), 'click', 1)
+                ordered([empty, alpha])
+                wait(lambda: second_alpha() and second_alpha()['focused'], 'the moved favorite retains focus by identity')
+                ev('key', 'ctrl+shift+Up')
+                ordered([alpha, empty])
+                assert second_view()['path'] == str(empty) and reader_view(second_view()) == reader
+                record('pointer and keyboard reorder the favorites in both open windows without replacing the folder reader')
                 ev('key', 'ctrl+w')
                 wait(lambda: second_window() is None, 'only the second Files window closed')
                 wait(lambda: files()['ui'].get('nativeFocused'), 'the first Files window receives focus')
-                record('the real toolbar star adds a folder in a second window and the first stays synchronized')
 
                 from profile_record import write_private_json
+                ev('mousemove', *box_point(favorite_row(alpha)['open']), 'click', 3)
+                menu = wait(lambda: (menu := files()['ui']['favoriteOrderMenu'])['opened'] and menu['down']['focused'] and menu,
+                            'the first window opens Move Down on Alpha')
+                ev('mousemove', *box_point(menu['down']), 'mousedown', 1)
+                try:
+                    write_private_json(saved, dict(version=1, paths=list(map(str, [empty, alpha]))))
+                    wait(lambda: not files()['ui']['favoriteOrderMenu']['opened']
+                         and favorite_paths(files()) == list(map(str, [empty, alpha])), 'external order invalidates the held menu')
+                finally:
+                    ev('mouseup', 1)
+                assert read('state/luma/files-favorites.json')['paths'] == list(map(str, [empty, alpha]))
+                record('an external order change cancels a held menu action without overwriting the new record')
+
+                previous_output = state()['outputs'][0]
+                resize_file_output(320, 240, previous_output['scale'])
+                wait(lambda: files()['ui']['compactWidth'], 'Files enters the short sidebar layout')
+                click('compactPlacesButton')
+                wait(lambda: files()['ui']['compactPlacesOpen'] and files()['ui']['favoriteToggle']['focused'],
+                     'the compact Places drawer opens with its normal keyboard focus')
+                ev('key', 'Tab')
+                wait(lambda: favorite_row(empty)['open']['focused'], 'the first favorite receives keyboard focus')
+                ev('key', 'shift+F10')
+                wait(lambda: files()['ui']['favoriteOrderMenu']['down']['focused'], 'the compact favorite menu focuses Move Down')
+                ev('key', 'Escape')
+                wait(lambda: files()['ui']['compactPlacesOpen'] and not files()['ui']['favoriteOrderMenu']['opened']
+                     and favorite_row(empty)['open']['focused'], 'Escape returns to the favorite inside the drawer')
+                ev('key', 'shift+F10')
+                wait(lambda: files()['ui']['favoriteOrderMenu']['down']['focused'], 'keyboard reopens the same favorite menu')
+                ev('key', 'Return')
+                wait(lambda: favorite_paths(files()) == list(map(str, [alpha, empty]))
+                     and favorite_row(empty)['open']['focused'], 'the compact keyboard menu moves the same favorite down')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['compactPlacesOpen'] and files()['ui']['listingFocused'],
+                     'closing the drawer returns to the original file listing')
+                resize_file_output(previous_output['width'], previous_output['height'], previous_output['scale'])
+                record('the 320×240 Places drawer supports ordering and returns focus in two steps')
+
                 readonly = fixture/'Readonly'
                 accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 favorite_probe = run/'favorite-atspi'

@@ -490,6 +490,10 @@ class Browser(QAbstractListModel):
     def favoriteModel(self):
         return self._favorite_model
 
+    @Property('QStringList', notify=favoritesChanged)
+    def favoriteOrder(self):
+        return [entry['key'] for entry in self.favorites]
+
     @Property(bool, notify=changed)
     def currentFavorite(self):
         return self._favorites is not None and self.current.path in self._favorites.paths
@@ -543,6 +547,17 @@ class Browser(QAbstractListModel):
     def removeFavorite(self, key):
         if self._favorites is not None and not self._closing and (path := self.favorite_path(key)) is not None:
             self.change_favorite(path, False)
+
+    @Slot(str, str, int, result=bool)
+    def moveFavorite(self, key, neighbor, step):
+        if self._favorites is None or self._closing or step not in (-1, 1):
+            return False
+        path, adjacent = self.favorite_path(key), self.favorite_path(neighbor)
+        if path is None or adjacent is None:
+            return False
+        self._favorite_error = self._favorites.move_favorite(path, adjacent, step)
+        self.publish()
+        return not self._favorite_error
 
     @Slot(str)
     def openFavorite(self, key):

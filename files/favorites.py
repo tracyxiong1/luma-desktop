@@ -74,6 +74,32 @@ class Favorites(QObject):
     def set_favorite(self, path, present):
         if not valid_path(path):
             return 'This folder path cannot be saved as a favorite.'
+
+        def change(paths):
+            if present and path not in paths:
+                if len(paths) >= MAX_FAVORITES:
+                    return paths, f'You can save up to {MAX_FAVORITES} favorite folders.'
+                return (*paths, path), ''
+            if not present and path in paths:
+                return tuple(entry for entry in paths if entry != path), ''
+            return paths, ''
+
+        return self.edit(change)
+
+    def move_favorite(self, path, neighbor, step):
+        def move(paths):
+            if path in paths:
+                index = paths.index(path)
+                destination = index + step
+                if 0 <= destination < len(paths) and paths[destination] == neighbor:
+                    ordered = list(paths)
+                    ordered[index], ordered[destination] = ordered[destination], ordered[index]
+                    return tuple(ordered), ''
+            return paths, 'The favorites order changed. Please try again.'
+
+        return self.edit(move)
+
+    def edit(self, change):
         flags = os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW
         try:
             with os.fdopen(os.open(self.path.with_suffix('.lock'), flags, 0o600), 'rb+') as lock:
@@ -82,17 +108,12 @@ class Favorites(QObject):
                     paths = self.read()
                 except (OSError, ValueError, RecursionError):
                     return READ_ERROR
-                if present and path not in paths:
-                    if len(paths) >= MAX_FAVORITES:
-                        return f'You can save up to {MAX_FAVORITES} favorite folders.'
-                    paths = (*paths, path)
-                    write_private_json(self.path, dict(version=1, paths=paths))
-                elif not present and path in paths:
-                    paths = tuple(entry for entry in paths if entry != path)
-                    write_private_json(self.path, dict(version=1, paths=paths))
+                updated, warning = change(paths)
+                if updated != paths:
+                    write_private_json(self.path, dict(version=1, paths=updated))
         except BlockingIOError:
             return 'Favorites are being updated. Please try again.'
         except OSError:
             return 'Favorites could not be saved.'
-        self.publish(paths)
-        return ''
+        self.publish(updated)
+        return warning

@@ -74,6 +74,7 @@ ApplicationWindow {
             popupForAddress = null
             fileMenu.close()
             tabMenu.close()
+            favoriteOrderMenu.close()
             navigationHistory.close()
             iconSizeControl.popup.close()
             actionsMenu.close()
@@ -4001,6 +4002,57 @@ ApplicationWindow {
             radius: theme.tokens.radius.tiny
         }
     }
+    Menu {
+        id: favoriteOrderMenu
+        popupType: Popup.Item
+        margins: 8
+        property string target: ""
+        property string openedOrder: ""
+        property bool fromRemove: false
+        readonly property var order: browser.favoriteOrder
+        readonly property int targetIndex: order.indexOf(target)
+        readonly property bool current: root.active && !root.chromeBlocked && !listing.Drag.active
+            && targetIndex >= 0 && order.join(",") === openedOrder
+
+        function openFor(row) {
+            if (visible || order.length < 2 || !root.active || root.chromeBlocked || listing.Drag.active) return
+            target = row.favoriteEntry.key
+            openedOrder = order.join(",")
+            fromRemove = row.removeButton.activeFocus
+            if (current) popup(root.contentItem, row.mapToItem(root.contentItem, 0, row.height))
+        }
+        function move(step) {
+            const neighbor = order[targetIndex + step]
+            if (current && neighbor) browser.moveFavorite(target, neighbor, step)
+        }
+        onCurrentChanged: if (visible && !current) close()
+        onOpened: root.focusMenuFrom(favoriteOrderMenu, 0, 1)
+        onClosed: Qt.callLater(() => {
+            if (visible) return
+            const key = target
+            const remove = fromRemove
+            target = ""
+            openedOrder = ""
+            if (root.active && !root.chromeBlocked && (!root.compactWidth || placesDrawer.opened))
+                favoriteList.focusKey(key, remove)
+        })
+        ContextAction {
+            id: favoriteMoveUp
+            text: qsTr("Move Up")
+            included: true
+            keyboardMenu: favoriteOrderMenu
+            enabled: favoriteOrderMenu.current && favoriteOrderMenu.targetIndex > 0
+            onTriggered: favoriteOrderMenu.move(-1)
+        }
+        ContextAction {
+            id: favoriteMoveDown
+            text: qsTr("Move Down")
+            included: true
+            keyboardMenu: favoriteOrderMenu
+            enabled: favoriteOrderMenu.current && favoriteOrderMenu.targetIndex + 1 < favoriteOrderMenu.order.length
+            onTriggered: favoriteOrderMenu.move(1)
+        }
+    }
     Drawer {
         id: placesDrawer
         popupType: Popup.Item
@@ -4011,7 +4063,7 @@ ApplicationWindow {
         closePolicy: Popup.CloseOnPressOutside
         Shortcut {
             sequence: "Escape"
-            enabled: placesDrawer.opened && placesDrawer.activeFocus
+            enabled: placesDrawer.opened && placesDrawer.activeFocus && !favoriteOrderMenu.visible
             autoRepeat: false
             onActivated: placesDrawer.close()
         }
@@ -4026,6 +4078,7 @@ ApplicationWindow {
             else if (!places.focusLocation(0, 1)) places.forceActiveFocus(Qt.TabFocusReason)
         }
         onClosed: {
+            if (favoriteOrderMenu.visible) favoriteOrderMenu.close()
             if (root.finishPopupLocate(placesDrawer)) return
             Qt.callLater(function() {
                 if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
@@ -4867,9 +4920,32 @@ ApplicationWindow {
                             button.forceActiveFocus(reason)
                             return true
                         }
-                        Keys.onUpPressed: focusRow(currentIndex - 1)
-                        Keys.onDownPressed: focusRow(currentIndex + 1)
+                        function focusKey(key, remove) {
+                            const index = browser.favoriteOrder.indexOf(key)
+                            if (!focusRow(index, remove) && !sidebar.focusFirst()) root.focusFiles()
+                        }
+                        function moveOrFocus(event, step) {
+                            if (event.modifiers !== (Qt.ControlModifier | Qt.ShiftModifier)) {
+                                focusRow(currentIndex + step)
+                                return
+                            }
+                            const row = currentItem
+                            if (!row || event.isAutoRepeat || root.chromeBlocked || listing.Drag.active) return
+                            const order = browser.favoriteOrder
+                            const key = row.favoriteEntry.key
+                            const neighbor = order[order.indexOf(key) + step]
+                            const remove = row.removeButton.activeFocus
+                            if (neighbor && browser.moveFavorite(key, neighbor, step))
+                                Qt.callLater(favoriteList.focusKey, key, remove)
+                        }
+                        Keys.onUpPressed: event => moveOrFocus(event, -1)
+                        Keys.onDownPressed: event => moveOrFocus(event, 1)
                         Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
+                                if (currentItem && !event.isAutoRepeat) favoriteOrderMenu.openFor(currentItem)
+                                event.accepted = true
+                                return
+                            }
                             if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                 focusRow(event.key === Qt.Key_Home ? 0 : count - 1)
                                 event.accepted = true
@@ -4932,6 +5008,10 @@ ApplicationWindow {
                                     onClicked: {
                                         browser.openFavorite(favoriteRow.favoriteEntry.key)
                                         root.returnFromPlaces()
+                                    }
+                                    TapHandler {
+                                        acceptedButtons: Qt.RightButton
+                                        onTapped: favoriteOrderMenu.openFor(favoriteRow)
                                     }
                                     Label {
                                         id: moveBadge
@@ -6254,6 +6334,8 @@ ApplicationWindow {
             sortColumns: sortColumns,
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
+            favoriteOrderMenu: {opened: favoriteOrderMenu.opened, target: favoriteOrderMenu.target,
+                up: box(favoriteMoveUp), down: box(favoriteMoveDown)},
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
             iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
