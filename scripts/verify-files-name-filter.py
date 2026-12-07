@@ -186,7 +186,7 @@ def exercise(desk, home, record, *, screenshot):
     desk.send('key', 'ctrl+w')
     APP['expect_tabs'](desk.run, [home], 0)
     assert len(ready('')['rows']) == len(initial['rows']) + 2 and not view()['nameFilterOpen']
-    desk.send('key', 'ctrl+shift+t')
+    desk.send('key', 'ctrl+shift+T' if desk.remote else 'ctrl+shift+t')
     APP['expect_tabs'](desk.run, [destination, home], 0)
     assert not selection(ready('No match', ()))
     desk.send('key', 'alt+Left')
