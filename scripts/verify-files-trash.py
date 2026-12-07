@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Exercise browsing and restoring Trash through real Files input."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import traceback
+from urllib.parse import quote_from_bytes
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+
+
+def fixture(home, trash):
+    (trash/'files').mkdir(mode=0o700, parents=True)
+    trash.chmod(0o700)
+    (trash/'info').mkdir(mode=0o700)
+    destination = home/'Documents'
+    destination.mkdir()
+
+    def add(key, original, when, content):
+        (trash/'files'/key).write_bytes(content)
+        encoded = quote_from_bytes(os.fsencode(original))
+        (trash/'info'/(key+'.trashinfo')).write_text(
+            '[Trash Info]\nDeletionDate='+when+'\nComment=External trash fixture\nPath='+encoded+'\n')
+
+    report = destination/'Report.txt'
+    report.write_bytes(b'existing original location')
+    raw = destination/os.fsdecode(b'.draft-\xff.txt')
+    stale = destination/'Stale.txt'
+    add('first', report, '2026-12-07T12:00:00', b'trashed report')
+    add('second', raw, '2026-12-07T11:59:00', b'raw pathname')
+    add('third', stale, '2026-12-07T11:58:00', b'keep the changed metadata')
+    for number in range(63):
+        add(f'older-{number:02d}', destination/f'Older {number:02d}.txt', '2026-12-01T08:00:00', b'older item')
+    (trash/'files'/'Unpaired.bin').write_bytes(b'recoverable emergency data')
+    return report, raw, stale
+
+
+def exercise(desk, home, trash, record, screenshot):
+    report, raw, stale = fixture(home, trash)
+    desk.open_app('Files', FILES)
+    APP['expect_tabs'](desk.run, [home], 0)
+
+    def state():
+        return APP['files_state'](desk.run)
+
+    def ui():
+        return state()['ui']
+
+    def click(geometry):
+        desk.click(desk.window(FILES), geometry)
+
+    def control(name):
+        button = wait(lambda: (value := ui().get(name, {})).get('enabled') and value, f'{name} is enabled')
+        click(button)
+
+    def action(name):
+        control('fileActionsButton')
+        wait(lambda: ui()['compactActionsOpen'], 'the Files action menu opens')
+        for _ in range(28):
+            item = next((row for row in ui()['compactActions'] if row['name'] == name), None)
+            if item and item['inView']:
+                click(item['geometry'])
+                return
+            before = ui()['compactActionsIndex']
+            desk.send('key', 'Down')
+            wait(lambda: ui()['compactActionsIndex'] != before, 'keyboard advances within the action menu')
+        raise AssertionError(f'{name} is unreachable in the real action menu')
+
+    def page(number, total):
+        return wait(lambda: (view := ui())['trashVisible'] and not view['trashLoading']
+                    and view['trashTotal'] == total and view['trashPage'] == number and view,
+                    f'Trash page {number+1} lists {total} entries')
+
+    def entry(name):
+        return wait(lambda: next((row for row in ui()['trashRows'] if row['name'] == name), None),
+                    f'{name} appears in Trash')
+
+    def restore(name):
+        button = wait(lambda: (row := entry(name))['restore'].get('enabled') and row['restore'],
+                      f'Restore is enabled for {name}')
+        click(button)
+        wait(lambda: not ui()['trashVisible'], 'Trash closes before the queued restore completes')
+
+    def error(fragment):
+        wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
+        assert state()['path'] == str(home)
+
+    action('openTrash')
+    page(0, 67)
+    first = entry(report.name)
+    assert first['location'] == str(report) and first['deleted'] == '2026-12-07T12:00:00'
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash.png',
+                desk.session['host_window'])
+    control('trashNext')
+    page(1, 67)
+    orphan = entry('Unpaired.bin')
+    assert not orphan['location'] and not orphan['restore']
+    control('trashClose')
+    wait(lambda: not ui()['trashVisible'], 'Trash closes')
+    record('Trash reads the decoded original location and date, pages all entries, and reports an orphan without Restore')
+
+    action('openTrash')
+    page(0, 67)
+    restore(report.name)
+    error('The original location is occupied')
+    assert report.read_bytes() == b'existing original location' and (trash/'files/first').read_bytes() == b'trashed report'
+    assert (trash/'info/first.trashinfo').is_file()
+    report.rename(home/'Preserved report.txt')
+    action('openTrash')
+    page(0, 67)
+    restore(report.name)
+    wait(report.is_file, 'the report returns to its actual original folder')
+    error('Restored from Trash.')
+    assert report.read_bytes() == b'trashed report' and (home/'Preserved report.txt').read_bytes() == b'existing original location'
+    assert not (trash/'info/first.trashinfo').exists() and not (trash/'files/first').exists()
+    record('a collision preserves both objects and a new restore uses the original path and retires the exact metadata')
+
+    action('openTrash')
+    page(0, 66)
+    entry(stale.name)
+    changed = trash/'info/third.trashinfo'
+    changed.write_text(changed.read_text().replace('Stale.txt', 'New.txt'))
+    restore(stale.name)
+    error('The Trash item has changed')
+    assert not stale.exists() and not (stale.parent/'New.txt').exists() and changed.exists()
+    assert (trash/'files/third').read_bytes() == b'keep the changed metadata'
+    record('changing a third-party information file after rendering cancels the original restore')
+
+    action('openTrash')
+    page(0, 66)
+    raw_visible = os.fsencode(raw.name).decode('utf-8', 'replace')
+    restore(raw_visible)
+    wait(raw.is_file, 'the hidden raw-byte file returns')
+    error('Restored from Trash.')
+    assert raw.read_bytes() == b'raw pathname' and not (trash/'info/second.trashinfo').exists()
+    record('the restore preserves the original hidden filename bytes and keeps the active Files directory')
+
+    local = home/'Local note.txt'
+    local.write_bytes(b'Luma Trash round trip')
+    row = wait(lambda: next((item for item in ui()['visibleRows'] if item['name'] == local.name), None),
+               'Files sees the ordinary local item')
+    click(row['geometry'])
+    action('trashTask')
+    wait(lambda: ui()['operationVisible'] and ui()['operationKind'] == 'trash', 'the normal Trash confirmation opens')
+    control('operationAccept')
+    wait(lambda: not local.exists() and not state()['task_busy'], 'the actual Files worker moves the item to Trash')
+    action('openTrash')
+    page(0, 66)
+    restore(local.name)
+    error('Restored from Trash.')
+    assert local.read_bytes() == b'Luma Trash round trip'
+    record('an item moved to Trash by Files is listed and restored by the same UI')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[], bundle={
+        'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
+    })
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product/'target'/bundle['profile']/'luma-compositor')
+            client = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record, args.screenshot)
+            finally:
+                if client:
+                    client.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
