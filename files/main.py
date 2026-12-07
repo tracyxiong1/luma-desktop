@@ -1508,9 +1508,10 @@ class Browser(QAbstractListModel):
         return None
 
     @Slot(int)
-    def openFolderTab(self, index):
+    @Slot(int, bool)
+    def openFolderTab(self, index, background=False):
         if path := self.folder_tab_path(index):
-            self.open_tab(path)
+            self.open_tab(path, activate=not background)
 
     @Slot(int, result='QVariantMap')
     def menuActions(self, index):
@@ -1674,25 +1675,32 @@ class Browser(QAbstractListModel):
     def newTab(self):
         self.open_tab(self.current.path)
 
-    def open_tab(self, path):
+    def open_tab(self, path, *, activate=True):
         if self._closing: return False
         if len(self._tabs) >= MAX_TABS:
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return False
-        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]))
+        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]), activate=activate)
         return True
 
-    def insert_tab(self, index, tab):
-        self.cancel()
-        self.beginResetModel()
-        tab.loading = True
+    def insert_tab(self, index, tab, *, activate=True):
+        if activate:
+            self.cancel()
+            self.beginResetModel()
+            tab.loading = True
         self._tabs.insert(index, tab)
         self._next_id += 1
-        self._active = index
-        self.endResetModel()
-        self.publish(path=True, tabs=True)
-        self.refresh()
+        if activate:
+            self._active = index
+            self.endResetModel()
+        else:
+            if index <= self._active:
+                self._active += 1
+            self.save_tab_state()
+        self.publish(path=activate, tabs=True)
+        if activate:
+            self.refresh()
 
     def copy_tab_view(self, source, identity):
         if not source.selection_pending:

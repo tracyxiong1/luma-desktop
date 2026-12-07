@@ -564,6 +564,12 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
         }
         ContextAction {
+            text: qsTr("Open in Background Tab")
+            included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.openInNewTab === true
+            onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row, true)
+        }
+        ContextAction {
             text: qsTr("Open in New Window")
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.openInNewWindow === true

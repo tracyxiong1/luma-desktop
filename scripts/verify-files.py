@@ -2778,6 +2778,64 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
                          'the folder menu will open on the narrow fractional output')
 
+                background_tab = 'Open in Background Tab'
+
+                def background_opened(path, before):
+                    def added():
+                        value = files()
+                        if (value['path'] == str(parent) and value['active'] == 0 and len(value['tabs']) == 2
+                                and value['tabs'][-1]['path'] == str(path) and value['ui']['listingFocused']):
+                            return value
+                    after = wait(added, 'the new tab appears while the original listing retains focus')
+                    assert reader_view(after) == before and after['watching'] and before['reader']
+                    assert window()['id'] == original['id'] and window()['active']
+                    return after
+
+                ev('key', 'ctrl+f')
+                wait(lambda: files()['ui'].get('nameFilterInput', {}).get('focused'),
+                     'the parent filter receives keyboard focus')
+                ev('type', '--clearmodifiers', '--', 'raw')
+                ev('key', 'Return')
+                wait(lambda: files()['ui']['nameFilterText'] == 'raw' and files()['ui']['listingFocused'],
+                     'the original listing keeps the typed name filter')
+                show_row_menu('raw-�')
+                before = reader_view(loaded(parent))
+                choose_menu_item(background_tab)
+                after = background_opened(parent/'raw-�', before)
+                assert after['ui']['nameFilterText'] == 'raw' and selected_names() == {'raw-�'}
+                witness = parent/'raw-watcher.txt'
+                witness.touch()
+                refreshed = wait(lambda: (value := files())['generation'] > before['generation'] and value['watching']
+                                 and not value['busy'] and any(row['name'] == witness.name for row in value['rows'])
+                                 and value, 'the parent watcher still refreshes the original filtered listing')
+                assert refreshed['active'] == 0 and selected_names() == {'raw-�'}
+                ev('key', 'ctrl+Tab')
+                opened = loaded(parent/'raw-�')
+                assert opened['active'] == 1 and [row['name'] for row in opened['rows']] == ['from-raw.txt']
+                ev('key', 'ctrl+w')
+                assert loaded(parent)['ui']['nameFilterText'] == 'raw' and selected_names() == {'raw-�'}
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['nameFilterOpen'], 'the full directory list returns')
+                record('a background tab keeps the filtered parent reader and selection active until the new tab is selected',
+                       **before, refreshed_generation=refreshed['generation'])
+
+                background_output = state()['outputs'][0]
+                resize_file_output(320, 240, background_output['scale'])
+                choose(link.name, False)
+                ev('key', 'shift+F10')
+                wait(lambda: menu_item('Open Folder')['focused'], 'the short folder menu initially focuses Open Folder')
+                before = reader_view(loaded(parent))
+                focus_menu_item(background_tab)
+                ev('key', 'Return')
+                background_opened(link, before)
+                ev('key', 'ctrl+Tab')
+                opened = loaded(link)
+                assert opened['read_only'] and [row['name'] for row in opened['rows']] == ['read.txt']
+                ev('key', 'ctrl+w')
+                assert loaded(parent)['active'] == 0 and selected_names() == {link.name}
+                resize_file_output(background_output['width'], background_output['height'], background_output['scale'])
+                record('keyboard input on a 320 by 240 display opens a link in the background and keeps its target read-only')
+
                 show_row_menu('raw-�')
                 result['folder_tab_initial_menu'] = [entry['text'] for entry in files()['ui']['contextEntries']]
                 assert 'Open in New Tab' in result['folder_tab_initial_menu'], result['folder_tab_initial_menu']
@@ -2810,26 +2868,32 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('keyboard and AT-SPI reach the new-tab action for a link to a read-only directory')
 
                 show_row_menu('raw-�')
-                generation = files()['generation']
-                (parent/'observer.txt').touch()
-                wait(lambda: (value := files())['generation'] > generation and not value['ui']['contextVisible'],
-                     'the original folder menu closes after a real directory refresh')
+                focus_menu_item(background_tab)
+                ev('mousemove', *box_point(menu_item(background_tab)), 'mousedown', 1)
+                try:
+                    generation = files()['generation']
+                    (parent/'observer.txt').touch()
+                    wait(lambda: (value := files())['generation'] > generation and not value['ui']['contextVisible'],
+                         'the held background action loses its menu after a real directory refresh')
+                finally:
+                    ev('mouseup', 1)
                 assert len(loaded(parent)['tabs']) == 1
                 for count in range(2, 17):
                     ev('key', 'ctrl+t')
                     wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'open another actual tab')
                 show_row_menu('raw-�')
-                assert not menu_item('Open in New Tab')['enabled'] and menu_item('Open Folder')['enabled']
+                assert not menu_item('Open in New Tab')['enabled'] and not menu_item(background_tab)['enabled']
+                assert menu_item('Open Folder')['enabled']
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['contextVisible'], 'close the menu at the tab limit')
                 for count in range(15, 0, -1):
                     ev('key', 'ctrl+w')
                     wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'close an extra actual tab')
                 show_row_menu('raw-�')
-                assert menu_item('Open in New Tab')['enabled']
+                assert menu_item('Open in New Tab')['enabled'] and menu_item(background_tab)['enabled']
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['contextVisible'], 'close the restored menu')
-                record('a stale folder menu closes and a full tab strip disables the new-tab entry until a slot opens')
+                record('a held stale action opens no background tab and a full strip disables both tab-opening actions')
                 if remote:
                     remote.configure_output(original_output['width'], original_output['height'], original_output['scale'])
                     wait(lambda: (output := state()['outputs'][0])['width'] == original_output['width']
