@@ -728,7 +728,10 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         result['actions_home_focus'] = actor.node('New Folder…', focused=True)
         wait(lambda: focused_action('newFolderTask'), 'Home reveals the first command in the viewport')
         desk.send('key', 'Down')
-        wait(lambda: focused_action('taskHistory'), 'Down skips the disabled file commands and separators')
+        wait(lambda: focused_action('openTrash'), 'Down skips disabled file commands to reveal Open Trash')
+        actor.node('Open Trash…', focused=True)
+        desk.send('key', 'Down')
+        wait(lambda: focused_action('taskHistory'), 'Down skips disabled Undo and the separator to reach History')
         desk.send('key', 'Home')
         wait(lambda: focused_action('newFolderTask'), 'the first available command is focused again')
     finally:
