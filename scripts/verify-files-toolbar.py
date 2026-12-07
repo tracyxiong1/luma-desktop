@@ -83,7 +83,8 @@ def exercise(desk, home, record, screenshot):
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-toolbar.png',
                 desk.session['host_window'])
     key('End')
-    wait(lambda: focused('trashTask'), 'End reveals the final command')
+    last_command = 'openFolderInTerminal' if 'openFolderInTerminal' in commands else 'trashTask'
+    wait(lambda: focused(last_command), 'End reveals the final command')
     key('Home')
     wait(lambda: focused('openWithFiles'), 'Home returns to the first command')
     key('Return')

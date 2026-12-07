@@ -170,6 +170,79 @@ ApplicationWindow {
         visible: included
         height: included ? implicitHeight : 0
     }
+    component ContentMenuAction: ContextAction {
+        required property Menu owner
+        required property bool inputValid
+        property bool terminalFolder: false
+        property bool compactNavigation: false
+        property int row: -1
+        property string handle: ""
+        property int activationKey: 0
+
+        function beginActivation(key) {
+            cancelActivation()
+            if (inputValid) {
+                const receipt = fileOpener.inputReceipt()
+                handle = terminalFolder ? fileOpener.beginTerminal(receipt)
+                                        : fileOpener.beginDefault(row, receipt)
+            }
+            activationKey = key
+        }
+        function cancelActivation() {
+            if (handle.length) fileOpener.cancelDefault()
+            handle = ""
+            activationKey = 0
+        }
+        function finishActivation() {
+            const original = handle
+            handle = ""
+            activationKey = 0
+            if (!original.length) return
+            if (!inputValid) fileOpener.cancelDefault()
+            else if (terminalFolder) fileOpener.finishTerminal(original, fileOpener.inputReceipt())
+            else fileOpener.finishDefault(original, fileOpener.inputReceipt())
+        }
+        function isActivationKey(key) {
+            return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
+        }
+
+        onPressed: beginActivation(0)
+        onClicked: if (!activationKey) finishActivation()
+        onCanceled: cancelActivation()
+        onActiveFocusChanged: if (!activeFocus && activationKey) cancelActivation()
+        Keys.onPressed: event => {
+            if (compactNavigation && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
+                const direction = event.key === Qt.Key_Up ? -1 : 1
+                owner.focusFrom(owner.currentIndex + direction, direction)
+                event.accepted = true
+                return
+            }
+            if (compactNavigation && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+                const first = event.key === Qt.Key_Home
+                owner.focusFrom(first ? 0 : owner.count - 1, first ? 1 : -1)
+                event.accepted = true
+                return
+            }
+            if (!isActivationKey(event.key)) return
+            event.accepted = true
+            if (!event.isAutoRepeat) beginActivation(event.key)
+        }
+        Keys.onReleased: event => {
+            if (!isActivationKey(event.key)) return
+            event.accepted = true
+            if (!event.isAutoRepeat && event.key === activationKey) {
+                finishActivation()
+                owner.dismiss()
+            }
+        }
+        Accessible.onPressAction: {
+            if (!inputValid) return
+            cancelActivation()
+            if (terminalFolder) fileOpener.showTerminal()
+            else fileOpener.showSelected()
+            owner.dismiss()
+        }
+    }
     component HistoryButton: ToolButton {
         id: button
         required property bool backwards
@@ -335,6 +408,7 @@ ApplicationWindow {
             const options = index === -1 ? {} : browser.menuActions(index)
             if (index !== -1 && options.transfer === undefined) return
             defaultOpen.cancelActivation()
+            folderTerminal.cancelActivation()
             nameJump.clear()
             root.focusFiles()
             row = index
@@ -369,6 +443,7 @@ ApplicationWindow {
         onClosed: Qt.callLater(() => {
             if (visible) return
             defaultOpen.cancelActivation()
+            folderTerminal.cancelActivation()
             directoryGeneration = -1
             originalSelection = []
             actions = ({})
@@ -388,59 +463,13 @@ ApplicationWindow {
             enabled: fileMenu.actions.openInNewTab === true
             onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
         }
-        ContextAction {
+        ContentMenuAction {
             id: defaultOpen
+            owner: fileMenu
+            inputValid: fileMenu.current()
+            row: fileMenu.row
             text: "Open"
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
-            property string handle: ""
-            property int activationKey: 0
-
-            function beginActivation(key) {
-                cancelActivation()
-                if (fileMenu.current())
-                    handle = fileOpener.beginDefault(fileMenu.row, fileOpener.inputReceipt())
-                activationKey = key
-            }
-            function cancelActivation() {
-                if (handle.length) fileOpener.cancelDefault()
-                handle = ""
-                activationKey = 0
-            }
-            function finishActivation() {
-                const original = handle
-                handle = ""
-                activationKey = 0
-                if (!original.length) return
-                if (fileMenu.current()) fileOpener.finishDefault(original, fileOpener.inputReceipt())
-                else fileOpener.cancelDefault()
-            }
-            function isActivationKey(key) {
-                return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
-            }
-
-            onPressed: beginActivation(0)
-            onClicked: if (!activationKey) finishActivation()
-            onCanceled: cancelActivation()
-            onActiveFocusChanged: if (!activeFocus && activationKey) cancelActivation()
-            Keys.onPressed: event => {
-                if (!isActivationKey(event.key)) return
-                event.accepted = true
-                if (!event.isAutoRepeat) beginActivation(event.key)
-            }
-            Keys.onReleased: event => {
-                if (!isActivationKey(event.key)) return
-                event.accepted = true
-                if (!event.isAutoRepeat && event.key === activationKey) {
-                    finishActivation()
-                    fileMenu.dismiss()
-                }
-            }
-            Accessible.onPressAction: {
-                if (!fileMenu.current()) return
-                cancelActivation()
-                fileOpener.showSelected()
-                fileMenu.dismiss()
-            }
         }
         ContextAction {
             text: "Quick Preview"
@@ -527,6 +556,15 @@ ApplicationWindow {
             text: fileMenu.backgroundMenu ? "Copy Folder URL" : "Copy File URL"
             included: true
             onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, true)
+        }
+        ContentMenuAction {
+            id: folderTerminal
+            owner: fileMenu
+            inputValid: fileMenu.current() && browser.canOpenTerminal
+            terminalFolder: true
+            text: qsTr("Open in Terminal")
+            included: fileMenu.backgroundMenu
+            enabled: browser.canOpenTerminal
         }
         ContextAction {
             text: propertiesAction.text
@@ -4283,6 +4321,8 @@ ApplicationWindow {
                     property bool returnFocusToList: false
                     property bool openTrashOnClose: false
                     property int historyDirection: 0
+                    property int directoryGeneration: -1
+                    onAboutToShow: directoryGeneration = browser.generation
                     function revealCurrent() {
                         if (!opened) return
                         const row = itemAt(currentIndex)
@@ -4309,6 +4349,9 @@ ApplicationWindow {
                     }
                     onOpened: focusFrom(0, 1)
                     onClosed: {
+                        Qt.callLater(function() {
+                            if (!actionsMenu.visible) actionsTerminal.cancelActivation()
+                        })
                         const restoreList = returnFocusToList
                         returnFocusToList = false
                         const direction = historyDirection
@@ -4397,6 +4440,21 @@ ApplicationWindow {
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
                     }
                     CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth; command: newWindowAction }
+                    ContentMenuAction {
+                        id: actionsTerminal
+                        objectName: "openFolderInTerminal"
+                        owner: actionsMenu
+                        inputValid: browser.canOpenTerminal && !browser.busy
+                                    && actionsMenu.directoryGeneration === browser.generation
+                        terminalFolder: true
+                        compactNavigation: true
+                        text: qsTr("Open Current Folder in Terminal")
+                        included: true
+                        enabled: browser.canOpenTerminal
+                        hoverEnabled: false
+                        palette.windowText: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                        palette.text: palette.windowText
+                    }
                 }
             }
             Item { Layout.fillWidth: true }

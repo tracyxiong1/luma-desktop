@@ -95,7 +95,8 @@ Window {
         spacing: root.veryShortLayout ? 2 : root.shortLayout ? 4 : root.compactLayout ? 8 : 10
         Label {
             Layout.fillWidth: true
-            text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
+            text: root.controller.terminalFolder ? qsTr("Open in Terminal")
+                : root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
                 ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -105,7 +106,8 @@ Window {
         Label {
             Layout.fillWidth: true
             visible: !root.shortLayout && !root.controller.dockAppName
-            text: root.controller.revealingItem ? "Open the containing folder and select this item."
+            text: root.controller.terminalFolder ? qsTr("Open a new Terminal window in this folder.")
+                : root.controller.revealingItem ? "Open the containing folder and select this item."
                 : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.text

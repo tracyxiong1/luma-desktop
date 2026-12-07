@@ -8,7 +8,7 @@ import stat
 import sys
 from desktop_catalog import EntryError, normalize_uri, read_entry, resolve_entry_path
 from content_handlers import Gio, inspect_uri, resolve
-from application_content import ContentIntent, ContentSource, FOLDER_HANDLER, current_identity, entry_plan, launch_argv
+from application_content import ContentIntent, ContentSource, FOLDER_HANDLER, TERMINAL_HANDLER, current_identity, entry_plan, launch_argv
 from mime_preferences import snapshot
 
 parent=os.getppid()
@@ -79,6 +79,28 @@ def resolve_desktop_reveal(source):
     return files_handler(content)
 
 
+def resolve_terminal_folder(source):
+    if not isinstance(source, dict) or set(source) != {'uri', 'entry', 'directory'}:
+        raise EntryError('Invalid Terminal folder selection')
+    uri, path = normalize_uri(source['uri'])
+    if path is None:
+        raise EntryError('Terminal requires a local folder')
+    own, target = current_identity(os.lstat(path)), current_identity(os.stat(path))
+    if (source['entry'] != dict(zip(('dev', 'ino'), own[:2])) or
+            source['directory'] != dict(zip(('dev', 'ino'), target[:2]))):
+        raise EntryError('The selected folder changed. Open it again in Files.')
+    content = ContentIntent.parse(ContentIntent(
+        (ContentSource(uri, own, target),), terminal_folder=True).public())
+    if not os.access(path, os.R_OK | os.X_OK, effective_ids=True):
+        raise EntryError('The selected folder cannot be read')
+    desktop_entry = resolve_entry_path(TERMINAL_HANDLER, os.environ)
+    if desktop_entry is None:
+        raise EntryError('Luma Terminal is unavailable')
+    entry = read_entry(TERMINAL_HANDLER, desktop_entry, os.environ, for_handlers=True)
+    entry_plan(entry, os.environ, content)
+    return dict(status='ready', content=content.public(), handlers=[handler(entry, default=True)])
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CPU,(5,5))
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
@@ -88,7 +110,7 @@ def main():
         request=json.loads(line)
         if sys.argv[1:] == ['--validate-folder']:
             content = ContentIntent.parse(request)
-            if not content.folder:
+            if not content.folder or content.terminal_folder:
                 raise EntryError('Files can open one local folder')
             content.validate_files()
             print(json.dumps(dict(path=normalize_uri(content.uris[0])[1]), ensure_ascii=True), flush=True)
@@ -98,6 +120,9 @@ def main():
             return
         if isinstance(request, dict) and set(request) == {'desktop_reveal'}:
             print(json.dumps(resolve_desktop_reveal(request['desktop_reveal']), ensure_ascii=True), flush=True)
+            return
+        if isinstance(request, dict) and set(request) == {'terminal_folder'}:
+            print(json.dumps(resolve_terminal_folder(request['terminal_folder']), ensure_ascii=True), flush=True)
             return
         if not isinstance(request,dict)or set(request) not in ({'sources'},{'sources','desktop_item'}):raise EntryError('Invalid selection request')
         sources=request['sources']

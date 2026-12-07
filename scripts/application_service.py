@@ -35,7 +35,7 @@ from application_journal import ApplicationJournal, JournalConflict, JournalErro
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
 from launcher_pinyin import pinyin_forms
-from application_content import FOLDER_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
+from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
 from usage_store import UsageStore, can_limit_launches
 
@@ -403,7 +403,10 @@ class ApplicationService(NativeWindowOwners):
 
     def plan_entry(self, desktop_id, content):
         if content is None:return self.catalog.get(desktop_id)
-        if content.folder != (desktop_id == FOLDER_HANDLER):
+        if content.terminal_folder:
+            if desktop_id != TERMINAL_HANDLER:
+                return None
+        elif content.folder != (desktop_id == FOLDER_HANDLER):
             return None
         path=resolve_entry_path(desktop_id,self.environment)
         if path is None:return None

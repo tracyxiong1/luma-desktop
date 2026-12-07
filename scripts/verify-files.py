@@ -2549,7 +2549,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 choose_menu_item('Open Folder')
                 assert loaded(target)['rows'] == []
                 show_background_menu()
-                assert {item['text'] for item in files()['ui']['contextEntries']} == {
+                entries = {item['text'] for item in files()['ui']['contextEntries']}
+                assert entries - {'Open in Terminal'} == {
                     'New Folder…', 'Paste', 'Refresh', 'Copy Folder Path', 'Copy Folder URL'}
                 compact_menu_items()
                 choose_menu_item('Paste')

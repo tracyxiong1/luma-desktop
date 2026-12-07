@@ -14,6 +14,7 @@ from desktop_catalog import EntryError,normalize_uri
 
 FIELDS=('dev','ino','mode','size','mtime','ctime')
 FOLDER_HANDLER = 'org.luma.Files.desktop'
+TERMINAL_HANDLER = 'org.luma.Terminal.desktop'
 
 
 class ContentValidationError(EntryError):
@@ -73,10 +74,11 @@ class ContentIntent:
     reveal: ContentSource | None = None
     grant: ContentSource | None = None
     desktop_reveal: bool = False
+    terminal_folder: bool = False
 
     @classmethod
     def parse(cls,value):
-        if not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] not in (1,2,3,4):
+        if not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] not in (1,2,3,4,5):
             raise EntryError('Unsupported application content intent')
         version = value['version']
         has_reveal = version in (3, 4)
@@ -86,7 +88,7 @@ class ContentIntent:
         folder = version != 1
         sources=value['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
-        if folder and len(sources)!=1:raise EntryError('Choose one folder to open in Files')
+        if folder and len(sources)!=1:raise EntryError('Choose one folder to open')
         frozen = tuple(ContentSource.parse(item, directory=folder) for item in sources)
         reveal = grant = None
         if has_reveal:
@@ -97,7 +99,7 @@ class ContentIntent:
                 raise EntryError('The file to reveal must be a direct child of the target folder')
             if 'grant' in value:
                 grant = ContentSource.parse(value['grant'], local=True)
-        intent=cls(frozen, reveal, grant, desktop_reveal=version == 4)
+        intent=cls(frozen, reveal, grant, desktop_reveal=version == 4, terminal_folder=version == 5)
         if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
         return intent
 
@@ -110,6 +112,8 @@ class ContentIntent:
 
     def public(self):
         value = dict(version=2 if self.folder else 1, sources=[source.public() for source in self.sources])
+        if self.terminal_folder:
+            value['version'] = 5
         if self.reveal is not None:
             value.update(version=4 if self.desktop_reveal else 3, reveal=self.reveal.public())
             if self.grant is not None:
@@ -137,6 +141,21 @@ class ContentIntent:
             if not os.access(path, required, effective_ids=True):
                 raise ContentValidationError('document_unreadable', 'The selected application content is no longer readable')
 
+    def open_terminal_directory(self):
+        """Hold the selected directory through exec, including a concurrent rename."""
+        source = self.sources[0]
+        _, path = normalize_uri(source.uri)
+        descriptor = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            # Creating an ordinary child can change directory timestamps.
+            if (current_identity(os.lstat(path))[:2] != source.own[:2] or
+                    current_identity(os.fstat(descriptor))[:2] != source.target[:2]):
+                raise ContentValidationError('document_changed', 'The selected folder changed before Terminal opened')
+            return descriptor
+        except BaseException:
+            os.close(descriptor)
+            raise
+
 
 def argv_digest(command):
     return hashlib.sha256(json.dumps(list(command),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
@@ -153,7 +172,14 @@ def launch_argv(entry, environment, uris=(), action=None):
 def entry_plan(entry,environment,content=None,*,desktop_action=''):
     """The same command binding for execution and explicit preference changes."""
     action = entry.action(desktop_action) if desktop_action else None
-    argv=tuple(launch_argv(entry,environment,content.uris if content is not None else (),action))
+    terminal_folder = content is not None and content.terminal_folder
+    argv=tuple(launch_argv(entry,environment,content.uris if content is not None and not terminal_folder else (),action))
+    if terminal_folder:
+        if (entry.desktop_id != TERMINAL_HANDLER or entry.dbus_name or desktop_action
+                or not argv or not argv[-1].startswith('--working-directory=')):
+            raise EntryError('The installed Terminal cannot open this folder')
+        # foot uses its inherited working directory when no directory is supplied.
+        argv = argv[:-1]
     if content is not None and content.reveal is not None:
         if entry.desktop_id != FOLDER_HANDLER or entry.dbus_name:
             raise EntryError('Only Files can reveal a local document')

@@ -808,6 +808,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 在 Terminal 的启动器结果或 Dock 窗口菜单中选择 **Actions → New Window**，可从主目录新开一个独立终端。每个窗口使用自己的 shell 与 PTY。[新窗口验证](docs/verification/2026-11-20-m3-terminal.md#新建独立终端窗口)
 
+在 Files 的文件夹空白处右键选择 **Open in Terminal**，或在 **Actions** 中选择 **Open Current Folder in Terminal**，可在当前标签的目录中打开独立终端。
+
 「打开方式」窗口随主屏调整宽高。按方向键、Home、End 或翻页键选择应用时，当前项会滚入视野。[窄屏打开方式验证](docs/verification/2026-11-16-m2-open-with.md#窄屏打开方式)
 
 `Terminal=true` 条目使用 foot 原生终端，可从启动器搜索或在 Files 的“打开方式”中启动。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)

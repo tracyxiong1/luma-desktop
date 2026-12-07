@@ -46,6 +46,42 @@ class OpenContent(QObject):
     @Slot()
     def cancelDefault(self):self.press=None
 
+    def terminal_source(self):
+        if not self.browser.canOpenTerminal:
+            return None
+        tab = self.browser.current
+        return dict(uri=Path(tab.path).as_uri(), entry=dict(tab.directory_entry_identity),
+                    directory=dict(tab.directory_identity))
+
+    @Slot(str, result=str)
+    def beginTerminal(self, receipt):
+        self.press = None
+        source = self.terminal_source()
+        if self.socket is not None or not receipt or source is None:
+            return ''
+        handle = secrets.token_hex(16)
+        self.press = (handle, self.browser.current.identity, source, receipt)
+        return handle
+
+    @Slot(str, str)
+    def finishTerminal(self, handle, receipt):
+        press, self.press = self.press, None
+        if (press is None or press[:3] != (handle, self.browser.current.identity, self.terminal_source())
+                or not receipt or receipt == press[3]):
+            self.publish('The original folder activation is unavailable. Try again.')
+            return
+        self.connect_request(dict(terminal_folder=press[2], activation=dict(press=press[3], release=receipt)))
+
+    @Slot()
+    def showTerminal(self):
+        source = self.terminal_source()
+        if source is None:
+            return
+        if self.socket is not None:
+            self.publish('Finish or cancel the current application launch first.')
+            return
+        self.connect_request(dict(terminal_folder=source))
+
     @Slot(int)
     def activateFolder(self,index):
         if 0<=index<len(self.browser.current.rows)and self.browser.current.rows[index]['directory']:self.browser.activate(index)
@@ -84,7 +120,11 @@ class OpenContent(QObject):
         peer.connected.connect(lambda:self.connected(peer));peer.readyRead.connect(lambda:self.receive(peer))
         peer.errorOccurred.connect(lambda error:self.error(peer,error));peer.disconnected.connect(lambda:self.disconnected(peer))
         peer.connectToServer(str(Path(os.environ['XDG_RUNTIME_DIR'])/'content-open.sock'))
-        self.publish('Opening the selected files…'if'activation'in value else'Opening application choices…')
+        if 'terminal_folder' in value:
+            message = 'Opening Terminal…'
+        else:
+            message = 'Opening the selected files…' if 'activation' in value else 'Opening application choices…'
+        self.publish(message)
 
     def connected(self,peer):
         if peer is not self.socket:return

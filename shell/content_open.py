@@ -70,6 +70,8 @@ class ContentOpen(QObject):
     def dockAppName(self):return self.dock_drop['name'] if self.dock_drop is not None else ''
     @Property(bool,notify=changed)
     def folder(self):return bool(self.content and self.content.folder)
+    @Property(bool, notify=changed)
+    def terminalFolder(self):return bool(self.content and self.content.terminal_folder)
     @Property(str,notify=changed)
     def message(self):return self._message
     @Property(bool, notify=changed)
@@ -146,7 +148,9 @@ class ContentOpen(QObject):
                 activation=request.pop('activation')
                 windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
                     if row.get('pid')==self.peer_pid and row.get('backend')=='wayland'and row.get('role')=='application'and row.get('launch_instance_generation')and row.get('mapped')]
-                if len(windows)!=1 or not isinstance(activation,dict)or set(activation)!={'press','release'}:raise ValueError('The original file window is unavailable.')
+                if len(windows) > 1 and 'terminal_folder' in request:
+                    windows = [row for row in windows if row.get('active')]
+                if len(windows)!=1 or not isinstance(activation,dict)or set(activation)!={'press','release'}:raise ValueError('The original Files window is unavailable.')
                 source=windows[0]
                 self.input_source=ContentInput.parse(dict(window=str(source['id']),instance_generation=source['launch_instance_generation'],pid=self.peer_pid,**activation));self.direct=True
         except(ValueError,UnicodeError)as error:self.cancel(str(error));return
@@ -286,7 +290,10 @@ class ContentOpen(QObject):
                 self.rows = [dict(row, icon_url=icon_url(row.get('icon', ''))) for row in result['handlers']]
                 if self.dock_drop is None:self.defaults.bind(result)
                 if len(self.content.encoded())>12000:raise ValueError('This file selection is too large. Choose fewer files.')
-                self.send('Choose an application in Open With.')
+                if self.content.terminal_folder:
+                    self.send('Opening Terminal…' if self.direct else 'Confirm the folder to open in Terminal.')
+                else:
+                    self.send('Choose an application in Open With.')
                 if self.direct and not any(row.get('default')for row in self.rows):self.direct=False;self.input_source=None
                 if self.rows:self.choose(0)
                 else:self.publish('No installed application can open this selection.')
@@ -376,7 +383,8 @@ class ContentOpen(QObject):
         self.accepted_instance = instance
         self.accepted_bus = bus
         self.accepted_at=time.monotonic();self.observer.start()
-        self.send('Opening the selected files…','accepted');self.publish('Opening…')
+        self.send('Opening Terminal…' if self.terminalFolder else 'Opening the selected files…','accepted')
+        self.publish('Opening…')
 
     def committed(self,action,message):
         if not action.owner.content:return

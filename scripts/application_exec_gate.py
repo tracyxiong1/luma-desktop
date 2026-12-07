@@ -42,7 +42,16 @@ def main():
             try:
                 content = read_sealed_content(args.content_fd, command)
                 stage = 'content'
-                content.validate_files()
+                if content.terminal_folder:
+                    directory = content.open_terminal_directory()
+                    try:
+                        os.fchdir(directory)
+                        if not os.access('.', os.R_OK | os.X_OK, effective_ids=True):
+                            raise PermissionError(errno.EACCES, 'The selected folder is no longer readable')
+                    finally:
+                        os.close(directory)
+                else:
+                    content.validate_files()
             finally:
                 os.close(args.content_fd)
         stage = 'exec'
