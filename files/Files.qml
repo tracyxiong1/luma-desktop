@@ -3529,6 +3529,30 @@ ApplicationWindow {
                     readonly property int rowHeight: iconView ? (root.shortBrowser ? 68 : 96) : (root.shortBrowser ? 30 : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
                     cellHeight: rowHeight
+                    readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
+                    readonly property int firstThumbnail: Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
+                    readonly property int endThumbnail: Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)
+                    onFirstThumbnailChanged: thumbnailDemand.restart()
+                    onEndThumbnailChanged: thumbnailDemand.restart()
+                    onThumbnailsEnabledChanged: {
+                        if (thumbnailsEnabled) thumbnailDemand.restart()
+                        else {
+                            thumbnailDemand.stop()
+                            fileThumbnails.viewport(browser, -1, 0)
+                        }
+                    }
+                    Timer {
+                        id: thumbnailDemand
+                        interval: 65
+                        onTriggered: if (listing.thumbnailsEnabled)
+                            fileThumbnails.viewport(browser, listing.firstThumbnail, listing.endThumbnail)
+                    }
+                    Connections {
+                        target: browser
+                        function onChanged() {
+                            if (listing.thumbnailsEnabled) thumbnailDemand.restart()
+                        }
+                    }
                     function revealCurrent() {
                         if (currentIndex < 0) return
                         forceLayout()
@@ -3780,6 +3804,7 @@ ApplicationWindow {
                         required property var entryInfo
                         objectName: "file-row-" + index
                         property alias nameLabel: fileName
+                        property alias thumbnailImage: thumbnail
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
@@ -3873,6 +3898,17 @@ ApplicationWindow {
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                                    visible: !thumbnail.visible
+                                    Accessible.ignored: true
+                                }
+                                Image {
+                                    id: thumbnail
+                                    anchors.fill: parent
+                                    source: listing.thumbnailsEnabled && row.entryInfo.thumbnailKey
+                                        ? fileThumbnails.source(row.entryInfo.thumbnailKey, fileThumbnails.revision) : ""
+                                    visible: status === Image.Ready
+                                    fillMode: Image.PreserveAspectFit
+                                    cache: false
                                     Accessible.ignored: true
                                 }
                                 Rectangle {
@@ -4144,8 +4180,16 @@ ApplicationWindow {
                 }
             }
             for (let item of listing.contentItem.children) {
-                if (item.objectName && item.objectName.indexOf("file-row-") === 0)
-                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
+                if (item.objectName && item.objectName.indexOf("file-row-") === 0) {
+                    const thumbnail = item.thumbnailImage
+                    const thumbnailBox = thumbnail.visible ? box(thumbnail) : null;
+                    if (thumbnailBox) {
+                        thumbnailBox.paintedWidth = thumbnail.paintedWidth;
+                        thumbnailBox.paintedHeight = thumbnail.paintedHeight;
+                    }
+                    rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
+                        geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
+                }
             }
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
@@ -4238,6 +4282,7 @@ ApplicationWindow {
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
             iconView: listing.iconView, columns: listing.columnCount,
+            thumbnails: fileThumbnails.diagnostics(),
             marqueeActive: marquee.selecting,
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,

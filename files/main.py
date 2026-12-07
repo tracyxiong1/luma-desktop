@@ -36,6 +36,7 @@ from tasks import FileTasks
 from file_clipboard import FileClipboard
 from favorites import Favorites
 from preview import Preview
+from thumbnails import ThumbnailImages, Thumbnails, thumbnail_request
 from open_content import OpenContent
 from window_placement_client import WindowPlacement
 from folder_drop import FolderDrop
@@ -317,7 +318,9 @@ class Browser(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.current.rows):
             row=self.current.rows[index.row()]
-            return dict(self.visible_row(row),selected=row['_name'] in self.current.selection)
+            thumbnail = thumbnail_request(row)
+            return dict(self.visible_row(row), selected=row['_name'] in self.current.selection,
+                        thumbnailKey=thumbnail[0] if thumbnail else '')
         return None
 
     @staticmethod
@@ -1521,6 +1524,7 @@ class FilesWindows(QObject):
         self.outputs = outputs
         self.session = session
         self.clipboard = FileClipboard(self)
+        self.thumbnails = Thumbnails(self)
         state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
         self.favorites = Favorites(state/'luma/files-favorites.json', self)
         config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
@@ -1582,6 +1586,7 @@ class FilesWindows(QObject):
                           reveal=reveal, favorites=self.favorites)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
+        engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))
         context = engine.rootContext()
         context.setContextProperty('theme', self.appearance)
         context.setContextProperty('outputs', self.outputs)
@@ -1591,6 +1596,7 @@ class FilesWindows(QObject):
         context.setContextProperty('filePreview', browser.preview)
         context.setContextProperty('fileOpener', browser.opener)
         context.setContextProperty('fileWindows', self)
+        context.setContextProperty('fileThumbnails', self.thumbnails)
         engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
         if not engine.rootObjects():
             shiboken6.delete(engine)
@@ -1642,6 +1648,7 @@ class FilesWindows(QObject):
 
     def release(self, slot):
         browser, engine = self.opened.pop(slot)
+        self.thumbnails.discard(slot)
         self.folder_drop.release(browser)
         browser.cancel()
         shiboken6.delete(engine)
@@ -1649,6 +1656,7 @@ class FilesWindows(QObject):
         self.closing.discard(slot)
 
     def dispose(self):
+        self.thumbnails.stop()
         for slot in tuple(self.opened):
             self.release(slot)
         self.folder_drop.close()

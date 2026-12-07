@@ -27,6 +27,8 @@ SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
 CLIPBOARD_PNG_BYTES=4*1024*1024
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
+THUMBNAIL_EDGE = 144
+THUMBNAIL_MAX_FILE = 16 * 1024 * 1024
 ANIMATION_FORMATS = {'gif', 'webp'}
 MAX_ANIMATION_EDGE = 1024
 MAX_ANIMATION_FRAMES = 120
@@ -225,8 +227,22 @@ def text(data,total):
                 message='Preview limited to the first 256 KiB / 100,000 characters.' if truncated else ('Some bytes could not be decoded.'if '\ufffd'in value else ''))
 
 
+def open_thumbnail(path, expected):
+    # Resolve a file descriptor before opening for reads. A replaced link
+    # can lead to a special file even when the scanned target was regular.
+    reference = os.open(path, os.O_PATH)
+    try:
+        target = identity(os.fstat(reference))
+        if target != expected or not stat.S_ISREG(target['mode']) or target['size'] > THUMBNAIL_MAX_FILE:
+            raise ValueError('The thumbnail source is no longer the listed image.')
+        return os.open(f'/proc/self/fd/{reference}', os.O_RDONLY | os.O_NONBLOCK)
+    finally:
+        os.close(reference)
+
+
 def preview(request):
     path=request['path'];before=identity(os.lstat(path))
+    thumbnail = request.get('thumbnail') is True
     clipboard=request.get('clipboard',False)
     searching = 'query' in request
     playing = request.get('animation', False)
@@ -234,7 +250,10 @@ def preview(request):
     if 'password' in request and not valid_pdf_password(password):
         raise ValueError('Enter a valid PDF password.')
     if before!=request['identity']:raise ValueError('The selected item changed. Refresh the folder and try again.')
-    fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
+    if thumbnail:
+        fd = open_thumbnail(path, request['listed_target_identity'])
+    else:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
         if ((password is not None or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
@@ -254,6 +273,8 @@ def preview(request):
             head.extend(part)
         head=bytes(head)
         width=max(64,min(MAX_RENDER,int(request.get('width',1024))));height=max(64,min(MAX_RENDER,int(request.get('height',768))))
+        if thumbnail:
+            width = height = THUMBNAIL_EDGE
         try:
             is_pdf=head.lstrip().startswith(b'%PDF-')
             if searching and not is_pdf:
@@ -276,6 +297,8 @@ def preview(request):
                     if not image_format and extension in SVG_FORMATS:
                         image_format = 'svg'
             vector = image_format in SVG_FORMATS
+            if thumbnail and (is_pdf or image_format not in FORMATS):
+                return dict(status='unsupported')
             if playing and image_format not in ANIMATION_FORMATS:
                 raise ValueError('Playback is available for animated GIF and WebP files.')
             if clipboard and (is_pdf or (image_format not in FORMATS and not vector)):
