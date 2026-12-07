@@ -2926,7 +2926,21 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'the context menu is exercised in the compact session')
                 choose('c.txt', False)
                 show_row_menu('c.txt')
-                bounds = [item['geometry'] for item in files()['ui']['contextEntries']]
+                ui = files()['ui']
+                viewport = ui.get('contextViewport')
+                if viewport:
+                    bounds = [ui['contextGeometry'], viewport]
+                    ev('key', 'End')
+                    def focused_end():
+                        view = files()['ui']
+                        area = view.get('contextViewport', {})
+                        return next((box for entry in view['contextEntries']
+                                     if entry['text'] == 'Properties' and (box := entry['geometry'])['focused']
+                                     and area['y'] <= box['y']
+                                     and box['y'] + box['height'] <= area['y'] + area['height']), None)
+                    wait(focused_end, 'End scrolls the final action into the compact viewport')
+                else:
+                    bounds = [item['geometry'] for item in ui['contextEntries']]
                 assert all(0 <= box['x'] and box['x'] + box['width'] <= window()['width'] + 1
                            and 0 <= box['y'] and box['y'] + box['height'] <= window()['height'] + 1
                            for box in bounds), bounds
