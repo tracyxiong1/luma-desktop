@@ -649,7 +649,21 @@ def main():
                     wait(acquire_lock, 'original color save releases the preference lock')
                     original_preference = preference.read_bytes()
                     click('motion_control')
-                    wait(lambda:settings()['ui'].get('theme_error'), 'busy preference reports an actual save failure')
+                    previous = result['clicks'][-1] if args.interaction == 'pointer' else None
+
+                    def busy_feedback_ready():
+                        ui = settings()['ui']
+                        if not ui.get('theme_error'):
+                            return False
+                        if previous is None:
+                            return True
+                        # The error label sits above the checkbox and moves it
+                        # after the theme error becomes observable.
+                        current_y = ui['motion_control']['y'] + ui['content_y']
+                        old_y = previous['box']['y'] + previous['content_y']
+                        return not ui['scrolling'] and current_y > old_y
+
+                    wait(busy_feedback_ready, 'busy preference error has updated the checkbox layout')
                     assert settings()['ui']['reduce_motion'] is True and preference.read_bytes() == original_preference
                     if actor:
                         assert 'checked' in actor.node('Reduce motion','check box')['states']
