@@ -432,6 +432,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 通知中心内用 **↑** 和 **↓** 在可见通知之间移动，折叠的应用组占一项。用 **Home** 和 **End** 跳到首尾，用 **Page Up** 和 **Page Down** 翻页。按 **Tab** 进入通知的移除按钮和应用操作。
 
+应用可请求在执行动作后保留通知。执行后横幅收起，通知中心仍可继续操作该通知，直到用户移除它或应用关闭它。
+
 长通知先显示三行正文。点 **Show full message** 展开，点 **Show less** 收起。展开按钮获得焦点时，可用 **Page Up** 和 **Page Down** 在正文中翻页。搜索会匹配完整正文。
 
 调整单屏尺寸时，打开的通知中心跟随顶栏铃铛，已聚焦的通知操作仍可点按或用空格执行。[通知中心缩放验证](docs/verification/2026-11-19-m3-notification-center.md#缩放时跟随通知入口)

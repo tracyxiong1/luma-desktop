@@ -1,6 +1,6 @@
 """Session-owned Desktop Notifications and its private Shell connection."""
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import os
@@ -76,6 +76,8 @@ class Notice:
     actions: tuple
     timeout: int
     transient: bool
+    resident: bool
+    retained: bool = False
 
     def view(self):
         return dict(ticket=self.ticket, application=self.application, title=self.title, body=self.body,
@@ -145,6 +147,7 @@ class NotificationService:
         if any(len(label) > 128 for label in actions[1::2]):
             return self.error(message, 'LimitsExceeded')
         replacing = identity != 0
+        existing = None
         if replacing:
             existing = self.active.get(identity)
             if existing is None or existing.sender != message.sender:
@@ -161,15 +164,18 @@ class NotificationService:
             self.next_id = self.next_id % (2**32 - 1) + 1
             received_at_ms = time_ns() // 1_000_000
         transient = hints.get('transient')
+        resident_hint = hints.get('resident')
+        resident = bool(resident_hint and resident_hint.signature == 'b' and resident_hint.value)
         notice = Notice(message.sender, identity, secrets.token_hex(16), app, title, body, received_at_ms,
                         tuple(zip(keys, actions[1::2])), 6000 if timeout == -1 else timeout,
-                        bool(transient and transient.signature == 'b' and transient.value))
+                        bool(transient and transient.signature == 'b' and transient.value),
+                        resident, retained=bool(resident and existing and existing.retained))
         self.active[identity] = notice
         # An update keeps its place in the banner queue. A suppressed ID
         # remains suppressed even if the sender updates it after Quiet ends.
         if not replacing and not self.quiet:
             self.pending[identity] = None
-        if identity not in self.pending:
+        if identity not in self.pending and not notice.retained:
             self.start_timeout(notice)
         self.recent.pop(identity, None)
         self.recent[identity] = notice
@@ -286,6 +292,14 @@ class NotificationService:
             if not any(key == action for action, _ in notice.actions):
                 return
             self.signal(notice, 'ActionInvoked', 'us', [notice.identity, key])
+            if notice.resident:
+                identity = notice.identity
+                self.pending.pop(identity, None)
+                self.cancel_timeout(identity)
+                retained = replace(notice, retained=True, ticket=secrets.token_hex(16))
+                self.active[identity] = self.recent[identity] = retained
+                self.update_view()
+                return
         self.remove(notice, 2)
 
     def remove(self, notice, reason):
