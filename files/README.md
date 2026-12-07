@@ -151,7 +151,7 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 从 **Actions → Open Trash…** 可按删除时间浏览回收站。选择 **Restore** 会将项目恢复到原位置，也支持原位置位于另一文件系统的情况。同卷恢复保留原 inode，跨卷恢复会在目标卷核对副本后再移走源项目。原位置已有内容时，两边的文件均保留。恢复后可用工具栏的 **Undo** 或 **Queue → Undo completed** 将未改动的项目放回原回收站位置，并保留删除时间。回收站采用 freedesktop 的文件与元数据布局，可读取其他应用留下的条目。回收站每项均可通过 **Delete Permanently…** 单独确认并删除。确认默认聚焦 **Cancel**，永久删除不可撤销。[回收站验收](../docs/verification/2026-12-07-m2-files-trash-1d9135c.md) · [同卷撤销恢复验收](../docs/verification/2026-12-07-m2-files-trash-undo-fc7d208.md) · [跨卷恢复验收](../docs/verification/2026-12-07-m2-files-trash-cross-9d51d6a.md) · [永久删除验收](../docs/verification/2026-12-07-m2-files-trash-purge-1bc98cf.md) · [freedesktop 回收站规范](https://specifications.freedesktop.org/trash/latest/)
 
-回收站的 **Restore To…** 可填写其他现有文件夹。目录已删除时，Files 沿用原文件名。未配对条目使用回收站中的名称。撤销会把内容放回原回收站位置。 [指定文件夹恢复验收](../docs/verification/2026-12-07-m2-files-trash-restore-to-efddca5.md)
+回收站的 **Restore To…** 可填写其他现有文件夹，也可通过 **Browse…** 浏览或新建文件夹。选择器会回填路径，点 **Restore** 才会提交恢复。目录已删除时，Files 沿用原文件名。未配对条目使用回收站中的名称。撤销会把内容放回原回收站位置。 [指定文件夹恢复验收](../docs/verification/2026-12-07-m2-files-trash-restore-to-efddca5.md) · [浏览恢复目标验收](../docs/verification/2026-12-07-m2-files-trash-browse-restore-a4fe24b.md)
 
 回收站的 **Empty Trash…** 会显示跨页、跨卷的项目总数，并提交这份已确认清单。确认框打开后新增或替换的条目会保留，任务结果可从 **Queue → Details** 查看。[清空回收站验收](../docs/verification/2026-12-07-m2-files-trash-empty-9bdff6d.md)
 
