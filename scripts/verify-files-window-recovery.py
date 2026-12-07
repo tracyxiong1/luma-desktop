@@ -136,9 +136,10 @@ def main():
                 activate(desk, primary)
                 drag = wait(lambda: placement.diagnostic(desk).get('chrome', {}).get('drag'), 'primary Files titlebar')
                 primary = by_id(control, primary['id'])
-                placement.drag(desk, drag, 51, -12, window=primary)
+                # The top edges of the two windows can align during a small vertical drag.
+                placement.drag(desk, drag, 51, 0, window=primary)
                 moved = wait(lambda: w if (w := by_id(control, primary['id']))
-                             and w['x'] == primary['x']+51 and w['y'] == primary['y']-12 else None,
+                             and w['x'] == primary['x']+51 and w['y'] == primary['y'] else None,
                              'primary window moves while a second Files window stays mapped')
                 placement.saved(desk, placement_path, lambda p: p['x'] == moved['x'] and p['y'] == moved['y'])
                 old_rect, old_pid, first_epoch = placement.rect(moved), moved['pid'], control.epoch
