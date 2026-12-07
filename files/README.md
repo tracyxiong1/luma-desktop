@@ -26,6 +26,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - 右键标签，或聚焦标签后按 Shift+F10／Menu，可选择 **Close Other Tabs** 或 **Close Tabs to the Right**。操作会保留并切到打开菜单时指向的标签。短窗口可从 **Tabs** 列表的对应项打开同一菜单。用 Ctrl+Shift+T 可逐个恢复批量关闭的标签。
 - 在标签菜单选择 **Duplicate Tab**，会在原标签右侧打开副本，带入当前目录、前进后退历史、筛选、排序和仍有效的选区。两个标签的后续修改各自保存。短窗口也可从 **Actions** 复制当前标签。
 - 同一菜单的 **Move Tab to New Window** 将所选标签移到独立窗口，并保留选区、名称筛选和前进后退历史。使用受管会话恢复时，新窗口恢复到移入的目录，并载入已保存的历史、排序、隐藏项和选区。
+- **Move Tab to Existing Window…** 将标签移到另一个已打开的 Files 窗口，也会保留上述浏览状态。源窗口须有至少两个标签，目标窗口会继续显示当前标签。
 - 按 Tab 进入标签栏后，用左右方向键或 Home／End 移动焦点，按 Enter 或 Space 打开。焦点移到视口外时标签栏会自动滚动，也能用鼠标滚轮浏览。Orca 会读出同名标签所在的父目录，按 Space 后播报选中。完整路径可从标签说明读取。[标签栏验证](../docs/verification/2026-11-24-m2-files-tabs.md)
 - 焦点在标签栏时，Ctrl+T 会聚焦新标签，Ctrl+W 会聚焦关闭后选中的相邻标签。
 - 拖动标签可调整顺序。拖到标签栏边缘会继续滚动，标线显示放下的位置。标签有焦点时也可以按 Ctrl+Shift+Left 或 Ctrl+Shift+Right 移动。Escape 取消拖动。会话恢复时沿用保存的顺序。

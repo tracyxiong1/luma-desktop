@@ -433,6 +433,13 @@ ApplicationWindow {
             }
         }
     }
+    function restoreTabMenuFocus(identity) {
+        if (!root.active || root.chromeBlocked || previewDialog.visible) return
+        const index = browser.tabs.findIndex(entry => entry.id === identity)
+        if (root.shortBrowser && tabPicker.visible) tabPicker.forceActiveFocus(Qt.OtherFocusReason)
+        else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
+        else root.focusFiles()
+    }
     Menu {
         id: tabContext
         popupType: Popup.Item
@@ -457,13 +464,10 @@ ApplicationWindow {
         onOpened: root.focusMenuFrom(tabContext, 0, 1)
         onClosed: Qt.callLater(() => {
             if (visible) return
-            const index = order.indexOf(target)
+            const previous = target
             target = 0
             openedOrder = []
-            if (!root.active || root.chromeBlocked || previewDialog.visible) return
-            if (root.shortBrowser && tabPicker.visible) tabPicker.forceActiveFocus(Qt.OtherFocusReason)
-            else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
-            else root.focusFiles()
+            if (!tabMoveTargets.visible) root.restoreTabMenuFocus(previous)
         })
 
         TabContextAction {
@@ -488,10 +492,84 @@ ApplicationWindow {
             }
         }
         TabContextAction {
+            id: moveExistingTab
+            text: qsTr("Move Tab to Existing Window…")
+            included: fileWindows.windowCount > 1 && tabContext.order.length > 1
+            enabled: tabContext.current
+            onTriggered: {
+                if (!tabContext.current) return
+                Qt.callLater(tabMoveTargets.openFor, tabContext.target, tabContext.openedOrder,
+                             Qt.point(tabContext.x, tabContext.y))
+                tabContext.close()
+            }
+        }
+        TabContextAction {
             id: moveTabWindow
             text: qsTr("Move Tab to New Window")
             enabled: tabContext.current
             onTriggered: if (tabContext.current) fileWindows.moveTabToNewWindow(browser, tabContext.target)
+        }
+    }
+    Menu {
+        id: tabMoveTargets
+        popupType: Popup.Item
+        margins: 8
+        width: Math.min(360, root.width - 16)
+        height: Math.min(implicitHeight, root.contentItem.height - 16)
+        property int target: 0
+        property var openedOrder: []
+        property var destinations: []
+        readonly property bool current: tabs.canReorder && !tabs.Drag.active && tabContext.order.includes(target)
+            && tabContext.order.length > 1 && tabContext.order.length === openedOrder.length
+            && tabContext.order.every((id, index) => id === openedOrder[index])
+
+        function openFor(identity, order, point) {
+            target = identity
+            openedOrder = order
+            if (!current) return
+            destinations = fileWindows.tabMoveDestinations(browser)
+            if (destinations.length) popup(root.contentItem, point)
+        }
+        onCurrentChanged: if (visible && !current) close()
+        onOpened: root.focusMenuFrom(tabMoveTargets, 0, 1)
+        onClosed: Qt.callLater(() => {
+            if (visible) return
+            const previous = target
+            target = 0
+            openedOrder = []
+            destinations = []
+            root.restoreTabMenuFocus(previous)
+        })
+        Connections {
+            target: fileWindows
+            enabled: tabMoveTargets.visible
+            function onWindowListChanged() { tabMoveTargets.close() }
+        }
+        Instantiator {
+            model: tabMoveTargets.destinations
+            onObjectAdded: (index, item) => tabMoveTargets.insertItem(index, item)
+            onObjectRemoved: (index, item) => tabMoveTargets.removeItem(item)
+            delegate: ContextAction {
+                id: moveTarget
+                required property var modelData
+                readonly property string location: modelData.repeated
+                    ? qsTr("%1 (Window %2)").arg(modelData.path).arg(modelData.slot) : modelData.path
+                text: modelData.available ? location : qsTr("%1 (No room for another tab)").arg(location)
+                included: true
+                keyboardMenu: tabMoveTargets
+                enabled: modelData.available && tabMoveTargets.current
+                onTriggered: {
+                    if (tabMoveTargets.current && fileWindows.moveTabToWindow(browser, tabMoveTargets.target, modelData.id))
+                        tabMoveTargets.target = browser.activeTabId
+                }
+                contentItem: Label {
+                    text: moveTarget.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideMiddle
+                    color: !moveTarget.enabled ? theme.tokens.colors.disabled
+                        : moveTarget.highlighted ? moveTarget.palette.highlightedText : moveTarget.palette.text
+                }
+            }
         }
     }
     Menu {
@@ -6096,7 +6174,12 @@ ApplicationWindow {
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabContext: {opened: tabContext.opened, target: tabContext.target,
                 others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
-                duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled, moveWindow: box(moveTabWindow)},
+                duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled,
+                moveExisting: moveExistingTab.visible ? box(moveExistingTab) : ({}), moveWindow: box(moveTabWindow)},
+            tabMoveTargets: {opened: tabMoveTargets.opened, target: tabMoveTargets.target,
+                entries: tabMoveTargets.destinations.map((item, index) => ({
+                    slot: item.slot, path: item.path, geometry: box(tabMoveTargets.itemAt(index))
+                }))},
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,

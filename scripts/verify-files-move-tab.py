@@ -31,6 +31,17 @@ def desktop(run, session, control, remote_input):
             remote.close(control)
 
 
+def tab_context_at(desk, window, index, identity, view):
+    button = wait(lambda: next((entry['geometry'] for entry in view().get('tabTargets', [])
+                                if entry['index'] == index), None), 'the tab has a visible pointer target')
+    scale = desk.state()['outputs'][0]['scale']
+    offset = window['geometry_offset']
+    desk.send('mousemove', round((window['x'] - offset['x'] + button['x'] + button['width']/2)*scale),
+              round((window['y'] - offset['y'] + button['y'] + button['height']/2)*scale), 'click', 3)
+    return wait(lambda: (menu := view().get('tabContext', {})).get('opened') and menu['target'] == identity
+                and menu['others']['focused'] and menu, 'the context menu targets the requested original tab')
+
+
 def exercise(base, remote_input, record, results, launch, verify_runtime=None):
     home, profile = base/'home', base/'profile'
     saved, middle, branch = home/'Saved', home/'Middle', home/'Saved/Branch'
@@ -54,15 +65,6 @@ def exercise(base, remote_input, record, results, launch, verify_runtime=None):
     def opened_menu(identity):
         menu = ui().get('tabContext', {})
         return menu if menu.get('opened') and menu['target'] == identity and menu['others']['focused'] else None
-
-    def tab_context_at(desk, window, index, identity):
-        button = wait(lambda: next((entry['geometry'] for entry in ui().get('tabTargets', [])
-                                    if entry['index'] == index), None), 'the tab has a visible pointer target')
-        scale = desk.state()['outputs'][0]['scale']
-        offset = window['geometry_offset']
-        desk.send('mousemove', round((window['x'] - offset['x'] + button['x'] + button['width']/2)*scale),
-                  round((window['y'] - offset['y'] + button['y'] + button['height']/2)*scale), 'click', 3)
-        return wait(lambda: opened_menu(identity), 'the context menu targets the requested original tab')
 
     def new_window(desk, previous):
         return wait(lambda: next((w for w in windows(desk.control) if w['id'] not in previous), None),
@@ -118,7 +120,7 @@ def exercise(base, remote_input, record, results, launch, verify_runtime=None):
             before = expect([home, saved, middle], 2)
 
             window = WINDOWS['by_id'](control, primary['id'])
-            menu = tab_context_at(desk, window, 1, before['tabs'][1]['id'])
+            menu = tab_context_at(desk, window, 1, before['tabs'][1]['id'], ui)
             assert APP.files_state(run)['path'] == str(middle)
             desk.click(window, menu['moveWindow'])
             second = new_window(desk, {primary['id']})
@@ -187,7 +189,7 @@ def exercise(base, remote_input, record, results, launch, verify_runtime=None):
             before_limit = saved_windows(paths)
             existing_ids = {w['id'] for w in windows(control)}
             window = WINDOWS['by_id'](control, primary['id'])
-            menu = tab_context_at(desk, window, 1, original['tabs'][1]['id'])
+            menu = tab_context_at(desk, window, 1, original['tabs'][1]['id'], ui)
             desk.click(window, menu['moveWindow'])
             wait(lambda: APP.files_state(run).get('error') == 'You can have up to 8 Files windows.',
                  'the ninth window reports the normal window limit')
@@ -196,12 +198,163 @@ def exercise(base, remote_input, record, results, launch, verify_runtime=None):
             record('a full window set rejects the move and keeps the source tabs and profile intact')
 
 
+def exercise_existing(base, remote_input, record, results, launch, verify_runtime):
+    home, profile = base/'home', base/'profile'
+    saved, branch, inbox, middle = home/'Saved', home/'Saved/Branch', home/'Inbox', home/'Middle'
+    branch.mkdir(parents=True)
+    inbox.mkdir()
+    middle.mkdir()
+    for folder, name in ((saved, 'keep.txt'), (saved, 'ignore.txt'), (inbox, 'message.txt')):
+        (folder/name).touch()
+    run = base/'original'
+    flags = ('--profile', 'release')
+    activate, windows, by_id = (WINDOWS[key] for key in ('activate', 'windows', 'by_id'))
+
+    def expect(paths, active, slot=1):
+        return APP.expect_tabs(run, paths, active, slot=slot)
+
+    def ui(slot=1):
+        return APP.files_state(run, slot).get('ui', {})
+
+    def chosen_destination():
+        menu = ui().get('tabMoveTargets', {})
+        if menu.get('opened'):
+            return next((item for item in menu['entries'] if item['slot'] == 2 and item['geometry']), None)
+
+    def open_destinations(desk, window, index, identity):
+        menu = tab_context_at(desk, window, index, identity, ui)
+        desk.click(window, menu['moveExisting'])
+        return wait(chosen_destination, 'the existing-window menu lists the actual destination')
+
+    with launch(run, home, profile, demo=False, remote=remote_input, extra_args=flags) as (process, session):
+        results['core'] = session['compositor_build']
+        with ControlClient(session['runtime']) as control, desktop(run, session, control, remote_input) as desk:
+            primary = desk.open_app('Files', APP.FILES)
+            if verify_runtime:
+                verify_runtime(session, primary['pid'])
+            desk.send('key', 'ctrl+t')
+            expect([home, home], 1)
+            APP.navigate(desk, saved)
+            expect([home, saved], 1)
+            APP.navigate(desk, branch)
+            expect([home, branch], 1)
+            desk.send('key', 'alt+Left')
+            expect([home, saved], 1)
+            desk.send('key', 'ctrl+f')
+            wait(lambda: ui().get('nameFilterInput', {}).get('focused'), 'the original filter editor receives focus')
+            desk.send('type', '--clearmodifiers', '--', 'keep')
+            desk.send('key', 'Return')
+            wait(lambda: ui().get('nameFilterText') == 'keep' and ui().get('listingFocused'), 'the filter reaches the listing')
+            desk.send('key', 'Home')
+            wait(lambda: APP.files_state(run)['selected_rows'] == [0], 'the filtered file is selected')
+            desk.send('key', 'ctrl+shift+Tab')
+            before = expect([home, saved], 0)
+            second = WINDOWS['new_window'](desk)
+            APP.navigate(desk, inbox, slot=2)
+            expect([inbox], 0, slot=2)
+            desk.send('key', 'Home')
+            wait(lambda: APP.files_state(run, 2)['selected_rows'] == [0], 'the destination has its own selection')
+            activate(desk, primary)
+            window = by_id(control, primary['id'])
+            inbox_before = expect([inbox], 0, slot=2)
+            target = open_destinations(desk, window, 1, before['tabs'][1]['id'])
+            assert target['path'] == str(inbox)
+            desk.click(window, target['geometry'])
+            after = expect([home], 0)
+            moved = expect([inbox, saved], 0, slot=2)
+            for original, current in ((before, after), (inbox_before, moved)):
+                assert current['worker_pid'] == original['worker_pid'] and current['generation'] == original['generation']
+                assert current['tabs'][0] == original['tabs'][0]
+            assert moved['selected_rows'] == [0] and not ui()['reopenTab']
+            assert {window['id'] for window in windows(control)} == {primary['id'], second['id']}
+            record('the pointer moves an inactive tab into the chosen existing window without replacing either active reader')
+
+            activate(desk, second)
+            desk.send('key', 'ctrl+Tab')
+            destination = expect([inbox, saved], 1, slot=2)
+            assert destination['selected_rows'] == [0] and [row['name'] for row in destination['rows']] == ['keep.txt']
+            wait(lambda: ui(2).get('nameFilterText') == 'keep', 'the moved tab keeps its filter')
+            desk.send('key', 'alt+Right')
+            expect([inbox, branch], 1, slot=2)
+            desk.send('key', 'alt+Left')
+            expect([inbox, saved], 1, slot=2)
+            desk.send('key', 'ctrl+shift+Tab')
+            expect([inbox, saved], 0, slot=2)
+            for count in range(3, 17):
+                desk.send('key', 'ctrl+t')
+                expect([inbox, saved, *([inbox] * (count - 2))], count - 1, slot=2)
+            full = expect([inbox, saved, *([inbox] * 14)], 15, slot=2)
+
+            activate(desk, primary)
+            desk.send('key', 'ctrl+t')
+            expect([home, home], 1)
+            APP.navigate(desk, middle)
+            pending = expect([home, middle], 1)
+            middle_id = pending['tabs'][1]['id']
+            target = open_destinations(desk, by_id(control, primary['id']), 1, middle_id)
+            assert not target['geometry']['enabled']
+            desk.send('key', 'Escape')
+            wait(lambda: not ui()['tabMoveTargets']['opened'], 'the disabled destination menu is dismissed')
+            assert expect([home, middle], 1)['tabs'] == pending['tabs']
+            assert expect([inbox, saved, *([inbox] * 14)], 15, slot=2)['tabs'] == full['tabs']
+            record('a full destination is disabled and dismissing the menu leaves both tab sets intact')
+
+            activate(desk, second)
+            for count in range(15, 1, -1):
+                desk.send('key', 'ctrl+w')
+                expect([inbox, saved, *([inbox] * (count - 2))], count - 1, slot=2)
+            desk.send('key', 'ctrl+shift+Tab')
+            expect([inbox, saved], 0, slot=2)
+            activate(desk, primary)
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), '320', '240'],
+                           env=desk.env, check=True, timeout=5)
+            picker = wait(lambda: ui().get('tabPicker') if ui().get('shortBrowser') else None,
+                          'the source has the compact Tabs picker')
+            desk.click(by_id(control, primary['id']), picker)
+            wait(lambda: ui()['tabMenuOpened'] and ui()['tabChoices'][1]['geometry']['focused'],
+                 'the compact picker focuses the source tab')
+            desk.send('key', 'shift+F10')
+            wait(lambda: ui()['tabContext']['opened'] and ui()['tabContext']['target'] == middle_id,
+                 'the compact tab menu matches the original tab')
+            desk.send('key', 'End', 'Up')
+            wait(lambda: ui()['tabContext']['moveExisting']['focused'], 'keyboard reaches the existing-window action')
+            desk.send('key', 'Return')
+            wait(lambda: (target := chosen_destination()) and target['geometry']['focused'],
+                 'keyboard focuses the now available destination')
+            desk.send('key', 'Return')
+            expect([home], 0)
+            expect([inbox, saved, middle], 0, slot=2)
+            wait(lambda: ui()['listingFocused'], 'focus settles on the surviving tab in the short source')
+            record('the compact keyboard picker moves a tab after capacity returns and focuses the surviving source listing')
+            wait(lambda: APP.saved(profile/'state/applications.json', {APP.FILES_ID}), 'Files restore intent is saved')
+        APP.stop_core(process, session)
+
+    run = base/'restored'
+    with launch(run, home, profile, demo=False, remote=remote_input, restore_apps=True,
+                extra_args=flags) as (_, session):
+        with ControlClient(session['runtime']) as control, desktop(run, session, control, remote_input) as desk:
+            expect([home], 0)
+            expect([inbox, saved, middle], 0, slot=2)
+            restored = windows(control)
+            assert len(restored) == 2
+            if verify_runtime:
+                verify_runtime(session, restored[0]['pid'])
+            destination = next(window for window in restored if window['title'] == 'Inbox — Files')
+            activate(desk, destination)
+            desk.send('key', 'ctrl+Tab')
+            after = expect([inbox, saved, middle], 1, slot=2)
+            assert after['selected_rows'] == [0] and [row['name'] for row in after['rows']] == ['keep.txt']
+            record('Core restart restores each moved tab only in its destination and retains its saved filter and selection')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--existing-window', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    base = Path(tempfile.mkdtemp(prefix='files-move-tab-', dir=ROOT/'.local/verification'))
+    prefix = 'files-move-existing-tab-' if args.existing_window else 'files-move-tab-'
+    base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(base, flush=True)
     paths = ('files/main.py', 'files/Files.qml', 'files/tab_session.py')
     verifier = 'scripts/verify-files-move-tab.py'
@@ -230,7 +383,8 @@ def main():
         results['checks'].append(name)
 
     try:
-        exercise(base, args.remote_input, record, results, launch, verify_runtime)
+        verify = exercise_existing if args.existing_window else exercise
+        verify(base, args.remote_input, record, results, launch, verify_runtime)
         assert reference() == before and results['sources'] == hashes()
         if manifest is not None:
             assert Releases(Path(store)).validate(name) == (product, manifest)

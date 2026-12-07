@@ -1530,9 +1530,13 @@ class Browser(QAbstractListModel):
         if not count or len(self._tabs) + count > MAX_TABS:
             return
         tabs = [Tab(self._next_id + offset, [row['_path']]) for offset, row in enumerate(rows)]
+        self.append_background_tabs(tabs)
+
+    def append_background_tabs(self, tabs, *, save=True):
         self._tabs.extend(tabs)
-        self._next_id += count
-        self.save_tab_state()
+        self._next_id += len(tabs)
+        if save:
+            self.save_tab_state()
         self.publish(tabs=True)
 
     @Slot(int, result='QVariantMap')
@@ -1884,6 +1888,7 @@ class Browser(QAbstractListModel):
 class FilesWindows(QObject):
     viewChanged = Signal()
     iconSizeChanging = Signal()
+    windowListChanged = Signal()
 
     def __init__(self, appearance, outputs, session):
         super().__init__()
@@ -1931,6 +1936,7 @@ class FilesWindows(QObject):
             except (OSError, TypeError, AttributeError) as error:
                 print(f'Could not initialize Files window placement: {error}', file=sys.stderr)
         self.opened = {}
+        self._next_window_id = 1
         self.restore_pickers = {}
         self.folder_drop = FolderDrop(self)
         self.closing = set()
@@ -1942,6 +1948,10 @@ class FilesWindows(QObject):
     @Property(bool, notify=viewChanged)
     def iconView(self):
         return self._icon_view
+
+    @Property(int, notify=windowListChanged)
+    def windowCount(self):
+        return len(self.opened) - len(self.closing)
 
     @Property(str, notify=viewChanged)
     def viewWarning(self):
@@ -2008,6 +2018,8 @@ class FilesWindows(QObject):
             shiboken6.delete(browser)
             return False
         browser.window = engine.rootObjects()[0]
+        browser.window_id = self._next_window_id
+        self._next_window_id += 1
         browser.window.installEventFilter(browser)
         browser.renderScaleChanged.emit()
         self.opened[slot] = (browser, engine)
@@ -2026,6 +2038,7 @@ class FilesWindows(QObject):
         if initial_tab is None:
             browser.save_tab_state()
         browser.changed.emit()
+        self.windowListChanged.emit()
         return True
 
     @Slot(QObject, str, result=bool)
@@ -2078,25 +2091,57 @@ class FilesWindows(QObject):
 
     @Slot(QObject, int)
     def moveTabToNewWindow(self, source, identity):
-        if source.window_slot in self.closing or source._closing or len(source._tabs) < 2:
-            return
-        selected = source.tab_by_id(identity)
+        selected = self.move_tab_source(source, identity)
         if selected is None:
-            return
-        if self.session and self.session.writable and any(not valid_path(tab.path) for tab in source._tabs):
-            source.current.error = 'A folder path is too long to save the tabs for this Files window.'
-            source.publish()
             return
         moved = source.copy_tab_view(selected, 1)
         slot = self.open_new_window(source, moved.path, initial_tab=moved)
-        if slot is None:
-            return
+        if slot is not None:
+            destination, _ = self.opened[slot]
+            self.finish_tab_move(source, selected, destination)
+
+    @Slot(QObject, result='QVariantList')
+    def tabMoveDestinations(self, source):
+        windows = [(slot, browser, display(browser.current.path)) for slot, (browser, _) in sorted(self.opened.items())
+                   if browser is not source and slot not in self.closing and not browser._closing]
+        paths = Counter(path for _, _, path in windows)
+        return [dict(id=browser.window_id, slot=slot, path=path, repeated=paths[path] > 1, available=browser.canAddTab)
+                for slot, browser, path in windows]
+
+    @Slot(QObject, int, int, result=bool)
+    def moveTabToWindow(self, source, identity, destination_id):
+        destination = next((browser for slot, (browser, _) in self.opened.items()
+                            if browser.window_id == destination_id and slot not in self.closing), None)
+        if destination is None or destination is source or not destination.canAddTab:
+            return False
+        selected = self.move_tab_source(source, identity, destination)
+        if selected is None:
+            return False
+        moved = source.copy_tab_view(selected, destination._next_id)
+        destination.append_background_tabs([moved], save=False)
+        self.finish_tab_move(source, selected, destination)
+        return True
+
+    def move_tab_source(self, source, identity, destination=None):
+        if source.window_slot in self.closing or source._closing or len(source._tabs) < 2:
+            return None
+        selected = source.tab_by_id(identity)
+        if selected is None:
+            return None
+        windows = (source, destination) if destination is not None else (source,)
+        if self.session and self.session.writable and any(not valid_path(tab.path) for window in windows for tab in window._tabs):
+            source.current.error = 'A folder path is too long to save the tabs for this Files window.'
+            source.publish()
+            return None
+        return selected
+
+    def finish_tab_move(self, source, selected, destination):
         index = source._tabs.index(selected)
         active = min(source._active - int(index < source._active), len(source._tabs) - 2)
         source.remove_tabs({index}, active, save=False)
         if self.session:
-            destination, _ = self.opened[slot]
-            self.session.update_windows({source.window_slot: source.tab_state(), slot: destination.tab_state()})
+            self.session.update_windows({source.window_slot: source.tab_state(),
+                                         destination.window_slot: destination.tab_state()})
 
     def open_new_window(self, source, path, *, initial_tab=None):
         if source.window_slot in self.closing or source._closing:
@@ -2116,6 +2161,7 @@ class FilesWindows(QObject):
         if slot in self.closing:
             return
         self.closing.add(slot)
+        self.windowListChanged.emit()
         if self.session is not None:
             self.session.close(slot)
         # Release the QML engine after its accepted closing event returns.
