@@ -479,6 +479,15 @@ ApplicationWindow {
             onTriggered: tabContext.closeTabs(true)
         }
         TabContextAction {
+            id: duplicateTabAction
+            text: qsTr("Duplicate Tab")
+            enabled: tabContext.current && browser.canAddTab
+            onTriggered: {
+                if (tabContext.current && browser.duplicateTab(tabContext.target))
+                    tabContext.target = browser.activeTabId
+            }
+        }
+        TabContextAction {
             id: moveTabWindow
             text: qsTr("Move Tab to New Window")
             enabled: tabContext.current
@@ -4491,6 +4500,13 @@ ApplicationWindow {
                     CompactActionItem { objectName: "openWithFiles"; command: openWithAction }
                     CompactActionItem { objectName: "shortQueue"; included: root.shortBrowser; command: queueAction }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
+                    CompactMenuItem {
+                        objectName: "duplicateCurrentTab"
+                        included: root.shortBrowser
+                        enabled: browser.canAddTab
+                        text: qsTr("Duplicate Tab")
+                        onTriggered: browser.duplicateTab(browser.activeTabId)
+                    }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
                     CompactMenuItem { included: root.shortBrowser && root.canReopenTab; text: qsTr("Reopen Closed Tab"); onTriggered: root.reopenTab(false) }
                     MenuSeparator {}
@@ -6074,7 +6090,7 @@ ApplicationWindow {
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabContext: {opened: tabContext.opened, target: tabContext.target,
                 others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
-                moveWindow: box(moveTabWindow)},
+                duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled, moveWindow: box(moveTabWindow)},
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,

@@ -413,8 +413,11 @@ class Browser(QAbstractListModel):
     def hasClosedTabs(self): return bool(self._closed_tabs)
 
     @Property(bool, notify=changed)
+    def canAddTab(self): return len(self._tabs) < MAX_TABS and not self._closing
+
+    @Property(bool, notify=changed)
     def canReopenClosedTab(self):
-        return self.hasClosedTabs and len(self._tabs) < MAX_TABS and not self._closing
+        return self.hasClosedTabs and self.canAddTab
 
     @Property(bool, constant=True)
     def diagnostics(self): return self._diagnostic_path is not None
@@ -1691,6 +1694,21 @@ class Browser(QAbstractListModel):
         self.publish(path=True, tabs=True)
         self.refresh()
 
+    def copy_tab_view(self, source, identity):
+        if not source.selection_pending:
+            self.capture_selection(source, force=True)
+        copy = Tab.from_state(identity, source.snapshot())
+        copy.history_views = dict(source.history_views)
+        return copy
+
+    @Slot(int, result=bool)
+    def duplicateTab(self, identity):
+        source = self.tab_by_id(identity)
+        if not self.canAddTab or source is None:
+            return False
+        self.insert_tab(self._tabs.index(source) + 1, self.copy_tab_view(source, self._next_id))
+        return True
+
     @Slot(int)
     def switchTab(self, index):
         if 0 <= index < len(self._tabs) and index != self._active:
@@ -2043,10 +2061,7 @@ class FilesWindows(QObject):
             source.current.error = 'A folder path is too long to save the tabs for this Files window.'
             source.publish()
             return
-        if not selected.selection_pending:
-            source.capture_selection(selected, force=True)
-        moved = Tab.from_state(1, selected.snapshot())
-        moved.history_views = dict(selected.history_views)
+        moved = source.copy_tab_view(selected, 1)
         slot = self.open_new_window(source, moved.path, initial_tab=moved)
         if slot is None:
             return
