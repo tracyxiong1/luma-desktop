@@ -18,6 +18,7 @@ Popup {
     property string quietAnnouncement: ""
     property var historyFocus: null
     property bool searchOpen: false
+    property string today: new Date().toDateString()
     signal diagnosticsChanged()
     onSearchOpenChanged: diagnosticsChanged()
     popupType: Popup.Window
@@ -95,11 +96,18 @@ Popup {
     }
     onOpened: {
         Qt.callLater(reposition)
+        today = new Date().toDateString()
         previousQuiet = controller.doNotDisturb
         initialFocusPending = true
         // Let the native window activation settle before publishing child focus.
         Qt.callLater(prepareNativePopup)
         diagnosticsChanged()
+    }
+    Timer {
+        interval: 60000
+        repeat: true
+        running: center.opened
+        onTriggered: center.today = new Date().toDateString()
     }
     onClosed: {
         quietStatus.visible = false
@@ -454,6 +462,8 @@ Popup {
                         readonly property string applicationName: notificationInfo.application || qsTr("Unknown application")
                         readonly property int groupCount: notificationInfo.group_count || 0
                         readonly property bool collapsed: notificationInfo.collapsed === true
+                        readonly property double receivedAt: notificationInfo.received_at_ms || 0
+                        readonly property date receivedTime: new Date(receivedAt)
                         function focusPart(item) {
                             if (item === clearGroup) {
                                 return {operation: "clear_group", application: row.notificationInfo.application}
@@ -542,6 +552,9 @@ Popup {
                                         Accessible.focusable: true
                                         Accessible.name: [row.notificationInfo.application, row.title, row.notificationInfo.body]
                                             .filter(part => part && part.trim().length).join(". ")
+                                        Accessible.description: row.receivedAt
+                                            ? qsTr("Received %1").arg(Qt.formatDateTime(row.receivedTime, "yyyy-MM-dd HH:mm:ss"))
+                                            : ""
                                         onActiveFocusChanged: {
                                             if (activeFocus) Qt.callLater(center.reveal, summary)
                                             else Qt.callLater(center.restoreFocus)
@@ -562,6 +575,17 @@ Popup {
                                             font.bold: true
                                             color: theme.tokens.colors.text
                                         }
+                                    }
+                                    Label {
+                                        visible: row.receivedAt > 0
+                                        Layout.maximumWidth: center.width / 3
+                                        text: !visible ? "" : row.receivedTime.toDateString() === center.today
+                                            ? Qt.formatTime(row.receivedTime, "HH:mm")
+                                            : Qt.formatDate(row.receivedTime, "yyyy-MM-dd")
+                                        elide: Text.ElideRight
+                                        color: theme.tokens.colors.muted
+                                        font.pixelSize: theme.tokens.font.caption
+                                        Accessible.ignored: true
                                     }
                                     CenterButton {
                                         id: removeButton

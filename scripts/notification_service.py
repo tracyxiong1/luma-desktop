@@ -9,6 +9,7 @@ import stat
 import sys
 import tempfile
 import threading
+from time import time_ns
 
 from portal_runtime import verify
 
@@ -64,6 +65,7 @@ class Notice:
     application: str
     title: str
     body: str
+    received_at_ms: int
     actions: tuple
     timeout: int
     transient: bool
@@ -137,6 +139,7 @@ class NotificationService:
             if existing is None or existing.sender != message.sender:
                 return self.error(message, 'UnknownNotification')
             self.cancel_timeout(identity)
+            received_at_ms = existing.received_at_ms
         else:
             if (len(self.active) >= MAX_QUEUE
                     or sum(n.sender == message.sender for n in self.active.values()) >= MAX_PER_SENDER):
@@ -145,8 +148,9 @@ class NotificationService:
                 self.next_id = self.next_id % (2**32 - 1) + 1
             identity = self.next_id
             self.next_id = self.next_id % (2**32 - 1) + 1
+            received_at_ms = time_ns() // 1_000_000
         transient = hints.get('transient')
-        notice = Notice(message.sender, identity, secrets.token_hex(16), app, title, body,
+        notice = Notice(message.sender, identity, secrets.token_hex(16), app, title, body, received_at_ms,
                         tuple(zip(keys, actions[1::2])), 6000 if timeout == -1 else timeout,
                         bool(transient and transient.signature == 'b' and transient.value))
         self.active[identity] = notice
@@ -174,7 +178,7 @@ class NotificationService:
                 row['actions'] = []
                 closed.setdefault(notice.application, []).append(notice)
             rows = groups.setdefault(notice.application, [])
-            rows.append(dict(row, id=identity, heading=not rows))
+            rows.append(dict(row, id=identity, heading=not rows, received_at_ms=notice.received_at_ms))
         self.history_groups = {}
         for application, notices in closed.items():
             # A press applies to the closed records it originally displayed.

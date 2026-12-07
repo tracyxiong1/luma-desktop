@@ -40,6 +40,12 @@ def captured_press(a11y, name):
     return node and 'pressed' in node['states']
 
 
+def receipt_time(node):
+    description = node['description']
+    assert description.startswith('Received '), description
+    return int(time.mktime(time.strptime(description.removeprefix('Received '), '%Y-%m-%d %H:%M:%S')))
+
+
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
                    orca=None, center_height=480, live_center=None, search_center=False):
     run, state, send = desk.run, desk.state, desk.send
@@ -498,7 +504,11 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     desk.send('key', 'space')
     wait(lambda: center().get('quiet'), 'the fixtures can be received quietly')
 
-    archived = await notify('Archived report', app='Accounting', body='Paid receipt')
+    before = int(time.time())
+    archived = await notify('Draft report', app='Accounting', body='Paid receipt')
+    after = int(time.time())
+    await asyncio.sleep(1.05)
+    assert await notify('Archived report', app='Accounting', body='Paid receipt', replaces=archived) == archived
     await close(archived)
     await event(('NotificationClosed', archived, 3))
     await notify('Newer ledger', app='Accounting', body='Balance overview')
@@ -527,11 +537,15 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     visible_count(1)
     a11y.node('Accounting', 'heading')
     desk.send('key', 'Return')
-    a11y.node('Accounting. Archived report. Paid receipt', focused=True)
+    summary = a11y.node('Accounting. Archived report. Paid receipt', focused=True)
+    received = receipt_time(summary)
+    assert before <= received <= after
     wait(lambda: not a11y.find('Newer ledger', 'label'), 'the nonmatching row leaves the accessibility tree')
     assert not a11y.find('Clear Accounting history', 'push button')
     assert not a11y.find(expand, 'push button')
     record('a case-insensitive body query finds a matching archived row inside a collapsed group')
+    record('the archived search result exposes the original receipt time after the sender replaces the notice',
+           received_at=received, expected_range=[before, after])
 
     search('itinerary')
     visible_count(1)
@@ -1066,6 +1080,9 @@ async def exercise_recovery(desk, a11y, record, notify, close, event, banner, sh
     await close(saved)
     await event(('NotificationClosed', saved, 3))
     pinned = await notify('Action before Shell replacement', actions=['original', 'Review after restart'])
+    open_center()
+    received = receipt_time(a11y.node('Luma fixture. Action before Shell replacement. Literal <b>body</b>'))
+    leave_center()
     original = helpers.read(run/'session.json')
     with_shell = original['shell_pid']
     fd = os.pidfd_open(with_shell)
@@ -1104,6 +1121,7 @@ async def exercise_recovery(desk, a11y, record, notify, close, event, banner, sh
     assert await notify('Replaced from the original D-Bus client', replaces=pinned,
                         actions=['original', 'Review after restart']) == pinned
     a11y.node('Replaced from the original D-Bus client', 'label')
+    assert receipt_time(a11y.node('Luma fixture. Replaced from the original D-Bus client. Literal <b>body</b>')) == received
     record('replacement Shell keeps the original D-Bus owner, live ID, Quiet, history and editor focus',
            old_shell=with_shell, new_shell=fresh['shell_pid'], bus_owner=sender)
 
