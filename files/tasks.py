@@ -312,22 +312,31 @@ class FileTasks(QObject):
         folder = self.paste_target(tab, -1)
         if folder is None or not (items := self.selected_items()):
             return False
-        self._batch_rename = (folder, items, {row['_name'] for row in tab.rows}, tab.name_max)
+        names = tab.rows if tab.unfiltered_rows is None else tab.unfiltered_rows
+        self._batch_rename = (folder, items, {row['_name'] for row in names}, tab.name_max)
         return True
 
     @Slot()
     def dismissBatchRename(self):
         self._batch_rename = None
 
-    def batch_rename_plan(self, search, replacement):
-        if self._batch_rename is None or not search:
+    def batch_rename_plan(self, search, replacement, numbered, first_number):
+        if self._batch_rename is None or (not numbered and not search):
             return [], '', 0
         _, items, names, name_max = self._batch_rename
+        if numbered and not 1 <= first_number <= 999999:
+            return [], 'Enter a starting number from 1 to 999999.', len(items)
+        digits = max(2, len(str(first_number + len(items) - 1)))
         proposed = set()
         plan = []
-        for item in items:
+        for index, item in enumerate(items):
             source = Path(item['source'])
-            name = source.name.replace(search, replacement)
+            if numbered:
+                prefix = f'{first_number + index:0{digits}d} - '
+                # Keep hidden entries hidden and preserve the original name bytes.
+                name = '.' + prefix + source.name[1:] if source.name.startswith('.') else prefix + source.name
+            else:
+                name = source.name.replace(search, replacement)
             if name == source.name:
                 continue
             if not valid_entry_name(name) or (name_max >= 0 and len(os.fsencode(name)) > name_max):
@@ -338,18 +347,18 @@ class FileTasks(QObject):
             plan.append(dict(item, destination=str(source.with_name(name))))
         return plan, '' if plan else 'No names would change.', len(items)-len(plan)
 
-    @Slot(str, str, result='QVariantMap')
-    def batchRenamePreview(self, search, replacement):
-        items, error, unchanged = self.batch_rename_plan(search, replacement)
+    @Slot(str, str, bool, int, result='QVariantMap')
+    def batchRenamePreview(self, search, replacement, numbered, first_number):
+        items, error, unchanged = self.batch_rename_plan(search, replacement, numbered, first_number)
         return dict(items=[dict(before=display(Path(item['source']).name),
                                 after=display(Path(item['destination']).name)) for item in items],
                     error=error, unchanged=unchanged)
 
-    @Slot(str, str)
-    def submitBatchRename(self, search, replacement):
+    @Slot(str, str, bool, int)
+    def submitBatchRename(self, search, replacement, numbered, first_number):
         if self.closing or self._batch_rename is None:
             return
-        items, _, _ = self.batch_rename_plan(search, replacement)
+        items, _, _ = self.batch_rename_plan(search, replacement, numbered, first_number)
         if items:
             self.enqueue('rename', items, batch_rename_folder=self._batch_rename[0])
 

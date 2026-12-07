@@ -1758,13 +1758,18 @@ ApplicationWindow {
         regularWidth: Math.min(570, root.width - 24)
         regularHeight: Math.min(410, root.contentItem.height - 12)
         standardButtons: Dialog.Ok | Dialog.Cancel
-        readonly property var preview: fileTasks.batchRenamePreview(renameSearch.text, renameReplacement.text)
+        readonly property bool numbered: renameMethod.currentIndex === 1
+        readonly property int firstNumber: renameStart.acceptableInput ? Number(renameStart.text) : 0
+        readonly property var preview: fileTasks.batchRenamePreview(
+            renameSearch.text, renameReplacement.text, numbered, firstNumber)
         readonly property bool ready: preview.items.length > 0
 
         function showSelection() {
             if (!fileTasks.prepareBatchRename()) return
+            renameMethod.currentIndex = 0
             renameSearch.clear()
             renameReplacement.clear()
+            renameStart.text = "1"
             open()
         }
         onOpened: {
@@ -1773,72 +1778,112 @@ ApplicationWindow {
             button.enabled = Qt.binding(() => batchRenameDialog.ready)
             renameSearch.forceActiveFocus(Qt.OtherFocusReason)
         }
-        onAccepted: fileTasks.submitBatchRename(renameSearch.text, renameReplacement.text)
+        onAccepted: fileTasks.submitBatchRename(renameSearch.text, renameReplacement.text, numbered, firstNumber)
         onClosed: {
             fileTasks.dismissBatchRename()
             Qt.callLater(() => {
                 if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
             })
         }
-        contentItem: ColumnLayout {
-            spacing: batchRenameDialog.shortPanel ? 3 : theme.tokens.space.xs
-            GridLayout {
-                Layout.fillWidth: true
-                columns: 2
-                Label { text: qsTr("Find") }
-                TextField {
-                    id: renameSearch
-                    objectName: "batch-rename-find"
-                    Accessible.name: qsTr("Find in file names")
+        contentItem: TaskDialogScroll {
+            id: renameScroll
+            body: ColumnLayout {
+                parent: renameScroll.contentItem
+                width: renameScroll.width
+                height: Math.max(implicitHeight, renameScroll.height)
+                spacing: batchRenameDialog.shortPanel ? 3 : theme.tokens.space.xs
+                GridLayout {
+                    id: renameFields
                     Layout.fillWidth: true
-                    onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
-                }
-                Label { text: qsTr("Replace with") }
-                TextField {
-                    id: renameReplacement
-                    objectName: "batch-rename-replacement"
-                    Accessible.name: qsTr("Replacement text")
-                    Layout.fillWidth: true
-                    onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                text: batchRenameDialog.preview.error || (batchRenameDialog.ready
-                    ? qsTr("%1 to rename · %2 unchanged").arg(batchRenameDialog.preview.items.length)
-                        .arg(batchRenameDialog.preview.unchanged)
-                    : qsTr("Enter text to find in the selected names."))
-                color: batchRenameDialog.preview.error ? theme.tokens.colors.errorStrong : palette.windowText
-                textFormat: Text.PlainText
-                wrapMode: Text.WrapAnywhere
-            }
-            ListView {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                model: batchRenameDialog.preview.items
-                activeFocusOnTab: count > 0
-                Accessible.role: Accessible.List
-                Accessible.name: qsTr("Proposed names")
-                ScrollBar.vertical: ScrollBar {}
-                delegate: RowLayout {
-                    id: proposedName
-                    required property var modelData
-                    width: ListView.view.width - 12
-                    Label {
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: proposedName.modelData.before
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
+                    columns: 2
+                    rowSpacing: batchRenameDialog.shortPanel ? 2 : theme.tokens.space.xs
+                    Label { Layout.row: 0; Layout.column: 0; text: qsTr("Method"); visible: !batchRenameDialog.shortPanel }
+                    ComboBox {
+                        id: renameMethod
+                        objectName: "batch-rename-method"
+                        parent: batchRenameDialog.shortPanel ? batchRenameDialog.shortPager : renameFields
+                        Layout.row: 0
+                        Layout.column: 1
+                        Layout.fillWidth: !batchRenameDialog.shortPanel
+                        Accessible.name: qsTr("Rename method")
+                        model: [qsTr("Replace Text"), qsTr("Add Numbers")]
                     }
-                    Label { text: "→"; Accessible.ignored: true }
-                    Label {
+                    Label { Layout.row: 1; Layout.column: 0; text: qsTr("Find"); visible: !batchRenameDialog.numbered }
+                    TextField {
+                        id: renameSearch
+                        objectName: "batch-rename-find"
+                        Accessible.name: qsTr("Find in file names")
+                        Layout.row: 1
+                        Layout.column: 1
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: proposedName.modelData.after
-                        textFormat: Text.PlainText
-                        elide: Text.ElideMiddle
+                        visible: !batchRenameDialog.numbered
+                        onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
+                    }
+                    Label { Layout.row: 2; Layout.column: 0; text: qsTr("Replace with"); visible: !batchRenameDialog.numbered }
+                    TextField {
+                        id: renameReplacement
+                        objectName: "batch-rename-replacement"
+                        Accessible.name: qsTr("Replacement text")
+                        Layout.row: 2
+                        Layout.column: 1
+                        Layout.fillWidth: true
+                        visible: !batchRenameDialog.numbered
+                        onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
+                    }
+                    Label { Layout.row: 3; Layout.column: 0; text: qsTr("Start at"); visible: batchRenameDialog.numbered }
+                    TextField {
+                        id: renameStart
+                        objectName: "batch-rename-start"
+                        Accessible.name: qsTr("Starting number")
+                        Layout.row: 3
+                        Layout.column: 1
+                        Layout.fillWidth: true
+                        visible: batchRenameDialog.numbered
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        validator: RegularExpressionValidator { regularExpression: /[1-9][0-9]{0,5}/ }
+                        onAccepted: if (batchRenameDialog.ready) batchRenameDialog.accept()
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: batchRenameDialog.preview.error || (batchRenameDialog.ready
+                        ? qsTr("%1 to rename · %2 unchanged").arg(batchRenameDialog.preview.items.length)
+                            .arg(batchRenameDialog.preview.unchanged)
+                        : qsTr("Enter text to find in the selected names."))
+                    color: batchRenameDialog.preview.error ? theme.tokens.colors.errorStrong : palette.windowText
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                }
+                ListView {
+                    id: renamePreview
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: count > 0 ? 24 : 0
+                    clip: true
+                    model: batchRenameDialog.preview.items
+                    activeFocusOnTab: count > 0
+                    Accessible.role: Accessible.List
+                    Accessible.name: qsTr("Proposed names")
+                    ScrollBar.vertical: ScrollBar {}
+                    delegate: RowLayout {
+                        id: proposedName
+                        required property var modelData
+                        width: ListView.view.width - 12
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            text: proposedName.modelData.before
+                            textFormat: Text.PlainText
+                            elide: Text.ElideMiddle
+                        }
+                        Label { text: "→"; Accessible.ignored: true }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            text: proposedName.modelData.after
+                            textFormat: Text.PlainText
+                            elide: Text.ElideMiddle
+                        }
                     }
                 }
             }
@@ -4507,6 +4552,11 @@ ApplicationWindow {
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
             batchRenameVisible: batchRenameDialog.visible,
+            batchRenameMethod: batchRenameDialog.visible ? box(renameMethod) : ({}),
+            batchRenameMethodOpen: batchRenameDialog.visible && renameMethod.popup.visible,
+            batchRenameStart: renameStart.visible && batchRenameDialog.visible ? box(renameStart) : ({}),
+            batchRenameFrame: batchRenameDialog.visible ? box(batchRenameDialog.background) : ({}),
+            batchRenamePreviewBox: batchRenameDialog.visible ? box(renamePreview) : ({}),
             batchRenameFind: batchRenameDialog.visible ? box(renameSearch) : ({}),
             batchRenameReplacement: batchRenameDialog.visible ? box(renameReplacement) : ({}),
             batchRenameAccept: batchRenameDialog.visible ? box(batchRenameDialog.standardButton(Dialog.Ok)) : ({}),
