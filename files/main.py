@@ -24,7 +24,7 @@ from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySe
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
-from filename_jump import find_name_prefix
+from filename_jump import find_name_prefix, fold_name
 from output_observer import OutputObserver
 from profile_record import read_private_json, write_private_json
 from scan import display, size_label
@@ -84,6 +84,8 @@ class Tab:
     selection_pending: bool = False
     selection_dirty: bool = False
     history_selections: dict[int, SelectionState] = field(default_factory=dict)
+    name_filter: str = ''
+    unfiltered_rows: tuple | None = None
 
     @property
     def path(self):
@@ -221,6 +223,7 @@ class BreadcrumbModel(QAbstractListModel):
 
 class Browser(QAbstractListModel):
     changed = Signal()
+    nameFilterChanged = Signal()
     renderScaleChanged = Signal()
     pathChanged = Signal()
     tabsChanged = Signal()
@@ -330,6 +333,9 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=pathChanged)
     def path(self): return display(self.current.path)
+
+    @Property(str, notify=nameFilterChanged)
+    def nameFilter(self): return self.current.name_filter
 
     @Property(QObject, constant=True)
     def crumbModel(self):
@@ -572,6 +578,7 @@ class Browser(QAbstractListModel):
             self._selection_revision += 1
             self.cancel_favorite_probe()
             self.save_tab_state()
+            self.nameFilterChanged.emit()
             self.pathChanged.emit()
             self._crumb_model.update(self.current.path)
         if tabs:
@@ -663,7 +670,7 @@ class Browser(QAbstractListModel):
 
     def reconcile_scan_selection(self, tab, by_name, same_directory):
         initial = (tab.selected is None and tab.saved_selection is None
-                   and not tab.selection_dirty and tab.anchor is None)
+                   and not tab.selection_dirty and tab.anchor is None and not tab.name_filter)
         if tab.selected not in by_name:
             tab.selected = next(iter(by_name), None)
         if initial and tab.selected is not None:
@@ -685,6 +692,41 @@ class Browser(QAbstractListModel):
         tab.selection.intersection_update(retained)
         if tab.anchor in candidates and tab.anchor not in retained:
             tab.anchor = tab.selected
+
+    @staticmethod
+    def filter_rows(tab, rows):
+        if not tab.name_filter:
+            tab.unfiltered_rows = None
+            return list(rows) if isinstance(rows, tuple) else rows
+        tab.unfiltered_rows = tuple(rows)
+        needle = fold_name(tab.name_filter)
+        return [row for row in tab.unfiltered_rows if needle in fold_name(row['name'])]
+
+    @Slot(str)
+    def setNameFilter(self, query):
+        tab = self.current
+        if self._closing or len(query) > 256 or query == tab.name_filter:
+            return
+        original = tab.rows if tab.unfiltered_rows is None else tab.unfiltered_rows
+        tab.name_filter = query
+        rows = self.filter_rows(tab, original)
+        if rows != tab.rows:
+            by_name = {row['_name']: index for index, row in enumerate(rows)}
+            self._generation += 1
+            self._selection_revision += 1
+            self.beginResetModel()
+            tab.rows = rows
+            tab.selection.intersection_update(by_name)
+            if tab.selected not in by_name:
+                tab.selected = next((name for name in by_name if name in tab.selection), next(iter(by_name), None))
+            if tab.anchor not in by_name:
+                tab.anchor = tab.selected
+            tab.selected_row = by_name.get(tab.selected, -1)
+            self.endResetModel()
+            if not tab.selection_pending:
+                self.checkpoint_selection(tab)
+        self.nameFilterChanged.emit()
+        self.publish()
 
     def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
         if not tab.rows:
@@ -959,6 +1001,7 @@ class Browser(QAbstractListModel):
             if had_rows:
                 self.beginResetModel()
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
+            tab.unfiltered_rows = None
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
             tab.directory_entry_identity = tab.parent_reveal = None
@@ -997,7 +1040,8 @@ class Browser(QAbstractListModel):
                         tab.directory_entry_identity = message.get('directory_entry_identity')
                         tab.name_max = message.get('name_max', 255)
                         self.replace_breadcrumb_targets(tab, (request['path'], message.get('breadcrumb_targets', [])))
-                        by_name = {row['_name']: row for row in pending}
+                        rows = self.filter_rows(tab, pending)
+                        by_name = {row['_name']: row for row in rows}
                         if tab.parent_reveal is not None:
                             self.reveal_parent_child(tab, by_name)
                         elif not self.select_renamed_entry(tab, by_name):
@@ -1005,9 +1049,9 @@ class Browser(QAbstractListModel):
                                 self.restore_selection(tab, by_name)
                             else:
                                 self.reconcile_scan_selection(tab, by_name, same_directory)
-                        tab.selection = self.filter_selection(pending, tab.selection, tab.selected)
-                        tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
-                        self.apply_scan_rows(tab, pending, previous_selection, same_directory)
+                        tab.selection = self.filter_selection(rows, tab.selection, tab.selected)
+                        tab.selected_row = next((i for i, row in enumerate(rows) if row['_name']==tab.selected), -1)
+                        self.apply_scan_rows(tab, rows, previous_selection, same_directory)
                         self.update_places(message['places'])
                         tab.watching = message['watching']
                         if tab.saved_selection is not None:
@@ -1103,6 +1147,7 @@ class Browser(QAbstractListModel):
         if had_rows:
             self.beginResetModel()
         tab.rows, tab.selected, tab.error = [], None, ''
+        tab.name_filter, tab.unfiltered_rows = '', None
         tab.selected_row, tab.read_only = -1, False
         tab.directory_identity = tab.directory_entry_identity = None
         tab.parent_reveal = parent_reveal
@@ -1374,8 +1419,9 @@ class Browser(QAbstractListModel):
             return
 
         # The reader groups folders before files in either direction.
-        first_file = next((i for i, row in enumerate(tab.rows) if not row['directory']), len(tab.rows))
-        rows = [*reversed(tab.rows[:first_file]), *reversed(tab.rows[first_file:])]
+        original = tab.rows if tab.unfiltered_rows is None else tab.unfiltered_rows
+        first_file = next((i for i, row in enumerate(original) if not row['directory']), len(original))
+        rows = self.filter_rows(tab, [*reversed(original[:first_file]), *reversed(original[first_file:])])
         self._generation += 1
         tab.selected_row = next((i for i, row in enumerate(rows) if row['_name'] == tab.selected), -1)
         self.apply_scan_rows(tab, rows, tab.selection, same_directory=True)

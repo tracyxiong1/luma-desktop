@@ -19,6 +19,7 @@ ApplicationWindow {
     readonly property bool shortBrowser: height < 262
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property QtObject popupForAddress: null
+    property bool nameFilterOpen: false
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
@@ -57,7 +58,15 @@ ApplicationWindow {
         if (!browser.closingReady) { close.accepted = false; browser.shutdown(); return; }
         fileWindows.closeWindow(browser)
     }
-    Connections { target: browser; function onCloseReady() { root.close(); } }
+    Connections {
+        target: browser
+        function onCloseReady() { root.close() }
+        function onPathChanged() {
+            const filterFocused = nameFilterInput.activeFocus
+            root.nameFilterOpen = browser.nameFilter.length > 0
+            if (filterFocused && !root.nameFilterOpen) Qt.callLater(root.focusFiles)
+        }
+    }
     onActiveChanged: {
         if (!active) {
             popupForAddress = null
@@ -73,6 +82,19 @@ ApplicationWindow {
     }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function openNameFilter() {
+        nameFilterOpen = true
+        Qt.callLater(() => {
+            if (!nameFilterOpen || !root.active) return
+            nameFilterInput.forceActiveFocus(Qt.ShortcutFocusReason)
+            nameFilterInput.selectAll()
+        })
+    }
+    function closeNameFilter(restoreFocus) {
+        nameFilterOpen = false
+        browser.setNameFilter("")
+        if (restoreFocus) focusFiles()
+    }
     function changeView(icons) {
         if (!canChangeView) return
         fileWindows.setIconView(icons)
@@ -88,6 +110,7 @@ ApplicationWindow {
         else Qt.callLater(root.focusFiles)
     }
     function focusAddress() {
+        if (shortBrowser && nameFilterOpen) closeNameFilter(false)
         address.forceActiveFocus(Qt.ShortcutFocusReason)
         address.selectAll()
     }
@@ -644,6 +667,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; onActivated: browser.forward() }
     Shortcut { sequence: "Ctrl+1"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(true) }
     Shortcut { sequence: "Ctrl+2"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(false) }
+    Shortcut { sequence: "Ctrl+F"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.openNameFilter() }
     Shortcut {
         sequence: "Alt+Shift+Left"
         autoRepeat: false
@@ -2480,11 +2504,21 @@ ApplicationWindow {
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
+                    visible: !root.shortBrowser || !root.nameFilterOpen
                     fileBrowser: browser
                     onSubmitted: listing.forceActiveFocus()
                     Keys.onEscapePressed: { address.resetDraft(); listing.forceActiveFocus(); }
                 }
                 ToolButton { id: refresh; visible: !root.shortBrowser; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
+                ToolButton {
+                    id: nameFilterButton
+                    enabled: root.canChangeView
+                    hoverEnabled: true
+                    text: root.nameFilterOpen ? (root.shortBrowser ? "×" : qsTr("Clear Filter"))
+                                              : (root.shortBrowser ? "⌕" : qsTr("Filter"))
+                    Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
+                    onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
+                }
             }
         }
         Rectangle {
@@ -3542,6 +3576,28 @@ ApplicationWindow {
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.AlertMessage
                 }
+                Item {
+                    id: nameFilterSlot
+                    visible: root.nameFilterOpen && !root.shortBrowser
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: nameFilterInput.implicitHeight
+                    Layout.margins: 6
+                    TextField {
+                        id: nameFilterInput
+                        parent: root.shortBrowser ? addressToolbar : nameFilterSlot
+                        anchors.fill: root.shortBrowser ? undefined : nameFilterSlot
+                        Layout.fillWidth: true
+                        visible: root.nameFilterOpen
+                        placeholderText: qsTr("Filter folder names")
+                        Accessible.name: placeholderText
+                        maximumLength: 256
+                        selectByMouse: true
+                        text: browser.nameFilter
+                        onTextEdited: browser.setNameFilter(text)
+                        onAccepted: root.focusFiles()
+                        Keys.onEscapePressed: root.closeNameFilter(true)
+                    }
+                }
                 GridView {
                     id: listing
                     objectName: "files-list"
@@ -3833,6 +3889,7 @@ ApplicationWindow {
                         }
                         else if (event.key === Qt.Key_Escape) {
                             if (marquee.armed) marquee.cancel()
+                            else if (root.nameFilterOpen) root.closeNameFilter(true)
                             else browser.clearSelection()
                             event.accepted = true
                         }
@@ -4061,9 +4118,11 @@ ApplicationWindow {
                         }
                     }
                     Label {
+                        id: emptyListingStatus
                         anchors.centerIn: parent
                         visible: listing.count === 0 && !browser.error
-                        text: browser.busy ? "Loading…" : "This folder is empty"
+                        text: browser.busy ? qsTr("Loading…") : browser.nameFilter.length > 0
+                            ? qsTr("No matching names") : qsTr("This folder is empty")
                         color: theme.tokens.colors.muted
                     }
                 }
@@ -4332,6 +4391,10 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,
+            nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
+            nameFilterSelection: nameFilterInput.selectedText, nameFilterHovered: nameFilterButton.hovered,
+            emptyListingText: emptyListingStatus.visible ? emptyListingStatus.text : "",
             generation: browser.generation, path: browser.path, busy: browser.busy,
             navigationHistory: navigationHistory.opened ? {backwards: navigationHistory.backwards,
                 count: historyList.count, current: historyList.currentIndex, contentY: historyList.contentY,
