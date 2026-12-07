@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import traceback
 from urllib.parse import quote_from_bytes
@@ -163,6 +164,20 @@ def exercise(desk, home, trash, record, screenshot):
     error('Restored from Trash.')
     assert local.read_bytes() == b'Luma Trash round trip'
     record('an item moved to Trash by Files is listed and restored by the same UI')
+
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: (output := desk.state()['outputs'][0])['width'] == 320 and output['height'] == 240
+         and (window := desk.window(FILES))['buffer'] and not window['layout_pending']
+         and ui()['compactWidth'], 'the original Files window settles at 320 × 240')
+    action('openTrash')
+    page(0, 65)
+    control('trashNext')
+    page(1, 65)
+    assert not entry('Unpaired.bin')['restore']
+    control('trashClose')
+    wait(lambda: not ui()['trashVisible'], 'the short Trash dialog closes through its visible button')
+    record('the 320 × 240 desktop can open Trash, page to an orphan and dismiss the dialog')
 
 
 def main():
