@@ -181,12 +181,13 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
 
     if files_folder:
         files_id = 'org.luma.Files'
-        destination = home/"--literal 中文 $HOME; 100%"
-        destination.mkdir()
+        menu_parent = home/'Files terminal folders'
+        destination = menu_parent/"--literal 中文 $HOME; 100%"
+        destination.mkdir(parents=True)
         if selected_folder:
             readonly = project/'read-only target'
             readonly.mkdir(mode=0o555)
-            link = home/'Terminal folder link'
+            link = menu_parent/'Terminal folder link'
             link.symlink_to(readonly)
         files = desk.open_app('Files', files_id)
 
@@ -205,6 +206,18 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
             return wait(lambda: next((item['geometry'] for item in files_ui().get('contextEntries', [])
                                      if item['text'] == 'Open in Terminal' and item['geometry']['enabled']), None),
                         'the Files menu offers Open in Terminal')
+
+        def show_context(box):
+            scale = desk.state()['outputs'][0]['scale']
+            offset = files['geometry_offset']
+            send('mousemove', round((files['x'] - offset['x'] + box['x'] + box['width']/2)*scale),
+                 round((files['y'] - offset['y'] + box['y'] + box['height']/2)*scale), 'click', 3)
+            return terminal_item()
+
+        desk.click(files, folder_row(menu_parent))
+        send('key', 'Return')
+        wait(lambda: files_state().get('path') == str(menu_parent) and not files_state().get('busy'),
+             'Files uses a folder separate from the terminal startup record')
 
         def opened_terminal(expected):
             terminal = wait(lambda: next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID
@@ -228,14 +241,9 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
                  'closing the new Terminal leaves the previous window running')
 
         if selected_folder:
-            def open_folder_menu(path):
-                desk.click(files, folder_row(path))
-                send('key', 'shift+F10')
-                return terminal_item()
-
-            desk.click(files, open_folder_menu(destination))
+            desk.click(files, show_context(folder_row(destination)))
             terminal, directory, tty = opened_terminal(destination)
-            assert files_state()['path'] == str(home)
+            assert files_state()['path'] == str(menu_parent)
             exit_new_terminal(terminal)
             record('the folder row opens an independent Terminal without navigating Files',
                    directory=directory, terminal=terminal['id'], pty=tty)
@@ -245,7 +253,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
             actor = accessibility(desk.session, run)
             try:
                 wait(lambda: actor.request('retarget', pid=files['pid']), 'Files becomes available in AT-SPI')
-                open_folder_menu(link)
+                show_context(folder_row(link))
                 actor.press('Open in Terminal', 'menu item')
                 def confirmation():
                     chooser = shell_state().get('content_open', {})
@@ -276,12 +284,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
              'Files displays the folder with literal punctuation and Unicode')
 
         def from_background():
-            viewport = files_ui()['listing']
-            scale = desk.state()['outputs'][0]['scale']
-            offset = files['geometry_offset']
-            send('mousemove', round((files['x'] - offset['x'] + viewport['x'] + viewport['width']/2)*scale),
-                 round((files['y'] - offset['y'] + viewport['y'] + viewport['height']/2)*scale), 'click', 3)
-            desk.click(files, terminal_item())
+            desk.click(files, show_context(files_ui()['listing']))
 
         def from_actions():
             desk.click(files, files_ui()['fileActionsButton'])

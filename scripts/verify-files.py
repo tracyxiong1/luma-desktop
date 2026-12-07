@@ -2176,6 +2176,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                          == [os.fsencode(path).hex() for path in paths],
                          'Favorites stores the exact path bytes and updates the sidebar')
 
+                def raw_favorite():
+                    return wait(lambda: next((entry for entry in files()['ui']['favoriteRows']
+                                              if entry['path'] == str(parent/'raw-�')), None),
+                                'the added favorite has a visible sidebar button')
+
                 def press_favorite_action(text):
                     wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['contextVisible'],
                          'the original listing has focus before opening the keyboard menu')
@@ -2190,10 +2195,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 choose_menu_item(add)
                 favorite_menu_paths([raw])
                 assert files()['path'] == str(parent) and selected_names() == {'raw-�'}
-                row = wait(lambda: next((entry for entry in files()['ui']['favoriteRows']
-                                         if entry['path'] == str(parent/'raw-�')), None),
-                           'the added favorite has a visible sidebar button')
-                click_box(row['open'])
+                click_box(raw_favorite()['open'])
                 loaded(parent/'raw-�')
                 ev('key', 'alt+Left')
                 loaded(parent)
@@ -2209,6 +2211,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('keyboard commands add and remove the read-only folder link without navigating the listing')
 
                 show_row_menu('raw-�')
+                choose_menu_item(remove)
+                favorite_menu_paths([])
+                show_row_menu('raw-�')
+                choose_menu_item(add)
+                favorite_menu_paths([raw])
+                show_row_menu('raw-�')
                 point = box_point(menu_item(remove))
                 renamed = parent/'Renamed folder'
                 ev('mousemove', *point, 'mousedown', 1)
@@ -2220,13 +2228,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 finally:
                     ev('mouseup', 1)
                 favorite_menu_paths([raw])
-                renamed.rename(raw)
-                wait(lambda: any(entry['name'] == 'raw-�' for entry in loaded(parent)['rows']),
-                     'the restored folder appears in the original listing')
-                show_row_menu('raw-�')
-                choose_menu_item(remove)
+                click_box(raw_favorite()['remove'])
                 favorite_menu_paths([])
-                record('a stale menu press leaves the original favorite intact and a fresh selection removes it')
+                list_focus()
+                record('the row action removes the raw-byte favorite and a stale menu press leaves the saved entry intact')
 
                 show_row_menu(document.name)
                 assert not {add, remove}.intersection(entry['text'] for entry in files()['ui']['contextEntries'])
@@ -3087,6 +3092,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('address and preview focus leave the prior clipboard text intact')
                 show_folder(fixture)
             if args.context_menu and remote:
+                previous_path = files()['path']
                 show_folder(fixture/'Context menu/Destination')
                 output = state()['outputs'][0]
                 remote.configure_output(640, 480, 1.5)
@@ -3119,7 +3125,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
                      'the original output is restored')
                 record('the real context menu fits the compact client at 1.5x')
-                show_folder(fixture)
+                ev('key', 'alt+Left')
+                loaded(previous_path)
+                if previous_path != str(fixture):
+                    show_folder(fixture)
             if args.new_folder:
                 create_shortcut = 'ctrl+shift+N' if remote else 'ctrl+shift+n'
                 read_only = fixture/'Readonly'

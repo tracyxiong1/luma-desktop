@@ -405,10 +405,15 @@ builtins.__import__=importing
                     changed.touch()
                     wait(lambda: (f := files())['generation'] > generation and not f['ui']['contextVisible']
                          and not f['ui']['contextOpenArmed'], 'directory refresh cancels the held Open')
+                    wait(lambda: (f := files()) and not f['busy']
+                         and any(row['name'] == changed.name for row in f['rows']),
+                         'Files finishes displaying the changed directory before the next mutation')
                 finally:
                     ev(*release)
+                    removal_generation = files()['generation']
                     changed.unlink(missing_ok=True)
-                wait(lambda: (f := files())['ui']['listingFocused'] and not f['busy'] and len(f['rows']) == 1,
+                wait(lambda: (f := files())['generation'] > removal_generation
+                     and f['ui']['listingFocused'] and not f['busy'] and len(f['rows']) == 1,
                      'the original file list has settled after the cancelled press')
                 assert not chooser().get('request') and not any(
                     row.get('content_source') for row in state()['launch_intents']['recent'])
