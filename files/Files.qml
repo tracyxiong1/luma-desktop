@@ -1014,7 +1014,7 @@ ApplicationWindow {
                     event.accepted = true
                 } else if (previewDialog.paged && modifiers === Qt.NoModifier
                         && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
-                    if (!event.isAutoRepeat && !filePreview.busy)
+                    if (!event.isAutoRepeat)
                         filePreview.stepPage(event.key === Qt.Key_PageDown ? 1 : -1)
                     event.accepted = true
                 } else if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
@@ -1071,7 +1071,15 @@ ApplicationWindow {
                     Layout.minimumHeight: 28
                     Layout.preferredHeight: 28
                     Layout.maximumHeight: 28
-                    Button { id: previewPagePrevious; implicitWidth: 28; visible: previewDialog.paged && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
+                    Button {
+                        id: previewPagePrevious
+                        implicitWidth: 28
+                        visible: previewDialog.paged && !filePreview.passwordRequired
+                        text: "‹"
+                        Accessible.name: "Previous " + previewDialog.pageFormat + " page"
+                        enabled: filePreview.canTurnPage && !browser.busy && filePreview.page > 1
+                        onClicked: filePreview.stepPage(-1)
+                    }
                     Label {
                         visible: !previewDialog.paged
                         Layout.fillWidth: true
@@ -1164,7 +1172,15 @@ ApplicationWindow {
                         text: previewPageNumber.labelMode ? "(" + filePreview.page + "/" + filePreview.pages + ")" : "of " + filePreview.pages
                         color: theme.tokens.colors.muted
                     }
-                    Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
+                    Button {
+                        id: previewPageNext
+                        implicitWidth: 28
+                        visible: previewPagePrevious.visible
+                        text: "›"
+                        Accessible.name: "Next " + previewDialog.pageFormat + " page"
+                        enabled: filePreview.canTurnPage && !browser.busy && filePreview.page < filePreview.pages
+                        onClicked: filePreview.stepPage(1)
+                    }
                     Button { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.canZoom; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                     Button { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
                     Button {

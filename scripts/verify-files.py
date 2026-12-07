@@ -5997,6 +5997,45 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'obsolete PDF zoom worker retired after Fit')
                 assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
                 record('Fit supersedes a stopped PDF zoom renderer and keeps the current page and source')
+                if args.preview_layout:
+                    original_output = state()['outputs'][0]
+                    output_size = tuple(original_output[key] for key in ('width', 'height', 'scale'))
+                    resized_output = (720, 520, 1.25) if output_size != (720, 520, 1.25) else (800, 560, 1.5)
+                    (preview_gate/'held.json').unlink(missing_ok=True)
+                    (preview_gate/'arm').touch()
+                    preview_output(*resized_output)
+                    resize_worker = held_preview()
+                    (preview_gate/'arm').unlink()
+                    page = files()['preview']['page']
+                    turn = 1 if page == 1 else -1
+                    ev('key', 'Page_Down' if turn == 1 else 'Page_Up')
+                    wait(lambda: files()['preview']['page'] == page + turn, 'the page key replaces the held resize render')
+                    turned = preview_ready('03-pages.pdf', 'pdf')
+                    wait(lambda: not (proc := _transport.identity(resize_worker['pid']))
+                         or proc['start_ticks'] != resize_worker['start_ticks'], 'turning the page reaps the obsolete resize reader')
+                    color = ((255, 0, 0), (0, 0, 255), (0, 255, 0))[page + turn - 1]
+                    preview_pixel(.2, .1, color, 'preview-page-during-resize.png')
+                    assert turned['ui']['previewZoom'] == 1
+
+                    (preview_gate/'held.json').unlink(missing_ok=True)
+                    (preview_gate/'arm').touch()
+                    click('previewZoomIn')
+                    zoom_worker = held_preview()
+                    (preview_gate/'arm').unlink()
+                    click('previewPagePrevious' if turn == 1 else 'previewPageNext')
+                    wait(lambda: files()['preview']['page'] == page, 'the page button replaces the held zoom render')
+                    returned = preview_ready('03-pages.pdf', 'pdf')
+                    wait(lambda: not (proc := _transport.identity(zoom_worker['pid']))
+                         or proc['start_ticks'] != zoom_worker['start_ticks'], 'the page button reaps the obsolete zoom reader')
+                    assert returned['ui']['previewZoom'] == 1.5
+                    click('previewFit')
+                    preview_ready('03-pages.pdf', 'pdf')
+                    preview_output(*output_size)
+                    preview_ready('03-pages.pdf', 'pdf')
+                    result['preview_page_during_render'] = dict(start=page, landed=page + turn, returned=page,
+                                                              resize_worker=resize_worker, zoom_worker=zoom_worker,
+                                                              zoom=returned['ui']['previewZoom'])
+                    record('a page key replaces a stopped resize render and a page button replaces a stopped zoom render')
                 click('previewNext');preview_ready('04-binary.bin',status='unsupported')
                 click('previewNext');value=preview_ready('05-large.txt','text');assert value['preview']['truncated']and value['preview']['text_length']<=100000 and value['preview']['bytes_read']<=256*1024+4
                 click('previewNext');value=preview_ready('06-utf16.txt','text');assert value['ui']['previewTextPrefix']=='UTF16 中文\n'

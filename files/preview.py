@@ -100,6 +100,14 @@ class Preview(QObject):
         # An additional zoom request can replace an in-flight render of the bound target.
         return (self._opened and self._target_identity is not None
                 and self._result.get('status', 'ready') == 'ready')
+
+    @Property(bool, notify=changed)
+    def canTurnPage(self):
+        # The established page count and target survive a resize or zoom render.
+        return (self._opened and self._target_identity is not None and not self.passwordRequired
+                and not self._result.get('target_changed')
+                and (self.pages > 1 or self.kind == 'pdf' and self.pages == 1))
+
     @Property(bool, notify=changed)
     def canOpenWith(self):
         return bool(self._opened and not self.busy and self._result.get('source_identity')
@@ -373,8 +381,7 @@ class Preview(QObject):
 
     @Slot(int, result=bool)
     def goToPage(self, page):
-        if (not self._opened or self.busy or self.browser.busy
-                or (self.kind != 'pdf' and self.pages <= 1) or not 1 <= page <= self.pages):
+        if not self.canTurnPage or self.browser.busy or not 1 <= page <= self.pages:
             return False
         row = self.selected()
         if row is None or self.signature(row) != self._signature:
