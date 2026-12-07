@@ -74,24 +74,38 @@ def oriented_raster(path, orientation, *, animated=False):
         quadrant_image(EXIF_RGBA).save(path, lossless=True, exif=exif)
 
 
-def bookmarked_pdf(path):
+def bookmarked_pdf(path, *, positioned=False):
     chapter = ('\ufeff中文章节').encode('utf-16-be').hex().encode()
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>',
         b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>',
     ]
     for stream_id, rgb in ((4, b'1 0 0'), (6, b'0 0 1'), (8, b'0 1 0')):
-        page = f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Contents {stream_id} 0 R >>'.encode()
+        crop = ' /CropBox [20 40 220 280] /Rotate 90' if positioned and stream_id == 8 else ''
+        page = f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Contents {stream_id} 0 R{crop} >>'.encode()
         paint = rgb + b' rg 0 0 240 320 re f\n'
+        if positioned and stream_id == 6:
+            paint += b'1 0 0 rg 0 122 240 58 re f\n1 1 0 rg 0 26 240 55 re f\n'
         objects.extend((page, b'<< /Length %d >>\nstream\n' % len(paint) + paint + b'endstream'))
+    children = b'/Last 15 0 R /Count 3' if positioned else b'/Last 11 0 R /Count 1'
+    chapter_location = b'/XYZ null 176 null] /Next 14 0 R' if positioned else b'/Fit]'
+    appendix_location = b'/FitR 80 92 120 180' if positioned else b'/Fit'
+    last_bookmark = b'/Last 16 0 R /Count 7' if positioned else b'/Last 13 0 R /Count 4'
+    appendix_next = b' /Next 16 0 R' if positioned else b''
     objects.extend((
-        b'<< /Type /Outlines /First 10 0 R /Last 13 0 R /Count 4 >>',
-        b'<< /Title (Introduction) /Parent 9 0 R /Dest [3 0 R /Fit] /Next 12 0 R /First 11 0 R /Last 11 0 R /Count 1 >>',
-        b'<< /Title <' + chapter + b'> /Parent 10 0 R /Dest [5 0 R /Fit] >>',
+        b'<< /Type /Outlines /First 10 0 R ' + last_bookmark + b' >>',
+        b'<< /Title (Introduction) /Parent 9 0 R /Dest [3 0 R /Fit] /Next 12 0 R /First 11 0 R ' + children + b' >>',
+        b'<< /Title <' + chapter + b'> /Parent 10 0 R /Dest [5 0 R ' + chapter_location + b' >>',
         b'<< /Title (External reference) /Parent 9 0 R /Prev 10 0 R /Next 13 0 R '
         b'/A << /S /URI /URI (https://example.invalid/) >> >>',
-        b'<< /Title (Appendix) /Parent 9 0 R /Prev 12 0 R /Dest [7 0 R /Fit] >>',
+        b'<< /Title (Appendix) /Parent 9 0 R /Prev 12 0 R /Dest [7 0 R ' + appendix_location + b']' + appendix_next + b' >>',
     ))
+    if positioned:
+        objects.extend((
+            b'<< /Title (Later chapter) /Parent 10 0 R /A << /S /GoTo /D [5 0 R /FitH 84] >> /Prev 11 0 R /Next 15 0 R >>',
+            b'<< /Title (Left column) /Parent 10 0 R /Dest [5 0 R /FitV 84] /Prev 14 0 R >>',
+            b'<< /Title (Another document) /Parent 9 0 R /Prev 13 0 R /A << /S /GoToR /F (sample.pdf) /D [1 /Fit] >> >>',
+        ))
     pdf = bytearray(b'%PDF-1.4\n')
     offsets = [0]
     for number, value in enumerate(objects, 1):

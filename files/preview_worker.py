@@ -159,7 +159,12 @@ def pdf(data,width,height,page_index,password=None):
         bitmap=page.render(scale=scale,force_bitmap_format=pdfium.raw.FPDFBitmap_BGRA,fill_color=(255,255,255,255),may_draw_forms=False)
         if bitmap.width>MAX_RENDER or bitmap.height>MAX_RENDER:raise ValueError('This PDF page exceeds the render limit.')
         image=QImage(bitmap.buffer,bitmap.width,bitmap.height,bitmap.stride,QImage.Format_ARGB32).copy()
-        return png_result(image,kind='pdf',page=page_index,pages=count,width=pw,height=ph,message='',renderer=str(pdfium.PDFIUM_INFO))
+        try:
+            frame = [*page.get_bbox(), page.get_rotation()]
+        except pdfium.PdfiumError:
+            frame = None
+        return png_result(image, kind='pdf', page=page_index, pages=count, width=pw, height=ph, message='',
+                          renderer=str(pdfium.PDFIUM_INFO), page_frame=frame)
     finally:
         if bitmap is not None:bitmap.close()
         if page is not None:page.close()
@@ -208,12 +213,33 @@ def find_pdf(data, query, password=None):
         return dict(status='ready', hits=hits, limited=pages < len(document))
 
 
+def outline_location(raw, destination):
+    mode, params = destination.get_view()
+    if mode == raw.PDFDEST_VIEW_XYZ:
+        has_x, has_y, has_zoom = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        x, y, zoom = ctypes.c_float(), ctypes.c_float(), ctypes.c_float()
+        if raw.FPDFDest_GetLocationInPage(destination, has_x, has_y, has_zoom, x, y, zoom):
+            return {axis: value for axis, present, value in (('x', has_x.value, x.value), ('y', has_y.value, y.value))
+                    if present and math.isfinite(value)}
+    elif params and all(math.isfinite(value) for value in params):
+        if mode in (raw.PDFDEST_VIEW_FITH, raw.PDFDEST_VIEW_FITBH):
+            return dict(y=params[0])
+        if mode in (raw.PDFDEST_VIEW_FITV, raw.PDFDEST_VIEW_FITBV):
+            return dict(x=params[0])
+        if mode == raw.PDFDEST_VIEW_FITR and len(params) == 4:
+            left, bottom, right, top = params
+            if left < right and bottom < top:
+                return dict(x=left, y=top, right=right, bottom=bottom)
+    return {}
+
+
 def pdf_outline(data, password=None):
     sys.path.insert(0, str(ROOT/'scripts'))
     from pdf_search_extract import load_pdfium
     entries = []
     limited = False
-    with open_pdf(load_pdfium(), data, password) as document:
+    pdfium = load_pdfium()
+    with open_pdf(pdfium, data, password) as document:
         pages = len(document)
         for index, bookmark in enumerate(document.get_toc(max_depth=MAX_OUTLINE_DEPTH)):
             if index == MAX_OUTLINE_ENTRIES:
@@ -221,12 +247,18 @@ def pdf_outline(data, password=None):
                 break
             if bookmark.level == MAX_OUTLINE_DEPTH - 1 and bookmark.get_count():
                 limited = True
+            action = pdfium.raw.FPDFBookmark_GetAction(bookmark)
+            if action and pdfium.raw.FPDFAction_GetType(action) != pdfium.raw.PDFACTION_GOTO:
+                continue
             destination = bookmark.get_dest()
             page = destination.get_index() if destination is not None else None
             if page is None or not 0 <= page < pages:
                 continue
             title = ''.join(char if char.isprintable() else ' ' for char in bookmark.get_title()[:MAX_OUTLINE_TITLE]).strip()
-            entries.append(dict(title=title or f'Page {page + 1}', level=bookmark.level, page=page + 1))
+            entry = dict(title=title or f'Page {page + 1}', level=bookmark.level, page=page + 1)
+            if position := outline_location(pdfium.raw, destination):
+                entry['position'] = position
+            entries.append(entry)
     return dict(status='ready', entries=entries, limited=limited)
 
 

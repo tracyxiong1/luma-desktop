@@ -411,6 +411,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             if args.preview_pdf_outline:
                 bookmarked_pdf(preview_folder/'21-outline.pdf')
                 shutil.copyfile(preview_folder/'03-pages.pdf', preview_folder/'22-no-outline.pdf')
+                bookmarked_pdf(preview_folder/'23-outline-positions.pdf', positioned=True)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -4796,6 +4797,82 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'the file list regains focus after closing the outline fixture')
+
+                    choose('23-outline-positions.pdf', False)
+                    ev('key', 'space')
+                    preview_ready('23-outline-positions.pdf', 'pdf')
+                    click('previewPdfFit')
+                    wait(lambda: files()['ui']['previewPdfFitMode'] == 'width' and not files()['preview']['busy'],
+                         'the positioned bookmark fixture already uses the chosen width fit')
+
+                    def follow_bookmark(index):
+                        click('previewContents')
+                        wait(lambda: len(files()['preview']['pdf_outline']['entries']) == 5
+                             and files()['ui']['previewOutline']['focused'], 'the positioned bookmarks are ready')
+                        ev('key', 'Home')
+                        for _ in range(index):
+                            ev('key', 'Down')
+                        wait(lambda: files()['ui']['previewOutlineIndex'] == index, f'bookmark {index} is selected')
+                        ev('key', 'Return')
+                        wait(lambda: not files()['ui']['previewOutlineOpen'], 'the original PDF viewport returns after the jump')
+
+                    def anchored_bookmark(page, *, x=None, y=None, fixed=None, zoom=1, rotation=0):
+                        def observed():
+                            value = files()
+                            info, ui = value['preview'], value['ui']
+                            if (info['page'] != page or info['status'] != 'ready' or ui['previewImageStatus'] != 1
+                                    or ui['previewPdfRotation'] != rotation or ui['previewZoom'] != zoom):
+                                return None
+                            painted, scroll, view = (ui[key] for key in
+                                ('previewImagePainted', 'previewImageScroll', 'previewViewport'))
+                            sizes = ('height', 'width') if rotation % 180 else ('width', 'height')
+                            expected = dict(fixed or {})
+                            for axis, size, displayed, fraction in zip(('x', 'y'), ('width', 'height'), sizes, (x, y)):
+                                if fraction is not None:
+                                    offset = (scroll[size] - painted[displayed]) / 2 + painted[displayed] * fraction
+                                    expected[axis] = max(0, min(scroll[size] - view[size], offset))
+                            if all(abs(scroll[axis] - offset) <= 2 for axis, offset in expected.items()):
+                                return dict(page=page, expected=expected, offset={axis: scroll[axis] for axis in ('x', 'y')},
+                                            generation=info['generation'], zoom=zoom, rotation=rotation)
+                        return wait(observed, f'positioned bookmark scrolls page {page} to its anchor')
+
+                    def chapter_pixels(rgb, name):
+                        def visible():
+                            center = box_point(files()['ui']['previewViewport'])
+                            image = capture(session['display'], session['xauthority'], run/name, session['host_window'])
+                            return image.getpixel(center)[:3] == rgb
+                        wait(visible, 'the requested section reaches the viewport in the rendered PDF pixels')
+
+                    follow_bookmark(1)
+                    intro = anchored_bookmark(2, y=.45)
+                    chapter_pixels((255, 0, 0), 'preview-pdf-bookmark-chapter.png')
+                    follow_bookmark(2)
+                    later = anchored_bookmark(2, y=.7375)
+                    chapter_pixels((255, 255, 0), 'preview-pdf-bookmark-later.png')
+                    assert later['generation'] == intro['generation'], (intro, later)
+                    record('XYZ and FitH bookmarks reveal distinct visible sections without rerendering the same page')
+
+                    ev('key', 'ctrl+equal')
+                    enlarged = anchored_bookmark(2, zoom=1.5)
+                    follow_bookmark(3)
+                    column = anchored_bookmark(2, x=.35, fixed={'y': enlarged['offset']['y']}, zoom=1.5)
+                    click('previewRotate')
+                    before_rotated = anchored_bookmark(2, zoom=1.5, rotation=90)
+                    follow_bookmark(1)
+                    sideways = anchored_bookmark(2, x=.55, fixed={'y': before_rotated['offset']['y']},
+                                                 zoom=1.5, rotation=90)
+                    for _ in range(3):
+                        click('previewRotate')
+                    anchored_bookmark(2, zoom=1.5)
+                    follow_bookmark(4)
+                    region = anchored_bookmark(3, x=52/240, y=.3, zoom=1.5)
+                    assert files()['ui']['previewPdfFitMode'] == 'width'
+                    assert digest(preview_folder/'23-outline-positions.pdf') == preview_hashes['23-outline-positions.pdf']
+                    result['pdf_outline_positions'] = [intro, later, column, sideways, region]
+                    record('FitV, rotated XYZ and a cropped and rotated PDFium FitR destination use the correct axes and preserve manual zoom and fit')
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the positioned fixture restores the file list')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')

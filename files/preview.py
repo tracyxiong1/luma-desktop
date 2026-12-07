@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -146,6 +147,36 @@ class Preview(QObject):
     def outlineView(self):
         return dict(busy=self._outline_worker is not None, entries=self._outline.get('entries', []),
                     limited=self._outline.get('limited', False), error=self._outline.get('error', ''))
+
+    @Slot(int, result='QVariantMap')
+    def outlinePosition(self, index):
+        entries = self._outline.get('entries', [])
+        frame = self._result.get('page_frame')
+        if (not 0 <= index < len(entries) or entries[index]['page'] != self.page
+                or not isinstance(frame, list) or len(frame) != 5):
+            return {}
+        left, bottom, right, top, rotation = frame
+        if not all(math.isfinite(value) for value in frame) or right <= left or top <= bottom:
+            return {}
+        location = entries[index].get('position', {})
+
+        def normalize(x, y):
+            fx = None if x is None else max(0, min(1, (x - left) / (right - left)))
+            fy = None if y is None else max(0, min(1, (top - y) / (top - bottom)))
+            if rotation == 90:
+                return (None if fy is None else 1 - fy), fx
+            if rotation == 180:
+                return (None if fx is None else 1 - fx), (None if fy is None else 1 - fy)
+            if rotation == 270:
+                return fy, (None if fx is None else 1 - fx)
+            return fx, fy
+
+        x, y = normalize(location.get('x'), location.get('y'))
+        point = {axis: value for axis, value in (('x', x), ('y', y)) if value is not None}
+        if 'right' in location:
+            opposite_x, opposite_y = normalize(location['right'], location['bottom'])
+            point.update(oppositeX=opposite_x, oppositeY=opposite_y)
+        return point
 
     @property
     def quiet(self):return not self._workers
@@ -363,6 +394,16 @@ class Preview(QObject):
             worker.kill()
             self.outlineChanged.emit()
 
+    @staticmethod
+    def valid_outline_position(position):
+        if not isinstance(position, dict):
+            return False
+        if set(position) - {'x', 'y', 'right', 'bottom'}:
+            return False
+        if ('right' in position or 'bottom' in position) and len(position) != 4:
+            return False
+        return all(type(coordinate) in (float, int) and math.isfinite(coordinate) for coordinate in position.values())
+
     @Slot()
     def loadOutline(self):
         row = self.current_pdf()
@@ -391,7 +432,8 @@ class Preview(QObject):
                   or not all(isinstance(entry, dict) and isinstance(entry.get('title'), str)
                              and 0 < len(entry['title']) <= MAX_OUTLINE_TITLE
                              and type(entry.get('page')) is int and 1 <= entry['page'] <= self.pages
-                             and type(entry.get('level')) is int and 0 <= entry['level'] < MAX_OUTLINE_DEPTH for entry in entries)):
+                             and type(entry.get('level')) is int and 0 <= entry['level'] < MAX_OUTLINE_DEPTH
+                             and self.valid_outline_position(entry.get('position', {})) for entry in entries)):
                 self._outline = dict(error='The PDF contents response is invalid.')
             else:
                 self._outline = dict(entries=entries, limited=limited)

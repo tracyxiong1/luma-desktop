@@ -750,6 +750,7 @@ ApplicationWindow {
         property bool findOpen: false
         property bool toolsOpen: false
         property bool outlineOpen: false
+        property var outlineDestination: null
         readonly property bool showFind: findOpen && !toolsOpen && !outlineOpen
         // Use the heading's space for Find when the viewport can show only a few lines.
         readonly property bool findReplacesHeading: shortPanel && root.height < 130 && showFind
@@ -775,6 +776,7 @@ ApplicationWindow {
             pdfRotation = 0
             pdfFitMode = "auto"
             outlineOpen = false
+            outlineDestination = null
             findOpen = false
             findQuery.text = ""
             if (opened && hadPanelFocus)
@@ -830,6 +832,7 @@ ApplicationWindow {
         onClosed: {
             toolsOpen = false
             outlineOpen = false
+            outlineDestination = null
             if (filePreview.opened) filePreview.close()
             Qt.callLater(root.focusFiles)
         }
@@ -1444,6 +1447,33 @@ ApplicationWindow {
                         cancelFlick()
                         positionWithinBounds(contentX - originX + dx, contentY - originY + dy)
                     }
+                    function pagePoint(x, y) {
+                        return previewImage.mapToItem(contentItem,
+                            (previewImage.width - previewImage.paintedWidth) / 2 + x * previewImage.paintedWidth,
+                            (previewImage.height - previewImage.paintedHeight) / 2 + y * previewImage.paintedHeight)
+                    }
+                    function revealOutlineDestination() {
+                        const destination = previewDialog.outlineDestination
+                        if (!destination) return
+                        if (destination.revision !== filePreview.viewRevision || filePreview.status === "error") {
+                            previewDialog.outlineDestination = null
+                            return
+                        }
+                        if (filePreview.status !== "ready" || previewImage.status !== Image.Ready) return
+                        reframe()
+                        if (!viewMetrics || viewMetrics.revision !== destination.revision) return
+                        previewDialog.outlineDestination = null
+                        const position = filePreview.outlinePosition(destination.index)
+                        const hasX = position.x !== undefined
+                        const hasY = position.y !== undefined
+                        const point = pagePoint(hasX ? position.x : 0.5, hasY ? position.y : 0.5)
+                        const opposite = position.oppositeX === undefined ? point : pagePoint(position.oppositeX, position.oppositeY)
+                        const x = viewMetrics.sideways ? hasY : hasX
+                        const y = viewMetrics.sideways ? hasX : hasY
+                        cancelFlick()
+                        positionWithinBounds(x ? Math.min(point.x, opposite.x) : contentX - originX,
+                                             y ? Math.min(point.y, opposite.y) : contentY - originY)
+                    }
                     function revealMatch() {
                         const match = previewDialog.match
                         const revision = previewDialog.findView.revision
@@ -1454,9 +1484,7 @@ ApplicationWindow {
                         if (!viewMetrics || viewMetrics.revision !== filePreview.viewRevision)
                             return
                         const box = match.boxes[0]
-                        const target = previewImage.mapToItem(contentItem,
-                            (previewImage.width - previewImage.paintedWidth) / 2 + (box.x + box.width / 2) * previewImage.paintedWidth,
-                            (previewImage.height - previewImage.paintedHeight) / 2 + (box.y + box.height / 2) * previewImage.paintedHeight)
+                        const target = pagePoint(box.x + box.width / 2, box.y + box.height / 2)
                         cancelFlick()
                         positionWithinBounds(target.x - width / 2, target.y - height / 2)
                         revealedMatch = revision
@@ -1577,6 +1605,7 @@ ApplicationWindow {
                         onStatusChanged: {
                             Qt.callLater(previewImageScroll.reframe)
                             Qt.callLater(previewImageScroll.revealMatch)
+                            Qt.callLater(previewImageScroll.revealOutlineDestination)
                         }
                         onSourceSizeChanged: Qt.callLater(previewImageScroll.reframe)
                         cache: false
@@ -1722,8 +1751,11 @@ ApplicationWindow {
                             positionViewAtIndex(currentIndex, ListView.Contain)
                         }
                         function activate(index) {
-                            if (index >= 0 && index < count && filePreview.goToPage(model[index].page))
-                                previewDialog.closeOutline()
+                            if (index < 0 || index >= count || !filePreview.goToPage(model[index].page)) return
+                            previewDialog.outlineDestination = model[index].position === undefined ? null
+                                : {index, revision: filePreview.viewRevision}
+                            previewDialog.closeOutline()
+                            Qt.callLater(previewImageScroll.revealOutlineDestination)
                         }
                         Keys.onPressed: event => {
                             if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return

@@ -622,7 +622,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
     record('Space and Escape open and close Quick Preview directly on the 320×240 output')
 
     if pdf_outline:
-        def open_contents():
+        def open_contents(entries=3):
             click('previewTools')
             wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools focuses its scroll viewport')
             desk.send('key', 'Page_Down')
@@ -639,9 +639,9 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
                  'Tab fully reveals the Contents button')
             desk.send('key', 'space')
             wait(lambda: ui()['previewOutlineOpen'] and ui()['previewOutline']['focused']
-                 and len(state()['preview']['pdf_outline']['entries']) == 3, 'short Tools opens the original PDF bookmarks')
+                 and len(state()['preview']['pdf_outline']['entries']) == entries, 'short Tools opens the original PDF bookmarks')
 
-        desk.send('key', 'End', 'space')
+        desk.send('key', 'End', 'Up', 'space')
         ready('21-outline.pdf', 'pdf', page=1)
         open_contents()
         desk.send('key', 'End')
@@ -658,6 +658,30 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         wait(lambda: not ui()['previewOutlineOpen'] and ui()['previewOpened'], 'Back returns to the open short PDF')
         assert state()['preview']['page'] == 3
         record('the 320 by 240 preview opens Contents through Tools, scrolls and follows a bookmark, then returns with Back')
+
+        desk.send('key', 'Escape')
+        wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'the short Files list regains focus')
+        desk.send('key', 'End', 'space')
+        ready('23-outline-positions.pdf', 'pdf', page=1)
+        open_contents(5)
+        desk.send('key', 'Home', 'Down', 'Return')
+        ready('23-outline-positions.pdf', 'pdf', page=2)
+
+        def short_anchor(fraction):
+            view = ui()
+            scroll, box = view['previewImageScroll'], view['previewViewport']
+            expected = min(scroll['height'] - box['height'], view['previewImagePainted']['height'] * fraction)
+            return scroll if not view['previewOutlineOpen'] and abs(scroll['y'] - expected) <= 2 else None
+
+        first = wait(lambda: short_anchor(.45), 'the short preview reaches the first anchored section')
+        generation = state()['preview']['generation']
+        open_contents(5)
+        desk.send('key', 'Down', 'Return')
+        second = wait(lambda: short_anchor(.7375), 'a same-page bookmark scrolls the short preview to its target')
+        assert state()['preview']['page'] == 2 and state()['preview']['generation'] == generation
+        result['short_pdf_outline_positions'] = [first['y'], second['y']]
+        shot('preview-bookmark-position-short.png')
+        record('short Contents follows two positions on the same page without asking for a new raster')
 
 
 def main():
@@ -680,6 +704,7 @@ def main():
             shutil.move(fixture/name, home/name)
         if args.pdf_outline:
             bookmarked_pdf(home/'21-outline.pdf')
+            bookmarked_pdf(home/'23-outline-positions.pdf', positioned=True)
         shutil.rmtree(fixture)
     else:
         for name in ('A-first/Inside', 'B-second'):

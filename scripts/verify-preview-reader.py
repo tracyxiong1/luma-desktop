@@ -379,6 +379,15 @@ def main():
                 ('Introduction', 0, 1), ('中文章节', 1, 2), ('Appendix', 0, 3)]
             assert hashlib.sha256(bookmarked.read_bytes()).hexdigest() == before
             check('PDF contents lists literal nested local bookmarks without executing external actions or changing the file')
+
+            positioned = folder/'outline-with-locations.pdf'
+            bookmarked_pdf(positioned, positioned=True)
+            outline = read(positioned.name, outline=True, target_identity=identity(positioned))
+            assert outline['status'] == 'ready' and [row.get('position') for row in outline['entries']] == [
+                None, {'y': 176.0}, {'y': 84.0}, {'x': 84.0}, {'x': 80.0, 'y': 180.0, 'right': 120.0, 'bottom': 92.0}]
+            cropped = read(positioned.name, page=2)
+            assert cropped['status'] == 'ready' and cropped['page_frame'] == [20.0, 40.0, 220.0, 280.0, 90]
+            check('the PDF worker preserves positioned local actions and page transforms and excludes cross-document actions')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'
