@@ -337,7 +337,6 @@ def enqueue(request,channel,directory):
     if operation == 'rename' and len(items) != 1 and batch_rename is None:
         raise ValueError('Rename one item at a time')
     if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
-    if operation == 'restore_trash' and len(items) != 1:raise ValueError('Restore one Trash item at a time')
     if operation == 'purge_trash' and len(items) != 1:raise ValueError('Confirm one Trash item at a time')
     duplicate = request.get('duplicate_folder')
     clipboard = request.get('clipboard_destination')
@@ -396,11 +395,22 @@ def enqueue(request,channel,directory):
         if operation == 'restore_trash':
             from trash_entries import restore_entry
             folder = request.get('restore_folder')
-            current, destination, parent = restore_entry(item, folder, request.get('restore_folder_identity'))
-            child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
-                         destination=str(destination), trash_entry=item, target_parent_identity=parent)
-            if folder is not None:
-                child['restore_folder'] = folder
+            source = item['path']
+            if source in seen:
+                raise ValueError('The same item appears more than once')
+            seen.add(source)
+            child = dict(id=str(uuid.uuid4()), operation=operation, source=source)
+            try:
+                current, destination, parent = restore_entry(item, folder, request.get('restore_folder_identity'))
+            except (OSError, ValueError) as error:
+                if len(items) == 1:
+                    raise
+                child.update(preflight_error=w.task_error_message(error), destination=item.get('original', ''))
+            else:
+                child.update(destination=str(destination), target_parent_identity=parent,
+                             trash_entry=dict(item, trash_directories=current['trash_directories']))
+                if folder is not None:
+                    child['restore_folder'] = folder
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         if operation == 'purge_trash':
@@ -613,7 +623,7 @@ def run(request,channel,directory):
         protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
         renamed_sources = {}
-        unlinked = {} if value['operation'] == 'empty_trash' else None
+        unlinked = {} if value['operation'] in ('empty_trash', 'restore_trash') and value['total'] > 1 else None
         if value['operation'] == 'rename' and value['total'] > 1:
             for row in db.execute('SELECT id,request FROM items WHERE batch=? AND state="completed" ORDER BY position',
                                   (batch_id,)):

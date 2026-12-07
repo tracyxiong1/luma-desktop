@@ -13,7 +13,7 @@ from file_clipboard_formats import bind_desktop_item
 from file_names import copy_path
 from file_queue import batch_pending
 from scan import display
-from task_worker import latest_undo, valid_entry_name
+from task_worker import REQUEST_SIZE_LIMIT, latest_undo, valid_entry_name
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
@@ -30,6 +30,7 @@ class FileTasks(QObject):
     journalUpdated = Signal(object)
     cancelRestoreFolderPicker = Signal()
     restoreFolderPicked = Signal(str)
+    trashSelectionChanged = Signal()
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
@@ -52,6 +53,8 @@ class FileTasks(QObject):
         self._trash_request = None
         self._trash_view = {}
         self._trash_targets = {}
+        self._trash_selection = {}
+        self._trash_selection_error = ''
         self._trash_empty_request = None
         self._trash_empty_plan = None
         self._trash_restore_to = None
@@ -171,11 +174,15 @@ class FileTasks(QObject):
                 item_id = str(uuid.uuid4())
                 original = item.get('original', '')
                 self._trash_targets[item_id] = item
+                key = item['path']
+                if key in self._trash_selection and self._trash_selection[key] != item:
+                    del self._trash_selection[key]
                 rows.append(dict(id=item_id, position=position, name=display(Path(original or item['path']).name),
                                  location=display(original), deleted=item.get('deletion', ''),
                                  can_restore=bool(original),
                                  can_restore_to=bool(original) or 'info_identity' not in item))
             self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'], items=rows)
+            self.trashSelectionChanged.emit()
 
         self.sidecar(dict(operation='trash_page', id=request, page=page), returned)
 
@@ -186,7 +193,49 @@ class FileTasks(QObject):
         self.discardRestoreTrashTo()
         self._trash_view = {}
         self._trash_targets.clear()
+        self._trash_selection.clear()
+        self._trash_selection_error = ''
+        self.trashSelectionChanged.emit()
         self.changed.emit()
+
+    @Property('QVariantMap', notify=trashSelectionChanged)
+    def trashSelection(self):
+        return dict(ids=[item_id for item_id, item in self._trash_targets.items()
+                         if item['path'] in self._trash_selection],
+                    count=len(self._trash_selection), limit=MAX_FILES,
+                    original=all(item.get('original') for item in self._trash_selection.values()),
+                    error=self._trash_selection_error)
+
+    @Slot(str, bool)
+    def selectTrashItem(self, item_id, selected):
+        item = self._trash_targets.get(item_id)
+        if (self.closing or self.trashView['loading'] or not item
+                or (not item.get('original') and 'info_identity' in item)):
+            return
+        if selected and len(self._trash_selection) < MAX_FILES:
+            self._trash_selection[item['path']] = item
+        elif not selected:
+            self._trash_selection.pop(item['path'], None)
+        self._trash_selection_error = ''
+        self.trashSelectionChanged.emit()
+
+    def submit_trash_restore(self, items, **options):
+        request = dict(operation='enqueue_batch', file_operation='restore_trash', items=list(items), **options)
+        framed = dict(request, id=str(uuid.UUID(int=0)), parent_pid=os.getpid(), schedule=True)
+        if len(json.dumps(framed, ensure_ascii=True)) + 1 > REQUEST_SIZE_LIMIT:
+            self._trash_selection_error = 'Select fewer items to restore in one batch.'
+            self.trashSelectionChanged.emit()
+            return False
+        self._message = ''
+        self.admit_batch(request, None)
+        return True
+
+    @Slot(result=bool)
+    def restoreSelectedTrash(self):
+        if (self.closing or self.trashView['loading'] or not self._trash_selection
+                or not self.trashSelection['original']):
+            return False
+        return self.submit_trash_restore(self._trash_selection.values())
 
     @Slot(str, result=bool)
     def restoreTrashItem(self, item_id):
@@ -204,7 +253,16 @@ class FileTasks(QObject):
                 or (not item.get('original') and 'info_identity' in item)):
             return False
         tab = self.browser.current
-        self._trash_restore_to = item_id, tab.path, tab.directory_identity
+        self._trash_restore_to = (item,), tab.path, tab.directory_identity
+        return True
+
+    @Slot(result=bool)
+    def prepareRestoreTrashSelectionTo(self):
+        if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing
+                or not self._trash_selection):
+            return False
+        tab = self.browser.current
+        self._trash_restore_to = tuple(self._trash_selection.values()), tab.path, tab.directory_identity
         return True
 
     @Slot(result=str)
@@ -247,16 +305,13 @@ class FileTasks(QObject):
         if (self.closing or self.trashView['loading'] or self.trashRestoreBrowsing or not self._trash_restore_to
                 or not self.validRestoreTrashFolder(folder)):
             return False
-        item_id, initial, identity = self._trash_restore_to
-        if not (item := self._trash_targets.get(item_id)):
-            return False
+        items, initial, identity = self._trash_restore_to
         options = dict(restore_folder=folder)
         if folder == display(initial):
             options.update(restore_folder=initial, restore_folder_identity=identity)
+        submitted = self.submit_trash_restore(items, **options)
         self.discardRestoreTrashTo()
-        self._message = ''
-        self.enqueue('restore_trash', [item], **options)
-        return True
+        return submitted
 
     @Slot(str, result=bool)
     def deleteTrashItem(self, item_id):

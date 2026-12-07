@@ -158,6 +158,8 @@ def entries(channel, *, bind_directories=False):
                     yield row
         except OSError:
             continue
+
+
 def snapshot(channel, page):
     rows = sorted(entries(channel), key=lambda row: (row.get('deletion', ''), row.get('original', ''), row['path']),
                   reverse=True)
@@ -187,6 +189,9 @@ def current_entry(selected):
 
 def restore_entry(selected, folder=None, folder_identity=None):
     current, base, home = current_entry(selected)
+    current['trash_directories'] = directory_bindings(current)
+    if (expected := selected.get('trash_directories')) is not None and current['trash_directories'] != expected:
+        raise ValueError('The Trash location changed. Refresh Trash and try again.')
     if folder is not None:
         if not os.path.isabs(folder) or '\0' in folder:
             raise ValueError('Enter an absolute destination folder path.')
@@ -209,7 +214,6 @@ def restore_entry(selected, folder=None, folder_identity=None):
             current['metadata_missing'] = True
         else:
             raise ValueError('The Trash information could not be verified. The item has been kept.')
-        current['trash_directories'] = directory_bindings(current)
         return current, parent/name, parent_identity
     if not current.get('info_text'):
         raise ValueError('The original location is unavailable.')
@@ -221,7 +225,6 @@ def restore_entry(selected, folder=None, folder_identity=None):
         raise ValueError('The original folder is no longer available.') from error
     if not stat.S_ISDIR(parent_identity['mode']) or (not home and not parent.is_relative_to(base)):
         raise ValueError('The original folder is no longer available.')
-    current['trash_directories'] = directory_bindings(current)
     return current, parent/original.name, parent_identity
 
 
@@ -250,13 +253,27 @@ def mount_id(fd):
     raise ValueError('Could not verify the Trash mount.')
 
 
-def after_known_unlink(expected, unlinked):
-    history = unlinked.get((expected['dev'], expected['ino']))
+def after_known_trash_change(expected, changes):
+    history = changes.get((expected['dev'], expected['ino']))
     if history is not None:
         before, after = history
         if tuple(sorted(expected.items())) in before:
             return after
     return expected
+
+
+def remember_trash_change(changes, before, after, removed_links):
+    expected, updated = stat_identity(before), stat_identity(after)
+    if after.st_nlink != before.st_nlink - removed_links or any(
+        updated[key] != value for key, value in expected.items() if key != 'ctime'
+    ):
+        return
+    key = before.st_dev, before.st_ino
+    known, last = changes.get(key, (set(), None))
+    if last != expected:
+        known = set()
+    known.add(tuple(sorted(expected.items())))
+    changes[key] = known, updated
 
 
 def remove_tree(parent, name, expected, mount, poll, unlinked):
@@ -267,7 +284,7 @@ def remove_tree(parent, name, expected, mount, poll, unlinked):
         return actual
 
     poll()
-    expected = after_known_unlink(expected, unlinked)
+    expected = after_known_trash_change(expected, unlinked)
     actual = checked_entry(parent, name, expected)
     if not stat.S_ISDIR(expected['mode']):
         if actual.st_nlink == 1:
@@ -279,17 +296,7 @@ def remove_tree(parent, name, expected, mount, poll, unlinked):
             if stat_identity(before) != expected:
                 raise ValueError('A linked Trash item changed during deletion.')
             os.unlink(name, dir_fd=parent)
-            after = os.fstat(fd)
-            updated = stat_identity(after)
-            if after.st_nlink == before.st_nlink - 1 and all(
-                updated[key] == value for key, value in expected.items() if key != 'ctime'
-            ):
-                key = expected['dev'], expected['ino']
-                known, last = unlinked.get(key, (set(), None))
-                if last != expected:
-                    known = set()
-                known.add(tuple(sorted(expected.items())))
-                unlinked[key] = known, updated
+            remember_trash_change(unlinked, before, os.fstat(fd), 1)
         finally:
             os.close(fd)
         return
@@ -316,7 +323,7 @@ def delete_entry(selected, poll, before_delete, *, unlinked=None):
     from task_worker import reject_mounts
 
     unlinked = {} if unlinked is None else unlinked
-    selected = dict(selected, identity=after_known_unlink(selected['identity'], unlinked))
+    selected = dict(selected, identity=after_known_trash_change(selected['identity'], unlinked))
     item = deletion_entry(selected)
     source, info = Path(item['path']), Path(item['info'])
     directories = item['trash_directories']

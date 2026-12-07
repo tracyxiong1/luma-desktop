@@ -2351,9 +2351,10 @@ ApplicationWindow {
     }
     FileTaskDialog {
         id: trashBrowser
-        title: qsTr("Trash")
+        title: selection.count ? qsTr("Trash · %1 selected").arg(selection.count) : qsTr("Trash")
         standardButtons: Dialog.Close
         readonly property var view: fileTasks.trashView
+        readonly property var selection: fileTasks.trashSelection
         readonly property int page: view.page || 0
         readonly property int pages: view.pages || 1
         readonly property bool inlineActions: shortPanel || root.shortBrowser
@@ -2365,6 +2366,35 @@ ApplicationWindow {
             if (opened && emptyCount > 0) {
                 trashDelete.emptyCount = emptyCount
                 trashDelete.open()
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                id: trashRestoreSelected
+                text: root.compactWidth ? qsTr("Restore") : qsTr("Restore Selected")
+                Accessible.name: qsTr("Restore selected items")
+                visible: trashBrowser.selection.count > 0
+                enabled: !trashBrowser.view.loading && trashBrowser.selection.original
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    if (!fileTasks.restoreSelectedTrash()) return
+                    trashBrowser.close()
+                    Qt.callLater(root.focusFiles)
+                }
+            }
+            Button {
+                id: trashRestoreSelectedTo
+                text: root.compactWidth ? qsTr("Restore To…") : qsTr("Restore Selected To…")
+                Accessible.name: qsTr("Restore selected items to a folder")
+                visible: trashBrowser.selection.count > 0
+                enabled: !trashBrowser.view.loading
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    if (!fileTasks.prepareRestoreTrashSelectionTo()) return
+                    trashRestoreTo.itemName = qsTr("%1 selected").arg(trashBrowser.selection.count)
+                    trashRestoreFolder.text = fileTasks.restoreTrashFolder()
+                    trashRestoreTo.open()
+                }
             }
         }
         contentItem: ColumnLayout {
@@ -2412,6 +2442,13 @@ ApplicationWindow {
                 text: trashBrowser.view.loading ? qsTr("Checking Trash…")
                     : trashBrowser.view.error || qsTr("Trash is empty")
             }
+            Label {
+                Layout.fillWidth: true
+                visible: !!trashBrowser.selection.error
+                text: trashBrowser.selection.error
+                wrapMode: Text.WordWrap
+                Accessible.role: Accessible.AlertMessage
+            }
             TaskResultsView {
                 id: trashContents
                 visible: view.count > 0
@@ -2424,15 +2461,32 @@ ApplicationWindow {
                     objectName: "trash-item-" + modelData.id
                     width: ListView.view.width
                     columns: trashBrowser.inlineActions ? 2 : 1
-                    Label {
+                    RowLayout {
                         Layout.row: 0
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: modelData.name
-                        textFormat: Text.PlainText
-                        wrapMode: trashBrowser.inlineActions ? Text.NoWrap : Text.WrapAnywhere
-                        elide: Text.ElideRight
-                        font.bold: true
+                        objectName: "trash-item-name"
+                        CheckBox {
+                            objectName: "select-trash-" + modelData.id
+                            Layout.preferredWidth: 22
+                            Layout.minimumWidth: 22
+                            padding: 0
+                            Accessible.name: qsTr("Select %1").arg(modelData.name)
+                            Accessible.description: modelData.location
+                            visible: modelData.can_restore_to
+                            checked: trashBrowser.selection.ids.indexOf(modelData.id) >= 0
+                            enabled: !trashBrowser.view.loading && (checked || trashBrowser.selection.count < trashBrowser.selection.limit)
+                            onToggled: fileTasks.selectTrashItem(modelData.id, checked)
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: modelData.name
+                            textFormat: Text.PlainText
+                            wrapMode: trashBrowser.inlineActions ? Text.NoWrap : Text.WrapAnywhere
+                            elide: Text.ElideRight
+                            font.bold: true
+                        }
                     }
                     Label {
                         Layout.row: 1
@@ -4877,9 +4931,12 @@ ApplicationWindow {
                     const restore = actions.children.find(item => item.objectName === "restore-trash-" + row.modelData.id);
                     const restoreTo = actions.children.find(item => item.objectName === "restore-trash-to-" + row.modelData.id);
                     const purge = actions.children.find(item => item.objectName && item.objectName.indexOf("delete-trash-") === 0);
+                    const nameRow = row.children.find(item => item.objectName === "trash-item-name");
+                    const select = nameRow && nameRow.children.find(item => item.objectName === "select-trash-" + row.modelData.id);
                     trashRows.push({name: row.modelData.name, location: row.modelData.location,
                         deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({}),
                         restoreTo: restoreTo && restoreTo.visible ? box(restoreTo) : ({}),
+                        select: select && select.visible ? box(select) : ({}), selected: !!select && select.checked,
                         purge: purge ? box(purge) : ({})});
                 }
             }
@@ -4913,6 +4970,9 @@ ApplicationWindow {
             fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
             trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
             trashLoading: trashBrowser.view.loading, trashRows: trashRows,
+            trashSelectedCount: trashBrowser.selection.count,
+            trashRestoreSelected: trashBrowser.visible && trashRestoreSelected.visible ? box(trashRestoreSelected) : ({}),
+            trashRestoreSelectedTo: trashBrowser.visible && trashRestoreSelectedTo.visible ? box(trashRestoreSelectedTo) : ({}),
             emptyTrash: trashBrowser.visible ? box(emptyTrash) : ({}),
             emptyTrashCount: trashDelete.visible ? trashDelete.emptyCount : 0,
             trashRestoreToVisible: trashRestoreTo.visible,
@@ -4925,6 +4985,7 @@ ApplicationWindow {
             trashDeleteAccept: trashDelete.visible ? box(trashDeleteAccept) : ({}),
             trashDeleteCancel: trashDelete.visible ? box(trashDeleteCancel) : ({}),
             trashNext: trashBrowser.visible ? box(trashNext) : ({}),
+            trashPrevious: trashBrowser.visible ? box(trashPrevious) : ({}),
             trashClose: trashBrowser.visible ? box(trashBrowser.standardButton(Dialog.Close)) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),

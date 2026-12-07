@@ -49,7 +49,7 @@ def fixture(home, trash, volume=None):
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
-             restore_to=False, browse_restore=False):
+             restore_to=False, browse_restore=False, batch_restore=False):
     report, raw, stale = fixture(home, trash, volume)
     if volume is not None:
         assert report.stat().st_dev != (trash/'files').stat().st_dev
@@ -102,6 +102,125 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
     def error(fragment):
         wait(lambda: not state()['task_busy'] and fragment in state()['task_message'], fragment)
         assert state()['path'] == str(home)
+
+    if batch_restore:
+        files, info = trash/'files', trash/'info'
+        missing = raw.parent/'Missing folder'/raw.name
+        (info/'second.trashinfo').write_text('[Trash Info]\nPath='+quote_from_bytes(os.fsencode(missing))
+                                           +'\nDeletionDate=2026-12-07T11:59:00\n')
+        raw_name = os.fsencode(raw.name).decode('utf-8', 'replace')
+        oldest = report.parent/'Older 00.txt'
+        oldest_metadata = (info/'older-00.trashinfo').read_bytes()
+        stale_metadata = (info/'third.trashinfo').read_bytes()
+
+        def select(name, count):
+            row = entry(name)
+            assert row['select']['enabled'] and not row['selected']
+            click(row['select'])
+            wait(lambda: entry(name)['selected'] and ui()['trashSelectedCount'] == count, f'{name} is selected')
+
+        def finished(total, succeeded):
+            status = 'completed' if total == succeeded else 'partial'
+            batch = wait(lambda: next((item for item in state()['batches']
+                                      if item['operation'] == 'restore_trash' and item['total'] == total
+                                      and item['state'] == status), None), 'the selected batch settles', timeout=25)
+            assert batch['counts'].get('completed') == succeeded
+            assert batch['counts'].get('failed', 0) == total - succeeded
+            return batch
+
+        def undo_batch(batch, count):
+            control('queueButton')
+            name = 'undo-batch-' + batch['id']
+            button = wait(lambda: next((row['geometry'] for row in ui()['batchButtons'] if row['name'] == name), None),
+                          'Queue offers Undo completed for the restore batch')
+            click(button)
+            wait(lambda: not state()['task_busy'] and any(
+                row['id'] == batch['id'] and row['counts'].get('undone') == count for row in state()['batches']),
+                'the completed restores were undone')
+            control('queueClose')
+            wait(lambda: not ui()['queueVisible'], 'Queue closes')
+
+        action('openTrash')
+        page(0, 67)
+        select(report.name, 1)
+        select(raw_name, 2)
+        select(stale.name, 3)
+        control('trashNext')
+        page(1, 67)
+        select('Older 01.txt', 4)
+        select('Older 00.txt', 5)
+        control('trashPrevious')
+        page(0, 67)
+        assert ui()['trashSelectedCount'] == 5 and all(entry(name)['selected'] for name in (report.name, raw_name, stale.name))
+        control('trashNext')
+        page(1, 67)
+        assert all(entry(name)['selected'] for name in ('Older 01.txt', 'Older 00.txt'))
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-trash-batch-restore.png',
+                    desk.session['host_window'])
+        record('the selected items follow the user across Trash pages and retain the checkmarks on return')
+
+        changed = info/'older-01.trashinfo'
+        changed.write_text(changed.read_text().replace('Older%2001.txt', 'Replaced%20metadata.txt'))
+        control('trashRestoreSelected')
+        wait(lambda: not ui()['trashVisible'], 'Restore Selected closes the Trash dialog')
+        first = finished(5, 2)
+        assert report.read_bytes() == b'existing original location'
+        assert {p for p in ('first', 'second', 'older-01') if (files/p).is_file()} == {'first', 'second', 'older-01'}
+        assert not missing.exists() and 'Replaced%20metadata.txt' in changed.read_text()
+        assert stale.read_bytes() == b'keep the changed metadata' and oldest.read_bytes() == b'older item'
+        record('a collision, missing original folder and changed metadata fail individually while the other two items restore')
+
+        undo_batch(first, 2)
+        assert not oldest.exists() and not stale.exists()
+        assert (files/'older-00').read_bytes() == b'older item'
+        assert (info/'older-00.trashinfo').read_bytes() == oldest_metadata
+        assert (info/'third.trashinfo').read_bytes() == stale_metadata
+        record('Queue undoes only the successful restores and returns their original information and payload')
+
+        target = (volume or home)/'Selected recovery'
+        target.mkdir()
+        action('openTrash')
+        page(0, 67)
+        assert ui()['trashSelectedCount'] == 0
+        select(report.name, 1)
+        control('trashNext')
+        page(1, 67)
+        select('Unpaired.bin', 2)
+        assert not ui()['trashRestoreSelected']['enabled']
+        control('trashRestoreSelectedTo')
+        wait(lambda: ui()['trashRestoreToVisible'] and ui()['trashRestoreToField']['focused'],
+             'Restore Selected To opens the shared destination dialog')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', str(target))
+        wait(lambda: ui()['trashRestoreToFolder'] == str(target), 'the alternate batch folder is entered')
+        control('trashRestoreToAccept')
+        second = finished(2, 2)
+        assert (target/report.name).read_bytes() == b'trashed report'
+        assert (target/'Unpaired.bin').read_bytes() == b'recoverable emergency data'
+        assert not (info/'Unpaired.bin.trashinfo').exists()
+        undo_batch(second, 2)
+        assert not list(target.iterdir()) and not (info/'Unpaired.bin.trashinfo').exists()
+        assert (files/'Unpaired.bin').read_bytes() == b'recoverable emergency data'
+        record('Restore Selected To handles a mixed selection with an orphan and preserves its missing metadata on Undo')
+
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: ui()['compactWidth'] and (output := desk.state()['outputs'][0])['width'] == 320
+             and output['height'] == 240 and not desk.window(FILES)['layout_pending'],
+             'the original Files window settles at 320 × 240')
+        action('openTrash')
+        page(0, 67)
+        select(report.name, 1)
+        control('trashRestoreSelectedTo')
+        wait(lambda: ui()['trashRestoreToVisible'], 'the compact batch destination dialog opens')
+        control('trashRestoreToCancel')
+        wait(lambda: not ui()['trashRestoreToVisible'] and ui()['trashVisible']
+             and ui()['trashSelectedCount'] == 1, 'the compact dialog cancels without clearing the selection')
+        control('trashClose')
+        wait(lambda: not ui()['trashVisible'], 'the compact Trash window still has a reachable Close button')
+        record('the selection, batch action, Cancel and Close remain reachable at 320 × 240')
+        return
 
     if browse_restore:
         parent = desk.window(FILES)
@@ -668,12 +787,13 @@ def main():
     parser.add_argument('--empty', action='store_true', help='verify clearing a confirmed snapshot of isolated test items')
     parser.add_argument('--restore-to', action='store_true', help='verify alternate-folder and orphan Trash restoration')
     parser.add_argument('--browse-restore', action='store_true', help='verify the attached destination folder chooser')
+    parser.add_argument('--batch-restore', action='store_true', help='verify selecting and restoring Trash items across pages')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
-    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore)) > 1:
+    if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore, args.batch_restore)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
@@ -681,6 +801,7 @@ def main():
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
+                  batch_restore=args.batch_restore,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -699,7 +820,7 @@ def main():
             try:
                 exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
                          args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
-                         args.restore_to, args.browse_restore)
+                         args.restore_to, args.browse_restore, args.batch_restore)
             finally:
                 if client:
                     client.close(control)

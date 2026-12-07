@@ -41,6 +41,7 @@ PUBLISHED_COPY_CHANGED = 'The published copy changed before the source was moved
 CONTENT_FINGERPRINT = 'sha256-file-blocks-v1'
 TRANSFER_FINGERPRINT = 'sha256-transfer-blocks-v1'
 FINGERPRINT_BLOCK_SIZE = 1024 * 1024
+REQUEST_SIZE_LIMIT = 8 * 1024 * 1024
 
 
 def task_error_message(error):
@@ -184,7 +185,7 @@ class Channel:
             data=os.read(0,65536)
             if not data:self.cancelled=True;break
             self.buffer.extend(data)
-            if len(self.buffer)>8*1024*1024:raise ValueError('File task request is too large')
+            if len(self.buffer)>REQUEST_SIZE_LIMIT:raise ValueError('File task request is too large')
             if not block:break
             if b'\n'in self.buffer:break
         messages=[]
@@ -977,6 +978,58 @@ class Task:
         self.update('completed', published=True, output_identity=output,
                     undo_available=True, message='Folder created.', **fingerprints)
 
+    def restore_from_trash(self, request):
+        from trash_entries import after_known_trash_change, remember_trash_change, restore_entry
+
+        selected = request['trash_entry']
+        if self.unlinked is not None:
+            selected = dict(selected, identity=after_known_trash_change(selected['identity'], self.unlinked))
+        folder = request.get('restore_folder')
+        item, destination, _ = restore_entry(selected, folder)
+        changed = ('The selected destination folder changed. Open Restore To again.' if folder is not None
+                   else 'The original folder changed. Refresh Trash and try again.')
+        if str(destination) != request['destination']:
+            raise ValueError(changed)
+        opened = self.open_destination_parent(destination.parent, request['target_parent_identity'], changed)
+        if exists(destination):
+            location = 'The selected destination' if folder is not None else 'The original location'
+            raise ValueError(location+' is occupied. The item remains in Trash.')
+
+        cross_volume = opened.st_dev != item['identity']['dev']
+        fd = None
+        try:
+            # Retain the inode across a move or retirement to account for the
+            # ctime change we caused on any other selected names for it.
+            if self.unlinked is not None and not stat.S_ISDIR(item['identity']['mode']):
+                if os.lstat(item['path']).st_nlink > 1:
+                    fd = os.open(item['path'], os.O_PATH | os.O_NOFOLLOW)
+                    before = os.fstat(fd)
+                    if stat_identity(before) != item['identity']:
+                        raise ValueError(TRASH_ITEM_CHANGED)
+            if cross_volume:
+                self.restore_across_filesystems(item, destination)
+                if fd is not None:
+                    self.settle_retirement()
+            else:
+                if folder is not None:
+                    reject_mounts(item['path'])
+                self.channel.poll()
+                self.update('committing')
+                self.restore(item, destination, publish_to_destination=True)
+                step = self.value['mutations'][-1]
+                fingerprints = {key: step[key] for key in ('fingerprint', 'hardlink_fingerprint', 'metadata_fingerprint')}
+                self.update('completed', output_identity=step['result_identity'], undo_available=True,
+                            restored_trash=item, message='Restored from Trash.', **fingerprints)
+            if fd is not None:
+                after = os.fstat(fd)
+                verified = (self.value.get('retired_removed') if cross_volume
+                            else stat_identity(after) == self.value['output_identity'])
+                if verified:
+                    remember_trash_change(self.unlinked, before, after, int(cross_volume))
+        finally:
+            if fd is not None:
+                os.close(fd)
+
     def run(self, request):
         if request.get('preflight_error'):raise ValueError(request['preflight_error'])
         if request['operation'] == 'purge_trash':
@@ -989,29 +1042,7 @@ class Task:
             self.create_folder(request)
             return
         if request['operation'] == 'restore_trash':
-            from trash_entries import restore_entry
-            folder = request.get('restore_folder')
-            item, destination, _ = restore_entry(request['trash_entry'], folder)
-            changed = ('The selected destination folder changed. Open Restore To again.' if folder is not None
-                       else 'The original folder changed. Refresh Trash and try again.')
-            if str(destination) != request['destination']:
-                raise ValueError(changed)
-            opened = self.open_destination_parent(destination.parent, request['target_parent_identity'], changed)
-            if exists(destination):
-                location = 'The selected destination' if folder is not None else 'The original location'
-                raise ValueError(location+' is occupied. The item remains in Trash.')
-            if opened.st_dev != item['identity']['dev']:
-                self.restore_across_filesystems(item, destination)
-                return
-            if folder is not None:
-                reject_mounts(item['path'])
-            self.channel.poll()
-            self.update('committing')
-            self.restore(item, destination, publish_to_destination=True)
-            step = self.value['mutations'][-1]
-            fingerprints = {key: step[key] for key in ('fingerprint', 'hardlink_fingerprint', 'metadata_fingerprint')}
-            self.update('completed', output_identity=step['result_identity'], undo_available=True,
-                        restored_trash=item, message='Restored from Trash.', **fingerprints)
+            self.restore_from_trash(request)
             return
         operation=request['operation'];source=absolute_item(request['source'])
         self.value['source']=source
