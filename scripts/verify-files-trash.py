@@ -48,8 +48,10 @@ def fixture(home, trash):
     return report, raw, stale
 
 
-def exercise(desk, home, trash, record, screenshot):
+def exercise(desk, home, trash, record, screenshot, undo_restore):
     report, raw, stale = fixture(home, trash)
+    original_report_info = (trash/'info/first.trashinfo').read_bytes()
+    original_report_inode = (trash/'files/first').stat().st_ino
     desk.open_app('Files', FILES)
     APP['expect_tabs'](desk.run, [home], 0)
 
@@ -129,6 +131,36 @@ def exercise(desk, home, trash, record, screenshot):
     assert not (trash/'info/first.trashinfo').exists() and not (trash/'files/first').exists()
     record('a collision preserves both objects and a new restore uses the original path and retires the exact metadata')
 
+    if undo_restore:
+        meta = trash/'info/first.trashinfo'
+        meta.write_bytes(original_report_info)
+        control('undoTask')
+        error('The original Trash slot is occupied')
+        assert report.read_bytes() == b'trashed report' and meta.read_bytes() == original_report_info
+        assert not (trash/'files/first').exists()
+        meta.unlink()
+        batch = next(row for row in state()['batches']
+                     if row['operation'] == 'restore_trash' and row['state'] == 'completed')
+        control('queueButton')
+        name = 'undo-batch-' + batch['id']
+        button = wait(lambda: next((row['geometry'] for row in ui()['batchButtons']
+                                   if row['name'] == name), None), 'Queue offers Undo completed for the restore')
+        click(button)
+        wait(lambda: not report.exists() and not state()['task_busy'] and any(
+            row['id'] == batch['id'] and row['state'] == 'undone' for row in state()['batches']),
+            'the restored result returns to the original Trash slot')
+        assert (trash/'files/first').stat().st_ino == original_report_inode
+        assert meta.read_bytes() == original_report_info
+        control('queueClose')
+        wait(lambda: not ui()['queueVisible'], 'Queue closes after undoing the restore')
+        record('Undo refuses occupied metadata and Queue restores the original Trash slot, inode and deletion time')
+
+        action('openTrash')
+        page(0, 67)
+        restore(report.name)
+        error('Restored from Trash.')
+        assert report.read_bytes() == b'trashed report' and not meta.exists()
+
     action('openTrash')
     page(0, 66)
     entry(stale.name)
@@ -149,6 +181,13 @@ def exercise(desk, home, trash, record, screenshot):
     assert raw.read_bytes() == b'raw pathname' and not (trash/'info/second.trashinfo').exists()
     record('the restore preserves the original hidden filename bytes and keeps the active Files directory')
 
+    if undo_restore:
+        raw.write_bytes(b'edited after the restore')
+        control('undoTask')
+        error('The result changed since the task completed')
+        assert raw.read_bytes() == b'edited after the restore' and not (trash/'info/second.trashinfo').exists()
+        record('Undo of a changed result leaves the edited original and the Trash slot intact')
+
     local = home/'Local note.txt'
     local.write_bytes(b'Luma Trash round trip')
     row = wait(lambda: next((item for item in ui()['visibleRows'] if item['name'] == local.name), None),
@@ -164,6 +203,14 @@ def exercise(desk, home, trash, record, screenshot):
     error('Restored from Trash.')
     assert local.read_bytes() == b'Luma Trash round trip'
     record('an item moved to Trash by Files is listed and restored by the same UI')
+
+    if undo_restore:
+        control('undoTask')
+        wait(lambda: not local.exists() and not state()['task_busy'], 'Undo places the Luma item back in Trash')
+        control('undoTask')
+        wait(lambda: local.exists() and not state()['task_busy'], 'the old Trash action can also be undone')
+        assert local.read_bytes() == b'Luma Trash round trip'
+        record('after undoing a restore, the earlier Move to Trash receipt can still restore the same object')
 
     subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
                    env=desk.env, check=True, timeout=5)
@@ -184,6 +231,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--undo-restore', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
@@ -205,7 +253,8 @@ def main():
                 product/'target'/bundle['profile']/'luma-compositor')
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data/Trash', record,
+                         args.screenshot, args.undo_restore)
             finally:
                 if client:
                     client.close(control)
