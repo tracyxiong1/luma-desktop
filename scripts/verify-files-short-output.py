@@ -622,7 +622,7 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
     record('Space and Escape open and close Quick Preview directly on the 320×240 output')
 
     if pdf_outline:
-        def open_contents(entries=3):
+        def focus_pdf_tool(control):
             click('previewTools')
             wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools focuses its scroll viewport')
             desk.send('key', 'Page_Down')
@@ -630,13 +630,15 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
                  + view['previewToolsViewport']['height'] / 2, 'the document toolbar scrolls into view')
             click('previewPageNumber')
             wait(lambda: ui()['previewPageNumber']['focused'], 'the page field is focused')
-            for _ in range(10):
-                if ui()['previewContents']['focused']:
+            for _ in range(12):
+                if ui()[control]['focused']:
                     break
                 desk.send('key', 'Tab')
                 time.sleep(.12)
-            wait(lambda: ui()['previewContents']['focused'] and tool_in_view('previewContents'),
-                 'Tab fully reveals the Contents button')
+            wait(lambda: ui()[control]['focused'] and tool_in_view(control), f'Tab fully reveals {control}')
+
+        def open_contents(entries=3):
+            focus_pdf_tool('previewContents')
             desk.send('key', 'space')
             wait(lambda: ui()['previewOutlineOpen'] and ui()['previewOutline']['focused']
                  and len(state()['preview']['pdf_outline']['entries']) == entries, 'short Tools opens the original PDF bookmarks')
@@ -682,6 +684,15 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
         result['short_pdf_outline_positions'] = [first['y'], second['y']]
         shot('preview-bookmark-position-short.png')
         record('short Contents follows two positions on the same page without asking for a new raster')
+        focus_pdf_tool('previewPdfBack')
+        click('previewPdfBack')
+        restored = wait(lambda: short_anchor(.45), 'short Tools goes back to the earlier position')
+        focus_pdf_tool('previewPdfForward')
+        click('previewPdfForward')
+        resumed = wait(lambda: short_anchor(.7375), 'short Tools goes forward to the later position')
+        assert state()['preview']['page'] == 2 and state()['preview']['generation'] == generation
+        result['short_pdf_history'] = [restored['y'], resumed['y']]
+        record('short Tools restores both reading positions from PDF history without rerendering')
 
 
 def main():

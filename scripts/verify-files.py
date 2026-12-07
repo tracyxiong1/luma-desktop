@@ -4743,6 +4743,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'space')
                     pdf = preview_ready('21-outline.pdf', 'pdf')
                     assert not pdf['preview']['pdf_outline_worker'] and not pdf['preview']['pdf_outline']['entries']
+                    actor.node('21-outline.pdf, page 1 of 3', 'graphic', focused=True)
                     (preview_gate/'arm-outline').touch()
                     click('previewContents')
 
@@ -4893,12 +4894,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                                        for axis, size in (('x', 'width'), ('y', 'height'))):
                             return link
                     actor.node('Go to PDF page 2', 'link')
+                    if not visible_link():
+                        click_box(files()['ui']['previewViewport'])
+                        ev('key', 'Down', 'Down')
                     link_x, link_y = box_point(wait(visible_link, 'the first PDF link center is visible'))
+                    start_scroll = files()['ui']['previewImageScroll']['y']
                     ev('mousemove', link_x, link_y, 'mousedown', 1)
                     ev('mousemove', link_x, link_y - 64, 'mouseup', 1)
-                    wait(lambda: files()['preview']['page'] == 1 and files()['ui']['previewImageScroll']['y'] > 30
+                    wait(lambda: files()['preview']['page'] == 1 and files()['ui']['previewImageScroll']['y'] > start_scroll + 30
                          and not files()['ui']['previewImageScroll']['pointerPanning'],
                          'starting a drag over a link pans the page without following it')
+                    source_scroll = files()['ui']['previewImageScroll']['y']
                     click_box(wait(visible_link, 'the first PDF link center is visible'))
                     linked_chapter = anchored_bookmark(2, y=.125)
                     actor.node(link_name + ', page 2 of 3', 'graphic', focused=True)
@@ -4910,19 +4916,61 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     chapter_pixels((255, 255, 0), 'preview-pdf-local-link-section.png')
                     record('a physical click jumps to a PDF link and keyboard activation follows a same-page link without rendering again')
 
+                    click('previewPdfBack')
+                    same_page = anchored_bookmark(2, y=.125)
+                    assert same_page['generation'] == linked_chapter['generation']
+                    ev('key', 'alt+Left')
+                    previous_page = anchored_bookmark(1, fixed={'y': source_scroll})
+                    assert not files()['ui']['previewPdfBack']['enabled']
+                    ev('key', 'alt+Right')
+                    anchored_bookmark(2, y=.125)
+                    click('previewPdfForward')
+                    forward = anchored_bookmark(2, y=.7375)
+                    click('previewPdfBack')
+                    anchored_bookmark(2, y=.125)
+                    click_box(wait(visible_link, 'the second PDF link is visible after going back'))
+                    branched = anchored_bookmark(2, y=.7375)
+                    wait(lambda: not files()['ui']['previewPdfForward']['enabled'],
+                         'following another PDF link clears the forward list')
+                    result['pdf_page_history'] = [same_page, previous_page, forward, branched]
+                    record('PDF back and forward restore scrolling across pages and within the same page, and new jumps replace the forward route')
+
                     click('previewPageNext')
                     anchored_bookmark(3)
                     click('previewRotate')
                     anchored_bookmark(3, rotation=90)
-                    click_box(wait(visible_link, 'the rotated PDF link center is visible'))
+                    if not visible_link():
+                        view = files()['ui']['previewViewport']
+                        click_box(dict(view, width=10))
+                        ev('key', 'Tab')
+                        actor.node('Go to PDF page 1', 'link', focused=True)
+                    rotated_link = wait(visible_link, 'the rotated PDF link center is visible')
+                    rotated_source = anchored_bookmark(3, rotation=90)
+                    click_box(rotated_link)
                     linked_return = anchored_bookmark(1, rotation=90)
                     assert files()['ui']['previewPdfFitMode'] == 'width'
                     assert digest(preview_folder/link_name) == preview_hashes[link_name]
                     result['pdf_local_links'] = [linked_chapter, linked_section, linked_return]
                     record('a PDF link remains clickable after both crop and rotation and preserves the viewer orientation')
+                    click('previewPdfBack')
+                    restored_rotated = anchored_bookmark(3, fixed=rotated_source['offset'], rotation=90)
+                    click('previewPrevious')
+                    preview_ready('23-outline-positions.pdf', 'pdf')
+                    wait(lambda: not any(files()['ui'][key]['enabled'] for key in ('previewPdfBack', 'previewPdfForward')),
+                         'changing documents clears the history of the previous PDF')
+                    result['pdf_page_history'].append(restored_rotated)
+                    record('PDF history restores a cropped, rotated page and belongs to the current previewed document')
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the local links fixture restores the file list')
+                    choose(link_name, False)
+                    ev('key', 'space')
+                    preview_ready(link_name, 'pdf')
+                    wait(lambda: not any(files()['ui'][key]['enabled'] for key in ('previewPdfBack', 'previewPdfForward')),
+                         'reopening a PDF starts with empty reading history')
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the reopened PDF restores the list')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')

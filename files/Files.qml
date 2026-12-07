@@ -682,8 +682,24 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+W"; onActivated: root.closeCurrentTab() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
-    Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
-    Shortcut { sequence: "Alt+Right"; onActivated: browser.forward() }
+    Shortcut {
+        sequence: "Alt+Left"
+        onActivated: {
+            if (previewDialog.opened && previewDialog.activeFocus && filePreview.kind === "pdf")
+                previewImageScroll.moveHistory(true)
+            else
+                browser.back()
+        }
+    }
+    Shortcut {
+        sequence: "Alt+Right"
+        onActivated: {
+            if (previewDialog.opened && previewDialog.activeFocus && filePreview.kind === "pdf")
+                previewImageScroll.moveHistory(false)
+            else
+                browser.forward()
+        }
+    }
     Shortcut { sequence: "Ctrl+1"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(true) }
     Shortcut { sequence: "Ctrl+2"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.changeView(false) }
     Shortcut { sequence: "Ctrl+F"; enabled: root.canChangeView; autoRepeat: false; onActivated: root.openNameFilter() }
@@ -776,7 +792,7 @@ ApplicationWindow {
             pdfRotation = 0
             pdfFitMode = "auto"
             outlineOpen = false
-            pageDestination = null
+            previewImageScroll.clearPageHistory()
             findOpen = false
             findQuery.text = ""
             if (opened && hadPanelFocus)
@@ -832,7 +848,7 @@ ApplicationWindow {
         onClosed: {
             toolsOpen = false
             outlineOpen = false
-            pageDestination = null
+            previewImageScroll.clearPageHistory()
             if (filePreview.opened) filePreview.close()
             Qt.callLater(root.focusFiles)
         }
@@ -1109,6 +1125,7 @@ ApplicationWindow {
                     id: pdfActions
                     Layout.row: previewToolbar.pdfActionsOnFirstRow ? 0 : (previewToolbar.stacked ? 2 : 1)
                     Layout.column: previewToolbar.pdfActionsOnFirstRow ? 2 : 0
+                    Layout.columnSpan: previewToolbar.pdfActionsOnFirstRow ? 1 : (previewToolbar.stacked ? 2 : 3)
                     Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
                     visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
                     Button {
@@ -1125,6 +1142,26 @@ ApplicationWindow {
                         checkable: true
                         checked: previewDialog.outlineOpen
                         onClicked: previewDialog.toggleOutline()
+                    }
+                    Button {
+                        id: previewPdfBack
+                        implicitWidth: 28
+                        text: "←"
+                        Accessible.name: "Previous PDF reading position"
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        enabled: previewImageScroll.historyReady && previewImageScroll.pageBack.length > 0
+                        onClicked: previewImageScroll.moveHistory(true)
+                    }
+                    Button {
+                        id: previewPdfForward
+                        implicitWidth: 28
+                        text: "→"
+                        Accessible.name: "Next PDF reading position"
+                        ToolTip.visible: hovered
+                        ToolTip.text: Accessible.name
+                        enabled: previewImageScroll.historyReady && previewImageScroll.pageForward.length > 0
+                        onClicked: previewImageScroll.moveHistory(false)
                     }
                 }
                 Button {
@@ -1427,6 +1464,12 @@ ApplicationWindow {
                     id: previewImageScroll
                     property var viewMetrics: null
                     property int revealedMatch: -1
+                    property var pageBack: []
+                    property var pageForward: []
+                    readonly property bool historyReady: previewDialog.opened && filePreview.kind === "pdf"
+                        && filePreview.status === "ready" && previewImage.status === Image.Ready && !browser.busy
+                        && !previewDialog.pageDestination && previewImage.paintedWidth > 0 && previewImage.paintedHeight > 0
+                        && viewMetrics !== null && viewMetrics.revision === filePreview.viewRevision
                     readonly property bool pointerPannable: enabled && visible && root.active && previewDialog.opened
                         && filePreview.status === "ready" && previewImage.status === Image.Ready
                         && viewMetrics !== null && viewMetrics.revision === filePreview.viewRevision
@@ -1452,13 +1495,62 @@ ApplicationWindow {
                             (previewImage.width - previewImage.paintedWidth) / 2 + x * previewImage.paintedWidth,
                             (previewImage.height - previewImage.paintedHeight) / 2 + y * previewImage.paintedHeight)
                     }
+                    function clearPageHistory() {
+                        pageBack = []
+                        pageForward = []
+                        previewDialog.pageDestination = null
+                    }
+                    function currentReadingPosition() {
+                        const center = previewImage.mapFromItem(contentItem,
+                            contentX - originX + width / 2, contentY - originY + height / 2)
+                        const left = (previewImage.width - previewImage.paintedWidth) / 2
+                        const top = (previewImage.height - previewImage.paintedHeight) / 2
+                        return {page: filePreview.page, center: {
+                            x: Math.max(0, Math.min(1, (center.x - left) / previewImage.paintedWidth)),
+                            y: Math.max(0, Math.min(1, (center.y - top) / previewImage.paintedHeight))
+                        }}
+                    }
+                    function remember(history, location) {
+                        // Keep at most 64 positions in either direction.
+                        return history.slice(-63).concat([location])
+                    }
                     function followDestination(entry) {
                         const position = entry.position
+                        const positioned = position && Object.keys(position).length > 0
+                        const source = historyReady && (positioned || entry.page !== filePreview.page)
+                            ? currentReadingPosition() : null
                         if (!filePreview.goToPage(entry.page)) return false
-                        previewDialog.pageDestination = position && Object.keys(position).length
-                            ? {position, revision: filePreview.viewRevision} : null
+                        if (source) {
+                            pageBack = remember(pageBack, source)
+                            pageForward = []
+                        }
+                        previewDialog.pageDestination = positioned ? {position, revision: filePreview.viewRevision} : null
                         Qt.callLater(revealPageDestination)
                         return true
+                    }
+                    function moveHistory(back) {
+                        const history = back ? pageBack : pageForward
+                        if (!historyReady || !history.length) return
+                        const target = history[history.length - 1]
+                        const source = currentReadingPosition()
+                        if (!filePreview.goToPage(target.page)) return
+                        if (back) {
+                            pageBack = history.slice(0, -1)
+                            pageForward = remember(pageForward, source)
+                        } else {
+                            pageForward = history.slice(0, -1)
+                            pageBack = remember(pageBack, source)
+                        }
+                        previewDialog.pageDestination = {center: target.center, revision: filePreview.viewRevision}
+                        if (previewDialog.outlineOpen)
+                            previewDialog.closeOutline()
+                        else if (previewDialog.toolsOpen)
+                            previewDialog.setTools(false)
+                        else {
+                            previewPane.forceActiveFocus(Qt.OtherFocusReason)
+                            previewDialog.focusContent()
+                        }
+                        Qt.callLater(revealPageDestination)
                     }
                     function revealPageDestination() {
                         const destination = previewDialog.pageDestination
@@ -1471,6 +1563,12 @@ ApplicationWindow {
                         reframe()
                         if (!viewMetrics || viewMetrics.revision !== destination.revision) return
                         previewDialog.pageDestination = null
+                        if (destination.center) {
+                            const center = pagePoint(destination.center.x, destination.center.y)
+                            cancelFlick()
+                            positionWithinBounds(center.x - width / 2, center.y - height / 2)
+                            return
+                        }
                         const position = filePreview.destinationPosition(destination.position)
                         const hasX = position.x !== undefined
                         const hasY = position.y !== undefined
@@ -5705,6 +5803,7 @@ ApplicationWindow {
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
             previewPdfLink: rotatedBox(pdfPageLinks.itemAt(0)),
+            previewPdfBack: box(previewPdfBack), previewPdfForward: box(previewPdfForward),
             previewPassword: box(pdfPassword),
             previewPasswordPrompt: pdfPassword.visible ? pdfPassword.placeholderText : "",
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
