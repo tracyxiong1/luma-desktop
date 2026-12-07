@@ -1406,6 +1406,16 @@ class Browser(QAbstractListModel):
             self.save_tab_state()
             self.refresh()
 
+    @Slot(int)
+    def sortByColumn(self, index):
+        if self._closing or not 0 <= index < 4:
+            return
+        if index == self.current.sort:
+            self.setDescending(not self.current.descending)
+        else:
+            self.current.descending = False
+            self.setSort(index)
+
     @Slot(bool)
     def setDescending(self, value):
         tab = self.current

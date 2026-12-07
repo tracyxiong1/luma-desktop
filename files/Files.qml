@@ -2491,6 +2491,34 @@ ApplicationWindow {
         }
         onTriggered: command.trigger(actionItem)
     }
+    component SortColumnButton: ToolButton {
+        id: columnButton
+        required property int sortField
+        property bool alignRight: false
+        readonly property bool sorted: browser.sortIndex === sortField
+        readonly property string orderMark: sorted ? (browser.descending ? "↓" : "↑") : ""
+
+        enabled: root.canChangeView
+        leftPadding: 0
+        rightPadding: 0
+        Accessible.name: qsTr("Sort by %1").arg(text)
+        Accessible.description: sorted ? (browser.descending ? qsTr("Sorted descending") : qsTr("Sorted ascending")) : ""
+        onClicked: browser.sortByColumn(sortField)
+        contentItem: Label {
+            text: columnButton.text + (columnButton.orderMark ? "  " + columnButton.orderMark : "")
+            color: columnButton.sorted ? theme.tokens.colors.text : theme.tokens.colors.muted
+            font.bold: columnButton.sorted
+            horizontalAlignment: columnButton.alignRight ? Text.AlignRight : Text.AlignLeft
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            color: columnButton.down || columnButton.hovered ? theme.tokens.colors.header : theme.tokens.colors.transparent
+            border.width: columnButton.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
+            radius: theme.tokens.radius.tiny
+        }
+    }
     Drawer {
         id: placesDrawer
         popupType: Popup.Item
@@ -3644,6 +3672,50 @@ ApplicationWindow {
                         Keys.onEscapePressed: root.closeNameFilter(true)
                     }
                 }
+                Rectangle {
+                    id: sortHeadings
+                    Layout.fillWidth: true
+                    implicitHeight: 28
+                    visible: listing.detailedColumns
+                    color: theme.tokens.colors.panel
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: listing.columnPadding
+                        anchors.rightMargin: listing.columnPadding
+                        spacing: listing.columnGap
+                        SortColumnButton {
+                            id: sortNameColumn
+                            sortField: 0
+                            text: qsTr("Name")
+                            leftPadding: listing.listIconWidth + listing.columnGap
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.fillHeight: true
+                        }
+                        SortColumnButton {
+                            id: sortKindColumn
+                            sortField: 3
+                            text: qsTr("Kind")
+                            Layout.preferredWidth: listing.kindColumnWidth
+                            Layout.fillHeight: true
+                        }
+                        SortColumnButton {
+                            id: sortModifiedColumn
+                            sortField: 2
+                            text: qsTr("Modified")
+                            Layout.preferredWidth: listing.modifiedColumnWidth
+                            Layout.fillHeight: true
+                        }
+                        SortColumnButton {
+                            id: sortSizeColumn
+                            sortField: 1
+                            text: qsTr("Size")
+                            alignRight: true
+                            Layout.preferredWidth: listing.sizeColumnWidth
+                            Layout.fillHeight: true
+                        }
+                    }
+                }
                 GridView {
                     id: listing
                     objectName: "files-list"
@@ -3656,6 +3728,13 @@ ApplicationWindow {
                     currentIndex: browser.selectedRow
                     keyNavigationEnabled: false
                     readonly property bool iconView: fileWindows.iconView
+                    readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
+                    readonly property int columnPadding: 8
+                    readonly property int columnGap: 10
+                    readonly property int listIconWidth: root.shortBrowser ? 18 : 25
+                    readonly property int kindColumnWidth: 142
+                    readonly property int modifiedColumnWidth: 154
+                    readonly property int sizeColumnWidth: 82
                     readonly property int iconSize: fileWindows.iconSize
                     readonly property var iconMetrics: [
                         { columnWidth: 94, iconWidth: 34, rowHeight: 78, shortIconWidth: 24, shortRowHeight: 56 },
@@ -3974,12 +4053,17 @@ ApplicationWindow {
                         property alias nameLabel: fileName
                         property alias typeLabel: fileType
                         property alias thumbnailImage: thumbnail
+                        readonly property var detailCells: [fileName, fileType, fileModified, fileSize]
                         readonly property string kind: entryInfo.type_label || entryInfo.kind
+                        readonly property string accessLabel: !entryInfo.readable ? qsTr("Not accessible")
+                            : entryInfo.read_only ? qsTr("Read-only") : ""
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
                         width: listing.cellWidth - listing.tileGutter
                         height: listing.rowHeight - listing.tileGutter
+                        Binding on leftPadding { when: listing.detailedColumns; value: listing.columnPadding }
+                        Binding on rightPadding { when: listing.detailedColumns; value: listing.columnPadding }
                         highlighted: marquee.preview(index, entryInfo.selected)
                         Accessible.role: Accessible.ListItem
                         Accessible.selectable: true
@@ -4056,14 +4140,15 @@ ApplicationWindow {
                             radius: listing.iconView ? 8 : 0
                         }
                         contentItem: GridLayout {
+                            id: rowColumns
                             // Text draws the metadata while the row publishes its accessible strings.
-                            columnSpacing: 10
+                            columnSpacing: listing.columnGap
                             rowSpacing: 2
                             Item {
                                 Layout.row: 0
                                 Layout.column: 0
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
-                                Layout.preferredWidth: listing.iconView ? listing.iconWidth : (root.shortBrowser ? 18 : 25)
+                                Layout.preferredWidth: listing.iconView ? listing.iconWidth : listing.listIconWidth
                                 Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
                                                                         : (root.shortBrowser ? 20 : 29)
                                 Luma.PlatformIcon {
@@ -4102,6 +4187,7 @@ ApplicationWindow {
                                 }
                             }
                             ColumnLayout {
+                                id: fileNameStack
                                 Layout.row: listing.iconView ? 1 : 0
                                 Layout.column: listing.iconView ? 0 : 1
                                 Layout.fillWidth: true
@@ -4118,11 +4204,9 @@ ApplicationWindow {
                                     Accessible.ignored: true
                                 }
                                 Text {
-                                    id: fileType
-                                    visible: !root.shortBrowser && !listing.iconView
+                                    visible: listing.detailedColumns && text.length > 0
                                     Layout.fillWidth: true
-                                    text: row.kind + (!row.entryInfo.readable ? " · Not accessible"
-                                        : (row.entryInfo.read_only ? " · Read-only" : ""))
+                                    text: row.moveTarget ? qsTr("Move") : row.accessLabel
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     font.family: row.font.family
@@ -4132,10 +4216,29 @@ ApplicationWindow {
                                 }
                             }
                             Text {
+                                id: fileType
+                                parent: listing.detailedColumns ? rowColumns : fileNameStack
                                 Layout.row: 0
                                 Layout.column: 2
+                                Layout.fillWidth: !listing.detailedColumns
+                                Layout.preferredWidth: listing.detailedColumns ? listing.kindColumnWidth : -1
+                                visible: !root.shortBrowser && !listing.iconView
+                                text: listing.detailedColumns || !row.accessLabel ? row.kind : row.kind + " · " + row.accessLabel
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.family: row.font.family
+                                font.pixelSize: listing.detailedColumns ? row.font.pixelSize : theme.tokens.font.caption
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
+                            }
+                            Text {
+                                id: fileModified
+                                Layout.row: 0
+                                Layout.column: listing.detailedColumns ? 3 : 2
+                                Layout.preferredWidth: listing.detailedColumns ? listing.modifiedColumnWidth : -1
                                 visible: !listing.iconView && root.width >= 760
                                 text: row.entryInfo.modified_label
+                                elide: Text.ElideRight
                                 font: row.font
                                 color: theme.tokens.colors.muted
                                 Accessible.ignored: true
@@ -4144,17 +4247,18 @@ ApplicationWindow {
                                 Layout.row: listing.iconView ? 2 : 0
                                 Layout.column: listing.iconView ? 0 : 3
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
-                                visible: row.moveTarget
+                                visible: row.moveTarget && !listing.detailedColumns
                                 text: "Move"
                                 font: row.font
                                 color: theme.tokens.colors.text
                                 Accessible.ignored: true
                             }
                             Text {
+                                id: fileSize
                                 Layout.row: 0
                                 Layout.column: 4
                                 visible: !listing.iconView
-                                Layout.preferredWidth: 70
+                                Layout.preferredWidth: listing.detailedColumns ? listing.sizeColumnWidth : 70
                                 text: row.entryInfo.size_label
                                 font: row.font
                                 horizontalAlignment: Text.AlignRight
@@ -4351,6 +4455,10 @@ ApplicationWindow {
             let locations = [];
             let crumbs = [];
             let tabTargets = [];
+            const sortColumns = sortHeadings.visible
+                ? [sortNameColumn, sortKindColumn, sortModifiedColumn, sortSizeColumn].map(button => ({
+                    field: button.sortField, mark: button.orderMark, geometry: box(button)
+                })) : [];
             for (let index = 0; index < tabButtons.count; ++index) {
                 const item = tabButtons.itemAt(index);
                 if (item) tabTargets.push({index: index, mode: item.dropMode, geometry: box(item)});
@@ -4379,6 +4487,7 @@ ApplicationWindow {
                     }
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat,
                         typeLabel: item.typeLabel.visible ? item.typeLabel.text : "",
+                        detailCells: sortHeadings.visible ? item.detailCells.map(cell => box(cell)) : [],
                         geometry: box(item), dropTarget: item.dropTarget, thumbnail: thumbnailBox});
                 }
             }
@@ -4474,6 +4583,7 @@ ApplicationWindow {
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            sortColumns: sortColumns,
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
