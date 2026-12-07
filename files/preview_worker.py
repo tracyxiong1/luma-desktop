@@ -27,7 +27,7 @@ SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
 CLIPBOARD_PNG_BYTES=4*1024*1024
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
-THUMBNAIL_EDGE = 144
+THUMBNAIL_EDGE = 192
 THUMBNAIL_MAX_FILE = 16 * 1024 * 1024
 ANIMATION_FORMATS = {'gif', 'webp'}
 MAX_ANIMATION_EDGE = 1024

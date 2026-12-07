@@ -64,6 +64,7 @@ ApplicationWindow {
             fileMenu.close()
             tabMenu.close()
             navigationHistory.close()
+            iconSizeControl.popup.close()
             actionsMenu.close()
             placesDrawer.close()
             filePreview.cancelCopy()
@@ -75,6 +76,11 @@ ApplicationWindow {
     function changeView(icons) {
         if (!canChangeView) return
         fileWindows.setIconView(icons)
+        Qt.callLater(root.focusFiles)
+    }
+    function changeIconSize(size) {
+        if (!canChangeView || !listing.iconView) return
+        fileWindows.setIconSize(size)
         Qt.callLater(root.focusFiles)
     }
     function returnFromPlaces() {
@@ -3005,6 +3011,20 @@ ApplicationWindow {
                         text: fileWindows.iconView ? qsTr("Show as List") : qsTr("Show as Icons")
                         onTriggered: root.changeView(!fileWindows.iconView)
                     }
+                    CompactMenuItem {
+                        objectName: "filesSmallerIcons"
+                        included: listing.iconView
+                        enabled: root.canChangeView && fileWindows.iconSize > 0
+                        text: qsTr("Smaller Icons")
+                        onTriggered: root.changeIconSize(fileWindows.iconSize - 1)
+                    }
+                    CompactMenuItem {
+                        objectName: "filesLargerIcons"
+                        included: listing.iconView
+                        enabled: root.canChangeView && fileWindows.iconSize < 2
+                        text: qsTr("Larger Icons")
+                        onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
+                    }
                     CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
                 }
             }
@@ -3492,6 +3512,16 @@ ApplicationWindow {
                     ToolButton { id: descending; text: "↓"; checkable: true; checked: browser.descending; Accessible.name: "Descending order"; onClicked: browser.setDescending(checked) }
                     Item { Layout.fillWidth: true }
                     CheckBox { id: hidden; text: "Hidden files"; checked: browser.showHidden; onToggled: browser.setHidden(checked) }
+                    ComboBox {
+                        id: iconSizeControl
+                        visible: listing.iconView && !root.compactWidth
+                        enabled: root.canChangeView
+                        Accessible.name: qsTr("Icon size")
+                        model: [qsTr("Small Icons"), qsTr("Medium Icons"), qsTr("Large Icons")]
+                        currentIndex: fileWindows.iconSize
+                        onActivated: index => root.changeIconSize(index)
+                        onVisibleChanged: if (!visible && popup) popup.close()
+                    }
                     ToolButton {
                         id: changeViewButton
                         visible: !root.compactWidth
@@ -3524,16 +3554,25 @@ ApplicationWindow {
                     currentIndex: browser.selectedRow
                     keyNavigationEnabled: false
                     readonly property bool iconView: fileWindows.iconView
+                    readonly property int iconSize: fileWindows.iconSize
+                    readonly property var iconMetrics: [
+                        { columnWidth: 94, iconWidth: 34, rowHeight: 78, shortIconWidth: 24, shortRowHeight: 56 },
+                        { columnWidth: 112, iconWidth: 44, rowHeight: 96, shortIconWidth: 30, shortRowHeight: 68 },
+                        { columnWidth: 148, iconWidth: 62, rowHeight: 126, shortIconWidth: 40, shortRowHeight: 92 }
+                    ][iconSize]
+                    readonly property int iconWidth: root.shortBrowser ? iconMetrics.shortIconWidth : iconMetrics.iconWidth
                     readonly property int tileGutter: iconView ? 8 : 0
-                    readonly property int columnCount: iconView ? Math.max(1, Math.floor(width / 112)) : 1
-                    readonly property int rowHeight: iconView ? (root.shortBrowser ? 68 : 96) : (root.shortBrowser ? 30 : 48)
+                    readonly property int columnCount: iconView
+                        ? Math.max(1, Math.floor(width / iconMetrics.columnWidth)) : 1
+                    readonly property int rowHeight: iconView
+                        ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
                     cellHeight: rowHeight
                     readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
-                    readonly property int firstThumbnail: Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
-                    readonly property int endThumbnail: Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)
-                    onFirstThumbnailChanged: thumbnailDemand.restart()
-                    onEndThumbnailChanged: thumbnailDemand.restart()
+                    readonly property int firstVisibleIndex: Math.max(0, Math.floor((contentY - originY) / rowHeight)) * columnCount
+                    readonly property int endVisibleIndex: Math.min(count, Math.ceil((contentY - originY + height) / rowHeight) * columnCount)
+                    onFirstVisibleIndexChanged: thumbnailDemand.restart()
+                    onEndVisibleIndexChanged: thumbnailDemand.restart()
                     onThumbnailsEnabledChanged: {
                         if (thumbnailsEnabled) thumbnailDemand.restart()
                         else {
@@ -3545,13 +3584,39 @@ ApplicationWindow {
                         id: thumbnailDemand
                         interval: 65
                         onTriggered: if (listing.thumbnailsEnabled)
-                            fileThumbnails.viewport(browser, listing.firstThumbnail, listing.endThumbnail)
+                            fileThumbnails.viewport(browser, listing.firstVisibleIndex, listing.endVisibleIndex)
                     }
                     Connections {
                         target: browser
                         function onChanged() {
                             if (listing.thumbnailsEnabled) thumbnailDemand.restart()
                         }
+                    }
+                    property var iconSizeAnchor: null
+                    Connections {
+                        target: fileWindows
+                        function onIconSizeChanging() {
+                            if (!listing.iconView || listing.iconSizeAnchor) return
+                            listing.cancelFlick()
+                            marquee.cancel()
+                            fileDrop.resetDrag()
+                            fileMenu.close()
+                            const current = listing.currentIndex
+                            const keepCurrent = current >= listing.firstVisibleIndex && current < listing.endVisibleIndex
+                            listing.iconSizeAnchor = {
+                                index: keepCurrent ? current : listing.firstVisibleIndex,
+                                mode: keepCurrent ? GridView.Contain : GridView.Beginning,
+                                generation: browser.generation
+                            }
+                            Qt.callLater(listing.restoreIconSizeAnchor)
+                        }
+                    }
+                    function restoreIconSizeAnchor() {
+                        const anchor = iconSizeAnchor
+                        iconSizeAnchor = null
+                        if (!anchor || !iconView || !count || anchor.generation !== browser.generation) return
+                        forceLayout()
+                        positionViewAtIndex(Math.min(count - 1, anchor.index), anchor.mode)
                     }
                     function revealCurrent() {
                         if (currentIndex < 0) return
@@ -3563,7 +3628,7 @@ ApplicationWindow {
                         fileMenu.close()
                         Qt.callLater(revealCurrent)
                     }
-                    onColumnCountChanged: if (iconView && !moving) Qt.callLater(revealCurrent)
+                    onColumnCountChanged: if (iconView && !moving && !iconSizeAnchor) Qt.callLater(revealCurrent)
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         browser.stepModified(distance, modifiers)
@@ -3893,8 +3958,9 @@ ApplicationWindow {
                                 Layout.row: 0
                                 Layout.column: 0
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
-                                Layout.preferredWidth: listing.iconView ? (root.shortBrowser ? 30 : 44) : (root.shortBrowser ? 18 : 25)
-                                Layout.preferredHeight: listing.iconView ? (root.shortBrowser ? 31 : 46) : (root.shortBrowser ? 20 : 29)
+                                Layout.preferredWidth: listing.iconView ? listing.iconWidth : (root.shortBrowser ? 18 : 25)
+                                Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
+                                                                        : (root.shortBrowser ? 20 : 29)
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
@@ -4281,7 +4347,11 @@ ApplicationWindow {
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
-            iconView: listing.iconView, columns: listing.columnCount,
+            iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
+            iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
+            iconSizePopup: iconSizeControl.popup.opened,
+            firstVisibleIndex: listing.firstVisibleIndex, endVisibleIndex: listing.endVisibleIndex,
+            listingMoving: listing.moving,
             thumbnails: fileThumbnails.diagnostics(),
             marqueeActive: marquee.selecting,
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),

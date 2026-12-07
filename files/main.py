@@ -47,6 +47,7 @@ import shiboken6
 
 
 MAX_HISTORY_SELECTIONS = 16
+ICON_SIZES = ('small', 'medium', 'large')
 
 
 @dataclass
@@ -1517,6 +1518,7 @@ class Browser(QAbstractListModel):
 
 class FilesWindows(QObject):
     viewChanged = Signal()
+    iconSizeChanging = Signal()
 
     def __init__(self, appearance, outputs, session):
         super().__init__()
@@ -1529,8 +1531,11 @@ class FilesWindows(QObject):
         self.favorites = Favorites(state/'luma/files-favorites.json', self)
         config = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home()/'.config')
         self._view_path = config/'luma/files-view.json'
+        self._icon_size_path = config/'luma/files-icon-size.json'
         self._icon_view = False
+        self._icon_size = 1
         self._view_warning = ''
+        self._icon_size_warning = ''
         try:
             value = read_private_json(self._view_path, 256)
             if value == {'view': 'icons'}:
@@ -1541,6 +1546,15 @@ class FilesWindows(QObject):
             pass
         except (ValueError, OSError):
             self._view_warning = 'Could not read the Files view preference.'
+        try:
+            value = read_private_json(self._icon_size_path, 256)
+            if not isinstance(value, dict) or value.get('size') not in ICON_SIZES:
+                raise ValueError('Unknown Files icon size')
+            self._icon_size = ICON_SIZES.index(value['size'])
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError):
+            self._icon_size_warning = 'Could not read the Files icon size.'
         self.placement = None
         if session is not None:
             try:
@@ -1561,7 +1575,11 @@ class FilesWindows(QObject):
 
     @Property(str, notify=viewChanged)
     def viewWarning(self):
-        return self._view_warning
+        return '\n'.join(filter(None, (self._view_warning, self._icon_size_warning)))
+
+    @Property(int, notify=viewChanged)
+    def iconSize(self):
+        return self._icon_size
 
     @Slot(bool)
     def setIconView(self, enabled):
@@ -1574,6 +1592,22 @@ class FilesWindows(QObject):
             self._view_warning = ''
         except OSError:
             self._view_warning = 'Could not save the Files view preference.'
+        self.viewChanged.emit()
+
+    @Slot(int)
+    def setIconSize(self, size):
+        if not 0 <= size < len(ICON_SIZES) or (size == self._icon_size and not self._icon_size_warning):
+            return
+        try:
+            self._icon_size_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self._icon_size_path, {'size': ICON_SIZES[size]})
+        except OSError:
+            self._icon_size_warning = 'Could not save the Files icon size.'
+        else:
+            if self._icon_size != size:
+                self.iconSizeChanging.emit()
+                self._icon_size = size
+            self._icon_size_warning = ''
         self.viewChanged.emit()
 
     def share_task_journal(self, source, journal):
