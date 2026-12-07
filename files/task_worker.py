@@ -39,6 +39,7 @@ TRASH_ENTRY_CHANGED = 'A required item in Trash changed or is missing; nothing w
 MOVED_ITEM_CHANGED = 'The destination changed during the move. Review the recorded locations.'
 PUBLISHED_COPY_CHANGED = 'The published copy changed before the source was moved. The source has been kept.'
 CONTENT_FINGERPRINT = 'sha256-file-blocks-v1'
+TRANSFER_FINGERPRINT = 'sha256-transfer-blocks-v1'
 FINGERPRINT_BLOCK_SIZE = 1024 * 1024
 
 
@@ -325,7 +326,7 @@ def copy_metadata(source, target):
 
 
 def tree_fingerprints(path, channel=None, *, algorithm=CONTENT_FINGERPRINT):
-    if algorithm not in (None, CONTENT_FINGERPRINT):
+    if algorithm not in (None, CONTENT_FINGERPRINT, TRANSFER_FINGERPRINT):
         raise ValueError('This task has an unsupported content fingerprint')
     digest=hashlib.sha256()
     link_digest=hashlib.sha256()
@@ -334,7 +335,9 @@ def tree_fingerprints(path, channel=None, *, algorithm=CONTENT_FINGERPRINT):
     def visit(current, relative):
         if channel:channel.poll()
         s=os.lstat(current)
-        digest.update(json.dumps([relative,stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),s.st_size,s.st_mtime_ns],ensure_ascii=True).encode()+b'\n')
+        # A directory's filesystem allocation size is not part of its contents.
+        size = 0 if algorithm == TRANSFER_FINGERPRINT and stat.S_ISDIR(s.st_mode) else s.st_size
+        digest.update(json.dumps([relative,stat.S_IFMT(s.st_mode),stat.S_IMODE(s.st_mode),size,s.st_mtime_ns],ensure_ascii=True).encode()+b'\n')
         if stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode):
             for name, value in sorted(file_attributes(current).items()):
                 metadata_digest.update(json.dumps([relative,name,value.hex()],ensure_ascii=True).encode()+b'\n')
@@ -352,7 +355,7 @@ def tree_fingerprints(path, channel=None, *, algorithm=CONTENT_FINGERPRINT):
             with os.fdopen(fd,'rb')as source:
                 if stat_identity(os.fstat(source.fileno()))!=stat_identity(s):
                     raise ValueError('The item changed while checking its contents')
-                if algorithm == CONTENT_FINGERPRINT and s.st_size >= FINGERPRINT_BLOCK_SIZE:
+                if algorithm is not None and s.st_size >= FINGERPRINT_BLOCK_SIZE:
                     digest.update(block_fingerprint(source.fileno(), s.st_size, channel))
                 else:
                     while data:=source.read(1024*1024):
@@ -514,6 +517,7 @@ class Task:
                 self.destination_parent_fd = None
         if state is not None or final:
             self.update(state, **final)
+        self.settle_retirement()
 
     def fingerprints(self, path, channel=None):
         return tree_fingerprints(path, channel, algorithm=self.value.get('content_fingerprint'))
@@ -695,8 +699,9 @@ class Task:
             finally:
                 temporary.unlink(missing_ok=True)
 
+        opens_parent = bindings is not None and getattr(self, 'destination_parent_fd', None) is None
         try:
-            if bindings is not None:
+            if opens_parent:
                 self.open_destination_parent(target.parent, bindings['files'], changed)
             self.mutate(source, target, dict(action='trash', item=item), expected_source=expected_source,
                         expected_contents=expected_contents, publish_to_destination=bindings is not None,
@@ -707,7 +712,7 @@ class Task:
                 sync_directory(info.parent)
             raise
         finally:
-            if bindings is not None and getattr(self, 'destination_parent_fd', None) is not None:
+            if opens_parent and getattr(self, 'destination_parent_fd', None) is not None:
                 os.close(self.destination_parent_fd)
                 self.destination_parent_fd = None
 
@@ -741,7 +746,10 @@ class Task:
         source_stat=os.lstat(source)
         before=stat_identity(source_stat)
         mode=before['mode']
-        if stat.S_ISLNK(mode):os.symlink(os.readlink(source),target)
+        if stat.S_ISLNK(mode):
+            os.symlink(os.readlink(source),target)
+            if self.value.get('content_fingerprint') == TRANSFER_FINGERPRINT:
+                copy_metadata(source, target)
         elif stat.S_ISDIR(mode):
             os.mkdir(target,0o700)
             with os.scandir(source)as entries:
@@ -834,6 +842,101 @@ class Task:
             return stage
         return Path(f'/proc/self/fd/{self.destination_parent_fd}') / stage.name
 
+    def stage_copy(self, source, parent):
+        inventory = copy_inventory(source, self.channel)
+        self.value['bytes_total'] = inventory[0]
+        stage = self.make_stage(parent)
+        location = self.stage_location(stage)
+        # A destination default ACL must not redefine permissions in the payload.
+        for name in file_attributes(location):
+            os.removexattr(location, name, follow_symlinks=False)
+        payload = location/'payload'
+        self.copy(source, payload, {})
+        fingerprints = self.fingerprints(payload, self.channel)
+        check_copy_inventory(source, inventory, 'The source changed during the copy; no destination was published',
+                             self.channel)
+        return stage, inventory, fingerprints
+
+    def retire_transfer_source(self, source, parent, expected, destination, output, fingerprints, *, item=None,
+                               result_info=None):
+        # Keep the source intact on its own filesystem until the copied result is durable.
+        reject_mounts(source)
+        retirement = parent/('.luma-retired-'+self.value['id'])
+        retirement.mkdir(mode=0o700)
+        self.update(retired=dict(path=str(retirement), identity=identity(retirement), destination=str(destination),
+                                 output_identity=output, fingerprints=fingerprints, trash_info=result_info),
+                    retired_removed=False)
+        target = retirement/'payload'
+
+        def commit(original, temporary):
+            info = dict(action='restore', item=item) if item is not None else None
+            self.mutate(original, temporary, info, expected_source=expected, expected_contents=fingerprints,
+                        published_copy=(destination, output))
+
+        if item is not None:
+            from trash_entries import check_directory_bindings
+            check_directory_bindings(item)
+            restore_trash(item, target, commit)
+        else:
+            commit(source, target)
+        self.value['retired']['payload_identity'] = self.value['mutations'][-1]['result_identity']
+
+    def finish_retirement(self):
+        if not retirement_pending(self.value):
+            return
+        retirement = checked_retirement(self.value)
+        if exists(retirement):
+            self.value['retired']['discarding'] = True
+            self.update()
+            remove_private_staging(retirement)
+            sync_directory(retirement.parent)
+        self.update(retired_removed=True)
+
+    def settle_retirement(self):
+        try:
+            self.finish_retirement()
+        except (OSError, ValueError) as error:
+            self.update(message='File transfer finished; Review recovery to clean the temporary copy. '+str(error))
+
+    def restore_across_filesystems(self, item, destination):
+        source = Path(item['path'])
+        reject_mounts(source)
+        self.value['content_fingerprint'] = TRANSFER_FINGERPRINT
+        stage, _, fingerprints = self.stage_copy(source, destination.parent)
+        if identity(source) != item['identity']:
+            raise ValueError(TRASH_ITEM_CHANGED)
+        from trash_entries import check_directory_bindings
+        check_directory_bindings(item)
+        if not trash_info_matches(item):
+            raise ValueError(TRASH_ENTRY_CHANGED)
+        self.channel.poll()
+        self.update('committing')
+        output = self.mutate(stage/'payload', destination, expected_contents=fingerprints, publish_to_destination=True)
+        self.update(published=True, output_identity=output, **fingerprints)
+        self.retire_transfer_source(source, source.parent.parent, item['identity'], destination, output, fingerprints,
+                                    item=item)
+        self.update('completed', undo_available=True, restored_trash=item, cross_filesystem_restore=True,
+                    message='Restored from Trash.')
+
+    def undo_cross_filesystem_restore(self, source, item, expected):
+        from trash_entries import check_directory_bindings
+        check_directory_bindings(item)
+        target = Path(item['path'])
+        reject_mounts(source)
+        if exists(target) or exists(item['info']):
+            raise DestinationOccupied('The original Trash slot is occupied; nothing was overwritten.')
+        self.open_destination_parent(target.parent, item['trash_directories']['files'], TRASH_ENTRY_CHANGED)
+        self.update(stage_removed=False)
+        stage, _, fingerprints = self.stage_copy(source, target.parent)
+        if identity(source) != expected or not same_tree(fingerprints, self.value):
+            raise SourceChanged('The result changed since the task completed; it has been kept')
+        self.channel.poll()
+        self.retrash(stage/'payload', item, expected_source=identity(self.stage_location(stage)/'payload'),
+                     expected_contents=fingerprints)
+        output = self.value['mutations'][-1]['result_identity']
+        self.retire_transfer_source(source, Path(source).parent, expected, target, output, fingerprints,
+                                    result_info=item)
+
     def create_folder(self, request):
         destination = folder_creation_destination(request)
         if destination != Path(request['destination']):
@@ -866,10 +969,13 @@ class Task:
             item, destination, _ = restore_entry(request['trash_entry'])
             if str(destination) != request['destination']:
                 raise ValueError('The original folder changed. Refresh Trash and try again.')
-            self.open_destination_parent(destination.parent, request['target_parent_identity'],
-                                         'The original folder changed. Refresh Trash and try again.')
+            opened = self.open_destination_parent(destination.parent, request['target_parent_identity'],
+                                                  'The original folder changed. Refresh Trash and try again.')
             if exists(destination):
                 raise ValueError('The original location is occupied. The item remains in Trash.')
+            if opened.st_dev != item['identity']['dev']:
+                self.restore_across_filesystems(item, destination)
+                return
             self.channel.poll()
             self.update('committing')
             self.restore(item, destination, publish_to_destination=True)
@@ -933,18 +1039,7 @@ class Task:
         staged = operation == 'copy' or not same_device
         if staged:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
-            copy_snapshot=copy_inventory(source,self.channel)
-            self.value['bytes_total']=copy_snapshot[0]
-            stage = self.make_stage(parent)
-            location = self.stage_location(stage)
-            # The destination's default ACL can remove owner permissions or
-            # silently grant entries to payload children. Start with a private stage.
-            for name in file_attributes(location):
-                os.removexattr(location, name, follow_symlinks=False)
-            payload = location/'payload'
-            self.copy(source, payload, {})
-            fingerprints=self.fingerprints(payload,self.channel)
-            check_copy_inventory(source,copy_snapshot,'The source changed during the copy; no destination was published',self.channel)
+            stage, copy_snapshot, fingerprints = self.stage_copy(source, parent)
         else:fingerprints=self.fingerprints(source,self.channel)
         self.channel.poll()
         if not self.destination_parent_matches(parent):
@@ -982,16 +1077,89 @@ class Task:
             current=identity(stage)
             if (current['dev'],current['ino'])!=(self.stage_identity['dev'],self.stage_identity['ino']):
                 raise ValueError('The staging folder changed; it has been kept')
-            def writable(function,path,error):
-                if os.path.isdir(path) and not os.path.islink(path):
-                    os.chmod(path,0o700);function(path)
-                else:raise error[1]
-            # Only private, unpublished staging data is removed.
-            for root,dirs,_ in os.walk(stage,followlinks=False):
-                os.chmod(root,0o700)
-            shutil.rmtree(stage,onerror=writable)
+            remove_private_staging(stage)
             return True
         return False
+
+
+def remove_private_staging(stage):
+    def writable(function, path, error):
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.chmod(path, 0o700)
+            function(path)
+        else:
+            raise error[1]
+
+    for root, _, _ in os.walk(stage, followlinks=False):
+        os.chmod(root, 0o700)
+    shutil.rmtree(stage, onerror=writable)
+
+
+def retirement_pending(value):
+    return (value.get('state') in ('completed', 'undone') and bool(value.get('retired'))
+            and not value.get('retired_removed'))
+
+
+def reject_mounts(path):
+    from scan import read_mounts
+    exact = Path(absolute_item(path))
+    with open('/proc/self/mountinfo', 'rb') as table:
+        if any(Path(mount).is_relative_to(exact) for mount, _, _ in read_mounts(table).values()):
+            raise ValueError('A mounted filesystem overlaps this item; the files have been kept.')
+
+
+def recorded_retirement(value):
+    record = value['retired']
+    path = Path(record['path'])
+    parents = (Path(value['source']).parent.parent, Path(value['destination']).parent)
+    if not path.is_absolute() or path.name != '.luma-retired-'+value['id'] or path.parent not in parents:
+        raise ValueError('The recorded temporary folder is invalid.')
+    if exists(path):
+        stat_value = os.lstat(path)
+        expected = record['identity']
+        if (not stat.S_ISDIR(stat_value.st_mode) or stat_value.st_uid != os.getuid()
+                or (stat_value.st_dev, stat_value.st_ino) != (expected['dev'], expected['ino'])):
+            raise ValueError('The temporary folder changed; it has been kept.')
+    return path
+
+
+def checked_retirement(value):
+    path = recorded_retirement(value)
+    if not exists(path):
+        return path
+    reject_mounts(path)
+    record = value['retired']
+    result = record['destination']
+    actual = identity(result)
+    expected = record['output_identity']
+    if (any(actual[key] != expected[key] for key in expected if key != 'ctime')
+            or not same_tree(tree_fingerprints(result, algorithm=value.get('content_fingerprint')),
+                             record['fingerprints']) or identity(result) != actual):
+        raise ValueError('The copied result changed; the temporary copy has been kept.')
+    if item := record.get('trash_info'):
+        from trash_entries import check_directory_bindings
+        check_directory_bindings(item)
+        if not trash_info_matches(item):
+            raise ValueError(TRASH_ENTRY_CHANGED)
+    names = {entry.name for entry in path.iterdir()}
+    if names - {'payload'}:
+        raise ValueError('The temporary folder contains unexpected items; it has been kept.')
+    if 'payload' in names:
+        payload = path/'payload'
+        actual = identity(payload)
+        expected = record['payload_identity']
+        if ((actual['dev'], actual['ino']) != (expected['dev'], expected['ino'])
+                or (not record.get('discarding') and not same_tree(
+                    tree_fingerprints(payload, algorithm=value['content_fingerprint']), record['fingerprints']))):
+            raise ValueError('The temporary copy changed; it has been kept.')
+    return path
+
+
+def present_receipt(value):
+    if retirement_pending(value):
+        return dict(value, state='needs_attention', undo_available=False,
+                    message='File transfer finished. Use Review recovery to clean the temporary copy.')
+    return value
 
 
 HISTORY_PAGE_SIZE = 100
@@ -1022,7 +1190,7 @@ def history_page(directory, page=0):
             if value.get('state') in ('preparing','running','waiting_conflict','committing','undoing','recovering'):
                 value.update(state='needs_attention',interrupted=True,undo_available=False,
                     message='The worker stopped before completion. Inspect the recorded locations before recovery.')
-            rows.append(value)
+            rows.append(present_receipt(value))
         except (OSError,ValueError):continue
     return dict(page=page, pages=pages, tasks=rows)
 
@@ -1041,6 +1209,8 @@ def undo(request, channel, directory):
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');value=json.loads(path.read_text())
     if value['state']!='completed'or not value.get('undo_available'):raise ValueError('This task cannot be undone')
+    if retirement_pending(value):
+        raise ValueError('Review the temporary copy before undoing this transfer.')
     output=value['destination']
     try:
         current=identity(output)
@@ -1076,6 +1246,7 @@ def undo(request, channel, directory):
     channel.poll()
     task=object.__new__(Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
+    task.stage, task.destination_parent_fd, task.last_progress = None, None, 0
     previous = value.copy()
     undo_start = len(value['mutations'])
     task.update('undoing', undo_available=False, undo_start=undo_start)
@@ -1088,7 +1259,10 @@ def undo(request, channel, directory):
             item = dict(value['trash'], identity=current)
             task.restore(item, source, expected_contents=value)
         elif operation == 'restore_trash':
-            task.retrash(output, value['restored_trash'], expected_source=current, expected_contents=value)
+            if value.get('cross_filesystem_restore'):
+                task.undo_cross_filesystem_restore(output, value['restored_trash'], current)
+            else:
+                task.retrash(output, value['restored_trash'], expected_source=current, expected_contents=value)
         elif value.get('source_trash'):
             original = value['source_trash']
             task.restore(original, source, expected_source=backup_identities['source_trash'],
@@ -1099,14 +1273,26 @@ def undo(request, channel, directory):
         if replaced := value.get('replaced'):
             task.restore(replaced, output, expected_source=backup_identities['replaced'],
                          expected_contents=trash_receipts.get(replaced['path']))
+        if task.remove_stage():
+            value['stage_removed'] = True
         task.update('undone')
+        task.settle_retirement()
     except BaseException as error:
-        if len(value['mutations']) == undo_start:
-            task.value = previous
-            task.update()
+        try:
+            if not value.get('stage_removed') and task.remove_stage():
+                value['stage_removed'] = True
+        except (OSError, ValueError) as cleanup_error:
+            task.update('needs_attention', message='Staging cleanup: '+str(cleanup_error))
         else:
-            task.update('needs_attention', message=str(error))
+            if len(value['mutations']) == undo_start:
+                task.value = previous
+                task.update()
+            else:
+                task.update('needs_attention', message=str(error))
         raise
+    finally:
+        if task.destination_parent_fd is not None:
+            os.close(task.destination_parent_fd)
 
 
 def queue_snapshot(directory, page=None):

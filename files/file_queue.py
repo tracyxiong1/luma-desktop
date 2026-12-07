@@ -425,7 +425,7 @@ def item_receipt(directory, item_id):
         value = json.loads((directory/(item_id+'.json')).read_text())
     except (OSError, ValueError):
         return {}
-    return value if isinstance(value, dict) else {}
+    return w.present_receipt(value) if isinstance(value, dict) else {}
 
 
 def can_retry(row, child, receipt, batch_state):

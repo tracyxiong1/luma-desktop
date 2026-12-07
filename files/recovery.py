@@ -42,11 +42,26 @@ def trash_item_at_location(info, binding):
     return dict(item, path=relocated_path(item['path'], binding), info=relocated_path(item['info'], binding))
 
 
+def seal_plan(plan):
+    material=json.dumps(plan,sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
+    plan['receipt']=hashlib.sha256(material).hexdigest()
+    return plan
+
+
 def inspect(request, channel, directory):
     task_id=request['target_id']
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
     path=directory/(task_id+'.json');raw=path.read_bytes();value=json.loads(raw)
     plan=dict(target_id=task_id,actions=[],locations={},parents={},journal_sha256=hashlib.sha256(raw).hexdigest(),can_apply=False,message='')
+    if w.retirement_pending(value):
+        try:
+            directory = w.checked_retirement(value)
+        except (OSError, ValueError) as error:
+            plan['message'] = str(error)
+        else:
+            plan.update(can_apply=True, message='The copied result is intact. Finish cleaning the temporary copy.',
+                        actions=[dict(kind='finish_retirement', label='Clean temporary folder: '+str(directory))])
+        return seal_plan(plan)
     binding = value.get('relocated_destination')
     virtual={}
     def snapshot(location):
@@ -135,9 +150,7 @@ def inspect(request, channel, directory):
         if plan.get('warnings'):plan['message']+=' '+ ' '.join(plan['warnings'])
     except (Blocked,OSError,ValueError) as error:
         plan.update(can_apply=False,message=str(error),actions=[])
-    material=json.dumps(plan,sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
-    plan['receipt']=hashlib.sha256(material).hexdigest()
-    return plan
+    return seal_plan(plan)
 
 
 def apply(request, channel, directory):
@@ -149,6 +162,9 @@ def apply(request, channel, directory):
     binding = value.get('relocated_destination')
     task=object.__new__(w.Task)
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
+    if w.retirement_pending(value):
+        task.finish_retirement()
+        return
     channel.poll();task.update('recovering',undo_available=False)
     try:
         for index,action in enumerate(plan['actions']):
@@ -180,6 +196,12 @@ def apply(request, channel, directory):
                 check_directory_bindings(item)
                 if not w.exists(item['path']) and w.trash_info_matches(item):
                     meta.unlink();w.sync_directory(meta.parent)
+        if value.get('retired') and not value.get('retired_removed'):
+            retirement = w.recorded_retirement(value)
+            if w.exists(retirement):
+                retirement.rmdir()
+                w.sync_directory(retirement.parent)
+            value['retired_removed'] = True
         if 'undo_start' in value:
             for field in ('trash','source_trash','replaced'):
                 item=value.get(field)

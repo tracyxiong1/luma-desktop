@@ -175,7 +175,5 @@ def restore_entry(selected):
         raise ValueError('The original folder is no longer available.') from error
     if not stat.S_ISDIR(parent_identity['mode']) or (not home and not parent.is_relative_to(base)):
         raise ValueError('The original folder is no longer available.')
-    if parent_identity['dev'] != current['identity']['dev']:
-        raise ValueError('The original folder is now on a different filesystem.')
     current['trash_directories'] = directory_bindings(current)
     return current, parent/original.name, parent_identity
