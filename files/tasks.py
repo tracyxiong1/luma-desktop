@@ -20,7 +20,7 @@ BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual 
 READ_ONLY_TASK_REQUESTS = ('history', 'history_page', 'inspect_recovery')
 
 def operation_name(operation):
-    return 'New folder' if operation == 'mkdir' else operation
+    return {'mkdir': 'New folder', 'restore_trash': 'Restore from Trash'}.get(operation, operation)
 
 
 class FileTasks(QObject):
@@ -46,6 +46,9 @@ class FileTasks(QObject):
         self._deferred_journal = None
         self._details_request = None
         self._result_targets = {}
+        self._trash_request = None
+        self._trash_view = {}
+        self._trash_targets = {}
         self._queue_view = None
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
@@ -133,6 +136,54 @@ class FileTasks(QObject):
         if not (target := self._result_targets.get(item_id)):
             return False
         return self.browser.reveal_task_result(target['path'], target['identity'])
+
+    @Property('QVariantMap', notify=changed)
+    def trashView(self):
+        return dict(self._trash_view, loading=self._trash_request is not None)
+
+    @Slot(int)
+    def showTrashPage(self, page):
+        if self.closing or self._trash_request is not None or page < 0:
+            return
+        request = self._trash_request = str(uuid.uuid4())
+
+        def returned(events):
+            if self._trash_request != request:
+                return
+            self._trash_request = None
+            snapshot = next((event for event in events if event.get('event') == 'trash_page'
+                             and event['request_id'] == request), None)
+            self._trash_targets.clear()
+            if snapshot is None:
+                self._trash_view = dict(error='Trash could not be read. Refresh to try again.')
+                return
+            rows = []
+            for position, item in enumerate(snapshot['items']):
+                item_id = str(uuid.uuid4())
+                original = item.get('original', '')
+                if original:
+                    self._trash_targets[item_id] = item
+                rows.append(dict(id=item_id, position=position, name=display(Path(original or item['path']).name),
+                                 location=display(original), deleted=item.get('deletion', ''),
+                                 can_restore=bool(original)))
+            self._trash_view = dict(page=snapshot['page'], pages=snapshot['pages'], total=snapshot['total'], items=rows)
+
+        self.sidecar(dict(operation='trash_page', id=request, page=page), returned)
+
+    @Slot()
+    def dismissTrash(self):
+        self._trash_request = None
+        self._trash_view = {}
+        self._trash_targets.clear()
+        self.changed.emit()
+
+    @Slot(str, result=bool)
+    def restoreTrashItem(self, item_id):
+        if self.closing or self._trash_request is not None or not (item := self._trash_targets.get(item_id)):
+            return False
+        self._message = ''
+        self.enqueue('restore_trash', [item])
+        return True
 
     @Property(int,notify=changed)
     def queuedCount(self):return len(self._pending)

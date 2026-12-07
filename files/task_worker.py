@@ -637,10 +637,12 @@ class Task:
 
         return to_trash(source, commit, lambda item: self.update(**{field: item}))
 
-    def restore(self, item, destination, *, expected_source=None, expected_contents=None, allow_missing_info=False):
+    def restore(self, item, destination, *, expected_source=None, expected_contents=None,
+                allow_missing_info=False, publish_to_destination=False):
         def commit(source, target):
             self.mutate(source, target, dict(action='restore', item=item),
-                        expected_source=expected_source or item.get('identity'), expected_contents=expected_contents)
+                        expected_source=expected_source or item.get('identity'), expected_contents=expected_contents,
+                        publish_to_destination=publish_to_destination)
 
         restore_trash(item, destination, commit, allow_missing_info=allow_missing_info)
 
@@ -793,6 +795,21 @@ class Task:
         if request.get('preflight_error'):raise ValueError(request['preflight_error'])
         if request['operation'] == 'mkdir':
             self.create_folder(request)
+            return
+        if request['operation'] == 'restore_trash':
+            from trash_entries import restore_entry
+            item, destination, _ = restore_entry(request['trash_entry'])
+            if str(destination) != request['destination']:
+                raise ValueError('The original folder changed. Refresh Trash and try again.')
+            self.open_destination_parent(destination.parent, request['target_parent_identity'],
+                                         'The original folder changed. Refresh Trash and try again.')
+            if exists(destination):
+                raise ValueError('The original location is occupied. The item remains in Trash.')
+            self.channel.poll()
+            self.update('committing')
+            self.restore(item, destination, publish_to_destination=True)
+            step = self.value['mutations'][-1]
+            self.update('completed', output_identity=step['result_identity'], message='Restored from Trash.')
             return
         operation=request['operation'];source=absolute_item(request['source'])
         self.value['source']=source
@@ -1047,6 +1064,13 @@ def main():
         if page is None:
             raise ValueError('Invalid batch history page.')
         channel.emit(event='queue_page', **queue_snapshot(directory, page))
+        return 0
+    if request['operation'] == 'trash_page':
+        from trash_entries import snapshot
+        page = request['page']
+        if type(page) is not int or page < 0:
+            raise ValueError('Invalid Trash page.')
+        channel.emit(event='trash_page', request_id=request['id'], **snapshot(channel, page))
         return 0
     if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details','abandon_dispatch'):
         import file_queue

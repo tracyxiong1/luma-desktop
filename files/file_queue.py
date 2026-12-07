@@ -272,12 +272,13 @@ def history_view(directory, idle=False, page=None):
 
 def enqueue(request,channel,directory):
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
-    if operation not in ('copy','move','rename','trash','mkdir'):raise ValueError('Unknown batch operation')
+    if operation not in ('copy','move','rename','trash','mkdir','restore_trash'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     batch_rename = request.get('batch_rename_folder')
     if operation == 'rename' and len(items) != 1 and batch_rename is None:
         raise ValueError('Rename one item at a time')
     if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
+    if operation == 'restore_trash' and len(items) != 1:raise ValueError('Restore one Trash item at a time')
     duplicate = request.get('duplicate_folder')
     clipboard = request.get('clipboard_destination')
     in_place = duplicate if batch_rename is None else batch_rename
@@ -330,6 +331,13 @@ def enqueue(request,channel,directory):
             destination = w.folder_creation_destination(item)
             child = dict(id=str(uuid.uuid4()), operation=operation, destination=str(destination),
                          name=item['name'], folder=item['folder'], folder_identity=item['folder_identity'])
+            rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
+            continue
+        if operation == 'restore_trash':
+            from trash_entries import restore_entry
+            current, destination, parent = restore_entry(item)
+            child = dict(id=str(uuid.uuid4()), operation=operation, source=current['path'],
+                         destination=str(destination), trash_entry=item, target_parent_identity=parent)
             rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
             continue
         source=os.path.abspath(item['source'])
@@ -720,7 +728,7 @@ def details(request,channel,directory):
             if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
             destination = child.get('destination', '')
             result = None
-            if (actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir')
+            if (actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
                     and (path := receipt.get('destination')) and (identity := receipt.get('output_identity'))):
                 destination = path
                 result = dict(path=path, identity=identity)

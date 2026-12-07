@@ -24,7 +24,7 @@ ApplicationWindow {
         : browser.busy ? qsTr("Loading…") : browser.status
     readonly property bool taskDialogOpen: operationDialog.visible || conflictDialog.visible || closeTask.visible
         || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
-        || batchRenameDialog.visible
+        || batchRenameDialog.visible || trashBrowser.visible
     readonly property bool chromeBlocked: taskDialogOpen || propertiesDialog.visible || fileMenu.visible
         || tabMenu.visible || navigationHistory.visible
     readonly property bool canChangeView: active && !chromeBlocked && !previewDialog.visible
@@ -87,6 +87,11 @@ ApplicationWindow {
         if (!fileTasks.showBatchResult(itemId)) return
         fileTasks.dismissBatch()
         queueDialog.close()
+        Qt.callLater(root.focusFiles)
+    }
+    function restoreTrashItem(itemId) {
+        if (!fileTasks.restoreTrashItem(itemId)) return
+        trashBrowser.close()
         Qt.callLater(root.focusFiles)
     }
     function openNameFilter() {
@@ -2345,6 +2350,96 @@ ApplicationWindow {
         ToolTip.visible: root.compactWidth && hovered && enabled
     }
     FileTaskDialog {
+        id: trashBrowser
+        title: qsTr("Trash")
+        standardButtons: Dialog.Close
+        readonly property var view: fileTasks.trashView
+        readonly property int page: view.page || 0
+        readonly property int pages: view.pages || 1
+        onOpened: fileTasks.showTrashPage(0)
+        onClosed: fileTasks.dismissTrash()
+        onPageChanged: Qt.callLater(trashContents.view.positionViewAtBeginning)
+        contentItem: ColumnLayout {
+            RowLayout {
+                parent: trashBrowser.shortPanel ? trashBrowser.shortPager : trashBrowser.contentItem
+                Layout.fillWidth: true
+                PageButton {
+                    id: trashPrevious
+                    label: qsTr("Previous")
+                    symbol: "‹"
+                    enabled: !trashBrowser.view.loading && trashBrowser.page > 0
+                    onClicked: fileTasks.showTrashPage(trashBrowser.page - 1)
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("%1 of %2").arg(trashBrowser.page + 1).arg(trashBrowser.pages)
+                }
+                PageButton {
+                    id: trashNext
+                    label: qsTr("Next")
+                    symbol: "›"
+                    enabled: !trashBrowser.view.loading && trashBrowser.page + 1 < trashBrowser.pages
+                    onClicked: fileTasks.showTrashPage(trashBrowser.page + 1)
+                }
+                Button {
+                    id: trashRefresh
+                    text: root.compactWidth ? "↻" : qsTr("Refresh")
+                    Accessible.name: qsTr("Refresh Trash")
+                    enabled: !trashBrowser.view.loading
+                    onClicked: fileTasks.showTrashPage(trashBrowser.page)
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: trashBrowser.view.loading || !trashContents.view.count
+                wrapMode: Text.WordWrap
+                text: trashBrowser.view.loading ? qsTr("Checking Trash…")
+                    : trashBrowser.view.error || qsTr("Trash is empty")
+            }
+            TaskResultsView {
+                id: trashContents
+                visible: view.count > 0
+                objectName: "trash-results"
+                accessibleLabel: qsTr("Items in Trash")
+                readingContext: trashBrowser.visible ? "trash:" + trashBrowser.page : ""
+                model: trashBrowser.view.items || []
+                delegate: ColumnLayout {
+                    required property var modelData
+                    objectName: "trash-item-" + modelData.id
+                    width: ListView.view.width
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData.name
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                        font.bold: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: modelData.location || qsTr("Original location unavailable")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAnywhere
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: !!modelData.deleted
+                        text: qsTr("Deleted %1").arg(modelData.deleted.replace("T", " "))
+                        textFormat: Text.PlainText
+                    }
+                    Button {
+                        objectName: "restore-trash-" + modelData.id
+                        text: qsTr("Restore")
+                        Accessible.description: modelData.location
+                        visible: modelData.can_restore
+                        enabled: !trashBrowser.view.loading
+                        onClicked: root.restoreTrashItem(modelData.id)
+                    }
+                }
+            }
+        }
+    }
+    FileTaskDialog {
         id: batchDetailsDialog
         title: "Batch item results"
         shortHeading: qsTr("Results")
@@ -2446,6 +2541,7 @@ ApplicationWindow {
         }
     }
     Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
+    Action { id: browseTrashAction; text: qsTr("Open Trash…"); onTriggered: trashBrowser.open() }
     Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
     Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
     Action {
@@ -3144,6 +3240,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
                     CompactActionItem { objectName: "trashTask"; command: trashAction }
+                    CompactActionItem { objectName: "openTrash"; command: browseTrashAction }
                     MenuSeparator { visible: root.compactWidth; height: visible ? implicitHeight : 0 }
                     CompactActionItem { objectName: "undoTask"; included: root.compactWidth; command: undoAction }
                     CompactActionItem { objectName: "taskHistory"; included: root.compactWidth; command: historyAction }
@@ -4590,6 +4687,15 @@ ApplicationWindow {
             }
             let retryButtons = [];
             let resultButtons = [];
+            let trashRows = [];
+            if (trashBrowser.visible) {
+                for (let row of trashContents.view.contentItem.children) {
+                    if (!row.objectName || row.objectName.indexOf("trash-item-") !== 0) continue;
+                    const restore = row.children.find(item => item.objectName && item.objectName.indexOf("restore-trash-") === 0);
+                    trashRows.push({name: row.modelData.name, location: row.modelData.location,
+                        deleted: row.modelData.deleted, restore: restore && restore.visible ? box(restore) : ({})});
+                }
+            }
             const batchView = batchDetailsViewport.view;
             for (let row of batchView.contentItem.children) {
                 if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
@@ -4617,6 +4723,11 @@ ApplicationWindow {
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             fileActionsButton: box(actionsButton),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
+            fileActionsButton: box(actionsButton), trashVisible: trashBrowser.visible,
+            trashPage: trashBrowser.page, trashTotal: trashBrowser.view.total || 0,
+            trashLoading: trashBrowser.view.loading, trashRows: trashRows,
+            trashNext: trashBrowser.visible ? box(trashNext) : ({}),
+            trashClose: trashBrowser.visible ? box(trashBrowser.standardButton(Dialog.Close)) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
