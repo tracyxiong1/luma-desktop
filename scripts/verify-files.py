@@ -2425,6 +2425,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 link.symlink_to(fixture/'Readonly', target_is_directory=True)
                 show_folder(parent)
                 if remote:
+                    original_output = state()['outputs'][0]
                     remote.configure_output(640, 480, 1.5)
                     wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
                          'the folder menu will open on the narrow fractional output')
@@ -2481,6 +2482,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['contextVisible'], 'close the restored menu')
                 record('a stale folder menu closes and a full tab strip disables the new-tab entry until a slot opens')
+                if remote:
+                    remote.configure_output(original_output['width'], original_output['height'], original_output['scale'])
+                    wait(lambda: (output := state()['outputs'][0])['width'] == original_output['width']
+                         and output['height'] == original_output['height'] and output['scale'] == original_output['scale']
+                         and files()['ui']['scale'] == original_output['scale'] and not window()['layout_pending'],
+                         'the folder menu suite restores the original output before the next scenario')
                 show_folder(fixture)
             if args.context_menu:
                 source = fixture/'Context menu'
