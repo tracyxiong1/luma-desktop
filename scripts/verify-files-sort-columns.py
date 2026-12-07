@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Verify wide Files column sorting and its compact fallback with desktop input."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+
+
+def exercise(desk, home, record, screenshot):
+    directory = home/'Column Sort'
+    directory.mkdir()
+    folder, alpha, beta, gamma = 'Project Files', 'Alpha notes.txt', 'Beta artwork.png', 'Gamma brief.pdf'
+    (directory/folder).mkdir()
+    for name, size, seconds in ((alpha, 10, 300), (beta, 3, 200), (gamma, 32, 100)):
+        path = directory/name
+        path.write_bytes(b'x'*size)
+        os.utime(path, (1700000000+seconds, 1700000000+seconds))
+    desk.open_app('Files', FILES)
+    APP['navigate'](desk, directory)
+    APP['expect_tabs'](desk.run, [directory], 0)
+
+    def state():
+        return APP['files_state'](desk.run)
+
+    def view():
+        return state()['ui']
+
+    def click(box):
+        desk.click(desk.window(FILES), box)
+
+    def key(*keys):
+        desk.send('key', *keys)
+
+    def ready(index, descending, order):
+        def expected():
+            snapshot = state()
+            ui = snapshot.get('ui', {})
+            if (not snapshot['busy'] and snapshot['sort'] == index and snapshot['descending'] == descending
+                    and snapshot['generation'] == ui.get('generation')
+                    and tuple(row['name'] for row in snapshot['rows']) == order):
+                return snapshot
+
+        return wait(expected, f'field {index} in displayed order {order}')
+
+    def columns():
+        return view().get('sortColumns', [])
+
+    def column(field):
+        return wait(lambda: next((button for button in columns() if button['field'] == field), None),
+                    f'column heading {field} is visible')
+
+    def select_column(field):
+        click(column(field)['geometry'])
+
+    def selected(snapshot):
+        return [snapshot['rows'][index]['name'] for index in snapshot['selected_rows']]
+
+    def reader(snapshot):
+        return next(event['pid'] for event in reversed(snapshot['events']) if event['event'] == 'reader_started')
+
+    name_order = (folder, alpha, beta, gamma)
+    ready(0, False, name_order)
+    headings = wait(lambda: columns() if len(columns()) == 4 else None, 'all four sort headings are laid out')
+    assert [item['field'] for item in headings] == [0, 3, 2, 1]
+    assert [item['mark'] for item in headings] == ['↑', '', '', '']
+    cells = wait(lambda: next((row['detailCells'] for row in view()['visibleRows']
+                              if row['name'] == beta and row['detailCells']), None),
+                 'the wide list paints all four metadata cells')
+    assert all(abs(cells[index]['x'] - headings[index]['geometry']['x']) <= 1 for index in range(1, 4))
+    assert cells[0]['x'] > headings[0]['geometry']['x'] and cells[0]['x'] < headings[1]['geometry']['x']
+    assert all(cells[index]['width'] == headings[index]['geometry']['width'] for index in range(1, 4))
+    record('Name, Kind, Modified and Size headings line up with the displayed type, date and size cells')
+
+    row = next(row for row in view()['visibleRows'] if row['name'] == beta)
+    click(row['geometry'])
+    wait(lambda: selected(state()) == [beta], 'the original file is selected through its row')
+    select_column(1)
+    by_size = ready(1, False, (folder, beta, alpha, gamma))
+    assert selected(by_size) == [beta]
+    assert column(1)['mark'] == '↑' and not column(0)['mark']
+    select_column(1)
+    largest = ready(1, True, (folder, gamma, alpha, beta))
+    assert selected(largest) == [beta] and reader(largest) == reader(by_size) and column(1)['mark'] == '↓'
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-sort-columns.png',
+                desk.session['host_window'])
+    record('Size sorts the real listing and toggles direction without restarting its watcher or changing the selection')
+
+    actor = Accessibility(desk.session, desk.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=desk.window(FILES)['pid']), 'the original Files AT-SPI application')
+        assert actor.node('Sort by Size')['description'] == 'Sorted descending'
+        target = actor.node('Sort by Modified')
+        assert actor.request('focus', path=target['path'])
+        wait(lambda: column(2)['geometry']['focused'], 'AT-SPI focuses the real Modified button')
+        key('space')
+        oldest = ready(2, False, (folder, gamma, beta, alpha))
+        assert selected(oldest) == [beta]
+        assert actor.node('Sort by Modified')['description'] == 'Sorted ascending'
+        assert not actor.node('Sort by Size')['description']
+        record('a focused column sorts on Space and exposes the active direction through AT-SPI')
+    finally:
+        actor.close()
+
+    select_column(3)
+    kind_order = (folder, gamma, alpha, beta)
+    ready(3, False, kind_order)
+    assert column(3)['mark'] == '↑' and not column(2)['mark']
+    record('Kind sorts the visible platform file descriptions and preserves the tracked file')
+
+    key('ctrl+1')
+    wait(lambda: view().get('iconView') and not columns(), 'icon view hides the list headings')
+    assert selected(ready(3, False, kind_order)) == [beta]
+    key('ctrl+2')
+    wait(lambda: not view().get('iconView') and len(columns()) == 4, 'returning to list restores the headings')
+    assert column(3)['mark'] == '↑'
+    key('ctrl+t')
+    APP['expect_tabs'](desk.run, [directory, directory], 1)
+    ready(0, False, name_order)
+    key('ctrl+shift+Tab')
+    APP['expect_tabs'](desk.run, [directory, directory], 0)
+    assert selected(ready(3, False, kind_order)) == [beta] and column(3)['mark'] == '↑'
+    record('view changes preserve sorting and each tab restores its own sort field, direction and selection')
+
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '680', '680'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: (ui := view())['resizeFrame']['width'] < 760 and not ui['shortBrowser']
+         and not ui['sortColumns'] and not desk.window(FILES)['layout_pending'], 'the narrower window uses its compact list')
+    click(view()['sort'])
+    wait(lambda: view()['sortPopupVisible'], 'the narrow sort picker is usable')
+    key('Home', 'Return')
+    assert selected(ready(0, False, name_order)) == [beta]
+    record('the narrower list uses the existing sort picker and keeps the selected file')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-sort-columns-run-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    sources = (product/'files/Files.qml', product/'files/main.py', Path(__file__))
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
+                          'payload_sha256': bundle['payload']['sha256']},
+                  sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False, extra_args=('--profile', 'release'),
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session), ControlClient(session['runtime']) as control:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product/'target'/bundle['profile']/'luma-compositor')
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
