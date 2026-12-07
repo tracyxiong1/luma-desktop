@@ -91,7 +91,7 @@ python3 scripts/verify-files-reader.py
 
 ## 文件任务、队列与撤销
 
-选中多个项目后，按 **F2** 或选择 **Batch Rename…**，可以替换文件名中的文本。确认前可查看原名、新名与冲突，完成后可从 **Queue** 撤销整批。[批量重命名实测](../docs/verification/2026-12-07-m2-files-batch-rename-23b5b8b.md)
+选中多个项目后，按 **F2** 或选择 **Batch Rename…**。**Replace Text** 替换名称中的文本，**Add Numbers** 按当前顺序给原名加编号。确认前可查看原名、新名与冲突，完成后可从 **Queue** 撤销整批。 [文本替换实测](../docs/verification/2026-12-07-m2-files-batch-rename-23b5b8b.md) [批量编号实测](../docs/verification/2026-12-07-m2-files-batch-numbers-8effc60.md)
 
 选中文件或目录后，右键选择 **Duplicate** 或按 **Ctrl+Shift+D**，可在同一目录创建副本。窄窗口也可从 **Actions** 执行。已有同名项时使用下一编号，可在任务完成后撤销。[原地创建副本的实测记录](../docs/verification/2026-12-07-m2-files-duplicate-5cc766c.md)
 
