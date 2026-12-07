@@ -993,6 +993,8 @@ Files 的 **Icons** 按钮或 **Ctrl+1** 切换到图标网格，**List** 按钮
 
 图标网格为可见的常见位图显示缩略图，例如 PNG、JPEG 和 WebP。图片保留原比例和方向，滚动时按需加载。无法读取、损坏或超过 16 MiB 的图片显示普通图标。缩略图缓存在 Files 进程内。[图片缩略图验收](docs/verification/2026-12-07-m2-files-image-thumbnails-5d16365.md)
 
+图标视图可从工具栏选择 **Small Icons**、**Medium Icons** 或 **Large Icons**。窗口宽度小于 620 像素时，可在 **Actions** 中放大或缩小图标。调整大小时保留选区和当前浏览位置，同一配置的窗口共享大小设置。[图标大小验收](docs/verification/2026-12-07-m2-files-icon-size-a9f01f8.md)
+
 在图标网格的空白或间隙按住并拖动，可以框选多个项目。按住 **Shift** 追加，按住 **Ctrl** 切换框内项目的选中状态。拖到视口边缘会自动滚动，**Esc** 取消当前框选。[框选验证](docs/verification/2026-12-07-m2-files-grid-marquee-7004462.md)
 
 Files 也会恢复各标签的排序、隐藏项设置和仍匹配原文件身份的选中项。标签间的设置与选区各自保存。[Files 视图恢复](docs/verification/2026-11-19-m3-files-view-recovery.md)
