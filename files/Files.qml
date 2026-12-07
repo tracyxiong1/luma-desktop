@@ -84,6 +84,30 @@ ApplicationWindow {
     }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function revealMenuItem(menu) {
+        if (!menu.opened) return
+        const row = menu.itemAt(menu.currentIndex)
+        if (!row || !row.visible) return
+        const viewport = menu.contentItem
+        viewport.forceLayout()
+        viewport.positionViewAtIndex(menu.currentIndex, ListView.Contain)
+        // Hidden entries can leave a partial row after the index-based scroll.
+        const top = row.mapToItem(viewport, 0, 0).y
+        if (top < 0) viewport.contentY += top
+        else if (top + row.height > viewport.height)
+            viewport.contentY += top + row.height - viewport.height
+    }
+    function focusMenuFrom(menu, start, direction) {
+        for (let step = 0; step < menu.count; ++step) {
+            const index = (start + step * direction + menu.count) % menu.count
+            const item = menu.itemAt(index)
+            if (!item || !item.text || !item.enabled || !item.visible) continue
+            menu.currentIndex = index
+            item.forceActiveFocus(Qt.TabFocusReason)
+            Qt.callLater(root.revealMenuItem, menu)
+            return
+        }
+    }
     function showTaskResult(itemId) {
         if (!fileTasks.showBatchResult(itemId)) return
         fileTasks.dismissBatch()
@@ -167,14 +191,31 @@ ApplicationWindow {
     }
     component ContextAction: MenuItem {
         required property bool included
+        property Menu keyboardMenu: fileMenu
         visible: included
         height: included ? implicitHeight : 0
+
+        function pressActionKey(event) {}
+        Keys.onPressed: event => {
+            const key = event.key
+            if (key === Qt.Key_Up || key === Qt.Key_Down) {
+                const direction = key === Qt.Key_Up ? -1 : 1
+                root.focusMenuFrom(keyboardMenu, keyboardMenu.currentIndex + direction, direction)
+                event.accepted = true
+            } else if (key === Qt.Key_Home || key === Qt.Key_End) {
+                const first = key === Qt.Key_Home
+                root.focusMenuFrom(keyboardMenu, first ? 0 : keyboardMenu.count - 1, first ? 1 : -1)
+                event.accepted = true
+            } else {
+                pressActionKey(event)
+            }
+        }
     }
     component ContentMenuAction: ContextAction {
         required property Menu owner
         required property bool inputValid
+        keyboardMenu: owner
         property bool terminalFolder: false
-        property bool compactNavigation: false
         property int row: -1
         property string handle: ""
         property int activationKey: 0
@@ -210,19 +251,7 @@ ApplicationWindow {
         onClicked: if (!activationKey) finishActivation()
         onCanceled: cancelActivation()
         onActiveFocusChanged: if (!activeFocus && activationKey) cancelActivation()
-        Keys.onPressed: event => {
-            if (compactNavigation && (event.key === Qt.Key_Up || event.key === Qt.Key_Down)) {
-                const direction = event.key === Qt.Key_Up ? -1 : 1
-                owner.focusFrom(owner.currentIndex + direction, direction)
-                event.accepted = true
-                return
-            }
-            if (compactNavigation && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
-                const first = event.key === Qt.Key_Home
-                owner.focusFrom(first ? 0 : owner.count - 1, first ? 1 : -1)
-                event.accepted = true
-                return
-            }
+        function pressActionKey(event) {
             if (!isActivationKey(event.key)) return
             event.accepted = true
             if (!event.isAutoRepeat) beginActivation(event.key)
@@ -396,11 +425,17 @@ ApplicationWindow {
     Menu {
         id: fileMenu
         popupType: Popup.Item
+        margins: 8
+        width: Math.min(implicitWidth, root.width - 16)
+        height: Math.min(implicitHeight, root.contentItem.height - 16)
+        onAvailableHeightChanged: Qt.callLater(revealCurrent)
         property int row: -1
         property int directoryGeneration: -1
         property var originalSelection: []
         property var actions: ({})
         readonly property bool backgroundMenu: row === -1
+
+        function revealCurrent() { root.revealMenuItem(fileMenu) }
 
         function openAt(index, point) {
             if (!root.active || root.chromeBlocked || previewDialog.visible || browser.busy || listing.Drag.active)
@@ -432,14 +467,7 @@ ApplicationWindow {
             function onChanged() { if (!fileMenu.current()) fileMenu.close() }
             function onPathChanged() { fileMenu.close() }
         }
-        onOpened: {
-            for (let i = 0; i < count; ++i) {
-                const item = itemAt(i)
-                if (!item.text || !item.visible || !item.enabled) continue
-                currentIndex = i
-                break
-            }
-        }
+        onOpened: root.focusMenuFrom(fileMenu, 0, 1)
         onClosed: Qt.callLater(() => {
             if (visible) return
             defaultOpen.cancelActivation()
@@ -3743,19 +3771,11 @@ ApplicationWindow {
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
     component CompactMenuItem: ContextAction {
         included: true
+        keyboardMenu: actionsMenu
         readonly property color labelColor: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
         palette.windowText: labelColor
         palette.text: labelColor
         hoverEnabled: false
-        Keys.onDownPressed: actionsMenu.focusFrom(actionsMenu.currentIndex + 1, 1)
-        Keys.onUpPressed: actionsMenu.focusFrom(actionsMenu.currentIndex - 1, -1)
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
-                const first = event.key === Qt.Key_Home
-                actionsMenu.focusFrom(first ? 0 : actionsMenu.count - 1, first ? 1 : -1)
-                event.accepted = true
-            }
-        }
     }
     component CompactActionItem: CompactMenuItem {
         id: actionItem
@@ -4324,31 +4344,8 @@ ApplicationWindow {
                     property int historyDirection: 0
                     property int directoryGeneration: -1
                     onAboutToShow: directoryGeneration = browser.generation
-                    function revealCurrent() {
-                        if (!opened) return
-                        const row = itemAt(currentIndex)
-                        if (!row) return
-                        const viewport = contentItem
-                        viewport.forceLayout()
-                        viewport.positionViewAtIndex(currentIndex, ListView.Contain)
-                        // Hidden short-only items can leave a partial row after Qt's index-based scroll.
-                        const top = row.mapToItem(viewport, 0, 0).y
-                        if (top < 0) viewport.contentY += top
-                        else if (top + row.height > viewport.height)
-                            viewport.contentY += top + row.height - viewport.height
-                    }
-                    function focusFrom(start, direction) {
-                        for (let step = 0; step < count; ++step) {
-                            const index = (start + step * direction + count) % count
-                            const candidate = itemAt(index)
-                            if (!candidate || !candidate.text || !candidate.enabled || !candidate.visible) continue
-                            currentIndex = index
-                            candidate.forceActiveFocus(Qt.TabFocusReason)
-                            Qt.callLater(revealCurrent)
-                            break
-                        }
-                    }
-                    onOpened: focusFrom(0, 1)
+                    function revealCurrent() { root.revealMenuItem(actionsMenu) }
+                    onOpened: root.focusMenuFrom(actionsMenu, 0, 1)
                     onClosed: {
                         Qt.callLater(function() {
                             if (!actionsMenu.visible) actionsTerminal.cancelActivation()
@@ -4448,7 +4445,6 @@ ApplicationWindow {
                         inputValid: browser.canOpenTerminal && !browser.busy
                                     && actionsMenu.directoryGeneration === browser.generation
                         terminalFolder: true
-                        compactNavigation: true
                         text: qsTr("Open Current Folder in Terminal")
                         included: true
                         enabled: browser.canOpenTerminal
@@ -5938,6 +5934,8 @@ ApplicationWindow {
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
+            contextMoving: fileMenu.opened && fileMenu.contentItem.moving,
+            contextViewport: fileMenu.opened ? box(fileMenu.contentItem) : ({}),
             propertiesVisible: propertiesDialog.visible,
             properties: propertiesDialog.visible ? propertiesDialog.snapshot : ({}),
             propertiesShowOriginal: propertiesDialog.visible && propertiesShowOriginal.visible ? box(propertiesShowOriginal) : ({}),

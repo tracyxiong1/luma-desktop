@@ -63,6 +63,7 @@ def main():
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
+    parser.add_argument('--context-menu-resize', action='store_true', help='shrink and scroll an open Files row menu')
     parser.add_argument('--duplicate', action='store_true', help='duplicate selected files and folders through real input')
     parser.add_argument('--properties', action='store_true', help='inspect live file properties with keyboard and pointer')
     parser.add_argument('--batch-rename', action='store_true', help='preview, rename and undo real selected items')
@@ -2076,7 +2077,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('mixed selection previews only its file and a live insert updates its navigation')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-            if (args.context_menu or args.copy_location or args.folder_new_tab or args.duplicate
+            if (args.context_menu or args.context_menu_resize or args.copy_location or args.folder_new_tab or args.duplicate
                     or args.properties or args.batch_rename):
                 def selected_names():
                     value = files()
@@ -2144,6 +2145,84 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('type', '--clearmodifiers', str(path))
                     ev('key', 'Return')
                     loaded(path)
+
+            if args.context_menu_resize:
+                source = fixture/'Short context menu'
+                source.mkdir()
+                item = source/'Inspect me.txt'
+                item.write_text('Original Properties target\n')
+                show_folder(source)
+                original_output = state()['outputs'][0]
+
+                def resize_context_output(width, height, scale):
+                    # Host resize can reach the short work area while keeping the authenticated input lease.
+                    subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']),
+                                    str(round(width*scale)), str(round(height*scale))],
+                                   env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                                   check=True, timeout=5)
+                    wait(lambda: (output := state()['outputs'][0])['width'] == width and output['height'] == height
+                         and output['scale'] == scale and files()['ui']['scale'] == scale
+                         and not window()['layout_pending'], f'the original window settles on the {width} × {height} output')
+
+                def context_focus():
+                    return next((row['text'] for row in files()['ui']['contextEntries']
+                                 if row['geometry']['focused']), None)
+
+                def properties_in_view(*, focused):
+                    ui = files()['ui']
+                    outer = ui['contextGeometry']
+                    if not ui['contextVisible'] or not outer or outer['y'] < 0:
+                        return None
+                    if outer['y'] + outer['height'] > window()['height'] + 1:
+                        return None
+                    viewport = ui.get('contextViewport') or outer
+                    return next((row['geometry'] for row in ui['contextEntries'] if row['text'] == 'Properties'
+                                 and (not focused or row['geometry']['focused'])
+                                 and row['geometry']['y'] >= viewport['y']
+                                 and row['geometry']['y'] + row['geometry']['height'] <= viewport['y'] + viewport['height']), None)
+
+                def check_properties():
+                    properties = wait(lambda: (ui := files()['ui'])['propertiesVisible'] and ui['properties'],
+                                      'Properties opens for the original selected file')
+                    assert properties['name'] == item.name
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['propertiesVisible'] and files()['ui']['listingFocused'],
+                         'Properties closes back to the same file list')
+
+                choose(item.name, False)
+                ev('key', 'shift+F10')
+                wait(context_focus, 'the context menu starts with a focused command')
+                for _ in range(18):
+                    current = context_focus()
+                    if current == 'Properties':
+                        break
+                    ev('key', 'Down')
+                    wait(lambda: (name := context_focus()) and name != current, 'focus moves to another menu command')
+                assert context_focus() == 'Properties'
+                resize_context_output(320, 240, original_output['scale'])
+                wait(lambda: properties_in_view(focused=True), 'shrinking the desktop keeps the focused menu action in view')
+                ev('key', 'Return')
+                check_properties()
+                record('shrinking an open row menu keeps the focused Properties visible and activates the original file')
+
+                show_row_menu(item.name)
+                outer = wait(lambda: files()['ui']['contextGeometry'], 'the short row menu has visible bounds')
+                ev('mousemove', *box_point(outer))
+                for _ in range(12):
+                    if properties_in_view(focused=False):
+                        break
+                    first_y = files()['ui']['contextEntries'][0]['geometry']['y']
+                    ev('click', 5)
+                    wait(lambda: files()['ui']['contextEntries'][0]['geometry']['y'] != first_y,
+                         'the delivered wheel step scrolls the menu')
+                    menu_item('Properties')
+                menu_item('Properties')
+                click_box(wait(lambda: not files()['ui'].get('contextMoving') and properties_in_view(focused=False),
+                               'wheel scrolling settles with the last action fully in view'))
+                check_properties()
+                record('the wheel scrolls the short menu to a clickable final action')
+                resize_context_output(original_output['width'], original_output['height'], original_output['scale'])
+                show_folder(fixture)
 
             if args.batch_rename:
                 source = fixture/'Batch rename'
