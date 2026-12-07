@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -77,7 +78,7 @@ def connected(run, session, remote_input):
                 remote.close(control)
 
 
-def exercise(base, remote_input, record):
+def exercise(base, remote_input, record, launch, verify_runtime=None):
     home, profile = base/'home', base/'profile'
     alpha, beta, gamma = (home/name for name in ('Alpha', 'Beta', 'Gamma'))
     for folder, names in ((alpha, ('Report 1.txt', 'Report 2.txt', '.hidden')), (beta, ('Plain.txt',)),
@@ -133,9 +134,11 @@ def exercise(base, remote_input, record):
 
     flags = dict(demo=False, remote=remote_input, restore_apps=True, extra_args=('--profile', 'release'))
     run = base/'before'
-    with HELPERS.launch(run, home, profile, **flags) as (process, session):
+    with launch(run, home, profile, **flags) as (process, session):
         with connected(run, session, remote_input) as desk:
             primary, secondary = visible(desk, alpha), visible(desk, gamma)
+            if verify_runtime:
+                verify_runtime(session, primary['pid'])
             APP.expect_tabs(run, [alpha,beta], 0)
             APP.expect_tabs(run, [gamma], 0, slot=2)
             view(1, alpha, '', ['Report 1.txt','Report 2.txt'])
@@ -166,9 +169,11 @@ def exercise(base, remote_input, record):
     replacement.write_text('different file identity\n')
     replacement.replace(alpha/'Report 2.txt')
     run = base/'restored'
-    with HELPERS.launch(run, home, profile, **flags) as (process, session):
+    with launch(run, home, profile, **flags) as (process, session):
         with connected(run, session, remote_input) as desk:
             primary = visible(desk, beta)
+            if verify_runtime:
+                verify_runtime(session, primary['pid'])
             view(1, beta, 'Still absent', [])
             assert state(1)['ui']['nameFilterOpen']
             view(2, gamma, 'Note', ['Note.txt'])
@@ -188,23 +193,47 @@ def exercise(base, remote_input, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-filter-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    paths = ('files/main.py','files/Files.qml','files/tab_session.py','scripts/verify-files-filter-recovery.py')
-    hashes = lambda: {path:sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
+    fault_sources = ('files/tab_session.py', 'scripts/application_content.py', 'scripts/profile_record.py')
+    paths = ('files/main.py', 'files/Files.qml', *fault_sources)
+    verifier = 'scripts/verify-files-filter-recovery.py'
+    product, launch, manifest, verify_runtime = ROOT, HELPERS.launch, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        product, manifest, launch = HELPERS.installed_launch(store, name)
+        checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+
+        def verify_runtime(session, pid):
+            checks['verify_compositor'](session, product, manifest)
+            checks['verify_qt'](pid, product, 'files/main.py')
+
+    def hashes():
+        return {**{path: sha256((product/path).read_bytes()).hexdigest() for path in paths},
+                verifier: sha256((ROOT/verifier).read_bytes()).hexdigest()}
+
     reference = lambda: [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1','/tmp/.X1-lock')]
     before = reference()
     results = dict(passed=False, checks=[], sources=hashes(), remote_input=args.remote_input)
+    if manifest is not None:
+        results['bundle'] = manifest
 
     def record(name):
         print(name, flush=True)
         results['checks'].append(name)
 
     try:
+        # The injected write failure uses the verifier's import of TabSession.
+        for path in fault_sources:
+            assert sha256((ROOT/path).read_bytes()).hexdigest() == results['sources'][path], path
         checkpoint_fault(base/'checkpoint', record)
-        exercise(base, args.remote_input, record)
+        exercise(base, args.remote_input, record, launch, verify_runtime)
         assert reference() == before and results['sources'] == hashes()
+        if manifest is not None:
+            assert Releases(Path(store)).validate(name) == (product, manifest)
+            results['sealed_after_run'] = True
         results['passed'] = True
     except Exception:
         results['error'] = traceback.format_exc()
