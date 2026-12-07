@@ -47,7 +47,7 @@ _receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loa
 import shiboken6
 
 
-MAX_HISTORY_SELECTIONS = 16
+MAX_HISTORY_VIEWS = 16
 ICON_SIZES = ('small', 'medium', 'large')
 
 
@@ -66,6 +66,20 @@ class NavigationProbe:
     selection_revision: int | None = None
     link_identity: dict | None = None
     target_identity: dict | None = None
+
+
+@dataclass(frozen=True)
+class VisitView:
+    selection: SelectionState | None = None
+    name_filter: str = ''
+
+
+@dataclass(frozen=True)
+class ClosedTab:
+    index: int
+    state: TabState
+    name_filter: str
+    history_views: dict[int, VisitView]
 
 
 @dataclass
@@ -93,7 +107,7 @@ class Tab:
     saved_selection: SelectionState | None = None
     selection_pending: bool = False
     selection_dirty: bool = False
-    history_selections: dict[int, SelectionState] = field(default_factory=dict)
+    history_views: dict[int, VisitView] = field(default_factory=dict)
     name_filter: str = ''
     unfiltered_rows: tuple | None = None
 
@@ -1160,23 +1174,24 @@ class Browser(QAbstractListModel):
         tab = self.current
         if tab.directory_identity is not None and not tab.selection_pending:
             self.capture_selection(tab, force=True)
-            tab.history_selections.pop(tab.position, None)
-            tab.history_selections[tab.position] = tab.saved_selection
-            if len(tab.history_selections) > MAX_HISTORY_SELECTIONS:
-                del tab.history_selections[next(iter(tab.history_selections))]
+        if tab.saved_selection is not None or tab.name_filter:
+            tab.history_views[tab.position] = VisitView(tab.saved_selection, tab.name_filter)
 
         self.cancel()
         self._favorite_error = ''
         if history_position is None:
             history = tab.history[:tab.position+1] + [path]
             discarded = max(0, len(history) - MAX_HISTORY_ENTRIES)
-            tab.history_selections = {index - discarded: selection for index, selection in tab.history_selections.items()
-                                      if discarded <= index <= tab.position}
+            tab.history_views = {index - discarded: view for index, view in tab.history_views.items()
+                                 if discarded <= index <= tab.position}
             tab.history = history[discarded:]
             tab.position = len(tab.history)-1
         else:
             tab.position = history_position
-        selection = tab.history_selections.get(tab.position)
+        view = tab.history_views.pop(tab.position, VisitView())
+        if len(tab.history_views) > MAX_HISTORY_VIEWS:
+            del tab.history_views[next(iter(tab.history_views))]
+        selection = view.selection
         if reveal_entry is not None:
             selection = SelectionState((reveal_entry,), reveal_entry, reveal_entry)
             tab.hidden |= reveal_entry[0].startswith('.')
@@ -1184,7 +1199,7 @@ class Browser(QAbstractListModel):
         if had_rows:
             self.beginResetModel()
         tab.rows, tab.selected, tab.error = [], None, ''
-        tab.name_filter, tab.unfiltered_rows = '', None
+        tab.name_filter, tab.unfiltered_rows = view.name_filter, None
         tab.selected_row, tab.read_only = -1, False
         tab.directory_identity = tab.directory_entry_identity = None
         tab.parent_reveal = parent_reveal
@@ -1643,8 +1658,10 @@ class Browser(QAbstractListModel):
     def reopenClosedTab(self):
         if not self.canReopenClosedTab:
             return False
-        index, state = self._closed_tabs.pop()
-        self.insert_tab(min(index, len(self._tabs)), Tab.from_state(self._next_id, state))
+        closed = self._closed_tabs.pop()
+        tab = Tab.from_state(self._next_id, closed.state)
+        tab.name_filter, tab.history_views = closed.name_filter, closed.history_views
+        self.insert_tab(min(closed.index, len(self._tabs)), tab)
         return True
 
     @Slot(result=bool)
@@ -1656,7 +1673,10 @@ class Browser(QAbstractListModel):
                 self.capture_selection(tab, force=True)
             history, position = bounded_history(tab.history, tab.position)
             state = TabState(history, position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
-            self._closed_tabs.append((self._active, state))
+            start = tab.position - position
+            views = {index - start: view for index, view in tab.history_views.items()
+                     if start <= index < start + len(history)}
+            self._closed_tabs.append(ClosedTab(self._active, state, tab.name_filter, views))
         self.cancel()
         self.beginResetModel()
         self._tabs.pop(self._active)
