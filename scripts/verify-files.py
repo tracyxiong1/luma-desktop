@@ -75,6 +75,7 @@ def main():
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--tab-accessibility', action='store_true', help='verify keyboard and AT-SPI across sixteen Files tabs')
     parser.add_argument('--tab-context', action='store_true', help='close related tabs through their real menus and reopen them')
+    parser.add_argument('--tab-search', action='store_true', help='search the open folder tabs and activate an actual matching path')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -857,6 +858,85 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             ev('key','ctrl+w');wait(lambda:len(files()['tabs'])==1 and not files()['busy'],'close active tab leaves original window')
             assert window()['id']==original['id']and files()['hidden']
             record('actual New/Switch/Close tab shortcuts retain independent paths and hidden-file preferences')
+            if args.tab_search:
+                first = fixture/'Alpha Project'/'Shared Name'
+                second = fixture/'Beta [Build]'/'Shared Name'
+                last = fixture/'Current Folder'
+                folders = [fixture, first, second, last]
+                for index, folder in enumerate(folders[1:], 1):
+                    folder.mkdir(parents=True)
+                    (folder/f'Page-{index}.txt').touch()
+                    ev('key', 'ctrl+t')
+                    wait(lambda: files()['active'] == index and not files()['busy'], 'the new tab has its own reader')
+                    ev('key', 'ctrl+l')
+                    ev('type', '--clearmodifiers', str(folder))
+                    ev('key', 'Return')
+                    loaded(folder)
+
+                def matching(term, paths):
+                    expected = list(map(str, paths))
+                    return wait(lambda: (ui := files()['ui'])['tabMenuOpened'] and ui['tabSearchText'] == term
+                                and [entry['path'] for entry in ui['tabChoices']] == expected and ui,
+                                f'tab search returns the expected paths for {term!r}')
+
+                before = reader_view(loaded(last))
+                click('tabPicker')
+                menu = matching('', folders)
+                assert menu['tabChoices'][-1]['geometry']['focused']
+                ev('key', 'Tab')
+                wait(lambda: files()['ui']['tabSearch'].get('focused'), 'Tab reaches the search field')
+                ev('type', '--clearmodifiers', 'SHARED name')
+                menu = matching('SHARED name', [first, second])
+                assert len({entry['name'] for entry in menu['tabChoices']}) == 2
+                assert reader_view(loaded(last)) == before
+                ev('key', 'Down')
+                wait(lambda: matching('SHARED name', [first, second])['tabChoices'][0]['geometry']['focused'],
+                     'Down reaches the first matching tab')
+                ev('key', 'Down')
+                wait(lambda: matching('SHARED name', [first, second])['tabChoices'][1]['geometry']['focused'],
+                     'Down reaches the second matching tab')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['tabMenuOpened'] and files()['ui']['tabPicker']['focused'],
+                     'Escape returns focus to the Tabs button')
+                assert reader_view(loaded(last)) == before
+                record('case-insensitive search lists same-name paths in tab order and Escape keeps the original reader')
+
+                ev('key', 'ctrl+shift+F' if remote else 'ctrl+shift+f')
+                wait(lambda: matching('', folders)['tabSearch']['focused'], 'the search shortcut starts with an empty field')
+                ev('type', '--clearmodifiers', 'not present')
+                assert matching('not present', [])['tabSearchEmpty']
+                ev('key', 'Return')
+                assert matching('not present', [])['tabSearch']['focused'] and reader_view(loaded(last)) == before
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', '[build]')
+                matching('[build]', [second])
+                ev('key', 'Return')
+                assert [row['name'] for row in loaded(second)['rows']] == ['Page-2.txt']
+                record('the shortcut focuses search, an empty result keeps the menu open and Enter activates a literal parent-path match')
+
+                output = state()['outputs'][0]
+                resize_file_output(320, 240, output['scale'])
+                wait(lambda: files()['ui']['shortBrowser'], 'Files enters the short layout')
+                click('tabPicker')
+                menu = matching('', folders)
+                assert menu['tabChoices'][2]['checked']
+                click_box(menu['tabSearch'])
+                wait(lambda: files()['ui']['tabSearch'].get('focused'), 'the short search field accepts pointer focus')
+                ev('type', '--clearmodifiers', 'alpha project')
+                menu = matching('alpha project', [first])
+                field, row, viewport = menu['tabSearch'], menu['tabChoices'][0]['geometry'], menu['tabMenuViewport']
+                assert field['y'] + field['height'] <= row['y'] and row['y'] + row['height'] <= viewport['y'] + viewport['height'] + 1
+                click_box(row)
+                assert [entry['name'] for entry in loaded(first)['rows']] == ['Page-1.txt']
+                wait(lambda: files()['ui']['listingFocused'], 'the short layout returns focus to the file list')
+                record('the short picker keeps both search and its result reachable through the pointer at 320×240')
+                resize_file_output(output['width'], output['height'], output['scale'])
+                ev('key', 'ctrl+Tab', 'ctrl+Tab')
+                loaded(last)
+                for count in range(3, 0, -1):
+                    ev('key', 'ctrl+w')
+                    wait(lambda: len(files()['tabs']) == count, 'the tab fixture closes its own tabs')
+                loaded(fixture)
             if args.tab_context:
                 folders = [fixture, fixture/'Empty', fixture/'Readonly', fixture/'Folder link']
                 reopen_key = 'ctrl+shift+T' if remote else 'ctrl+shift+t'

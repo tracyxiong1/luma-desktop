@@ -919,6 +919,12 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut {
+        sequence: "Ctrl+Shift+F"
+        enabled: tabPicker.visible && root.canChangeView && !listing.Drag.active && !tabs.Drag.active
+        autoRepeat: false
+        onActivated: tabPicker.openTabs(true)
+    }
+    Shortcut {
         sequence: "Alt+Left"
         onActivated: {
             if (previewDialog.opened && previewDialog.activeFocus && filePreview.kind === "pdf")
@@ -4370,11 +4376,17 @@ ApplicationWindow {
                     visible: tabButtons.count > 1
                     text: root.shortBrowser ? qsTr("Tabs") : qsTr("Tabs ▾")
                     Accessible.name: "Show folder tabs"
-                    onClicked: {
-                        if (!root.active || root.chromeBlocked || previewDialog.visible || listing.Drag.active) return
+                    function openTabs(search) {
+                        if (!root.active || !root.canChangeView || listing.Drag.active || tabs.Drag.active) return
+                        if (tabMenu.opened) {
+                            if (search) tabSearch.forceActiveFocus(Qt.ShortcutFocusReason)
+                            return
+                        }
+                        tabMenu.focusSearch = search
                         tabPicker.forceActiveFocus(Qt.OtherFocusReason)
                         tabMenu.open()
                     }
+                    onClicked: openTabs(false)
 
                     Menu {
                         id: tabMenu
@@ -4383,10 +4395,16 @@ ApplicationWindow {
                         y: tabPicker.height
                         margins: 8
                         width: Math.min(416, root.width - 16)
-                        height: Math.min(implicitHeight, 360, root.shortBrowser ? root.contentItem.height - 8
+                        topPadding: padding + tabSearch.implicitHeight + 4
+                        height: Math.min(Math.max(implicitHeight, topPadding + bottomPadding + tabSearchEmpty.height),
+                            360, root.shortBrowser ? root.contentItem.height - 8
                             : root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
                         property int requestedTab: 0
                         property int requestedContextTab: 0
+                        property bool focusSearch: false
+                        readonly property string query: tabSearch.text.trim().toLowerCase()
+                        readonly property var matches: !visible ? [] : query.length
+                            ? browser.tabs.filter(entry => entry.path.toLowerCase().includes(query)) : browser.tabs
 
                         function focusEntry(index) {
                             const entry = itemAt(index)
@@ -4412,11 +4430,20 @@ ApplicationWindow {
                             requestedContextTab = identity
                             close()
                         }
+                        function choose(identity) {
+                            if (!opened || !root.active || !identity) return
+                            requestedTab = identity
+                            close()
+                        }
                         onAboutToShow: {
                             requestedTab = 0
                             requestedContextTab = 0
+                            tabSearch.clear()
                         }
-                        onOpened: focusEntry(browser.activeTab)
+                        onOpened: {
+                            if (focusSearch) tabSearch.forceActiveFocus(Qt.ShortcutFocusReason)
+                            else focusEntry(browser.activeTab)
+                        }
                         onClosed: Qt.callLater(finish)
 
                         Connections {
@@ -4429,7 +4456,7 @@ ApplicationWindow {
                             }
                         }
                         Instantiator {
-                            model: tabMenu.visible ? browser.tabs : []
+                            model: tabMenu.matches
                             onObjectAdded: (index, item) => tabMenu.insertItem(index, item)
                             onObjectRemoved: (index, item) => tabMenu.removeItem(item)
                             delegate: MenuItem {
@@ -4454,6 +4481,11 @@ ApplicationWindow {
                                     case Qt.Key_End: next = tabMenu.count - 1; break
                                     case Qt.Key_Up: next = (index + tabMenu.count - 1) % tabMenu.count; break
                                     case Qt.Key_Down: next = (index + 1) % tabMenu.count; break
+                                    case Qt.Key_Tab:
+                                    case Qt.Key_Backtab:
+                                        tabSearch.forceActiveFocus(Qt.TabFocusReason)
+                                        event.accepted = true
+                                        return
                                     case Qt.Key_Menu:
                                     case Qt.Key_F10:
                                         if (event.key === Qt.Key_F10 && event.modifiers !== Qt.ShiftModifier) return
@@ -4497,6 +4529,47 @@ ApplicationWindow {
                                 }
                             }
                         }
+                    }
+                    TextField {
+                        id: tabSearch
+                        parent: tabMenu.contentItem.parent
+                        x: tabMenu.contentItem.x
+                        y: tabMenu.contentItem.y - height - 4
+                        width: tabMenu.contentItem.width
+                        z: 1
+                        visible: tabMenu.visible
+                        placeholderText: qsTr("Search tabs")
+                        Accessible.name: placeholderText
+                        Keys.onPressed: event => {
+                            if (inputMethodComposing) return
+                            switch (event.key) {
+                            case Qt.Key_Up:
+                                tabMenu.focusEntry(tabMenu.count - 1)
+                                break
+                            case Qt.Key_Down:
+                            case Qt.Key_Tab:
+                                tabMenu.focusEntry(0)
+                                break
+                            case Qt.Key_Return:
+                            case Qt.Key_Enter:
+                                if (!event.isAutoRepeat && tabMenu.count) tabMenu.choose(tabMenu.itemAt(0).tabEntry.id)
+                                break
+                            case Qt.Key_Escape:
+                                tabMenu.close()
+                                break
+                            default: return
+                            }
+                            event.accepted = true
+                        }
+                    }
+                    Label {
+                        id: tabSearchEmpty
+                        parent: tabMenu.contentItem.parent
+                        x: tabMenu.contentItem.x + 6
+                        y: tabMenu.contentItem.y
+                        height: implicitHeight + 4
+                        visible: tabMenu.visible && !tabMenu.matches.length
+                        text: qsTr("No matching tabs")
                     }
                 }
                 ToolButton { visible: !root.compactWidth; action: newWindowAction }
@@ -5989,7 +6062,7 @@ ApplicationWindow {
             if (tabMenu.opened) {
                 for (let index = 0; index < tabMenu.count; ++index) {
                     const item = tabMenu.itemAt(index);
-                    tabChoices.push({name: item.text, checked: item.checked, geometry: box(item)});
+                    if (item) tabChoices.push({name: item.text, path: item.tabEntry.path, checked: item.checked, geometry: box(item)});
                 }
             }
             let navigationChoices = [];
@@ -6172,6 +6245,8 @@ ApplicationWindow {
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
+            tabSearch: tabMenu.opened ? box(tabSearch) : ({}), tabSearchText: tabSearch.text,
+            tabSearchEmpty: tabMenu.opened && tabSearchEmpty.visible,
             tabContext: {opened: tabContext.opened, target: tabContext.target,
                 others: box(closeOtherTabs), right: box(closeRightTabs), rightEnabled: closeRightTabs.enabled,
                 duplicate: box(duplicateTabAction), duplicateEnabled: duplicateTabAction.enabled,
