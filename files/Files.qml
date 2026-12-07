@@ -749,7 +749,8 @@ ApplicationWindow {
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         property bool toolsOpen: false
-        readonly property bool showFind: findOpen && !toolsOpen
+        property bool outlineOpen: false
+        readonly property bool showFind: findOpen && !toolsOpen && !outlineOpen
         // Use the heading's space for Find when the viewport can show only a few lines.
         readonly property bool findReplacesHeading: shortPanel && root.height < 130 && showFind
         readonly property bool textFind: filePreview.kind === "text"
@@ -766,15 +767,17 @@ ApplicationWindow {
         readonly property bool canFind: textFind ? filePreview.status === "ready"
             : filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired
         readonly property var findView: filePreview.findView
+        readonly property var outlineView: filePreview.outlineView
         readonly property int findScope: filePreview.findScope
         readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
         onFindScopeChanged: {
-            const hadFindFocus = findOpen && findBar.activeFocus
+            const hadPanelFocus = (findOpen && findBar.activeFocus) || pdfOutline.activeFocus
             pdfRotation = 0
             pdfFitMode = "auto"
+            outlineOpen = false
             findOpen = false
             findQuery.text = ""
-            if (opened && hadFindFocus)
+            if (opened && hadPanelFocus)
                 previewPane.forceActiveFocus()
         }
         onFindViewChanged: {
@@ -807,9 +810,13 @@ ApplicationWindow {
             Button {
                 id: previewTools
                 visible: previewDialog.shortPanel
-                text: previewDialog.toolsOpen ? "Hide tools" : "Tools"
+                text: previewDialog.outlineOpen ? "Back" : previewDialog.toolsOpen ? "Hide tools" : "Tools"
+                Accessible.name: previewDialog.outlineOpen ? "Back to PDF preview" : text
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: previewDialog.setTools(!previewDialog.toolsOpen)
+                onClicked: {
+                    if (previewDialog.outlineOpen) previewDialog.closeOutline()
+                    else previewDialog.setTools(!previewDialog.toolsOpen)
+                }
             }
             Button {
                 id: previewOpenWith
@@ -822,6 +829,7 @@ ApplicationWindow {
         onRejected: filePreview.close()
         onClosed: {
             toolsOpen = false
+            outlineOpen = false
             if (filePreview.opened) filePreview.close()
             Qt.callLater(root.focusFiles)
         }
@@ -833,6 +841,7 @@ ApplicationWindow {
             autoRepeat: false
             onActivated: {
                 if (previewDialog.toolsOpen) previewDialog.setTools(false)
+                else if (previewDialog.outlineOpen) previewDialog.closeOutline()
                 else if (previewDialog.findOpen) previewDialog.closeFind()
                 else filePreview.close()
             }
@@ -860,7 +869,7 @@ ApplicationWindow {
         function focusContent() {
             const focused = root.activeFocusItem
             // A disabled navigation button can leave focus on the popup itself.
-            if (!opened || !root.active || toolsOpen || filePreview.busy
+            if (!opened || !root.active || toolsOpen || outlineOpen || filePreview.busy
                     || (focused !== previewPane && focused !== previewPane.parent))
                 return
             if (filePreview.passwordRequired) {
@@ -875,6 +884,7 @@ ApplicationWindow {
         }
         function openFind() {
             if (!canFind) return
+            if (outlineOpen) closeOutline()
             toolsOpen = false
             textFindBarLabels = textFind
             findOpen = true
@@ -899,6 +909,27 @@ ApplicationWindow {
                 filePreview.findPlainText(findQuery.text, previewText.getText(0, previewText.length))
             else
                 filePreview.findText(findQuery.text)
+        }
+        function toggleOutline() {
+            if (outlineOpen) {
+                closeOutline()
+                return
+            }
+            outlineOpen = true
+            toolsOpen = false
+            pdfOutline.focusCurrentPage()
+            pdfOutline.forceActiveFocus(Qt.OtherFocusReason)
+            filePreview.loadOutline()
+        }
+        function closeOutline() {
+            outlineOpen = false
+            filePreview.cancelOutline()
+            if (findOpen)
+                findQuery.forceActiveFocus(Qt.OtherFocusReason)
+            else {
+                previewPane.forceActiveFocus(Qt.OtherFocusReason)
+                focusContent()
+            }
         }
         function changeZoom(value, anchor) {
             const limited = Math.max(0.5, Math.min(8, value))
@@ -928,7 +959,7 @@ ApplicationWindow {
                     if (!event.isAutoRepeat)
                         previewDialog.openFind()
                     event.accepted = true
-                } else if (previewDialog.findOpen && event.key === Qt.Key_F3
+                } else if (!previewDialog.outlineOpen && previewDialog.findOpen && event.key === Qt.Key_F3
                            && (modifiers === Qt.NoModifier || modifiers === Qt.ShiftModifier)) {
                     if (!event.isAutoRepeat)
                         filePreview.stepMatch(modifiers === Qt.ShiftModifier ? -1 : 1)
@@ -966,8 +997,8 @@ ApplicationWindow {
                 parent: previewDialog.shortPanel ? shortToolsBody : previewPane
                 readonly property bool stacked: previewDialog.availableWidth < fileNavigation.implicitWidth
                                                   + documentTools.implicitWidth + previewRetry.implicitWidth + 2 * columnSpacing
-                readonly property bool fitOnFirstRow: previewDialog.availableWidth >= fileNavigation.implicitWidth
-                    + documentTools.implicitWidth + previewRetry.implicitWidth + previewPdfFit.implicitWidth + 3 * columnSpacing
+                readonly property bool pdfActionsOnFirstRow: previewDialog.availableWidth >= fileNavigation.implicitWidth
+                    + documentTools.implicitWidth + previewRetry.implicitWidth + pdfActions.implicitWidth + 3 * columnSpacing
                 Layout.fillWidth: true
                 Layout.row: 1
                 Layout.fillHeight: false
@@ -1071,21 +1102,32 @@ ApplicationWindow {
                     }
                     Item { Layout.fillWidth: true; visible: previewDialog.paged }
                 }
-                Button {
-                    id: previewPdfFit
-                    Layout.row: previewToolbar.fitOnFirstRow ? 0 : (previewToolbar.stacked ? 2 : 1)
-                    Layout.column: previewToolbar.fitOnFirstRow ? 2 : 0
+                RowLayout {
+                    id: pdfActions
+                    Layout.row: previewToolbar.pdfActionsOnFirstRow ? 0 : (previewToolbar.stacked ? 2 : 1)
+                    Layout.column: previewToolbar.pdfActionsOnFirstRow ? 2 : 0
                     Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
                     visible: filePreview.kind === "pdf" && previewDialog.showZoomTools
-                    enabled: filePreview.canZoom
-                    implicitWidth: 84
-                    text: previewDialog.fitPdfWidth ? "Fit Page" : "Fit Width"
-                    onClicked: previewDialog.fit(previewDialog.fitPdfWidth ? "page" : "width")
+                    Button {
+                        id: previewPdfFit
+                        enabled: filePreview.canZoom
+                        implicitWidth: 84
+                        text: previewDialog.fitPdfWidth ? "Fit Page" : "Fit Width"
+                        onClicked: previewDialog.fit(previewDialog.fitPdfWidth ? "page" : "width")
+                    }
+                    Button {
+                        id: previewContents
+                        enabled: previewDialog.outlineOpen || (filePreview.pages > 0 && filePreview.status === "ready")
+                        text: "Contents"
+                        checkable: true
+                        checked: previewDialog.outlineOpen
+                        onClicked: previewDialog.toggleOutline()
+                    }
                 }
                 Button {
                     id: previewRetry
                     Layout.row: 0
-                    Layout.column: previewToolbar.stacked ? 1 : (previewPdfFit.visible && previewToolbar.fitOnFirstRow ? 3 : 2)
+                    Layout.column: previewToolbar.stacked ? 1 : (pdfActions.visible && previewToolbar.pdfActionsOnFirstRow ? 3 : 2)
                     Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                     text: "Retry"
                     enabled: !filePreview.busy
@@ -1333,7 +1375,7 @@ ApplicationWindow {
                         if (visible && previewDialog.opened && !previewDialog.toolsOpen && !filePreview.busy)
                             pdfPassword.forceActiveFocus()
                     })
-                    enabled: !previewDialog.toolsOpen
+                    enabled: !previewDialog.toolsOpen && !previewDialog.outlineOpen
                     function submit() {
                         if (filePreview.busy || !pdfPassword.length) return
                         const accepted = filePreview.unlockPdf(pdfPassword.text)
@@ -1389,7 +1431,7 @@ ApplicationWindow {
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
                     visible: !filePreview.passwordRequired && (filePreview.kind === "image" || filePreview.kind === "pdf")
-                    enabled: !previewDialog.toolsOpen
+                    enabled: !previewDialog.toolsOpen && !previewDialog.outlineOpen
                     clip: true
                     acceptedButtons: Qt.NoButton
                     contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
@@ -1647,6 +1689,104 @@ ApplicationWindow {
                     color: "transparent"
                     border.width: 2
                     border.color: theme.tokens.colors.focus
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: previewDialog.outlineOpen
+                    color: theme.tokens.colors.surface
+                    ListView {
+                        id: pdfOutline
+                        anchors.fill: parent
+                        clip: true
+                        activeFocusOnTab: visible
+                        keyNavigationEnabled: true
+                        model: previewDialog.outlineView.entries
+                        Accessible.role: Accessible.List
+                        Accessible.name: "PDF contents"
+                        Accessible.description: outlineNotice.text
+                        highlightMoveDuration: 0
+                        onCountChanged: focusCurrentPage()
+                        ScrollBar.vertical: ScrollBar {}
+                        footer: Label {
+                            width: pdfOutline.width
+                            height: visible ? 24 : 0
+                            visible: pdfOutline.count > 0 && previewDialog.outlineView.limited
+                            leftPadding: 8
+                            text: "Showing the first available bookmarks."
+                            elide: Text.ElideRight
+                        }
+                        function focusCurrentPage() {
+                            if (!count) return
+                            const entry = model.findIndex(bookmark => bookmark.page === filePreview.page)
+                            currentIndex = Math.max(0, entry)
+                            positionViewAtIndex(currentIndex, ListView.Contain)
+                        }
+                        function activate(index) {
+                            if (index >= 0 && index < count && filePreview.goToPage(model[index].page))
+                                previewDialog.closeOutline()
+                        }
+                        Keys.onPressed: event => {
+                            if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return
+                            const step = Math.max(1, Math.floor(height / 24) - 1)
+                            switch (event.key) {
+                            case Qt.Key_Space:
+                            case Qt.Key_Return:
+                            case Qt.Key_Enter:
+                                if (!event.isAutoRepeat) activate(currentIndex)
+                                break
+                            case Qt.Key_Home: currentIndex = count ? 0 : -1; break
+                            case Qt.Key_End: currentIndex = count - 1; break
+                            case Qt.Key_PageUp: currentIndex = count ? Math.max(0, currentIndex - step) : -1; break
+                            case Qt.Key_PageDown: currentIndex = Math.min(count - 1, currentIndex + step); break
+                            default: return
+                            }
+                            event.accepted = true
+                        }
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            width: ListView.view.width
+                            height: 24
+                            leftPadding: 8 + 12 * Math.min(6, modelData.level)
+                            rightPadding: 16
+                            highlighted: ListView.isCurrentItem
+                            activeFocusOnTab: false
+                            Accessible.role: Accessible.ListItem
+                            Accessible.name: modelData.title + ", page " + modelData.page
+                            Accessible.selectable: true
+                            Accessible.selected: highlighted
+                            Accessible.onPressAction: pdfOutline.activate(index)
+                            onClicked: pdfOutline.activate(index)
+                            contentItem: RowLayout {
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                    Accessible.ignored: true
+                                }
+                                Label {
+                                    text: String(modelData.page)
+                                    color: theme.tokens.colors.muted
+                                    Accessible.ignored: true
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        id: outlineNotice
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        leftPadding: 8
+                        visible: !pdfOutline.count
+                        text: previewDialog.outlineView.busy ? "Loading contents…"
+                            : previewDialog.outlineView.error || (pdfOutline.count
+                                ? (previewDialog.outlineView.limited ? "Showing the first available bookmarks." : "")
+                                : (previewDialog.outlineView.limited ? "No page bookmarks found within the limit." : "No page bookmarks."))
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                    }
                 }
                 Label {
                     anchors.fill: parent
@@ -5448,6 +5588,9 @@ ApplicationWindow {
             previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewRotate: box(previewRotate), previewPdfRotation: previewImage.rotation,
             previewPdfFit: box(previewPdfFit), previewPdfFitMode: previewDialog.pdfFitMode, previewPdfFitsWidth: previewDialog.fitPdfWidth,
+            previewContents: box(previewContents), previewOutlineOpen: previewDialog.outlineOpen,
+            previewOutline: box(pdfOutline), previewOutlineIndex: pdfOutline.currentIndex,
+            previewOutlineEntry: pdfOutline.currentItem ? box(pdfOutline.currentItem) : ({}), previewOutlineStatus: outlineNotice.text,
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,

@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from preview_fixtures import PROTECTED_PASSWORD, create
+from preview_fixtures import PROTECTED_PASSWORD, bookmarked_pdf, create
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -268,7 +268,7 @@ def exercise(desk, home, result, record):
     record('widening restores the regular Files layout with both original tabs')
 
 
-def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=False):
+def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=False, pdf_outline=False):
     def state():
         return SESSION['read'](desk.run/'files-state.json')
 
@@ -621,6 +621,44 @@ def exercise_preview(desk, home, result, record, *, rotate_pdf=False, pdf_fit=Fa
     wait(lambda: not ui().get('previewVisible') and ui().get('listingFocused'), 'Escape returns to the short Files list')
     record('Space and Escape open and close Quick Preview directly on the 320×240 output')
 
+    if pdf_outline:
+        def open_contents():
+            click('previewTools')
+            wait(lambda: ui()['previewToolsViewport'].get('focused'), 'short Tools focuses its scroll viewport')
+            desk.send('key', 'Page_Down')
+            wait(lambda: (view := ui())['previewPageNumber']['y'] < view['previewToolsViewport']['y']
+                 + view['previewToolsViewport']['height'] / 2, 'the document toolbar scrolls into view')
+            click('previewPageNumber')
+            wait(lambda: ui()['previewPageNumber']['focused'], 'the page field is focused')
+            for _ in range(10):
+                if ui()['previewContents']['focused']:
+                    break
+                desk.send('key', 'Tab')
+                time.sleep(.12)
+            wait(lambda: ui()['previewContents']['focused'] and tool_in_view('previewContents'),
+                 'Tab fully reveals the Contents button')
+            desk.send('key', 'space')
+            wait(lambda: ui()['previewOutlineOpen'] and ui()['previewOutline']['focused']
+                 and len(state()['preview']['pdf_outline']['entries']) == 3, 'short Tools opens the original PDF bookmarks')
+
+        desk.send('key', 'End', 'space')
+        ready('21-outline.pdf', 'pdf', page=1)
+        open_contents()
+        desk.send('key', 'End')
+        wait(lambda: ui()['previewOutlineIndex'] == 2 and contained(ui()['previewOutlineEntry'], ui()['previewOutline']),
+             'the last bookmark scrolls completely into view')
+        shot('preview-contents-short.png')
+        result['short_pdf_outline'] = {key: ui()[key] for key in (
+            'previewOutline', 'previewOutlineIndex', 'previewOutlineEntry')}
+        desk.send('key', 'Return')
+        ready('21-outline.pdf', 'pdf', page=3)
+        assert not ui()['previewOutlineOpen']
+        open_contents()
+        click('previewTools')
+        wait(lambda: not ui()['previewOutlineOpen'] and ui()['previewOpened'], 'Back returns to the open short PDF')
+        assert state()['preview']['page'] == 3
+        record('the 320 by 240 preview opens Contents through Tools, scrolls and follows a bookmark, then returns with Back')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -628,9 +666,10 @@ def main():
     parser.add_argument('--preview', action='store_true', help='exercise Quick Preview instead of file tasks')
     parser.add_argument('--rotate-pdf', action='store_true', help='also verify PDF view rotation in the short preview')
     parser.add_argument('--pdf-fit', action='store_true', help='also verify explicit width and page fit in the short preview')
+    parser.add_argument('--pdf-outline', action='store_true', help='also verify the PDF contents panel on a short output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    args.preview = args.preview or args.rotate_pdf or args.pdf_fit
+    args.preview = args.preview or args.rotate_pdf or args.pdf_fit or args.pdf_outline
     base = Path(tempfile.mkdtemp(prefix='files-short-output-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     if args.preview:
@@ -639,6 +678,8 @@ def main():
         home.mkdir(mode=0o700)
         for name in ('01-text.txt', '02-image.png', '03-pages.pdf', '15-protected.pdf'):
             shutil.move(fixture/name, home/name)
+        if args.pdf_outline:
+            bookmarked_pdf(home/'21-outline.pdf')
         shutil.rmtree(fixture)
     else:
         for name in ('A-first/Inside', 'B-second'):
@@ -668,7 +709,7 @@ def main():
                     desk = SESSION['Desktop'](run, session, control, client)
                     if args.preview:
                         exercise_preview(desk, home, result['layout'], record,
-                                         rotate_pdf=args.rotate_pdf, pdf_fit=args.pdf_fit)
+                                         rotate_pdf=args.rotate_pdf, pdf_fit=args.pdf_fit, pdf_outline=args.pdf_outline)
                     else:
                         exercise(desk, home, result['layout'], record)
                 finally:

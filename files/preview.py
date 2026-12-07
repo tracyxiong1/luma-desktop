@@ -12,7 +12,8 @@ from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
                             MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS, MAX_RENDER,
-                            MIN_FRAME_DELAY, TEXT_CHARS, valid_pdf_password, valid_query)
+                            MAX_OUTLINE_DEPTH, MAX_OUTLINE_ENTRIES, MAX_OUTLINE_TITLE, MIN_FRAME_DELAY, TEXT_CHARS,
+                            valid_pdf_password, valid_query)
 from scan import display
 
 
@@ -32,6 +33,7 @@ class Preview(QObject):
     imageChanged=Signal()
     settled=Signal()
     findChanged = Signal()
+    outlineChanged = Signal()
     fileNavigationChanged = Signal()
 
     def __init__(self,browser,clipboard):
@@ -53,6 +55,8 @@ class Preview(QObject):
         self._find_error = ''
         self._find_scope = 0
         self._find_revision = 0
+        self._outline_worker = None
+        self._outline = {}
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._fit_pdf_width = False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
@@ -137,6 +141,11 @@ class Preview(QObject):
                     match=self._find_matches[self._find_index] if self._find_index >= 0 else {},
                     limited=self._find_limited, searched=bool(self._find_query), error=self._find_error,
                     revision=self._find_revision)
+
+    @Property('QVariantMap', notify=outlineChanged)
+    def outlineView(self):
+        return dict(busy=self._outline_worker is not None, entries=self._outline.get('entries', []),
+                    limited=self._outline.get('limited', False), error=self._outline.get('error', ''))
 
     @property
     def quiet(self):return not self._workers
@@ -341,6 +350,58 @@ class Preview(QObject):
     def reset_find_scope(self):
         self._find_scope += 1
         self.clearFind()
+        previous, self._outline = self._outline, {}
+        if self._outline_worker is not None:
+            self.cancelOutline()
+        elif previous:
+            self.outlineChanged.emit()
+
+    @Slot()
+    def cancelOutline(self):
+        worker, self._outline_worker = self._outline_worker, None
+        if worker is not None:
+            worker.kill()
+            self.outlineChanged.emit()
+
+    @Slot()
+    def loadOutline(self):
+        row = self.current_pdf()
+        target = self._target_identity
+        if row is None or target is None or self.passwordRequired or self._outline_worker is not None:
+            return
+        if 'entries' in self._outline:
+            return
+        self._outline = {}
+        worker = QProcess(self)
+        self._outline_worker = worker
+        scope = self._find_scope
+
+        def complete(value, error):
+            if self._outline_worker is not worker:
+                return
+            self._outline_worker = None
+            entries = value.get('entries')
+            limited = value.get('limited')
+            if scope != self._find_scope or self.current_pdf() is None or self._target_identity != target:
+                self._outline = dict(error='The PDF changed. Reopen its contents.')
+            elif error or value.get('status') != 'ready':
+                self._outline = dict(error=error or value.get('message', 'Could not load PDF contents.'))
+            elif (value.get('target_identity') != target or not isinstance(entries, list)
+                  or len(entries) > MAX_OUTLINE_ENTRIES or not isinstance(limited, bool)
+                  or not all(isinstance(entry, dict) and isinstance(entry.get('title'), str)
+                             and 0 < len(entry['title']) <= MAX_OUTLINE_TITLE
+                             and type(entry.get('page')) is int and 1 <= entry['page'] <= self.pages
+                             and type(entry.get('level')) is int and 0 <= entry['level'] < MAX_OUTLINE_DEPTH for entry in entries)):
+                self._outline = dict(error='The PDF contents response is invalid.')
+            else:
+                self._outline = dict(entries=entries, limited=limited)
+            self.outlineChanged.emit()
+
+        operation = dict(outline=True, target_identity=target)
+        if self._pdf_password is not None:
+            operation['password'] = self._pdf_password
+        self.launch_worker(worker, row, operation, complete)
+        self.outlineChanged.emit()
 
     @Slot()
     def clearFind(self):
@@ -693,7 +754,8 @@ class Preview(QObject):
         timer.setSingleShot(True)
         timer.setInterval(15000)
         self._watchdogs[process] = timer
-        limit = 4 * 1024 * 1024 if finding else 32 * 1024 * 1024
+        outlining = operation.get('outline') is True
+        limit = 4 * 1024 * 1024 if finding or outlining else 32 * 1024 * 1024
 
         def receive():
             nonlocal error
@@ -709,8 +771,12 @@ class Preview(QObject):
 
         def timeout():
             nonlocal error
-            error = ('PDF search took too long. Try a more specific query.' if finding
-                     else 'Preview took too long. Try another file or retry.')
+            if finding:
+                error = 'PDF search took too long. Try a more specific query.'
+            elif outlining:
+                error = 'Loading PDF contents took too long. Try again.'
+            else:
+                error = 'Preview took too long. Try another file or retry.'
             process.kill()
 
         def retire(code, status=None):
@@ -736,7 +802,7 @@ class Preview(QObject):
                 except ValueError as exc:
                     problem = str(exc)
             complete(value, problem)
-            if not finding:
+            if not finding and not outlining:
                 self.changed.emit()
                 self.settled.emit()
 
@@ -768,6 +834,7 @@ class Preview(QObject):
         return dict(value,status=self.status,kind=self.kind,opened=self.opened,busy=self.busy,generation=self._generation,name=self.name,
             page=self.page,pages=self.pages,image_url=self.imageUrl,text_length=len(text),text_sha256=hashlib.sha256(text.encode()).hexdigest(),text_prefix=text[:512],
             pdf_find=find, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
+            pdf_outline=self.outlineView, pdf_outline_worker=self._outline_worker.processId() if self._outline_worker else None,
             copying=self._copying,copy_message=self._copy_message,
             animation_playing=self.animationPlaying, animation_loading=self.animationLoading, animation_message=self._animation_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,

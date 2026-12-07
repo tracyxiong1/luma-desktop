@@ -22,6 +22,9 @@ MAX_QUERY = 256
 MAX_SEARCH_PAGES = 512
 MAX_MATCHES = 1000
 MAX_MATCH_RECTS = 32
+MAX_OUTLINE_ENTRIES = 256
+MAX_OUTLINE_TITLE = 160
+MAX_OUTLINE_DEPTH = 12
 MAX_PASSWORD_CHARS = 256
 SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
@@ -205,6 +208,28 @@ def find_pdf(data, query, password=None):
         return dict(status='ready', hits=hits, limited=pages < len(document))
 
 
+def pdf_outline(data, password=None):
+    sys.path.insert(0, str(ROOT/'scripts'))
+    from pdf_search_extract import load_pdfium
+    entries = []
+    limited = False
+    with open_pdf(load_pdfium(), data, password) as document:
+        pages = len(document)
+        for index, bookmark in enumerate(document.get_toc(max_depth=MAX_OUTLINE_DEPTH)):
+            if index == MAX_OUTLINE_ENTRIES:
+                limited = True
+                break
+            if bookmark.level == MAX_OUTLINE_DEPTH - 1 and bookmark.get_count():
+                limited = True
+            destination = bookmark.get_dest()
+            page = destination.get_index() if destination is not None else None
+            if page is None or not 0 <= page < pages:
+                continue
+            title = ''.join(char if char.isprintable() else ' ' for char in bookmark.get_title()[:MAX_OUTLINE_TITLE]).strip()
+            entries.append(dict(title=title or f'Page {page + 1}', level=bookmark.level, page=page + 1))
+    return dict(status='ready', entries=entries, limited=limited)
+
+
 def text(data,total):
     encoding='utf-8';bom=0
     if data.startswith(codecs.BOM_UTF16_LE):encoding='utf-16-le';bom=2
@@ -245,6 +270,7 @@ def preview(request):
     thumbnail = request.get('thumbnail') is True
     clipboard=request.get('clipboard',False)
     searching = 'query' in request
+    outlining = request.get('outline') is True
     playing = request.get('animation', False)
     password = request.get('password')
     if 'password' in request and not valid_pdf_password(password):
@@ -256,10 +282,10 @@ def preview(request):
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
-        if ((password is not None or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
+        if ((password is not None or outlining or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
-        if ((playing and (clipboard or searching or password is not None or 'target_identity' not in request))
+        if ((playing and (clipboard or searching or outlining or password is not None or 'target_identity' not in request))
                 or target != request.get('target_identity', target)):
             raise ValueError('The image changed. Reopen its preview and try again.')
         if target != request.get('listed_target_identity', target):
@@ -277,12 +303,13 @@ def preview(request):
             width = height = THUMBNAIL_EDGE
         try:
             is_pdf=head.lstrip().startswith(b'%PDF-')
-            if searching and not is_pdf:
-                raise ValueError('Find is available for PDF previews only.')
+            if (searching or outlining) and not is_pdf:
+                raise ValueError('Find is available for PDF previews only.' if searching
+                                 else 'Contents are available for PDF previews only.')
             if password is not None and (not is_pdf or clipboard):
                 raise ValueError('The selected item is no longer a PDF preview.')
             image_format = ''
-            if not searching:
+            if not searching and not outlining:
                 preload_qt()
                 from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice
                 from PySide6.QtGui import QImageReader
@@ -317,6 +344,8 @@ def preview(request):
                         data.extend(chunk)
                     if searching:
                         result = find_pdf(bytes(data), request['query'], password)
+                    elif outlining:
+                        result = pdf_outline(bytes(data), password)
                     elif vector:
                         from PySide6.QtGui import QGuiApplication
                         from preview_svg import decode_svg

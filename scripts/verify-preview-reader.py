@@ -20,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import animated, create, oriented_jpeg, oriented_raster, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, bookmarked_pdf, create, oriented_jpeg, oriented_raster, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -364,6 +364,21 @@ def main():
             matches = read('15-protected.pdf', query='Search marker', password=PROTECTED_PASSWORD, target_identity=target)
             assert [hit['page'] for hit in matches['hits']] == [2,3,3]
             check('the authorized render and text search open the same protected PDF in bounded workers')
+
+            outline = read('15-protected.pdf', outline=True, password=PROTECTED_PASSWORD, target_identity=target)
+            assert outline['status'] == 'ready' and isinstance(outline['entries'], list) and 'image' not in outline
+            assert read('15-protected.pdf', outline=True, target_identity=target)['status'] == 'password_required'
+            assert read('16-another.pdf', outline=True, target_identity=target)['status'] == 'error'
+            check('the PDF outline worker reuses the authenticated password and requires the original target identity')
+            bookmarked = folder/'outline.pdf'
+            bookmarked_pdf(bookmarked)
+            before = hashlib.sha256(bookmarked.read_bytes()).hexdigest()
+            outline = read(bookmarked.name, outline=True, target_identity=identity(bookmarked))
+            assert outline['status'] == 'ready' and not outline['limited'] and 'image' not in outline
+            assert [(row['title'], row['level'], row['page']) for row in outline['entries']] == [
+                ('Introduction', 0, 1), ('中文章节', 1, 2), ('Appendix', 0, 3)]
+            assert hashlib.sha256(bookmarked.read_bytes()).hexdigest() == before
+            check('PDF contents lists literal nested local bookmarks without executing external actions or changing the file')
             same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
             assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
             assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'

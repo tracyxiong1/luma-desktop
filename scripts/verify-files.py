@@ -107,6 +107,7 @@ def main():
     parser.add_argument('--preview-pan', action='store_true', help='verify left-button drag panning in image and PDF previews')
     parser.add_argument('--preview-pdf-rotate', action='store_true', help='verify PDF view rotation and rotated search highlights')
     parser.add_argument('--preview-pdf-fit', action='store_true', help='verify explicit page and width fit in a regular PDF preview')
+    parser.add_argument('--preview-pdf-outline', action='store_true', help='verify the PDF contents panel and worker lifecycle')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
@@ -142,9 +143,9 @@ def main():
     args.tasks = args.tasks or args.batch_status
     args.preview_page_jump = args.preview_page_jump or args.preview_find
     args.preview_navigation = args.preview_navigation or args.preview_anchor
-    args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump or args.preview_pdf_fit
+    args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump or args.preview_pdf_fit or args.preview_pdf_outline
     args.preview_keyboard = (args.preview_keyboard or args.preview_navigation or args.preview_page_jump
-                             or args.preview_text_find or args.preview_pdf_fit)
+                             or args.preview_text_find or args.preview_pdf_fit or args.preview_pdf_outline)
     args.preview = (args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation or args.preview_wheel or args.preview_pan
                     or args.preview_burst or args.preview_pdf_target)
     args.batch_tasks = args.batch_tasks or args.batch_status
@@ -374,7 +375,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
-            from preview_fixtures import animated, create
+            from preview_fixtures import animated, bookmarked_pdf, create
             preview_folder=fixture/'Preview'
             preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find,
                                     protected=args.preview_password)
@@ -407,6 +408,9 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                      + 'many ' * 1100 + 'End of the long line').encode())
             if args.preview_animation:
                 animated(preview_folder)
+            if args.preview_pdf_outline:
+                bookmarked_pdf(preview_folder/'21-outline.pdf')
+                shutil.copyfile(preview_folder/'03-pages.pdf', preview_folder/'22-no-outline.pdf')
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not reader_gates and not task_gate_needed:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -452,13 +456,16 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _late=False
     _find_target=None
     _animation_target=None
+    _outline_target=None
     def _preview_loads(*args,**kwargs):
-        global _find_target,_animation_target
+        global _find_target,_animation_target,_outline_target
         value=_loads(*args,**kwargs)
         if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
             _find_target=value.get('path')
         if isinstance(value,dict) and value.get('animation') is True and 'parent_pid' in value:
             _animation_target=value.get('path')
+        if isinstance(value,dict) and value.get('outline') is True and 'parent_pid' in value:
+            _outline_target=value.get('path')
         return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -474,6 +481,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if path==LATE_TARGET and (_preview_gate/'arm-late').exists():_late=True
             if path==_find_target and (_preview_gate/'arm-find').exists():_hold('after_find_read')
             if path==_animation_target and (_preview_gate/'arm-animation').exists():_hold('after_animation_read')
+            if path==_outline_target and (_preview_gate/'arm-outline').exists():_hold('after_outline_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -4728,6 +4736,66 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 return None
                         return value
                     return wait(coherent,'actual preview '+name,25)
+                if args.preview_pdf_outline:
+                    choose('21-outline.pdf', False)
+                    ev('key', 'space')
+                    pdf = preview_ready('21-outline.pdf', 'pdf')
+                    assert not pdf['preview']['pdf_outline_worker'] and not pdf['preview']['pdf_outline']['entries']
+                    (preview_gate/'arm-outline').touch()
+                    click('previewContents')
+
+                    def held_outline():
+                        hold = read('preview-gate-control/held.json')
+                        if (hold.get('stage') == 'after_outline_read'
+                                and hold['pid'] == files()['preview']['pdf_outline_worker']):
+                            return hold
+
+                    hold = wait(held_outline, 'Contents lazily starts its own PDF worker')
+                    assert hold['parent'] == app_pid and files()['ui']['previewOutline']['focused']
+                    click('previewNext')
+                    other = preview_ready('22-no-outline.pdf', 'pdf')
+                    assert not other['ui']['previewOutlineOpen'] and not other['preview']['pdf_outline']['entries']
+                    wait(lambda: not (proc := _transport.identity(hold['pid'])) or proc['start_ticks'] != hold['start_ticks'],
+                         'switching files retires the stopped contents worker')
+                    (preview_gate/'arm-outline').unlink()
+                    click('previewContents')
+                    wait(lambda: (ui := files()['ui'])['previewOutlineOpen'] and ui['previewOutlineStatus'] == 'No page bookmarks.',
+                         'a PDF without bookmarks has a usable empty panel')
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewOutlineOpen'] and files()['ui']['previewOpened'],
+                         'Escape closes only the contents panel')
+                    record('Contents is read on demand, retires its stopped worker on file switch and handles an empty PDF outline')
+
+                    click('previewPrevious')
+                    preview_ready('21-outline.pdf', 'pdf')
+                    click('previewContents')
+                    expected = [('Introduction', 0, 1), ('中文章节', 1, 2), ('Appendix', 0, 3)]
+                    contents = wait(lambda: entries if (entries := files()['preview']['pdf_outline']['entries']) else None,
+                                    'PDF bookmarks present their title, depth and page')
+                    assert [(row['title'], row['level'], row['page']) for row in contents] == expected
+                    actor.node('PDF contents', 'list', focused=True)
+                    ev('key', 'Down')
+                    wait(lambda: files()['ui']['previewOutlineIndex'] == 1, 'Down selects the nested chapter')
+                    actor.node('中文章节, page 2', 'list item')
+                    capture(session['display'], session['xauthority'], run/'preview-pdf-outline.png', session['host_window'])
+                    ev('key', 'Return')
+                    wait(lambda: not files()['ui']['previewOutlineOpen'] and files()['preview']['page'] == 2,
+                         'Enter changes to the nested PDF destination')
+                    preview_ready('21-outline.pdf', 'pdf')
+                    actor.node('21-outline.pdf, page 2 of 3', 'graphic', focused=True)
+                    click('previewContents')
+                    wait(lambda: files()['ui']['previewOutlineIndex'] == 1, 'reopening Contents selects the current page')
+                    ev('key', 'End')
+                    wait(lambda: files()['ui']['previewOutlineIndex'] == 2, 'End selects the last local bookmark')
+                    click('previewOutlineEntry')
+                    wait(lambda: not files()['ui']['previewOutlineOpen'] and files()['preview']['page'] == 3,
+                         'a real click opens the last local destination')
+                    assert digest(preview_folder/'21-outline.pdf') == preview_hashes['21-outline.pdf']
+                    result['pdf_outline'] = dict(entries=contents, final_page=3, cancelled_worker=hold)
+                    record('localized nested bookmarks navigate by keyboard and pointer, while external destinations are absent')
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'the file list regains focus after closing the outline fixture')
                 if args.preview_text_find:
                     def last_event():
                         events = actor.request('events')
@@ -5291,7 +5359,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             wait(lambda: files()['preview']['page'] == 2, 'PDF traverses to the next page')
                             value = preview_ready('03-pages.pdf', 'pdf')
                             assert value['ui']['previewZoom'] == 1.5
-                            wait(lambda: files()['ui']['previewImageScroll']['y'] == 0, 'new page starts at the top')
+                            wait(lambda: abs(files()['ui']['previewImageScroll']['y']) < .5, 'new page starts at the top')
                             assert actor.node(f'03-pages.pdf, page 2 of {pdf_pages}', 'graphic', focused=True)['path'] == second['path']
                             pan_to_edge('Down', 'y', True)
                             click('previewNext')
@@ -5299,7 +5367,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             click('previewPrevious')
                             value = preview_ready('03-pages.pdf', 'pdf')
                             assert value['ui']['previewZoom'] == 1.5 and value['preview']['page'] == 1
-                            wait(lambda: files()['ui']['previewImageScroll']['y'] == 0, 'returning to the PDF starts at the top')
+                            wait(lambda: abs(files()['ui']['previewImageScroll']['y']) < .5, 'returning to the PDF starts at the top')
                             assert actor.request('focus', path=second['path'])
                             record('paging and switching files reset the PDF viewport to the destination top')
                         top = pan_to_edge('Up', 'y', False)

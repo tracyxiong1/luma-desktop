@@ -74,6 +74,37 @@ def oriented_raster(path, orientation, *, animated=False):
         quadrant_image(EXIF_RGBA).save(path, lossless=True, exif=exif)
 
 
+def bookmarked_pdf(path):
+    chapter = ('\ufeff中文章节').encode('utf-16-be').hex().encode()
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>',
+        b'<< /Type /Pages /Count 3 /Kids [3 0 R 5 0 R 7 0 R] >>',
+    ]
+    for stream_id, rgb in ((4, b'1 0 0'), (6, b'0 0 1'), (8, b'0 1 0')):
+        page = f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Contents {stream_id} 0 R >>'.encode()
+        paint = rgb + b' rg 0 0 240 320 re f\n'
+        objects.extend((page, b'<< /Length %d >>\nstream\n' % len(paint) + paint + b'endstream'))
+    objects.extend((
+        b'<< /Type /Outlines /First 10 0 R /Last 13 0 R /Count 4 >>',
+        b'<< /Title (Introduction) /Parent 9 0 R /Dest [3 0 R /Fit] /Next 12 0 R /First 11 0 R /Last 11 0 R /Count 1 >>',
+        b'<< /Title <' + chapter + b'> /Parent 10 0 R /Dest [5 0 R /Fit] >>',
+        b'<< /Title (External reference) /Parent 9 0 R /Prev 10 0 R /Next 13 0 R '
+        b'/A << /S /URI /URI (https://example.invalid/) >> >>',
+        b'<< /Title (Appendix) /Parent 9 0 R /Prev 12 0 R /Dest [7 0 R /Fit] >>',
+    ))
+    pdf = bytearray(b'%PDF-1.4\n')
+    offsets = [0]
+    for number, value in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(b'%d 0 obj\n' % number + value + b'\nendobj\n')
+    xref = len(pdf)
+    pdf.extend(b'xref\n0 %d\n0000000000 65535 f \n' % len(offsets))
+    for offset in offsets[1:]:
+        pdf.extend(b'%010d 00000 n \n' % offset)
+    pdf.extend(b'trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n' % (len(offsets), xref))
+    path.write_bytes(pdf)
+
+
 def create(directory, *, third_page=False, search_text=False, protected=False, center_marker=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'
