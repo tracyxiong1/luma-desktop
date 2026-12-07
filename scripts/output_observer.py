@@ -19,9 +19,10 @@ def show_window_with_work_area(window, changed, work_area, *, on_show=None, fall
     timeout.setSingleShot(True)
 
     def size_for(requested, area):
+        width, height = fallback_size if fallback_size is not None else (requested.width(), requested.height())
         return QSize(
-            min(requested.width(), max(window.minimumWidth(), area.get('width', fallback_size[0]))),
-            min(requested.height(), max(window.minimumHeight(), area.get('height', fallback_size[1]))),
+            min(requested.width(), max(window.minimumWidth(), area.get('width', width))),
+            min(requested.height(), max(window.minimumHeight(), area.get('height', height))),
         )
 
     def detach_area(*_):
@@ -96,12 +97,14 @@ class OutputObserver(QObject):
     @Property('QVariantMap', notify=workAreasChanged)
     def workAreas(self): return self._areas
 
-    def show_fitted_window(self, window):
+    def show_fitted_window(self, window, *, compositor_fit=False):
         def work_area():
             screen = window.screen()
             return self._areas.get(screen.name(), self._area) if screen else self._area
 
-        show_window_with_work_area(window, self.workAreasChanged, work_area, fallback_size=self._fallback_size)
+        # Luma can fit an ordinary toplevel before it presents the first buffer.
+        fallback = None if compositor_fit else self._fallback_size
+        show_window_with_work_area(window, self.workAreasChanged, work_area, fallback_size=fallback)
 
     def update_areas(self, outputs):
         area = outputs[0].get('work_area', {}) if outputs else {}

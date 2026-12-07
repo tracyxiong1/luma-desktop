@@ -1893,7 +1893,9 @@ class FilesWindows(QObject):
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
                 browser.placement_warning = 'Files window positions could not be restored.'
         self.folder_drop.register(browser)
-        self.outputs.show_fitted_window(browser.window)
+        luma_wayland = (QGuiApplication.platformName() == 'wayland'
+                        and 'Luma' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'))
+        self.outputs.show_fitted_window(browser.window, compositor_fit=luma_wayland)
         browser.save_tab_state()
         browser.changed.emit()
         return True

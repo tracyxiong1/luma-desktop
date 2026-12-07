@@ -66,12 +66,15 @@ raise SystemExit(main())
 
 
 def exercise(desk, remote, folder, result, product):
-    reply = (remote.configure_output(640, 480, 1.5) if remote else
-             desk.control.request('configure_output', width=640, height=480, scale=1.5))
-    assert reply['status'] == 'accepted', reply
-    output = wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
-                  == reply['configuration_id'] else None, 'the narrow output is presented')
-    area = result['work_area'] = output['work_area']
+    def configure(width, height, scale):
+        reply = (remote.configure_output(width, height, scale) if remote else
+                 desk.control.request('configure_output', width=width, height=height, scale=scale))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'the configured output is presented')
+
+    output = configure(1120, 760, 1.25)
+    area = result['wide_work_area'] = output['work_area']
     hold = desk.run/'files-layout.hold'
     delay_files_connection(desk.run, hold, product)
 
@@ -97,7 +100,7 @@ def exercise(desk, remote, folder, result, product):
              'the Files worker exits normally')
 
     hold.touch()
-    fallback = shown('compact_without_work_area', 320, 300)
+    first = shown('wide_first_buffer_without_work_area', 940, min(620, area['height']))
     assert hold.with_suffix('.observed').exists()
     assert not hold.with_suffix('.ready').exists()
     APPLICATION['navigate'](desk, folder)
@@ -109,23 +112,26 @@ def exercise(desk, remote, folder, result, product):
         if window:
             result['after_late_work_area'] = {key: window[key] for key in
                                              ('id', 'pid', 'active', 'x', 'y', 'width', 'height', 'buffer')}
-        return (window and (window['id'], window['pid']) == (fallback['id'], fallback['pid'])
-                and (window['width'], window['height']) == (area['width'], area['height'])
+        return (window and (window['id'], window['pid']) == (first['id'], first['pid'])
+                and (window['width'], window['height']) == (first['width'], first['height'])
                 and window['active'] and not window['layout_pending']
-                and window['x'] == area['x'] and window['y'] == area['y'])
+                and (window['x'], window['y']) == (first['x'], first['y']))
 
-    wait(restored, 'the same compact Files window grows to its delayed work area')
+    wait(restored, 'late work-area information keeps the size of the already fitted Files window')
     APPLICATION['expect_tabs'](desk.run, [folder], 0)
     close(desk.window(APP_ID))
-    result['checks'].append('late_work_area_reflows_the_fallback_with_its_original_folder_and_focus')
+    result['checks'].append('late_work_area_preserves_the_fitted_wide_window_folder_and_focus')
 
+    output = configure(640, 480, 1.5)
+    area = result['work_area'] = output['work_area']
     hold.with_suffix('.ready').unlink()
     hold.touch()
-    resized = shown('fallback_before_manual_resize', 320, 300)
+    resized = shown('narrow_first_buffer_without_work_area', area['width'], area['height'])
+    assert not hold.with_suffix('.ready').exists()
 
     def right_handle():
         frame = APPLICATION['files_state'](desk.run).get('ui', {}).get('resizeFrame')
-        if frame and (frame['width'], frame['height']) == (320, 300):
+        if frame and (frame['width'], frame['height']) == (area['width'], area['height']):
             handle = next(item for item in frame['handles'] if item['name'] == 'right')
             return frame['origin'], handle
 
@@ -138,14 +144,14 @@ def exercise(desk, remote, folder, result, product):
         window = desk.window(APP_ID)
         if window and (window['id'], window['pid']) == (resized['id'], resized['pid']):
             result['manual_resize_observed'] = {key: window[key] for key in ('width', 'height', 'buffer', 'layout_pending')}
-            if (window['width'], window['height']) == (368, 300):
+            if (window['width'], window['height']) == (area['width'] - 48, area['height']):
                 return window
 
     desk.send('mousemove', x, y, 'mousedown', 1)
     try:
         wait(lambda: desk.control.request('metrics').get('pointer_resize_window') == resized['id'],
              'the compositor installs the resize grab on the original Files window')
-        desk.send('mousemove', x + round(48*scale), y)
+        desk.send('mousemove', x - round(48*scale), y)
         wait(manual_window, 'the Files window presents the requested size while the edge is held')
     finally:
         desk.send('mouseup', 1)
@@ -163,7 +169,7 @@ def exercise(desk, remote, folder, result, product):
     window = desk.window(APP_ID)
     result['manual_size_after_late_work_area'] = {key: window[key] for key in ('id', 'pid', 'width', 'height', 'buffer')}
     close(window)
-    result['checks'].append('late_work_area_preserves_a_manually_resized_fallback')
+    result['checks'].append('late_work_area_preserves_the_manual_resize_on_the_narrow_output')
 
     close(shown('fitted_with_work_area', area['width'], area['height']))
     result['checks'].append('close_in_fitted_window')
