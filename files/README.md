@@ -157,7 +157,7 @@ Files 会在发布暂存副本前复核整个源目录。若跨卷移动在发�
 
 打开回收站后，用上、下方向键在条目之间移动，**Home / End** 跳到本页首末项，**Ctrl+Page Up / Ctrl+Page Down** 翻页。按 **Space** 勾选或取消当前项，按 **Tab** 访问当前项和批量恢复的操作。屏幕阅读器播报焦点所在的文件名和勾选总数。[键盘与读屏验收](../docs/verification/2026-12-07-m2-files-trash-keyboard-88b7f28.md)
 
-回收站的 **Filter** 或 **Ctrl+F** 可按名称筛选全部页面。输入时无需区分大小写，按 **Enter** 聚焦首个匹配项。**Clear Filter** 或在筛选框按 **Esc** 可恢复全部条目。已有勾选跨筛选保留，清空回收站需要先清除筛选。
+回收站的 **Filter** 或 **Ctrl+F** 可按名称筛选全部页面。输入时无需区分大小写，按 **Enter** 聚焦首个匹配项。**Clear Filter** 或在筛选框按 **Esc** 可恢复全部条目。已有勾选跨筛选保留，清空回收站需要先清除筛选。[名称筛选验收](../docs/verification/2026-12-07-m2-files-trash-name-filter-b9f37eb.md)
 
 回收站的 **Empty Trash…** 会显示跨页、跨卷的项目总数，并提交这份已确认清单。确认框打开后新增或替换的条目会保留，任务结果可从 **Queue → Details** 查看。[清空回收站验收](../docs/verification/2026-12-07-m2-files-trash-empty-9bdff6d.md)
 
