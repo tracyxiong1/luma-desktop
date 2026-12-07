@@ -718,8 +718,14 @@ def details(request,channel,directory):
             receipt=item_receipt(directory, row['id'])
             actual=receipt.get('state')
             if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
-            items.append(dict(id=row['id'],position=row['position'],source=child.get('source',''),destination=child.get('destination',''),
+            destination = child.get('destination', '')
+            result = None
+            if (actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir')
+                    and (path := receipt.get('destination')) and (identity := receipt.get('output_identity'))):
+                destination = path
+                result = dict(path=path, identity=identity)
+            items.append(dict(id=row['id'],position=row['position'],source=child.get('source',''),destination=destination,
                 state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
-                can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
+                result=result, can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
                 can_retry=not row['retry_batch'] and can_retry(row, child, receipt, value['state'])))
         channel.emit(event='batch_details', request_id=request.get('id'), batch=dict(value, items=items))

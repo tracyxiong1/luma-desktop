@@ -435,6 +435,13 @@ def main():
         if request.get('original_probe'):
             emit(resolve_original(path, request['link_identity'], request['target_identity']))
             return 0
+        if request.get('task_result_probe'):
+            try:
+                entry = stat_identity(os.lstat(path))
+            except OSError:
+                entry = None
+            emit(dict(matches=entry == request['result_identity']))
+            return 0
         if request.get('address_probe'):
             try:
                 entry = os.lstat(path)

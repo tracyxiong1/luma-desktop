@@ -45,6 +45,7 @@ class FileTasks(QObject):
         self._journal_ns = 0
         self._deferred_journal = None
         self._details_request = None
+        self._result_targets = {}
         self._queue_view = None
         self._queue_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
@@ -122,7 +123,16 @@ class FileTasks(QObject):
     def dismissBatch(self):
         self._details_request = None
         self._batch_details = {}
+        self._result_targets.clear()
         self.changed.emit()
+
+    @Slot(str, result=bool)
+    def showBatchResult(self, item_id):
+        if self.closing or self._details_request is not None:
+            return False
+        if not (target := self._result_targets.get(item_id)):
+            return False
+        return self.browser.reveal_task_result(target['path'], target['identity'])
 
     @Property(int,notify=changed)
     def queuedCount(self):return len(self._pending)
@@ -779,8 +789,18 @@ class FileTasks(QObject):
         elif kind=='error':self._message=event['message']
         elif kind=='batches':self._batches=event['batches']
         elif kind=='batch_details' and self._details_request is not None and event.get('request_id') == self._details_request:
-            self._batch_details=dict(event['batch'])
-            self._batch_details['items']=[dict(item,source=display(item['source']),destination=display(item['destination']),message=display(item['message']))for item in event['batch']['items']]
+            batch = event['batch']
+            self._result_targets = {}
+            items = []
+            for item in batch['items']:
+                row = dict(item)
+                if result := row.pop('result', None):
+                    self._result_targets[row['id']] = result
+                row['can_show_result'] = result is not None
+                for key in ('source', 'destination', 'message'):
+                    row[key] = display(row[key])
+                items.append(row)
+            self._batch_details = dict(batch, items=items)
         elif kind in ('batch','batch_accepted','batch_resumed'):
             value=event['batch'];self._batches=[value]+[b for b in self._batches if b['id']!=value['id']]
             if kind=='batch' and value['state'] in ('partial','failed','needs_attention') and not self._message:

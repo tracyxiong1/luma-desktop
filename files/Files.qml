@@ -2408,6 +2408,19 @@ ApplicationWindow {
                     }
                     GridLayout {
                         columns: root.compactWidth ? 2 : 3
+                        Button {
+                            objectName: "show-result-" + modelData.id
+                            text: qsTr("Show Result")
+                            Accessible.description: modelData.destination
+                            visible: modelData.can_show_result
+                            enabled: !fileTasks.batchDetailsLoading
+                            onClicked: {
+                                if (!fileTasks.showBatchResult(modelData.id)) return
+                                fileTasks.dismissBatch()
+                                queueDialog.close()
+                                Qt.callLater(root.focusFiles)
+                            }
+                        }
                         Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
                         Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
                         Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy; onClicked: fileTasks.retryFailedItem(modelData.id) }
@@ -4575,13 +4588,17 @@ ApplicationWindow {
                 }
             }
             let retryButtons = [];
+            let resultButtons = [];
             const batchView = batchDetailsViewport.view;
             for (let row of batchView.contentItem.children) {
                 if (!row.objectName || row.objectName.indexOf("batch-item-") !== 0) continue;
                 for (let container of row.children) {
                     for (let item of container.children) {
-                        if (item.objectName && item.objectName.indexOf("retry-item-") === 0 && item.visible && item.enabled)
+                        if (!item.objectName || !item.visible || !item.enabled) continue;
+                        if (item.objectName.indexOf("retry-item-") === 0)
                             retryButtons.push({id: row.modelData.id, geometry: box(item)});
+                        if (item.objectName.indexOf("show-result-") === 0)
+                            resultButtons.push({id: row.modelData.id, destination: row.modelData.destination, geometry: box(item)});
                     }
                 }
             }
@@ -4631,7 +4648,7 @@ ApplicationWindow {
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
-            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons,
+            queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons, resultButtons: resultButtons,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             queueScroll: queueDialog.visible ? queueViewport.scrollState : null,

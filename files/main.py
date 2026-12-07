@@ -66,6 +66,7 @@ class NavigationProbe:
     selection_revision: int | None = None
     link_identity: dict | None = None
     target_identity: dict | None = None
+    result_identity: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -626,7 +627,7 @@ class Browser(QAbstractListModel):
             self.nameFilterChanged.emit()
             self.pathChanged.emit()
             self._crumb_model.update(self.current.path)
-        elif (self._address_probe is not None and self._address_probe.link_identity is not None
+        elif (self._address_probe is not None and self._address_probe.selection_revision is not None
               and self._address_probe.selection_revision != self._selection_revision):
             self.clear_address_request()
         if tabs:
@@ -1279,6 +1280,16 @@ class Browser(QAbstractListModel):
         self.start_address_reader()
         self.publish()
 
+    def reveal_task_result(self, path, identity):
+        if self._closing or not isinstance(path, str) or not path.startswith('/') or '\0' in path:
+            return False
+        self.clear_address_request()
+        self._address_probe = NavigationProbe(path, self._navigation_revision, self._selection_revision,
+                                              result_identity=identity)
+        self.start_address_reader()
+        self.publish()
+        return True
+
     def start_address_reader(self):
         probe = self._address_probe
         # A stalled mount can delay termination. Only start the latest request
@@ -1287,6 +1298,7 @@ class Browser(QAbstractListModel):
             return
         path = probe.path
         original = probe.link_identity is not None
+        result = probe.result_identity is not None
         process = self._address_reader = QProcess(self)
 
         def completed(reply):
@@ -1296,7 +1308,7 @@ class Browser(QAbstractListModel):
                 return
             self._address_probe = None
             if (probe.navigation_revision != self._navigation_revision
-                    or (original and probe.selection_revision != self._selection_revision)):
+                    or (probe.selection_revision is not None and probe.selection_revision != self._selection_revision)):
                 self.publish()
                 return
             if original:
@@ -1308,13 +1320,24 @@ class Browser(QAbstractListModel):
                 else:
                     self._address_error = (reply or {}).get('error', 'The original item could not be found or accessed.')
                     self.publish()
+            elif result:
+                if reply and reply.get('matches'):
+                    self.reveal_address_entry(path, probe.result_identity)
+                else:
+                    self._address_error = 'The task result has changed or is no longer available.'
+                    self.publish()
             elif reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
                 self.reveal_address_entry(path, identity)
             else:
                 self.go(path)
 
-        operation = 'original_probe' if original else 'address_probe'
-        details = dict(link_identity=probe.link_identity, target_identity=probe.target_identity) if original else {}
+        operation, details = 'address_probe', {}
+        if original:
+            operation = 'original_probe'
+            details = dict(link_identity=probe.link_identity, target_identity=probe.target_identity)
+        elif result:
+            operation = 'task_result_probe'
+            details = dict(result_identity=probe.result_identity)
         self.start_metadata_reader(process, path, operation,
                                    lambda: self._address_probe is probe, completed, **details)
 
