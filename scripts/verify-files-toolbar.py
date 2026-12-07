@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Verify the Files action row and its menu with real desktop input."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import traceback
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_files import invoke_file_action
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+HELPERS, FILES = APP['helpers'], APP['FILES']
+
+
+def exercise(desk, home, record, screenshot):
+    (home/'Archive').mkdir()
+    (home/'Meeting Notes.txt').write_text('Files toolbar verification\n')
+    (home/'Project Brief.txt').write_text('Desktop delivery\n')
+    desk.open_app('Files', FILES)
+    APP['expect_tabs'](desk.run, [home], 0)
+
+    def state():
+        return APP['files_state'](desk.run)
+
+    def view():
+        return state()['ui']
+
+    def click(box):
+        desk.click(desk.window(FILES), box)
+
+    def key(name):
+        desk.send('key', name)
+
+    def action(name):
+        invoke_file_action(name, view, click, key)
+
+    wide = wait(lambda: (ui := view()).get('fileActionsButton') and ui, 'the new Actions button is visible')
+    assert not wide['compactWidth']
+    toolbar = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+    centers = [box['y'] + box['height']/2 for box in toolbar]
+    assert max(centers) - min(centers) < 3
+    assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(toolbar, toolbar[1:]))
+    assert wide['listing']['y'] >= max(box['y'] + box['height'] for box in toolbar)
+    record('New Folder, Actions, Undo, Queue and History share one row above the directory')
+
+    click(wide['listing'])
+    wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
+    key('Escape')
+    wait(lambda: not state()['selected_rows'], 'the original file selection is cleared')
+    click(wide['fileActionsButton'])
+    empty = wait(lambda: (ui := view())['compactActionsOpen'] and ui['compactActions'], 'the Actions menu opens')
+    commands = {item['name']: item['geometry']['enabled'] for item in empty}
+    assert all(not commands[name] for name in (
+        'openWithFiles', 'copyFiles', 'cutFiles', 'pasteFiles', 'copyTask', 'moveTask', 'renameTask', 'trashTask',
+    )), commands
+    assert not {'newFolderTask', 'undoTask', 'taskHistory'}.intersection(commands)
+    key('Escape')
+    wait(lambda: not view()['compactActionsOpen'], 'Escape dismisses the disabled commands')
+    record('selection and clipboard commands are disabled before use and direct controls are not duplicated')
+
+    click(wide['listing'])
+    key('Home')
+    wait(lambda: state()['selected_rows'] == [0], 'the Archive directory is selected')
+    click(view()['fileActionsButton'])
+
+    def focused(name):
+        ui = view()
+        return next((row for row in ui['compactActions'] if row['name'] == name
+                     and row['index'] == ui['compactActionsIndex'] and row['inView']), None)
+
+    wait(lambda: focused('openWithFiles'), 'keyboard focus starts on Open With')
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-toolbar.png',
+                desk.session['host_window'])
+    key('End')
+    wait(lambda: focused('trashTask'), 'End reveals the final command')
+    key('Home')
+    wait(lambda: focused('openWithFiles'), 'Home returns to the first command')
+    key('Return')
+    wait(lambda: view()['openFeedbackText'] == 'Choose files to open with an application.',
+         'Open With reports invalid directory selection in the visible footer')
+    click(view()['fileActionsButton'])
+    wait(lambda: focused('openWithFiles'), 'Actions returns focus to the first command')
+    key('Down')
+    click(wait(lambda: focused('copyFiles'), 'Copy Files is visible below Open With')['geometry'])
+    wait(lambda: view()['pasteFiles']['enabled'] and view()['taskFeedbackVisible'],
+         'Copy Files populates the clipboard and publishes its task result')
+    assert view()['openFeedbackText'] == state()['open_message']
+    record('keyboard navigation reaches the menu endpoints and pointer Copy Files shows feedback')
+
+    for name, visible, close in (
+        ('queueButton', 'queueVisible', 'queueClose'), ('taskHistory', 'historyVisible', 'historyClose'),
+    ):
+        click(view()[name])
+        box = wait(lambda: (ui := view())[visible] and ui[close], f'the toolbar opens {name}')
+        click(box)
+        wait(lambda: not view()[visible], f'{name} closes normally')
+    record('Queue and History still open directly from the wide toolbar')
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        frame = wait(lambda: (ui := view()).get('scale') == 1.5 and ui['resizeFrame']['width'] <= 640
+                     and not desk.window(FILES)['layout_pending'] and ui['resizeFrame'],
+                     'the window fits the fractional output')
+        window = desk.window(FILES)
+        handle = next(row for row in frame['handles'] if row['name'] == 'bottomRight')
+        offset = window['geometry_offset']
+        x = round((window['x'] - offset['x'] + frame['origin']['x'] + handle['x'] + handle['w']/2)*1.5)
+        y = round((window['y'] - offset['y'] + frame['origin']['y'] + handle['y'] + handle['h']/2)*1.5)
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            wait(lambda: view()['resizeFrame']['lastRequest'] == {'edges': handle['edges'], 'sent': True},
+                 'the fractional window starts an interactive resize')
+            desk.send('mousemove', x-round((frame['width']-520)*1.5), y)
+            wait(lambda: view()['compactWidth'], 'dragging the resize handle narrows the original window')
+        finally:
+            desk.send('mouseup', 1)
+    else:
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '520', '420'],
+                       env=desk.env, check=True, timeout=5)
+    wait(lambda: (ui := view())['compactWidth'] and not ui['shortBrowser'] and not desk.window(FILES)['layout_pending'],
+         'the window reaches the compact layout')
+    action('newFolderTask')
+    wait(lambda: (ui := view())['operationVisible'] and ui['operationKind'] == 'mkdir', 'New Folder opens from Actions')
+    click(view()['operationCancel'])
+    wait(lambda: not view()['operationVisible'], 'cancel leaves the compact listing available')
+    record('the same Actions button exposes New Folder in the compact layout')
+
+    if not desk.remote:
+        def output_size(width, height):
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                            str(width), str(height)], env=desk.env, check=True, timeout=5)
+
+        output_size(520, 310)
+        wait(lambda: view()['shortBrowser'], 'a short output moves Actions beside the address')
+        output_size(1120, 760)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'the wider output is presented')
+        click(view()['chrome']['fullscreen'])
+        wide = wait(lambda: (ui := view())['resizeFrame']['width'] >= 800 and not ui['compactWidth']
+                    and not desk.window(FILES)['layout_pending'] and ui,
+                    'the original window presents its wide toolbar after leaving the short output')
+        order = [wide[name]['x'] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+        assert order == sorted(order), order
+        assert wide['fileActionsButton']['x'] + wide['fileActionsButton']['width'] < wide['listing']['width']
+        click(wide['fileActionsButton'])
+        wait(lambda: view()['compactActionsOpen'], 'restored Actions responds at its reported position')
+        key('Escape')
+        record('leaving the short address layout preserves the order of the wide toolbar')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--screenshot', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-toolbar-run-', dir=ROOT/'.local/verification'))
+    home, run, profile = (base/name for name in ('home', 'session', 'profile'))
+    home.mkdir()
+    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    sources = (product/'files/Files.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
+    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+                  bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
+                          'payload_sha256': bundle['payload']['sha256']},
+                  sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with launch(run, home, profile, remote=args.remote_input, demo=False,
+                    extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product/'target'/bundle['profile']/'luma-compositor')
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)
+            finally:
+                if remote:
+                    remote.close(control)
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2) + '\n')
+        print(base, flush=True)
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

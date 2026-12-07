@@ -159,7 +159,16 @@ def exercise(desk, home, result, record):
 
     desk.send('key', 'ctrl+l', 'Return')
     wait(lambda: ui().get('listingFocused'), 'the original file list is ready for another operation')
-    desk.send('key', 'Home', 'F2')
+    desk.send('key', 'Home')
+
+    def rename_ready():
+        files = state()
+        return (not files['busy'] and files['ui']['generation'] == files['generation']
+                and files['ui']['listingFocused']
+                and [files['rows'][row]['name'] for row in files['selected_rows']] == ['Short Folder'])
+
+    wait(rename_ready, 'the reader has published and selected the original folder before Rename')
+    desk.send('key', 'F2')
     wait(lambda: ui().get('operationKind') == 'rename' and ui().get('destination', {}).get('focused')
          and 'Short Folder' in ui().get('operationHeading', ''), 'short Rename identifies the original folder')
     desk.send('type', '--clearmodifiers', '--', 'Renamed Folder')

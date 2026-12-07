@@ -13,6 +13,7 @@ from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_files import invoke_file_action
 from validation_remote import RemoteInput
 
 
@@ -233,11 +234,9 @@ def exercise(base, home, desk, fixture, record):
     record('cross-window paste moves both original inodes through one batch and consumes the cut')
 
     def click_action(slot, window, name):
-        def available():
-            box = state(slot).get('ui', {}).get(name, {})
-            return box if box.get('enabled') and box.get('width', 0) > 0 else None
-        box = wait(available, 'actual available '+name)
-        desk.click(files.by_id(desk.control, window['id']), box)
+        invoke_file_action(name, lambda: state(slot)['ui'],
+                           lambda box: desk.click(files.by_id(desk.control, window['id']), box),
+                           lambda key: desk.send('key', key))
 
     def move_counts(slot, counts):
         return any(row['id'] == moved['id'] and row['counts'] == counts for row in state(slot)['batches'])

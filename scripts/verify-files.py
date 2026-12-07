@@ -27,6 +27,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu
+from validation_files import invoke_file_action
 from validation_remote import RemoteInput, _transport
 from validation_shell_supervision import presented_shell
 
@@ -587,24 +588,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             def click_box(box):
                 ev('mousemove', *box_point(box), 'click', 1)
             def click(name):
-                compact_actions = {'copyTask', 'moveTask', 'renameTask', 'trashTask', 'undoTask', 'taskHistory',
-                                   'newFolderTask', 'copyFiles', 'cutFiles', 'pasteFiles'}
-                if name in compact_actions and files()['ui'].get('compactWidth'):
-                    click('compactActionsButton')
-                    wait(lambda: files()['ui'].get('compactActionsOpen'), 'the actual compact actions menu opens')
-                    for _ in range(len(compact_actions)+3):
-                        ui = files()['ui']
-                        item = next((row for row in ui['compactActions'] if row['name'] == name
-                                     and row['index'] == ui['compactActionsIndex']
-                                     and row['inView'] and row['geometry']['enabled']), None)
-                        if item:
-                            ev('key', 'Return')
-                            return
-                        index = ui['compactActionsIndex']
-                        ev('key', 'Down')
-                        wait(lambda: files()['ui']['compactActionsIndex'] != index,
-                             'actual focus moves through the compact actions')
-                    raise AssertionError('Compact action did not enter the menu viewport: '+name)
+                if name in {'copyTask', 'moveTask', 'renameTask', 'trashTask', 'undoTask', 'taskHistory',
+                            'newFolderTask', 'copyFiles', 'cutFiles', 'pasteFiles'}:
+                    invoke_file_action(name, lambda: files()['ui'], click_box, lambda key: ev('key', key))
+                    return
                 def enabled_box():
                     ui = files().get('ui', {})
                     box = ui.get('chrome', {}).get('close', {}) if name == 'windowClose' else ui.get(name, {})

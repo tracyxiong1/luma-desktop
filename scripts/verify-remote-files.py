@@ -26,6 +26,7 @@ from control_client import ControlClient
 from remote_files import (CAPABILITY, MAX_BATCH_FILES, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES,
                           MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS)
 from validation import wait
+from validation_files import invoke_file_action
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
@@ -126,6 +127,11 @@ class Viewer(DESKTOP):
             raise
 
     def ui_button(self, name):
+        if name in {'copyFiles', 'pasteFiles'}:
+            invoke_file_action(name, lambda: self.files_ui()['ui'],
+                               lambda box: self.click(self.window(APP), box),
+                               lambda key: self.send('key', key))
+            return
         box = wait(lambda: b if (b:=self.files_ui().get('ui',{}).get(name,{})).get('enabled') else None,
                    'enabled Files button '+name)
         self.click(self.window(APP),box)

@@ -14,6 +14,7 @@ from releasectl import Releases
 from selection_fixture import SelectionFixture, build_client
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_files import invoke_file_action
 from validation_remote import RemoteInput
 
 
@@ -193,11 +194,7 @@ def exercise(base, home, desk, fixture, record):
         desk.click(files.by_id(desk.control, second['id']), box)
 
     def click_action(name):
-        def enabled_box():
-            box = state(2)['ui'][name]
-            return box if box.get('enabled') else None
-
-        click_box(wait(enabled_box, 'real '+name+' button is enabled'))
+        invoke_file_action(name, lambda: state(2)['ui'], click_box, lambda key: desk.send('key', key))
 
     def shown_conflict():
         value = state(2)

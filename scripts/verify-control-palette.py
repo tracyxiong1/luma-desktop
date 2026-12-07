@@ -64,7 +64,7 @@ def capture_controls(desk, helpers, base, name):
                ('desktop_button', 'window_button', 'control_button', 'notification_button')}
     samples['dock_apps'] = sample(image, shell['switcher_ui']['buttons']['apps'],
                                   origin=(dock['x'], dock['y']), scale=scale)
-    for key in ('queueButton', 'copyTask', 'address'):
+    for key in ('queueButton', 'newFolderTask', 'address'):
         assert ui[key]['enabled'], key
         samples[key] = sample(image, ui[key], origin=origin, scale=scale)
     hidden_text = dict(ui['hidden'])

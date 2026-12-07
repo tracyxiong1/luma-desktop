@@ -2928,21 +2928,36 @@ ApplicationWindow {
         RowLayout {
             id: taskToolbar
             Layout.fillWidth: true
+            Layout.leftMargin: root.compactWidth ? 0 : 8
+            Layout.rightMargin: Layout.leftMargin
             spacing: 2
             visible: !root.shortBrowser
-            ToolButton {
-                id: placesButton
-                parent: root.shortBrowser ? addressToolbar : taskToolbar
+            Item {
+                id: placesSlot
                 visible: root.compactWidth
-                text: "Places"
-                onClicked: placesDrawer.open()
+                implicitWidth: placesButton.implicitWidth
+                implicitHeight: placesButton.implicitHeight
+                ToolButton {
+                    id: placesButton
+                    parent: root.shortBrowser ? addressToolbar : placesSlot
+                    anchors.fill: parent === placesSlot ? placesSlot : undefined
+                    visible: root.compactWidth
+                    text: "Places"
+                    onClicked: placesDrawer.open()
+                }
+            }
+            Button { id: newFolderTask; visible: !root.compactWidth; action: newFolderAction }
+            Item {
+                id: fileActionsSlot
+                implicitWidth: actionsButton.implicitWidth
+                implicitHeight: actionsButton.implicitHeight
             }
             ToolButton {
                 id: actionsButton
-                parent: root.shortBrowser ? addressToolbar : taskToolbar
-                visible: root.compactWidth
-                text: "Actions ▾"
-                Accessible.name: "File actions"
+                parent: root.shortBrowser ? addressToolbar : fileActionsSlot
+                anchors.fill: parent === fileActionsSlot ? fileActionsSlot : undefined
+                text: qsTr("Actions ▾")
+                Accessible.name: qsTr("File actions")
                 onClicked: actionsMenu.open()
                 Menu {
                     id: actionsMenu
@@ -2999,8 +3014,8 @@ ApplicationWindow {
                         autoRepeat: false
                         onActivated: root.locate()
                     }
-                    CompactActionItem { objectName: "newFolderTask"; command: newFolderAction }
-                    CompactActionItem { command: openWithAction }
+                    CompactActionItem { objectName: "newFolderTask"; included: root.compactWidth; command: newFolderAction }
+                    CompactActionItem { objectName: "openWithFiles"; command: openWithAction }
                     CompactActionItem { objectName: "shortQueue"; included: root.shortBrowser; command: queueAction }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Close Tab"); onTriggered: root.closeCurrentTab() }
@@ -3015,9 +3030,9 @@ ApplicationWindow {
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
                     CompactActionItem { objectName: "trashTask"; command: trashAction }
-                    MenuSeparator {}
-                    CompactActionItem { objectName: "undoTask"; command: undoAction }
-                    CompactActionItem { objectName: "taskHistory"; command: historyAction }
+                    MenuSeparator { visible: root.compactWidth; height: visible ? implicitHeight : 0 }
+                    CompactActionItem { objectName: "undoTask"; included: root.compactWidth; command: undoAction }
+                    CompactActionItem { objectName: "taskHistory"; included: root.compactWidth; command: historyAction }
                     CompactMenuItem { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
@@ -3047,39 +3062,25 @@ ApplicationWindow {
                     }
                     CompactMenuItem {
                         objectName: "filesSmallerIcons"
-                        included: listing.iconView
+                        included: root.compactWidth && listing.iconView
                         enabled: root.canChangeView && fileWindows.iconSize > 0
                         text: qsTr("Smaller Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize - 1)
                     }
                     CompactMenuItem {
                         objectName: "filesLargerIcons"
-                        included: listing.iconView
+                        included: root.compactWidth && listing.iconView
                         enabled: root.canChangeView && fileWindows.iconSize < 2
                         text: qsTr("Larger Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
                     }
-                    CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
+                    CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth; command: newWindowAction }
                 }
             }
-            Button { id: copyTask; visible: !root.compactWidth; action: copyAction }
-            Button { id: moveTask; visible: !root.compactWidth; action: moveAction }
-            Button { id: renameTask; visible: !root.compactWidth; action: renameAction }
-            Button { id: trashTask; visible: !root.compactWidth; action: trashAction }
-            Button { id: undoTask; visible: !root.compactWidth; action: undoAction }
             Item { Layout.fillWidth: true }
+            Button { id: undoTask; visible: !root.compactWidth; action: undoAction }
             ToolButton { id: queueButton; action: queueAction }
             ToolButton { id: taskHistory; visible: !root.compactWidth; action: historyAction }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: !root.compactWidth
-            Button { id: newFolderTask; action: newFolderAction }
-            Button { action: openWithAction }
-            Button { id: copyFiles; action: copyFilesAction }
-            Button { id: cutFiles; action: cutFilesAction }
-            Button { id: pasteFiles; action: pasteFilesAction }
-            Label { Layout.fillWidth: true; text: fileOpener.message; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -3585,7 +3586,7 @@ ApplicationWindow {
                     TextField {
                         id: nameFilterInput
                         parent: root.shortBrowser ? addressToolbar : nameFilterSlot
-                        anchors.fill: root.shortBrowser ? undefined : nameFilterSlot
+                        anchors.fill: parent === nameFilterSlot ? nameFilterSlot : undefined
                         Layout.fillWidth: true
                         visible: root.nameFilterOpen
                         placeholderText: qsTr("Filter folder names")
@@ -4143,7 +4144,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
-            visible: hasTaskFeedback || (root.compactWidth && !!fileOpener.message)
+            visible: hasTaskFeedback || !!fileOpener.message
                 || (!root.shortBrowser && (root.compactHeight || root.compactWidth))
             columns: 3
             rowSpacing: 0
@@ -4153,6 +4154,7 @@ ApplicationWindow {
                 Layout.row: 0
                 Layout.column: 0
                 Layout.fillWidth: true
+                visible: root.compactWidth || root.compactHeight || statusFooter.hasTaskFeedback
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
                 text: fileTasks.busy ? (fileTasks.message || fileTasks.progress)
@@ -4176,6 +4178,18 @@ ApplicationWindow {
                         color: theme.tokens.colors.text
                     }
                 }
+            }
+            Label {
+                id: openFeedback
+                Layout.row: 2
+                Layout.column: 0
+                Layout.columnSpan: 3
+                Layout.fillWidth: true
+                visible: !root.compactWidth && text.length > 0
+                text: fileOpener.message
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.text
             }
             ProgressBar {
                 Layout.row: root.compactHeight ? 0 : 1
@@ -4401,6 +4415,7 @@ ApplicationWindow {
                 rows: navigationChoices, viewport: box(historyList)} : null,
             compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
+            fileActionsButton: box(actionsButton),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
             compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             compactActionsViewport: actionsMenu.opened ? box(actionsMenu.contentItem) : ({}),
@@ -4474,10 +4489,12 @@ ApplicationWindow {
                 height: previewText.positionToRectangle(previewText.selectionStart).height,
                 scrollX: previewTextScroll.contentItem.contentX,
                 scrollY: previewTextScroll.contentItem.contentY},
-            selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask), copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
-            copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
+            selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask),
+            copyFiles: {enabled: copyFilesAction.enabled}, cutFiles: {enabled: cutFilesAction.enabled},
+            pasteFiles: {enabled: pasteFilesAction.enabled},
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,
+            openFeedbackText: openFeedback.visible ? openFeedback.text : "",
             historyVisible: historyDialog.visible, historyCount: historyViewport.view.count, recoveryButtons: recoveryButtons,
             historyPage: historyDialog.currentPage, historyPages: historyDialog.view.pages,
             historyNewer: box(historyNewer), historyOlder: box(historyOlder),

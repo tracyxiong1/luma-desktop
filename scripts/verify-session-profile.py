@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_files import invoke_file_action
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -266,7 +267,11 @@ def main():
                     desk.click(files, state['ui']['listing'])
                     desk.send('key', 'Home')
                     wait(lambda: read(first/files_name).get('selected') == 0, 'actual file selection')
-                    desk.control_click(files_name, 'org.luma.Files', 'trashTask')
+                    invoke_file_action(
+                        'trashTask', lambda: read(first/files_name)['ui'],
+                        lambda box: desk.click(desk.window('org.luma.Files'), box),
+                        lambda key: desk.send('key', key),
+                    )
                     wait(lambda: read(first/files_name).get('ui', {}).get('operationKind') == 'trash'
                          and read(first/files_name)['ui']['operationVisible'], 'real Trash confirmation')
                     desk.control_click(files_name, 'org.luma.Files', 'operationAccept')
