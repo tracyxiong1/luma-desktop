@@ -262,7 +262,9 @@ def main():
                     def listing():
                         state = read(first/files_name)
                         rows = state.get('rows', [])
-                        return state if not state.get('busy', True) and rows and rows[0]['name'] == source.name else None
+                        if (not state.get('busy', True) and rows and rows[0]['name'] == source.name
+                                and state.get('ui', {}).get('listing', {}).get('width')):
+                            return state
                     state = wait(listing, 'Files original private home lists the disposable file')
                     desk.click(files, state['ui']['listing'])
                     desk.send('key', 'Home')
