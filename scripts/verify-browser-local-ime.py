@@ -16,7 +16,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 from browser_fixture import BrowserFixture, dialog_action_layout
 from control_client import ControlClient
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import PRIVATE_BROWSER_IME_COMMAND, path_identity, wait
 from validation_dock import activate_window
 from validation_remote import _transport
 
@@ -122,9 +122,7 @@ def browser_with_ime(stack, browser_run, driver, profile, firefox):
     ime_env = browser.env.copy()
     ime_env.pop('WAYLAND_DISPLAY', None)
     ime_env.pop('WAYLAND_SOCKET', None)
-    ime = desktop_process(stack, ['/usr/bin/fcitx5', '-D', '--ui=classicui',
-                                  '--disable=wayland,waylandim,notifications,notificationitem'],
-                          ime_env, browser_run/'fcitx.log')
+    ime = desktop_process(stack, PRIVATE_BROWSER_IME_COMMAND, ime_env, browser_run/'fcitx.log')
 
     def registered():
         assert ime.poll() is None
@@ -132,7 +130,7 @@ def browser_with_ime(stack, browser_run, driver, profile, firefox):
                               capture_output=True, text=True, timeout=3, check=True)
         return '@server=fcitx' in info.stdout
     wait(registered, 'Fcitx XIM on the private browser display')
-    return browser
+    return browser, ime
 
 
 def exercise(view, browser, record, use_system_ime):
@@ -616,7 +614,8 @@ def main():
     browser_run.mkdir(mode=0o700)
     ref = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in ref]
-    harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','scripts/validation_dock.py')
+    harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','scripts/validation.py',
+               'scripts/validation_dock.py','scripts/verify-remote-input-integration.py')
     sources = ('remote/text-input.js','remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
                'remote/gateway.py','remote/input_owner.py',
                'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
@@ -647,8 +646,10 @@ def main():
                     browser = BrowserFixture(browser_run, driver)
                     stack.callback(browser.close)
                 else:
-                    browser = browser_with_ime(stack, browser_run, driver, run/'config/fcitx5/profile',
-                                               args.firefox_executable and args.firefox_executable.resolve())
+                    browser, ime = browser_with_ime(stack, browser_run, driver, run/'config/fcitx5/profile',
+                                                    args.firefox_executable and args.firefox_executable.resolve())
+                    assert ime.poll() is None and str(ime.pid) not in _transport.reference_processes()
+                    record('the live private browser input method is excluded from the reference desktop')
                 result['browser_family'] = 'Firefox' if args.firefox_executable else 'Chromium'
                 result['browser'] = browser.browser.version
                 viewer = Viewer(browser.page, run, session, control)

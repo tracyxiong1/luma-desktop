@@ -7,6 +7,12 @@ import sys
 import time
 
 
+PRIVATE_BROWSER_IME_COMMAND = (
+    '/usr/bin/fcitx5', '-D', '--ui=classicui',
+    '--disable=wayland,waylandim,notifications,notificationitem',
+)
+
+
 def _identity(value):
     return [value.st_dev, value.st_ino, value.st_uid]
 

@@ -36,6 +36,7 @@ from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
 from qt_runtime import PREFIX_ENV as QT_PREFIX_ENV, prepare as prepare_qt
 from remote_exporter import default_exporter_build
+from validation import PRIVATE_BROWSER_IME_COMMAND
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -71,19 +72,36 @@ def verification_directories():
 
 
 def verification_input_method(pid, directories):
-    # The document verifier cannot read sibling /proc environments from its
-    # private user namespace. Match the live parent and the session manifest.
+    # The document verifier cannot read sibling process environments from its
+    # private user namespace. Use the live launcher and the child's identity.
     try:
         process = Path('/proc') / str(pid)
         parent_pid = int((process/'stat').read_text().rsplit(') ', 1)[1].split()[1])
-        args = (Path('/proc') / str(parent_pid) / 'cmdline').read_bytes().split(b'\0')
-        if Path(os.fsdecode(args[1])).parts[-2:] != ('scripts', 'run-session.py'):
+        args = (Path('/proc') / str(parent_pid) / 'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+        arguments = iter(args[1:])
+        for argument in arguments:
+            if argument[:2] in (b'-c', b'-m'):
+                return False
+            if argument == b'--':
+                argument = next(arguments)
+                break
+            if argument in (b'-W', b'-X'):
+                next(arguments)
+            elif not argument.startswith(b'-'):
+                break
+        else:
+            return False
+        launcher = Path(os.fsdecode(argument))
+        if launcher.name == 'verify-browser-local-ime.py':
+            command = (process/'cmdline').read_bytes().rstrip(b'\0').split(b'\0')
+            return tuple(map(os.fsdecode, command)) == PRIVATE_BROWSER_IME_COMMAND
+        if launcher.parts[-2:] != ('scripts', 'run-session.py'):
             return False
         output = b''
-        for index, arg in enumerate(args[2:], 2):
+        for arg in arguments:
             option, separator, value = arg.partition(b'=')
             if option == b'--output-dir':
-                output = value if separator else args[index + 1]
+                output = value if separator else next(arguments)
         run = Path(os.fsdecode(output))
         if not run.is_absolute():
             return False
@@ -93,7 +111,7 @@ def verification_input_method(pid, directories):
         session = json.loads((run/'session.json').read_bytes())
         return (isinstance(session, dict) and session.get('session_pid') == parent_pid
                 and session.get('ime_pid') == pid)
-    except (IndexError, OSError, RuntimeError, ValueError):
+    except (IndexError, OSError, RuntimeError, StopIteration, ValueError):
         return False
 
 
