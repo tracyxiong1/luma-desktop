@@ -1239,12 +1239,47 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Quiet source A latest', 'label')
     click('Remove Suppressed ID replacement')
     await event(('NotificationClosed', visible, 2))
-    wait(lambda: not a11y.find('Suppressed ID replacement', 'label'), 'explicit removal deletes the live record')
-    send('mousemove', *point('Remove Quiet source A latest', 'push button'), 'mousedown', 1)
-    wait(lambda: captured_press(a11y, 'Remove Quiet source A latest'), 'Shell captures the original history button press')
-    assert await notify('Updated while held', replaces=latest, app='Fixture A') == latest
-    a11y.node('Remove Updated while held', 'push button')
-    send('mouseup', 1)
+    wait(lambda: center().get('count') == 1 and not a11y.find('Suppressed ID replacement', 'label'),
+         'explicit removal leaves only the live Fixture A record')
+    a11y.node('Fixture A. Quiet source A latest. Literal <b>body</b>', 'label', focused=True)
+    remove_latest = 'Remove Quiet source A latest'
+    button = a11y.node(remove_latest, 'push button')
+    last = None
+
+    def settled_button():
+        nonlocal last
+        item = a11y.request('node', path=button['path'])
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        previous, last = last, (item.get('rect'), popup)
+        rect = item.get('rect')
+        if not rect or not popup or item.get('name') != remove_latest:
+            return None
+        x, y, w, h = rect
+        if (last == previous and {'showing', 'visible', 'enabled'} <= set(item['states'])
+                and 0 < w and 0 < h and popup['x'] <= x < x+w <= popup['x']+popup['width']
+                and popup['y'] <= y < y+h <= popup['y']+popup['height']):
+            return rect
+
+    x, y, w, h = wait(settled_button, 'the remaining remove button settles inside the popup')
+    scale = state()['outputs'][0]['scale']
+    send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'mousedown', 1)
+    try:
+        def held_button():
+            item = a11y.request('node', path=button['path'])
+            return item.get('name') == remove_latest and 'pressed' in item.get('states', [])
+
+        try:
+            wait(held_button, 'Shell captures the original history button press')
+        except AssertionError as error:
+            metrics = desk.control.request('metrics')
+            raise AssertionError(dict(target=button, rect_at_press=(x, y, w, h),
+                                      current=a11y.request('node', path=button['path']), center=center(),
+                                      popup=metrics['shell_popup_geometry'], held=metrics['pointer_buttons_pressed'],
+                                      popup_authority=metrics['shell_input']['popup_authority'])) from error
+        assert await notify('Updated while held', replaces=latest, app='Fixture A') == latest
+        a11y.node('Remove Updated while held', 'push button')
+    finally:
+        send('mouseup', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'original history release drains')
     await asyncio.sleep(.1)
     assert ('NotificationClosed', latest, 2) not in signals
