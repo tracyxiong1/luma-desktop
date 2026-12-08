@@ -2465,6 +2465,7 @@ class Desktop(QObject):
         occupied = {row['pin_id'] for row in rows}
         used = {row['id'] for row in rows}
         previous = {row['pin_id']: row['id'] for row in self._applications.rows if row['pin_id']}
+        has_preceding_apps = bool(rows)
         count = 0
         for desktop_id in self._directory.recent_closed_apps:
             entry = catalog.get(desktop_id, {})
@@ -2475,7 +2476,8 @@ class Desktop(QObject):
             if row['id'] is None or row['id'] in used:
                 self._next_dock_id += 1
                 row['id'] = self._next_dock_id
-            row.update(pinned=False, recent=True, can_pin=True, pin_left='', pin_right='', pin_start='', pin_end='')
+            row.update(pinned=False, recent=True, recent_section_start=has_preceding_apps and count == 0,
+                       can_pin=True, pin_left='', pin_right='', pin_start='', pin_end='')
             rows.append(row)
             used.add(row['id'])
             occupied.add(desktop_id)

@@ -536,6 +536,7 @@ ApplicationWindow {
                     pin_grip: buttonGeometry(item.reorderGrip, !switcherState.active),
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
+                    recent_separator: buttonGeometry(item.recentSeparator, !switcherState.active),
                     icon_scale: item.icon.scale,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
@@ -2621,6 +2622,7 @@ ApplicationWindow {
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
                             property alias statusMark: dockStatus
+                            property alias recentSeparator: recentSectionSeparator
                             property alias icon: dockIcon
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
@@ -2636,13 +2638,26 @@ ApplicationWindow {
                                 const anchor = dockApplications.magnificationAnchor
                                 if (!anchor?.canMagnify || !applicationButton.showPointerFeedback) return 0
                                 if (anchor === applicationEntry) return 1
-                                if (compactRow || Math.abs(index - anchor.index) !== 1) return 0
+                                if (compactRow || applicationInfo.recent !== anchor.applicationInfo.recent
+                                        || Math.abs(index - anchor.index) !== 1) return 0
                                 const towardEnd = shellWindow.dockAxis(applicationEntry) > shellWindow.dockAxis(anchor)
                                 return 0.28 + 0.28 * (towardEnd ? anchor.hoverFraction : 1 - anchor.hoverFraction)
                             }
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
+                            Rectangle {
+                                id: recentSectionSeparator
+                                visible: applicationEntry.applicationInfo.recent_section_start === true
+                                x: shellWindow.verticalDock ? (parent.width - width) / 2 : -Math.ceil(apps.spacing / 2)
+                                y: shellWindow.verticalDock ? -Math.ceil(apps.spacing / 2) : (parent.height - height) / 2
+                                width: shellWindow.verticalDock ? Math.max(1, parent.width - 2 * apps.spacing)
+                                    : theme.tokens.space.hairline
+                                height: shellWindow.verticalDock ? theme.tokens.space.hairline
+                                    : Math.max(1, parent.height - 2 * apps.spacing)
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
+                            }
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             readonly property Popup windowMenu: windowMenuLoader.item

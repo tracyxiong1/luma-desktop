@@ -8,7 +8,10 @@ import runpy
 import signal
 import tempfile
 
+from PIL import ImageColor
+
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
@@ -111,7 +114,7 @@ def reopen_files_placement(desk, profile, record):
            original_window=restored['id'], reopened_window=reopened['id'])
 
 
-def exercise(desk, preferences, pin_file, record):
+def exercise(desk, preferences, pin_file, record, *, dock_position, separator_color):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -123,6 +126,9 @@ def exercise(desk, preferences, pin_file, record):
 
     def view():
         return shell().get('switcher_ui', {})
+
+    def separators():
+        return [row for row in view().get('dock_buttons', []) if row.get('recent_separator', {}).get('visible')]
 
     def window_for(desktop_id):
         state = desk.state()
@@ -169,6 +175,7 @@ def exercise(desk, preferences, pin_file, record):
              'the visible option applies and saves its value')
 
     wait(lambda: presented_shell(desk.control, desk.run), 'the initial Dock is presented')
+    assert not separators()
     first=launch(ENTRIES[0])
     quit_app(ENTRIES[0], first)
     assert not recents() and 'dock_recent_apps' not in SESSION['read'](preferences)
@@ -188,6 +195,75 @@ def exercise(desk, preferences, pin_file, record):
     assert recents() == latest
     record('four real windowed app exits are deduplicated and bounded; a headless exit leaves the order intact', order=latest)
 
+    def first_recent_divider(expected):
+        def sole_divider():
+            matches = separators()
+            if len(matches) == 1 and matches[0]['desktop_id'] == expected:
+                return matches[0]
+            return None
+
+        return wait(sole_divider, 'the only visible separator precedes the first recent app')
+
+    divider = first_recent_divider(latest[0])
+    ordered = view()['dock_buttons']
+    divider_index = next(i for i, row in enumerate(ordered) if row['key'] == divider['key'])
+    previous = ordered[divider_index - 1]
+    axis, extent = ('x', 'width') if dock_position == 'bottom' else ('y', 'height')
+    divider_box = divider['recent_separator']
+    assert divider_index > 0
+    assert previous['geometry'][axis] + previous['geometry'][extent] <= divider_box[axis]
+    assert divider_box[axis] + divider_box[extent] <= divider['geometry'][axis]
+    _, _, dock = wait(lambda: recent_target(desk, latest[0]), 'the first recent target is in the Dock viewport')
+    scale = desk.state()['outputs'][0]['scale']
+    offset = dock['geometry_offset']
+    left = dock['x'] - offset['x'] + divider_box['x']
+    top = dock['y'] - offset['y'] + divider_box['y']
+    bounds = (round(left * scale), round(top * scale),
+              round((left + divider_box['width']) * scale), round((top + divider_box['height']) * scale))
+
+    def separator_pixels():
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        region = frame.crop(bounds)
+        matching = sum(max(abs(channel - expected) for channel, expected in zip(pixel, separator_color)) <= 4
+                       for pixel in (region.getpixel((x, y)) for y in range(region.height) for x in range(region.width)))
+        return matching if matching >= max(region.size) // 2 else None
+
+    pixels = wait(separator_pixels, 'the separator is rendered at the group boundary')
+    work_area = desk.state()['outputs'][0]['work_area']
+    desk.click(dock, divider_box)
+    assert recents() == latest and desk.state()['outputs'][0]['work_area'] == work_area
+    assert not any(window_for(entry) for entry in latest)
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == 'launcher',
+         'keyboard navigation enters the Dock')
+    step = 'Right' if dock_position == 'bottom' else 'Down'
+    for control in view()['dock_controls'][1:]:
+        desk.send('key', step)
+        wait(lambda: view().get('dock_focus') == control['key'], 'focus advances to the next Dock control')
+        if control['key'] == divider['key']:
+            break
+    assert view().get('dock_focus') == divider['key']
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.state()['dock_keyboard']['active'], 'Escape returns from the Dock')
+    record('the rendered divider fits between groups and does not become a pointer or keyboard target',
+           position=dock_position, pixels=pixels, scale=scale, bounds=bounds)
+
+    next_recent = ordered[divider_index + 1]
+    _, button, dock = wait(lambda: recent_target(desk, latest[0]), 'the first recent app is visible after keyboard navigation')
+    offset = dock['geometry_offset']
+    desk.send('mousemove', round((dock['x'] - offset['x'] + button['x'] + button['width']/2)*scale),
+              round((dock['y'] - offset['y'] + button['y'] + button['height']/2)*scale))
+
+    def magnified_group():
+        scales = {row['key']: row['icon_scale'] for row in view()['dock_buttons']}
+        return scales if scales[divider['key']] > 1 and scales[next_recent['key']] > 1 else None
+
+    scales = wait(magnified_group, 'hover grows the recent app and the next app in the same group')
+    assert scales[previous['key']] == 1
+    record('recent-app magnification stays within its group',
+           previous_scale=scales[previous['key']], hovered_scale=scales[divider['key']],
+           neighbor_scale=scales[next_recent['key']])
+
     old, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run), 'the original Dock is presented')
     send_owned(old['shell_pid'], signal.SIGKILL)
     replacement, _, _, new_generation = wait(
@@ -201,6 +277,7 @@ def exercise(desk, preferences, pin_file, record):
     reopened = wait(lambda: window_for(latest[0]), 'clicking the recent entry opens the original application')
     wait(lambda: latest[0] not in recents() and sum(item['desktop_id'] == latest[0] for item in rows()) == 1,
          'reopening leaves only the running app')
+    first_recent_divider(latest[1])
     assert any(item['desktop_id'] == latest[0] and item['id'] == row['id'] for item in rows())
     record('a real click reopens the exact app and keeps its Dock identity without duplication')
     quit_app(latest[0], reopened)
@@ -240,12 +317,14 @@ def exercise(desk, preferences, pin_file, record):
     record('keyboard Open in the recent-entry menu starts the exact app; Pin leaves only the persistent entry')
     toggle(False)
     wait(lambda: not recents() and rows()[0]['pinned'], 'disabling recents leaves the persistent pin')
+    wait(lambda: not separators(), 'the separator disappears when the recent section is hidden')
     record('turning off recent apps hides the session entries and keeps the explicit pin')
 
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='right')
     parser.add_argument('--restore-files-position', action='store_true',
                         help='open a recently closed Files window from a different workspace')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
@@ -259,7 +338,8 @@ def main():
     if args.restore_files_position:
         sources.extend(['files/main.py', 'crates/luma-compositor/src/window_placement.rs',
                         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/focus.rs'])
-    result=dict(passed=False, checks=[], remote=args.remote_input, restore_files_position=args.restore_files_position, sources={
+    result=dict(passed=False, checks=[], remote=args.remote_input, dock_position=args.dock_position,
+                restore_files_position=args.restore_files_position, sources={
         name:hashlib.sha256((product/name).read_bytes()).hexdigest() for name in sources})
     if bundle:
         result['bundle']={key:bundle[key] for key in ('name','commit','payload')}
@@ -278,10 +358,11 @@ def main():
             config=profile/'config/luma'
             config.mkdir(mode=0o700)
             preferences,pin_file=(config/name for name in ('appearance.json','dock-pins.json'))
-            appearance=dict(version=1,scheme='light',dock_position='right')
+            appearance=dict(version=1,scheme='light',dock_position=args.dock_position)
             if args.restore_files_position:
                 appearance['dock_recent_apps']=True
             else:
+                appearance.update(dock_magnification=True, reduce_motion=True)
                 command=[ROOT/'.local/venv/bin/python',ROOT/'tests/clients/launcher_probe.py']
                 for index,desktop_id in enumerate(ENTRIES,1):
                     install_fixture_entry(profile/'data', desktop_id, f'Dock History Probe {index}', command,
@@ -302,7 +383,9 @@ def main():
                     if args.restore_files_position:
                         reopen_files_placement(desk,profile,record)
                     else:
-                        exercise(desk,preferences,pin_file,record)
+                        color = ImageColor.getrgb(SESSION['read'](product/'ui/tokens.json')['colors']['light']['muted'])
+                        exercise(desk, preferences, pin_file, record, dock_position=args.dock_position,
+                                 separator_color=color)
                 finally:
                     if remote:
                         remote.close(control)
