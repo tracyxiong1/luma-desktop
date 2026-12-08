@@ -1025,7 +1025,7 @@ Files 将文件操作集中在同一排。宽窗口可直接使用 **New Folder�
 
 Files 也会恢复各标签的排序、隐藏项设置和仍匹配原文件身份的选中项。标签间的设置与选区各自保存。[Files 视图恢复](docs/verification/2026-11-19-m3-files-view-recovery.md)
 
-使用持久配置时，从启动器打开 Luma Notes，可打开和保存本地 UTF-8 文本文档。会话恢复会重开原文档，并在有草稿时恢复最后一次成功保留的未保存修改。普通启动时也可以点 **Recover Draft**。原文件在此期间被修改或删除时，用 **Save As…** 另存恢复的内容。[Notes 草稿恢复](docs/verification/2026-11-19-m3-notes-draft-recovery.md)
+使用持久配置时，从启动器打开 Luma Notes，可编辑本地 UTF-8 和带 BOM 的 UTF-16 文本文档。保存和另存会保留原编码、BOM 和字节序。会话恢复会重开原文档，并在有草稿时恢复最后一次成功保留的未保存修改。普通启动时也可以点 **Recover Draft**。原文件在此期间被修改、重新编码或删除时，用 **Save As…** 另存恢复的内容。[Notes 草稿恢复](docs/verification/2026-11-19-m3-notes-draft-recovery.md)
 
 Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` 可逐窗重开文档和草稿，并恢复窗口位置、工作区、插入点、选区和滚动位置。普通启动后可点 **Recover Other Windows** 找回其他窗口。[Notes 编辑视图恢复](docs/verification/2026-11-19-m3-notes-view-recovery.md)
 

@@ -1,4 +1,5 @@
-"""Explicit UTF-8 note saves and recovery from a session profile."""
+"""Save plain text notes and recover them from a session profile."""
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF8
 import hashlib
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ MAX_RECORD_BYTES = 6 * MAX_DOCUMENT_BYTES + 32 * 1024
 MAX_SCROLL_Y = 100_000_000
 RECOVERY_FILENAME = re.compile(r'notes-(?:windows|document(?:\.[0-9a-f]{32})?)\.json')
 DIGEST = re.compile('[0-9a-f]{64}')
+ENCODING_BOMS = {'utf-8': b'', 'utf-8-sig': BOM_UTF8, 'utf-16-le': BOM_UTF16_LE, 'utf-16-be': BOM_UTF16_BE}
 
 
 def document_state(path):
@@ -25,12 +27,12 @@ def text_digest(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def plain_text_bytes(text):
-    if len(text) <= MAX_DOCUMENT_BYTES:
-        data = text.encode('utf-8')
-        if len(data) <= MAX_DOCUMENT_BYTES and b'\0' not in data:
+def plain_text_bytes(text, encoding):
+    if len(text) <= MAX_DOCUMENT_BYTES and '\0' not in text:
+        data = ENCODING_BOMS[encoding] + text.encode(encoding.removesuffix('-sig'))
+        if len(data) <= MAX_DOCUMENT_BYTES:
             return data
-    raise ValueError('A note must be plain UTF-8 text up to 1 MiB.')
+    raise ValueError('A note must be plain text up to 1 MiB.')
 
 
 def read_note_state(path):
@@ -40,10 +42,12 @@ def read_note_state(path):
         return document_state(None)
     version = value.get('version') if isinstance(value, dict) else None
     fields = {'version', 'document'}
-    if (type(version) is not int or version not in (1, 2, 3)
+    encoded_draft_fields = fields | {'encoding', 'draft'}
+    if (type(version) is not int or version not in (1, 2, 3, 4)
             or (version == 1 and set(value) != fields)
             or (version == 2 and set(value) != fields | {'draft'})
-            or (version == 3 and set(value) not in (fields | {'view'}, fields | {'view', 'draft'}))):
+            or (version == 3 and set(value) not in (fields | {'view'}, fields | {'view', 'draft'}))
+            or (version == 4 and set(value) not in (encoded_draft_fields, encoded_draft_fields | {'view'}))):
         raise ValueError('Invalid Notes record')
     document = value['document']
     if document is not None:
@@ -57,8 +61,11 @@ def read_note_state(path):
         base = draft['base_sha256']
         if not isinstance(base, str) or not DIGEST.fullmatch(base):
             raise ValueError('Invalid Notes draft version')
-        plain_text_bytes(draft['text'])
-    if version == 3:
+        encoding = value.get('encoding', 'utf-8')
+        if not isinstance(encoding, str) or encoding not in ENCODING_BOMS:
+            raise ValueError('Invalid Notes draft encoding')
+        plain_text_bytes(draft['text'], encoding)
+    if 'view' in value:
         view = value['view']
         if (not isinstance(view, dict) or set(view) != {'anchor', 'cursor', 'scroll_y', 'text_sha256'}
                 or not isinstance(view['text_sha256'], str) or not DIGEST.fullmatch(view['text_sha256'])
@@ -89,13 +96,16 @@ def read_document(path):
         data = stream.read(MAX_DOCUMENT_BYTES + 1)
         if version != revision(os.fstat(stream.fileno())):
             raise ValueError('The note changed while it was being read. Try opening it again.')
-    if len(data) > MAX_DOCUMENT_BYTES or b'\0' in data:
-        raise ValueError('Choose a plain UTF-8 text file up to 1 MiB.')
+    if len(data) > MAX_DOCUMENT_BYTES:
+        raise ValueError('Choose a plain text file up to 1 MiB.')
+    encoding = next((name for name, bom in ENCODING_BOMS.items() if bom and data.startswith(bom)), 'utf-8')
     try:
-        text = data.decode('utf-8')
+        text = data[len(ENCODING_BOMS[encoding]):].decode(encoding.removesuffix('-sig'))
     except UnicodeError:
-        raise ValueError('Choose a plain UTF-8 text file.') from None
-    return text.replace('\r\n', '\n').replace('\r', '\n'), version
+        raise ValueError('Choose a plain UTF-8 or BOM-marked UTF-16 text file.') from None
+    if '\0' in text:
+        raise ValueError('Choose a plain text file.')
+    return text.replace('\r\n', '\n').replace('\r', '\n'), version, encoding
 
 
 def file_path(url):
@@ -113,6 +123,7 @@ class NoteDocument(QObject):
         super().__init__()
         self.record = record
         self.path = self.version = None
+        self.original_encoding = self.encoding = 'utf-8'
         self.original = self.editor_text = ''
         self.base_sha256 = text_digest('')
         self.editor_view = {}
@@ -138,18 +149,21 @@ class NoteDocument(QObject):
         draft = self.saved_state.get('draft')
         if saved is not None:
             try:
-                self.original, self.version = self.read_file(Path(saved))
+                self.original, self.version, self.original_encoding = self.read_file(Path(saved))
                 self.path = Path(saved)
                 self.reopened = True
             except (OSError, ValueError):
                 if not draft:
                     self.error = 'The previous note could not be reopened.'
         self.editor_text = self.original
+        self.encoding = self.original_encoding
         self.base_sha256 = text_digest(self.original)
         if draft and (self.editor_text != draft['text'] or (saved is not None and self.version is None)):
             self.path = Path(saved) if saved is not None else None
             self.editor_text = draft['text']
-            self.conflict = saved is not None and (self.version is None or self.base_sha256 != draft['base_sha256'])
+            self.encoding = self.saved_state.get('encoding', 'utf-8')
+            self.conflict = saved is not None and (self.version is None or self.base_sha256 != draft['base_sha256']
+                                                   or self.original_encoding != self.encoding)
             self.base_sha256 = draft['base_sha256']
             self.modified = self.reopened = True
             self.recovery_notice = ('Recovered unsaved changes. The original file changed or is unavailable. Save a copy.'
@@ -220,7 +234,7 @@ class NoteDocument(QObject):
         state = document_state(self.path)
         if self.modified:
             try:
-                plain_text_bytes(self.editor_text)
+                plain_text_bytes(self.editor_text, self.encoding)
             except ValueError:
                 self.record_error = 'These changes exceed the Notes recovery limit. Earlier recovery data was kept.'
                 self.changed.emit()
@@ -229,6 +243,8 @@ class NoteDocument(QObject):
         if self.editor_view and self.view_text == self.editor_text and (self.path is not None or self.modified):
             digest = text_digest(self.editor_text) if self.modified else self.base_sha256
             state.update(version=3, view=dict(self.editor_view, text_sha256=digest))
+        if self.modified and self.encoding != 'utf-8':
+            state.update(version=4, encoding=self.encoding)
         self.remember(state)
         self.changed.emit()
 
@@ -259,10 +275,11 @@ class NoteDocument(QObject):
             self.pending = False
             self.changed.emit()
 
-    def select(self, path, text, version):
+    def select(self, path, text, version, encoding='utf-8'):
         if not self.remove_checkpoint(path):
             return
         self.path, self.version = path, version
+        self.original_encoding = self.encoding = encoding
         self.original = self.editor_text = text
         self.editor_view, self.view_text = {}, text
         self.base_sha256 = text_digest(text)
@@ -279,13 +296,13 @@ class NoteDocument(QObject):
     def openNote(self, url):
         try:
             path = file_path(url)
-            text, version = self.read_file(path)
+            text, version, encoding = self.read_file(path)
         except OSError:
             self.error = 'The note could not be opened.'
         except ValueError as error:
             self.error = str(error)
         else:
-            self.select(path, text, version)
+            self.select(path, text, version, encoding)
             return
         self.changed.emit()
 
@@ -298,6 +315,7 @@ class NoteDocument(QObject):
         self.modified = text != self.original or (self.conflict and self.version is None)
         if not self.modified:
             self.conflict = False
+            self.encoding = self.original_encoding
             self.base_sha256 = text_digest(self.original)
             self.recovery_notice = ''
             self.checkpoint.stop()
@@ -322,7 +340,7 @@ class NoteDocument(QObject):
 
     def save_to(self, path, text):
         self.check_document_path(path)
-        data = plain_text_bytes(text)
+        data = plain_text_bytes(text, self.encoding)
         before = disk_revision(path)
         if path == self.path and (self.conflict or before != self.version):
             raise ValueError('The note changed on disk. Reopen it or save a copy.')
@@ -338,6 +356,7 @@ class NoteDocument(QObject):
         if not target.commit():
             raise OSError(target.errorString())
         self.path, self.version = path, disk_revision(path)
+        self.original_encoding = self.encoding
         self.original = self.editor_text = text
         self.base_sha256 = text_digest(text)
         self.modified = self.conflict = False
