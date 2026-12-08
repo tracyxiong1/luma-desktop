@@ -132,13 +132,20 @@ Window {
                     Layout.minimumWidth: 0
                     spacing: 0
                     Label {
+                        id: summary
                         Layout.fillWidth: true
-                        text: status.details ? status.scopeName + " · " + status.details : status.scopeName
+                        text: status.workspaceText && summaryMetrics.advanceWidth > width
+                            ? status.workspaceText : summaryMetrics.text
                         textFormat: Text.PlainText
                         color: theme.tokens.colors.muted
                         font.pixelSize: theme.tokens.font.caption
                         elide: Text.ElideRight
                         Accessible.ignored: true
+                    }
+                    TextMetrics {
+                        id: summaryMetrics
+                        font: summary.font
+                        text: status.details ? status.scopeName + " · " + status.details : status.scopeName
                     }
                     Label {
                         id: caption

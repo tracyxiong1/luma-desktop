@@ -41,7 +41,23 @@ def overview_button_point(desk, a11y, name):
             round((panel['y']+y-frame_y+height/2)*scale))
 
 
-def exercise(desk, a11y, record):
+def resize_primary(desk, width, height, *, output_count=1):
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                    str(width), str(height)], env=desk.env, check=True, timeout=5)
+
+    def presented():
+        state = desk.state()
+        outputs = state['outputs']
+        if len(outputs) != output_count:
+            return False
+        configuration = state['output_canvas'] or outputs[0]
+        return (outputs[0]['width'] == width//output_count
+                and configuration['configuration_id'] == configuration['presented_configuration_id'])
+
+    wait(presented, 'the isolated host presents the requested primary width')
+
+
+def exercise(desk, a11y, record, compact_application=False):
     state, send, run = desk.state, desk.send, desk.run
     first, second = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
 
@@ -133,6 +149,28 @@ def exercise(desk, a11y, record):
              'the overview reports the selected window’s destination workspace')
         wait(lambda: any('Thumbnail probe 1' in node.get('name', '') and 'Desktop 2' in node.get('name', '')
                          for node in a11y.snapshot()), 'the accessible overview caption names Desktop 2')
+        if compact_application:
+            resize_primary(desk, 320, 240)
+
+            def compact_panel():
+                nodes = {(node.get('role'), node.get('name')): node for node in a11y.snapshot()}
+                frame = nodes.get(('frame', 'Luma Overview'))
+                names = [('push button', name) for name in (PREVIOUS, NEXT, ACTIVATE, CLOSE)]
+                panel = next((row for row in state()['windows'] if row.get('shell_panel') == 'overview'
+                              and row['visible']), None)
+                if not (panel and frame and frame['rect'][2] == panel['width'] == 288
+                        and all(name in nodes for name in names)):
+                    return None
+                x, y, width, height = frame['rect']
+                buttons = [nodes[name]['rect'] for name in names]
+                if all(x <= bx < bx+bw <= x+width and y <= by < by+bh <= y+height
+                       for bx, by, bw, bh in buttons):
+                    return dict(panel=frame['rect'], buttons=buttons)
+                return None
+
+            compact = wait(compact_panel, 'all controls fit on the compact overview panel')
+            capture(desk.session['display'], desk.session['xauthority'], run/'compact-application-overview.png',
+                    desk.session['host_window'])
         if desk.remote:
             send('mousemove', *point(ACTIVATE), 'click', 1)
         else:
@@ -141,6 +179,9 @@ def exercise(desk, a11y, record):
              and active() == second and not minimized(), 'overview Open restores the window on its own desktop')
         record('the accessible caption identifies the destination and overview Open restores the exact window there',
                activation=accepted('activate', actor))
+        if compact_application:
+            record('the overview remains operable across desktops after resizing to 320 by 240',
+                   layout=compact, screenshot='compact-application-overview.png')
 
     activate_window_menu(desk.control, run, second, send, operation='minimize')
     wait(minimized, 'real original second window is minimized')
@@ -200,18 +241,7 @@ def exercise(desk, a11y, record):
 
 
 def exercise_compact(desk, a11y, limit, record):
-    def resize(width, height):
-        # The private host can shrink below the browser's minimum dual-output canvas.
-        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
-                        str(width), str(height)], env=desk.env, check=True, timeout=5)
-        def presented():
-            state = desk.state()
-            canvas = state['output_canvas']
-            return (len(state['outputs']) == 2 and state['outputs'][0]['width'] == width//2
-                    and canvas['configuration_id'] == canvas['presented_configuration_id'])
-        wait(presented, 'the isolated dual-output host presents the requested primary width')
-
-    resize(640, 480)
+    resize_primary(desk, 640, 480, output_count=2)
     desk.send('key', 'Super_L+F9')
     wait(lambda: (view := desk.state().get('overview')) and len(view['workspaces']) == limit,
          'the actual profile loads the full workspace strip')
@@ -235,9 +265,9 @@ def exercise_compact(desk, a11y, limit, record):
         return dict(panel=frame['rect'], buttons=boxes)
 
     wait(lambda: grid(2), '16 workspace buttons fit into two rows on the compact primary')
-    resize(1280, 800)
+    resize_primary(desk, 1280, 800, output_count=2)
     wide = wait(lambda: grid(1), 'all buttons reflow into a single row while overview remains open')
-    resize(640, 480)
+    resize_primary(desk, 640, 480, output_count=2)
     compact = wait(lambda: grid(2), 'all buttons reflow back into two rows')
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-workspaces.png',
             desk.session['host_window'])
@@ -254,7 +284,9 @@ def exercise_compact(desk, a11y, limit, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--compact-workspaces', action='store_true')
+    compact = parser.add_mutually_exclusive_group()
+    compact.add_argument('--compact-workspaces', action='store_true')
+    compact.add_argument('--compact-application', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -265,7 +297,8 @@ def main():
                *[ROOT/'scripts'/name for name in ('verify-overview-accessibility.py', 'verify-window-overview.py',
                  'verify-session-profile.py', 'verify-shell-accessibility.py', 'validation_remote.py')],
                ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces, source_sha256={
+    result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces,
+                  compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -305,7 +338,7 @@ def main():
                     if args.compact_workspaces:
                         exercise_compact(desk, a11y, limit, record)
                     else:
-                        exercise(desk, a11y, record)
+                        exercise(desk, a11y, record, compact_application=args.compact_application)
                 finally:
                     a11y.close()
                     if remote:
