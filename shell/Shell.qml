@@ -3153,7 +3153,7 @@ ApplicationWindow {
                                             const control = windowStateItems.itemAt(i)
                                             if (control) stateControls.push({window: control.windowTarget,
                                                 operation: control.operation, focused: control.activeFocus,
-                                                visible: control.visible,
+                                                visible: control.visible, hovered: control.hovered,
                                                 in_view: windowsMenu.itemInView(control, windowMenuViewport),
                                                 geometry: shellWindow.buttonGeometry(control, true)})
                                         }
@@ -4109,6 +4109,7 @@ ApplicationWindow {
                                                 onPressed: beginState(0)
                                                 onClicked: finishState()
                                                 onCanceled: cancelState()
+                                                onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                                 onActiveFocusChanged: {
                                                     if (!activeFocus) cancelState()
                                                     Qt.callLater(shellWindow.recordSwitcherUi)

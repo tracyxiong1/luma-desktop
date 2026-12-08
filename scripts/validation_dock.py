@@ -312,7 +312,8 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                                 state = control.state()['state']
                                 shell = next((w for w in state['windows'] if w['shell_panel'] == 'dock'
                                               and w['mapped'] and w['visible'] and w['buffer']), None)
-                                popup = control.request('metrics').get('shell_popup_geometry')
+                                metrics = control.request('metrics')
+                                popup = metrics.get('shell_popup_geometry')
                                 if not shell or not popup:
                                     return None
                                 rect = button['geometry']
@@ -323,17 +324,33 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                                         and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
                                     return None
                                 scale = state['outputs'][0]['scale']
+                                hovered = button.get('hovered', metrics.get('pointer_window') == shell['id'])
                                 return dict(x=round((x + rect['width']/2)*scale),
                                             y=round((y + rect['height']/2)*scale),
-                                            scale=scale, dock=shell['id'], control=button, popup=popup)
+                                            scale=scale, dock=shell['id'], control=button, popup=popup,
+                                            hovered=hovered)
 
-                            pointer_attempt = wait(presented_pointer_target,
-                                                   'the original state button fits the presented native popup')
+                            aimed_at = None
+
+                            def hovered_pointer_target():
+                                nonlocal aimed_at
+                                target = presented_pointer_target()
+                                if target is None:
+                                    return None
+                                position = (target['x'], target['y'])
+                                if position != aimed_at:
+                                    aimed_at = position
+                                    send_input('mousemove', *position)
+                                    return None
+                                return target if target['hovered'] else None
+
+                            pointer_attempt = wait(hovered_pointer_target,
+                                                   'the original state button receives pointer hover')
                             chosen = pointer_attempt['control']
                         if inspect_action is not None:
                             inspect_action(chosen)
                         if pointer:
-                            send_input('mousemove', pointer_attempt['x'], pointer_attempt['y'], 'click', 1)
+                            send_input('click', 1)
                         else:
                             send_input('key','Return')
                         break
