@@ -962,6 +962,47 @@ def exercise_dual(desk, backend, record):
         record('Dock overview preserves the selected window and discards pressed cards across rotation and unplug',
                rotated=rotated_selection, migrated=migrated_selection, destination=caption['workspace'])
 
+        output_change('/output/secondary', connected=True)
+        wait(lambda: [output['name'] for output in outputs()] == [left, right],
+             'the secondary display returns before the window withdrawal check')
+        activate_window_menu(desk.control, run, second, desk.send, operation='move_to_other_display')
+        wait(on_secondary, 'the original second window returns to the secondary display')
+
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    wait(lambda: window(second)['minimized'] and window(second)['workspace'] == '1',
+         'the secondary window is minimized on Desktop 1')
+    activate_window_menu(desk.control, run, first, desk.send)
+    activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
+    with_two = wait(overview, 'the Dock overview presents the source and minimized destination')
+    survivor = slot(with_two, first)
+    assert survivor['output'] == left and slot(with_two, second)['output'] == right
+    desk.send('mousemove', *point(slot(with_two, second)), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+         'the original secondary card receives a physical press')
+    (directory/'command.json').write_text(json.dumps(dict(sequence=2, operation='close', window=1)))
+
+    def withdrawn():
+        model = overview()
+        if (model and model['selected_slot'] is not None
+                and not any(row['id'] == second for row in state()['windows'])
+                and any(row['window'] is None for row in model['slots'])
+                and model['slots'][model['selected_slot']]['window'] == first):
+            return model
+        return None
+
+    remaining = wait(withdrawn, 'the original card disappears and the primary selection survives')
+    assert slot(remaining, first) == survivor
+    selection = painted_selection(first, 1)
+    assert state()['overview']['selection']['workspace'] == '2'
+    desk.send('mousemove', *point(survivor))
+    release()
+    assert overview() == remaining and active() == first and workspace() == '2'
+    desk.send('click', 1)
+    wait(lambda: overview() is None and active() == first and workspace() == '2',
+         'only a fresh click confirms the surviving card on the primary display')
+    record('Dock overview retires a withdrawn secondary card without moving or activating its neighboring window',
+           selection=selection, before=with_two['slots'], after=remaining['slots'])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
