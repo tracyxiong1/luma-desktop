@@ -28,7 +28,7 @@ ARRANGEMENTS = {
     'arrange_bottom_top': ('Arrange Bottom & Top', 'bottom', 'top'),
 }
 OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-              'center', 'move_to_other_display', 'close') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
+              'center', 'move_to_other_display', 'close', 'application_overview') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',

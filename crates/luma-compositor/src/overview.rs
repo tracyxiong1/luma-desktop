@@ -434,7 +434,7 @@ impl Luma {
             let Some(target) = self.focused_dock_return() else {
                 return false;
             };
-            return self.open_overview(scope, target, Some(time));
+            return self.open_overview(scope, target.clone(), Some((target, time)));
         }
         self.open_overview(scope, self.active_window.clone(), None)
     }
@@ -444,10 +444,11 @@ impl Luma {
     }
 
     pub(crate) fn start_overview_from_corner(&mut self, scope: Scope) -> bool {
+        let anchor = self.remote_focus_target();
         self.open_overview(
             scope,
-            self.remote_focus_target(),
-            Some(self.start_time.elapsed().as_millis() as u32),
+            anchor.clone(),
+            Some((anchor, self.start_time.elapsed().as_millis() as u32)),
         )
     }
 
@@ -469,8 +470,17 @@ impl Luma {
         }
         self.open_overview(
             scope,
-            anchor,
-            Some(self.start_time.elapsed().as_millis() as u32),
+            anchor.clone(),
+            Some((anchor, self.start_time.elapsed().as_millis() as u32)),
+        )
+    }
+
+    pub(crate) fn start_application_overview_from_dock(&mut self, window: &Window) -> bool {
+        let return_window = self.remote_focus_target();
+        self.open_overview(
+            Scope::Application,
+            Some(window.clone()),
+            Some((return_window, self.start_time.elapsed().as_millis() as u32)),
         )
     }
 
@@ -478,7 +488,7 @@ impl Luma {
         &mut self,
         scope: Scope,
         anchor: Option<Window>,
-        release_shell_at: Option<u32>,
+        shell_return: Option<(Option<Window>, u32)>,
     ) -> bool {
         if self.overview.scene.is_some()
             || self.overview.revision == u64::MAX
@@ -549,10 +559,10 @@ impl Luma {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
         }
         self.release_popup_grab();
-        if let Some(time) = release_shell_at {
+        if let Some((return_window, time)) = shell_return {
             self.cancel_dock_keyboard();
             self.system_keys.claim_workspace_boundary();
-            self.restore_dock_keyboard_focus(anchor, time);
+            self.restore_dock_keyboard_focus(return_window, time);
         }
         self.discard_pending_ime_keys();
         self.cancel_host_pointer_gesture();

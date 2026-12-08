@@ -4046,7 +4046,9 @@ ApplicationWindow {
                                                 {operation: "unfullscreen", label: "Exit Full Screen"},
                                                 {operation: "center", label: qsTr("Center Window")},
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
-                                                .concat(Array.from(desktop.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
+                                                .concat(Array.from(desktop.tileMenuActions), [
+                                                    {operation: "application_overview", label: qsTr("Show Application Windows")},
+                                                    {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockMenuButton {
                                                 id: windowStateButton
@@ -4062,12 +4064,15 @@ ApplicationWindow {
                                                 readonly property var tileState: windowsMenu.windowInfo.window
                                                 readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
-                                                Layout.columnSpan: arranging || operation === "move_to_other_display" || operation === "close" ? 2 : 1
+                                                Layout.columnSpan: arranging || operation === "move_to_other_display"
+                                                    || operation === "close" || operation === "application_overview" ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
                                                 visible: operation === "move_to_other_display"
                                                     ? !!(tileState && tileState.can_move_to_other_display)
+                                                    : operation === "application_overview"
+                                                    ? !!tileState && windowsMenu.windowInfo.enabled_operations.includes(operation)
                                                     : arranging ? !!companion
                                                     : !tiling || !!(tileState && tileState.can_tile)
                                                 enabled: visible && windowsMenu.windowInfo.available
@@ -4076,6 +4081,7 @@ ApplicationWindow {
                                                 Accessible.description: arranging
                                                     ? (windowsMenu.windowInfo.arrangement_restrictions || {})[operation]
                                                       || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
+                                                    : operation === "application_overview" ? qsTr("Open the selected application's window overview")
                                                     : tileRestriction || "Apply to the selected window"
                                                 function cancelState() {
                                                     if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)

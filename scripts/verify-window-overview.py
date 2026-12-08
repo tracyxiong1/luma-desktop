@@ -200,6 +200,19 @@ def exercise(desk, backend, record):
          'real Dock focuses the Notes editor')
     desk.send('key', 'q')
     wait(lambda: notes_text() == 'q', 'Notes receives baseline input')
+    reply = activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
+    assert reply['window_action']['action_state'] == 'applied'
+    model = wait(overview, 'the selected background application opens its overview from the Dock')
+    assert model['scope'] == 'application' and {row['window'] for row in model['slots']} == {first, second}
+    assert model['slots'][model['selected_slot']]['window'] == second
+    pixels = pixel_check('dock-application-overview',
+                         [('first', slot(model, first), 0), ('second', slot(model, second), 1)])
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None and active() == note and helpers.read(run/'qt-ime.json').get('focused'),
+         'canceling the Dock application overview restores the original Notes focus')
+    assert notes_text() == 'q'
+    record('the Dock opens the background application overview and Escape preserves the original editor', pixels=pixels)
+
     model = open_overview('workspace')
     model = reopen_during_status_withdrawal()
     record('status withdrawal retires its pointer receipts and preserves the new physical shortcut')
@@ -249,6 +262,20 @@ def exercise(desk, backend, record):
     wait(lambda: overview() is None and active() == second and not window(second)['minimized'],
          'the original minimized card restores and gains focus')
     record('application overview limits scope and restores the original minimized window by keyboard', pixels=pixels)
+
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    wait(lambda: window(second)['minimized'], 'the same second window is minimized before the pointer case')
+    activate_window_menu(desk.control, run, first, desk.send)
+    reply = activate_window_menu(desk.control, run, second, desk.send,
+                                 operation='application_overview', pointer=True)
+    assert reply['window_action']['action_state'] == 'applied'
+    model = wait(overview, 'a real Dock menu click opens the minimized window’s application overview')
+    assert model['scope'] == 'application' and {row['window'] for row in model['slots']} == {first, second}
+    assert model['slots'][model['selected_slot']]['window'] == second
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and active() == second and not window(second)['minimized'],
+         'the selected minimized window restores from the Dock overview')
+    record('a Dock menu click opens the application overview and restores its selected minimized window')
 
     model = open_overview('application')
     one, two = slot(model, first), slot(model, second)
@@ -801,6 +828,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'window-overview-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -829,8 +857,7 @@ def main():
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         flags = ['--with-x11'] if args.xwayland else []
-        if bundle:
-            flags += ['--profile', bundle['profile']]
+        flags += ['--profile', bundle['profile'] if bundle else args.profile]
         if args.dual_output:
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
             if not args.remote_input:

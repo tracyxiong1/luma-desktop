@@ -97,6 +97,7 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowOperation {
     Close,
+    ApplicationOverview,
     Minimize,
     Maximize,
     Unmaximize,
@@ -134,6 +135,7 @@ impl WindowOperation {
         }
         match name {
             Some("close") => Ok(Self::Close),
+            Some("application_overview") => Ok(Self::ApplicationOverview),
             Some("minimize") => Ok(Self::Minimize),
             Some("maximize") => Ok(Self::Maximize),
             Some("unmaximize") => Ok(Self::Unmaximize),
@@ -152,6 +154,7 @@ impl WindowOperation {
     fn command(self) -> &'static str {
         match self {
             Self::Close => "close",
+            Self::ApplicationOverview => "application_overview",
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Unmaximize => "unmaximize",
@@ -1300,6 +1303,13 @@ impl Luma {
                 ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
                 WindowOperation::Minimize => ActionState::Failed,
+                WindowOperation::ApplicationOverview => {
+                    if self.start_application_overview_from_dock(window) {
+                        ActionState::Applied
+                    } else {
+                        ActionState::Failed
+                    }
+                }
                 operation => {
                     let submitted = match *operation {
                         WindowOperation::ArrangePair {

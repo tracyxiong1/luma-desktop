@@ -1062,7 +1062,8 @@ class Desktop(QObject):
     def menuWindowInfo(self, target):
         # Read-only presentation state; the item's original target and native
         # input still determine its action. Never choose a replacement window.
-        windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        windows = state.get('windows', [])
         for window in windows:
             if str(window['id']) == target and window['role'] == 'application':
                 restrictions = tile_action_restrictions(window)
@@ -1070,6 +1071,12 @@ class Desktop(QObject):
                 companion, arrangements = window_arrangement(window, windows)
                 operations = menu_window_operations(window, restrictions)
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
+                app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
+                workspace = state.get('workspaces', {}).get('active')
+                roots = set(app['root_window_ids']) if app else set()
+                local_roots = sum(w['id'] in roots and w['mapped'] and w['workspace'] == workspace for w in windows)
+                if window['mapped'] and workspace and local_roots > 1:
+                    operations.append('application_overview')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
