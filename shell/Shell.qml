@@ -2754,6 +2754,8 @@ ApplicationWindow {
                                         parts.push(qsTr("%1 windows.").arg(count))
                                     if (applicationInfo.pinned)
                                         parts.push(qsTr("Pinned to Dock."))
+                                    if (applicationInfo.recent)
+                                        parts.push(qsTr("Recently closed."))
                                     if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin
                                             || applicationInfo.launch_state === "failed") {
                                         parts.push(shellWindow.verticalDock ? qsTr("Press Shift+F10 for the application menu.")
@@ -2849,8 +2851,9 @@ ApplicationWindow {
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: shellWindow.dockMetric(16)
                                             height: shellWindow.dockMetric(14)
-                                            readonly property string kind: applicationInfo.launch_state === "running"
-                                                && applicationInfo.minimized ? "minimized" : applicationInfo.launch_state
+                                            readonly property string kind: applicationInfo.recent ? "recent"
+                                                : applicationInfo.launch_state === "running" && applicationInfo.minimized
+                                                    ? "minimized" : applicationInfo.launch_state
                                             readonly property color ink: kind === "failed" || kind === "unavailable"
                                                 ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
                                             readonly property string glyph: {
@@ -2859,6 +2862,7 @@ ApplicationWindow {
                                                 case "failed": return "!"
                                                 case "unavailable": return "×"
                                                 case "minimized": return "↙"
+                                                case "recent": return "◷"
                                                 default: return ""
                                                 }
                                             }
@@ -3234,6 +3238,9 @@ ApplicationWindow {
                                 readonly property bool samePinnedApplication: dockPinWasPinned && applicationInfo.pinned
                                     && dockActionRow === String(applicationInfo.id) && dockPinId === applicationInfo.pin_id
                                     && dockActionDesktop === (applicationInfo.desktop_id || "")
+                                readonly property bool sameRecentApplication: dockWasRecent && applicationInfo.recent
+                                    && dockActionRow === String(applicationInfo.id)
+                                    && dockActionDesktop === (applicationInfo.desktop_id || "")
                                 // The original instance can retire while its pinned row stays live.
                                 // A fresh action can target the stopped pin, or the captured instance.
                                 readonly property string dockActionInstance: samePinnedApplication
@@ -3249,6 +3256,7 @@ ApplicationWindow {
                                     ? (applicationInfo.detail || qsTr("The application could not start.")) : ""
                                 property string dockPinId: ""
                                 property bool dockPinWasPinned: false
+                                property bool dockWasRecent: false
                                 property string dockPinLeft: ""
                                 property string dockPinRight: ""
                                 property string dockPinStart: ""
@@ -3689,6 +3697,7 @@ ApplicationWindow {
                                     dockActionFingerprint = applicationInfo.entry_fingerprint || ""
                                     dockPinId = applicationInfo.pin_id || ""
                                     dockPinWasPinned = applicationInfo.pinned
+                                    dockWasRecent = applicationInfo.recent
                                     dockPinLeft = applicationInfo.pin_left || ""
                                     dockPinRight = applicationInfo.pin_right || ""
                                     dockPinStart = applicationInfo.pin_start || ""
@@ -4278,7 +4287,8 @@ ApplicationWindow {
                                         id: dockOpen
                                         menu: windowsMenu
                                         Layout.fillWidth: true
-                                        visible: windowsMenu.samePinnedApplication && windowsMenu.desktopActionOwnerAvailable
+                                        visible: (windowsMenu.samePinnedApplication || windowsMenu.sameRecentApplication)
+                                            && windowsMenu.desktopActionOwnerAvailable
                                             && applicationInfo.launch_state === "stopped" && launchFingerprint.length > 0
                                             && launchFingerprint === applicationInfo.entry_fingerprint
                                         text: qsTr("Open")

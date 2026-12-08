@@ -698,6 +698,8 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 拖动固定项左侧的六点手柄可以调整顺序。拖到应用条边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left**、**Move Right**，或在侧边 Dock 选择 **Move Up**、**Move Down** 与相邻项交换。更新后的顺序保存在会话配置中。
 跨过多个位置时，可在同一菜单选择 **Move to Start** 或 **Move to End**，直接移到固定区的两端。
 
+在 **System Settings → Appearance** 开启 **Show recently closed apps in the Dock** 后，应用条末端会显示当前会话最近正常退出的三个应用。这些应用曾打开窗口、未固定到 Dock，且当前未运行。点击带时钟标记的图标或在菜单选择 **Open** 即可重新打开，也可以选择 **Pin to Dock**。关闭此选项会隐藏这些条目。最近记录保留在当前会话中，Shell 重启后仍可使用。
+
 在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏时，指针在该边缘中段停留约 0.4 秒可唤出 Dock。设置随会话配置保存。[全屏 Dock 验收](docs/verification/2026-12-06-m1-fullscreen-dock-fae11c0.md)
 从已唤出的 Dock 拖动固定项时，Dock 会保持可见，松手后恢复自动隐藏。
 

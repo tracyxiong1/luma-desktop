@@ -217,7 +217,7 @@ ApplicationWindow {
                accentChoice, contrastCheck, reduceMotionCheck,
                menuBarAutoHideChoice, titleBarDoubleClickChoice, tileByDraggingCheck, fillByDraggingCheck, tileWithAltCheck, tileMarginsCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               dockMagnificationCheck, dockSeparateMinimizedCheck, translucentPopupsCheck, applicationBlurCheck]
+               dockMagnificationCheck, dockSeparateMinimizedCheck, dockRecentAppsCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -326,6 +326,8 @@ ApplicationWindow {
             dock_magnification_control: box(dockMagnificationCheck),
             dock_separate_minimized: theme.dockSeparateMinimized,
             dock_separate_minimized_control: box(dockSeparateMinimizedCheck),
+            dock_recent_apps: theme.dockRecentApps,
+            dock_recent_apps_control: box(dockRecentAppsCheck),
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -625,6 +627,8 @@ ApplicationWindow {
                     destination: dockMagnificationCheck, keywords: "dock hover enlarge 程序坞 放大 悬停"},
                 {title: qsTr("Show minimized windows separately"), section: "appearance", navigation: appearanceNavigation,
                     destination: dockSeparateMinimizedCheck, keywords: "dock minimized restore 程序坞 最小化 还原"},
+                {title: dockRecentAppsCheck.text, section: "appearance", navigation: appearanceNavigation,
+                    destination: dockRecentAppsCheck, keywords: "dock recent reopen closed apps 程序坞 最近 关闭"},
                 {title: qsTr("Hot Corners"), section: "appearance", navigation: appearanceNavigation,
                     destination: hotCornerRepeater.itemAt(0)?.actionControl,
                     keywords: "corner dwell show desktop window application overview 热角 显示桌面 总览"},
@@ -1181,6 +1185,15 @@ ApplicationWindow {
                     checked: theme.dockSeparateMinimized
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseDockSeparateMinimized(!theme.dockSeparateMinimized)
+                }
+                CheckBox {
+                    id: dockRecentAppsCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Show recently closed apps in the Dock")
+                    Accessible.description: qsTr("Keep up to three recently closed apps from this session available to reopen.")
+                    checked: theme.dockRecentApps
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseDockRecentApps(!theme.dockRecentApps)
                 }
                 Label {
                     Layout.leftMargin: theme.tokens.space.page

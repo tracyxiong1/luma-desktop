@@ -234,6 +234,7 @@ class ApplicationDirectory(QObject):
         self.sequence, self.revision = 0, -1
         self.buffer = bytearray()
         self.entries, self.launches = [], []
+        self.recent_closed_apps = []
         self.query = self.error = ''
         self.action_desktop_id = ''
         self.popup_visible = False
@@ -503,6 +504,7 @@ class ApplicationDirectory(QObject):
                     self.revision = message['revision']
                     state = message['state']
                     self.entries, self.launches = state['catalog'], state['launches']
+                    self.recent_closed_apps = state.get('recent_closed_apps', [])
                     self.catalog_errors = state['catalog_errors']
                     self._ready = True
                     self.filter()
@@ -512,6 +514,7 @@ class ApplicationDirectory(QObject):
 
     def disconnected(self):
         self._ready = False
+        self.recent_closed_apps = []
         self.epoch, self.revision = None, -1
         self.buffer.clear()
         self.pending.clear()
@@ -655,6 +658,7 @@ class Desktop(QObject):
         self._applications = ApplicationModel(self)
         self._minimized_dock_windows = MinimizedDockModel(self)
         self._separate_minimized = appearance.dockSeparateMinimized
+        self._show_recent_apps = appearance.dockRecentApps
         self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
         self._dock_pin_drag = None
         self._window_models = {}
@@ -1132,6 +1136,10 @@ class Desktop(QObject):
             self._separate_minimized = self._appearance.dockSeparateMinimized
             self.update_minimized_dock_windows()
             self.record_state()
+        if self._show_recent_apps != self._appearance.dockRecentApps:
+            self._show_recent_apps = self._appearance.dockRecentApps
+            self.update_applications(self.last_snapshot['state'])
+            self.record_state()
         dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize, self._appearance.dockPosition
         if dock_layout != self._dock_layout:
             self._dock_layout = dock_layout
@@ -1402,6 +1410,7 @@ class Desktop(QObject):
                 {key: value for key, value in row.items() if key != 'windowsModel'}
                 for row in self._applications.rows], application_catalog=self._directory.entries,
                 launches=self._directory.launches, application_service_ready=self._directory.ready,
+                recent_closed_apps=self._directory.recent_closed_apps, dock_recent_apps=self._show_recent_apps,
                 catalog_query='??' if self._directory.contentSearch else '>>' if self._directory.automationMode else self._directory.query,
                 filtered_catalog=self._directory._model.rows,
                 catalog_popup_visible=self._directory.popup_visible, switcher_ui=self._switcher_ui,
@@ -2395,9 +2404,21 @@ class Desktop(QObject):
         if not cancelled and current is not None and current[0] is not None:
             QMetaObject.invokeMethod(current[0], 'close', Qt.DirectConnection)
 
+    def closed_dock_entry(self, desktop_id, entry):
+        available = bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')
+        return dict(id=None, desktop_id=desktop_id, pin_id=desktop_id, application_id=0, instance='',
+                    name=entry.get('name') or desktop_id.removesuffix('.desktop'),
+                    window_ids=[], mapped_window_ids=[], window_count=0, members=[],
+                    active=False, minimized=False, launch_instance_generation=None,
+                    launch_state='stopped' if available else 'unavailable',
+                    detail='' if available else (entry.get('detail') or 'Application is unavailable'),
+                    entry_fingerprint=entry['entry_fingerprint'] if available else '',
+                    desktop_actions=entry.get('actions', []), icon_url=icon_url(entry.get('icon', '')))
+
     def arrange_dock_pins(self, rows, catalog, preferred):
         pins = self._dock_pins.entries
-        previous = {row['pin_id']: row['id'] for row in self._applications.rows if row['pinned']}
+        previous = {row['pin_id']: row['id'] for row in self._applications.rows
+                    if row['pinned'] or row['recent']}
         pending = {row['id']: row for row in rows}
         by_pin = {}
         for row in rows:
@@ -2418,16 +2439,7 @@ class Desktop(QObject):
                     # pinned slot before Core publishes the application owner.
                     row['desktop_actions'] = catalog.get(pin, {}).get('actions', [])
             else:
-                entry = catalog.get(pin, {})
-                available = bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')
-                row = dict(id=None, desktop_id=pin, pin_id=pin, application_id=0, instance='',
-                           name=entry.get('name') or pin.removesuffix('.desktop'),
-                           window_ids=[], mapped_window_ids=[], window_count=0, members=[],
-                           active=False, minimized=False, launch_instance_generation=None,
-                           launch_state='stopped' if available else 'unavailable',
-                           detail='' if available else (entry.get('detail') or 'Application is unavailable'),
-                           entry_fingerprint=entry['entry_fingerprint'] if available else '',
-                           desktop_actions=entry.get('actions', []), icon_url=icon_url(entry.get('icon', '')))
+                row = self.closed_dock_entry(pin, catalog.get(pin, {}))
             # Keep the pin's delegate across exit, retry and the first mapping.
             # If its former row was reassigned by Core, keep that row's identity.
             if old_id is not None and old_id not in pending and old_id not in pinned_ids:
@@ -2435,7 +2447,7 @@ class Desktop(QObject):
             if row['id'] is None:
                 self._next_dock_id += 1
                 row['id'] = self._next_dock_id
-            row.update(pinned=True, can_pin=True, pin_left=pins[index-1] if index else '',
+            row.update(pinned=True, recent=False, can_pin=True, pin_left=pins[index-1] if index else '',
                        pin_right=pins[index+1] if index+1 < len(pins) else '',
                        pin_start=pins[0] if index > 1 else '',
                        pin_end=pins[-1] if index < len(pins)-2 else '')
@@ -2443,9 +2455,33 @@ class Desktop(QObject):
             pinned_ids.add(row['id'])
         for row in pending.values():
             entry = catalog.get(row['pin_id'], {})
-            row.update(pinned=False, can_pin=(row['pin_id'] not in pins
+            row.update(pinned=False, recent=False, can_pin=(row['pin_id'] not in pins
                        and bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')))
         return pinned_rows + sorted(pending.values(), key=lambda row: row['id'])
+
+    def append_recent_dock_apps(self, rows, catalog):
+        if not self._show_recent_apps:
+            return
+        occupied = {row['pin_id'] for row in rows}
+        used = {row['id'] for row in rows}
+        previous = {row['pin_id']: row['id'] for row in self._applications.rows if row['pin_id']}
+        count = 0
+        for desktop_id in self._directory.recent_closed_apps:
+            entry = catalog.get(desktop_id, {})
+            if desktop_id in occupied or not entry.get('entry_fingerprint') or entry.get('launch_blocked'):
+                continue
+            row = self.closed_dock_entry(desktop_id, entry)
+            row['id'] = previous.get(desktop_id)
+            if row['id'] is None or row['id'] in used:
+                self._next_dock_id += 1
+                row['id'] = self._next_dock_id
+            row.update(pinned=False, recent=True, can_pin=True, pin_left='', pin_right='', pin_start='', pin_end='')
+            rows.append(row)
+            used.add(row['id'])
+            occupied.add(desktop_id)
+            count += 1
+            if count == 3:
+                break
 
     def update_applications(self, state, preferred_pin=None):
         workspaces = state.get('workspaces', {})
@@ -2518,6 +2554,9 @@ class Desktop(QObject):
             if old is None and generation is not None:
                 old = next((r for r in self._applications.rows if r['id'] not in used
                             and r.get('launch_instance_generation') == generation), None)
+            if old is None and pin_id:
+                old = next((r for r in self._applications.rows if r['id'] not in used
+                            and r['recent'] and r['pin_id'] == pin_id), None)
             if old:
                 dock_id = old['id']
             else:
@@ -2536,6 +2575,7 @@ class Desktop(QObject):
                 catalog = catalog_by_id.get(display_launch['desktop_id'])
             rows[-1]['icon_url'] = icon_url(catalog.get('icon', '') if catalog else '')
         rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)
+        self.append_recent_dock_apps(rows, catalog_by_id)
         used = {row['id'] for row in rows}
         for row in rows:
             dock_id = row['id']

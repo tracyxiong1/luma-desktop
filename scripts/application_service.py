@@ -45,6 +45,7 @@ MAX_CLIENTS = 8
 MAX_LAUNCHES = 64
 MAX_PLANS = 128
 MAX_RECENT_LAUNCHES = 16
+MAX_RECENT_CLOSED_APPS = 12
 MAX_BUS_ACTIVATIONS = 4
 MAX_WINDOW_OWNERS = 256
 MAX_OWNER_PROCESSES = 128
@@ -123,6 +124,7 @@ class LaunchSlot:
     adopted: bool = False
     restored: bool = False
     retired: bool = False
+    had_mapped_window: bool = False
     state: str = 'prepared'
     detail: str = 'Ready to start'
     execution_state: str = 'prepared'
@@ -243,6 +245,7 @@ class ApplicationService(NativeWindowOwners):
         self.journal = None
         self.plan_queue = deque()
         self.recent_launches = deque(maxlen=MAX_RECENT_LAUNCHES)
+        self.recent_closed_apps = {}
         self.next_reclaim = 0
         self.children = []
         self.bus_jobs = ThreadPoolExecutor(max_workers=MAX_BUS_ACTIVATIONS, thread_name_prefix='app-bus')
@@ -1924,6 +1927,7 @@ class ApplicationService(NativeWindowOwners):
                 self.worker_request('worker_bind_window', instance_generation=slot.instance_generation,
                     pid=identity.pid, start_ticks=identity.start_ticks, **fields)
                 slot.bound_windows.add(wid)
+                slot.had_mapped_window |= bool(window['mapped'])
                 self.binding_failures.pop(wid, None)
             except (OSError, ValueError, RuntimeError) as error:
                 self.binding_failures[wid] = (failures+1, time.monotonic()+.25*2**min(failures, 4))
@@ -1951,12 +1955,18 @@ class ApplicationService(NativeWindowOwners):
                      or (slot.instance_generation and window['backend'] == 'wayland'
                          and window['app_id'] == '' and not window['app_id_truncated']
                          and window.get('launch_instance_generation') == slot.instance_generation))]
+            slot.had_mapped_window |= bool(slot.window_ids)
             if code is not None:
                 if slot.execution_state == 'exec_failed':
                     # Keep the gate's actionable failure after its process exits.
                     slot.state = 'failed'
                 else:
                     if code == 0:
+                        if slot.state != 'exited' and slot.had_mapped_window:
+                            self.recent_closed_apps.pop(slot.desktop_id, None)
+                            self.recent_closed_apps[slot.desktop_id] = None
+                            if len(self.recent_closed_apps) > MAX_RECENT_CLOSED_APPS:
+                                del self.recent_closed_apps[next(iter(self.recent_closed_apps))]
                         slot.state, slot.detail = 'exited', 'Exited'
                     elif (code == 28 and slot.desktop_id == 'google-chrome.desktop'
                           and slot.argv[:1] == ('/usr/bin/google-chrome-stable',)):
@@ -2034,7 +2044,8 @@ class ApplicationService(NativeWindowOwners):
         # launch record. Reserve the overflow explanation before adding rows.
         errors = list(self.catalog_errors)
         overflow = {'desktop_id': '', 'error': 'Application directory exceeds its message-size limit'}
-        state = dict(catalog=[], launches=launches, catalog_errors=errors+[overflow],
+        state = dict(catalog=[], launches=launches, recent_closed_apps=list(reversed(self.recent_closed_apps)),
+                     catalog_errors=errors+[overflow],
                      control_status=self.control_status, worker_status=self.worker_status)
         if self.recovery:
             state['application_restore'] = self.recovery.snapshot()
