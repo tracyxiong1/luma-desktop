@@ -119,6 +119,29 @@ def exercise(desk, a11y, record):
         assert accepted('switch_workspace', actor)['action']['workspace'] == '2'
         record('a stale workspace press cannot switch desktops and a fresh selection succeeds')
 
+        activate_window_menu(desk.control, run, second, send)
+        send('key', 'Super_L+Shift_L+Right')
+        wait(lambda: any(row['id'] == second and row['workspace'] == '2' for row in state()['windows']),
+             'the selected application window moves to Desktop 2')
+        activate_window_menu(desk.control, run, second, send)
+        activate_window_menu(desk.control, run, second, send, operation='minimize')
+        wait(minimized, 'the selected application window is minimized in Desktop 2')
+        send('key', 'Super_L+Left')
+        wait(lambda: state()['workspaces']['active'] == '1', 'the user returns to Desktop 1')
+        activate_window_menu(desk.control, run, second, send, operation='application_overview')
+        wait(lambda: selected(1) and model()['selection']['workspace'] == '2',
+             'the overview reports the selected window’s destination workspace')
+        wait(lambda: any('Thumbnail probe 1' in node.get('name', '') and 'Desktop 2' in node.get('name', '')
+                         for node in a11y.snapshot()), 'the accessible overview caption names Desktop 2')
+        if desk.remote:
+            send('mousemove', *point(ACTIVATE), 'click', 1)
+        else:
+            a11y.press(ACTIVATE, 'push button')
+        wait(lambda: model() is None and state()['workspaces']['active'] == '2'
+             and active() == second and not minimized(), 'overview Open restores the window on its own desktop')
+        record('the accessible caption identifies the destination and overview Open restores the exact window there',
+               activation=accepted('activate', actor))
+
     activate_window_menu(desk.control, run, second, send, operation='minimize')
     wait(minimized, 'real original second window is minimized')
     activate_window_menu(desk.control, run, first, send)

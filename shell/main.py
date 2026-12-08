@@ -1072,10 +1072,8 @@ class Desktop(QObject):
                 operations = menu_window_operations(window, restrictions)
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
-                workspace = state.get('workspaces', {}).get('active')
                 roots = set(app['root_window_ids']) if app else set()
-                local_roots = sum(w['id'] in roots and w['mapped'] and w['workspace'] == workspace for w in windows)
-                if window['mapped'] and workspace and local_roots > 1:
+                if window['mapped'] and sum(w['id'] in roots and w['mapped'] for w in windows) > 1:
                     operations.append('application_overview')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,

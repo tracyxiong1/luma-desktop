@@ -25,9 +25,11 @@ Window {
     readonly property string positionText: selection ? qsTr("%1 of %2").arg(selection.position).arg(model.windows) : ""
     readonly property string displayText: selection && model.displays > 1
         ? qsTr("Display %1").arg(selection.display) : ""
-    readonly property string details: selection ? [positionText, displayText,
+    readonly property string workspaceText: selection && selection.workspace
+        ? qsTr("Desktop %1").arg(selection.workspace) : ""
+    readonly property string details: selection ? [positionText, workspaceText, displayText,
                      selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(" · ") : ""
-    readonly property string announcement: [scopeName, windowName, positionText, displayText,
+    readonly property string announcement: [scopeName, windowName, positionText, workspaceText, displayText,
                     selection && selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(". ")
     property bool presented: false
     property bool captionVisible: false

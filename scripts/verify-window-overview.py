@@ -402,6 +402,53 @@ def exercise(desk, backend, record):
     replacement = wait(lambda: next((w['id'] for w in desk.state()['windows']
                                     if w['title'] == 'Thumbnail probe 0' and w['visible']), None),
                        'the test application shows a first window again')
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    wait(lambda: window(second)['minimized'], 'the original second window is minimized')
+    start_drag(open_overview('workspace'), second, 2)
+    release()
+    wait(lambda: window(second)['workspace'] == '2' and window(second)['minimized'],
+         'the minimized window moves to Desktop 2')
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'window overview closes before opening the application overview')
+    activate_window_menu(desk.control, run, note, desk.send)
+
+    def open_dock_app_overview(identity, *, pointer=False):
+        reply = activate_window_menu(desk.control, run, identity, desk.send,
+                                     operation='application_overview', pointer=pointer)
+        assert reply['window_action']['action_state'] == 'applied'
+        view = wait(overview, 'the Dock application overview opens across workspaces')
+        assert {row['window']: row['workspace'] for row in view['slots']} == {replacement: 1, second: 2}, view
+        assert view['slots'][view['selected_slot']]['window'] == identity
+        return view
+
+    model = open_dock_app_overview(second)
+    wait(lambda: ((desk.state().get('overview') or {}).get('selection') or {}).get('workspace') == '2',
+         'the selected window exposes its workspace label')
+    paint = pixel_check('dock-overview-across-workspaces',
+                        [('first', slot(model, replacement), 2), ('second', slot(model, second), 1)])
+    assert workspace() == '1' and active() == note
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None and workspace() == '1' and active() == note,
+         'Escape leaves the source workspace and editor focused')
+    record('the Dock previews the same application across desktops without leaving the source workspace',
+           pixels=paint, slots=model['slots'])
+
+    open_dock_app_overview(second)
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and workspace() == '2' and active() == second
+         and not window(second)['minimized'], 'Enter switches desktops and restores the exact selected window')
+    model = open_dock_app_overview(replacement, pointer=True)
+    desk.send('mousemove', *point(slot(model, replacement)), 'click', 1)
+    wait(lambda: overview() is None and workspace() == '1' and active() == replacement,
+         'clicking the card switches to the original source window')
+    record('keyboard and pointer confirmation go to the selected desktop and activate the original window')
+
+    activate_window_menu(desk.control, run, second, desk.send)
+    desk.send('key', 'Super_L+Shift_L+Left')
+    wait(lambda: window(second)['workspace'] == '1', 'the test window returns to Desktop 1')
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: workspace() == '1', 'the remaining workspace tests continue on Desktop 1')
+
     model = open_overview('workspace')
     original = slot(model, second)
     start_drag(model, replacement, 2)

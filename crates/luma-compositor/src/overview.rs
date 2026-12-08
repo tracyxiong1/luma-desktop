@@ -33,6 +33,7 @@ fn status_layout(output_width: i32, workspaces: usize) -> ((i32, i32), i32) {
 pub(crate) enum Scope {
     Workspace,
     Application,
+    DockApplication,
 }
 
 impl Scope {
@@ -421,11 +422,11 @@ impl Luma {
             .unwrap_or(0)
     }
 
-    fn overview_window_available(&self, window: &Window) -> bool {
+    fn overview_window_available(&self, window: &Window, scope: Scope) -> bool {
         self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
             && self.window_workspace_admitted(window)
-            && self.on_current_workspace(window)
+            && (scope == Scope::DockApplication || self.on_current_workspace(window))
             && (self.window_has_buffer(window) || self.retained_dock_thumbnail(window).is_some())
     }
 
@@ -478,7 +479,7 @@ impl Luma {
     pub(crate) fn start_application_overview_from_dock(&mut self, window: &Window) -> bool {
         let return_window = self.remote_focus_target();
         self.open_overview(
-            Scope::Application,
+            Scope::DockApplication,
             Some(window.clone()),
             Some((return_window, self.start_time.elapsed().as_millis() as u32)),
         )
@@ -504,7 +505,7 @@ impl Luma {
             .as_ref()
             .and_then(|window| self.window_ids.get(window))
             .and_then(|id| self.applications.application_for(*id));
-        if scope == Scope::Application && active_app.is_none() {
+        if scope != Scope::Workspace && active_app.is_none() {
             return false;
         }
         let recent = self.applications.recent_windows();
@@ -516,7 +517,7 @@ impl Luma {
             .flat_map(|app| &app.root_window_ids)
             .filter_map(|id| {
                 let (window, _) = self.window_ids.iter().find(|(_, current)| *current == id)?;
-                self.overview_window_available(window)
+                self.overview_window_available(window, scope)
                     .then_some((*id, window.clone()))
             })
             .collect();
@@ -532,7 +533,7 @@ impl Luma {
         });
         roots.dedup_by_key(|(id, _)| *id);
         let has_workspace_targets = scope == Scope::Workspace && self.workspaces.ids().len() > 1;
-        if roots.is_empty() && scope == Scope::Application {
+        if roots.is_empty() && scope != Scope::Workspace {
             return false;
         }
         let selected = roots
@@ -624,7 +625,7 @@ impl Luma {
         for card in &mut scene.slots {
             if card
                 .as_ref()
-                .is_some_and(|card| !self.overview_window_available(&card.window))
+                .is_some_and(|card| !self.overview_window_available(&card.window, scene.scope))
             {
                 *card = None;
                 changed = true;
@@ -645,7 +646,7 @@ impl Luma {
                 .map(|(slot, _)| slot);
             if let Some(slot) = slot {
                 scene.selected = slot;
-            } else if scene.scope == Scope::Application {
+            } else if scene.scope != Scope::Workspace {
                 return;
             }
         }
@@ -701,12 +702,12 @@ impl Luma {
     }
 
     fn overview_window(&self, slot: usize) -> Option<Window> {
-        self.overview
-            .scene
-            .as_ref()
-            .and_then(|scene| scene.slots.get(slot))
+        let scene = self.overview.scene.as_ref()?;
+        scene
+            .slots
+            .get(slot)
             .and_then(Option::as_ref)
-            .filter(|card| self.overview_window_available(&card.window))
+            .filter(|card| self.overview_window_available(&card.window, scene.scope))
             .map(|card| card.window.clone())
     }
 
@@ -779,7 +780,7 @@ impl Luma {
             return;
         };
         self.cancel_overview();
-        if self.workspaces.set_desktop_shown(false) {
+        if self.enter_window_workspace(&window) && self.workspaces.set_desktop_shown(false) {
             self.activate(&window);
         }
     }
@@ -956,8 +957,13 @@ impl Luma {
             outputs.push(output.clone());
             for (local, &slot) in board.slots.iter().enumerate() {
                 let rect = board.rect(local);
-                slots[slot] = json!({"window": scene.slots[slot].as_ref().and_then(|card| self.window_ids.get(&card.window)),
+                let card = scene.slots[slot].as_ref();
+                slots[slot] = json!({"window": card.and_then(|card| self.window_ids.get(&card.window)),
                     "output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h});
+                if scene.scope == Scope::DockApplication {
+                    slots[slot]["workspace"] =
+                        json!(card.and_then(|card| self.window_workspace(&card.window)));
+                }
             }
             for (index, target) in board.targets.iter().enumerate() {
                 let rect = board.workspace_rect(index);
@@ -1020,8 +1026,12 @@ impl Luma {
                     .iter()
                     .position(|board| board.slots.contains(&scene.selected))?
                     + 1;
-                Some(json!({"name": name.chars().take(160).collect::<String>(),
-                "minimized":window["minimized"] == true, "position":position,"display":display}))
+                let mut summary = json!({"name": name.chars().take(160).collect::<String>(),
+                "minimized":window["minimized"] == true, "position":position,"display":display});
+                if scene.scope == Scope::DockApplication && self.workspaces.ids().len() > 1 {
+                    summary["workspace"] = window["workspace"].clone();
+                }
+                Some(summary)
             });
         Some(
             json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},

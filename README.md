@@ -138,7 +138,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 可在菜单栏 **Desktops** 中选择 **Window Overview** 或 **Application Overview**。认证 RFB 可以直接点击菜单入口。[菜单入口验证](docs/verification/2026-11-19-m2-overview-menu.md)
 
-应用在当前工作区有多扇窗口时，可在它的 Dock 菜单里选择 **Show Application Windows**。总览只显示该应用在当前工作区的窗口，初始选中菜单里选定的窗口。按 Enter 可打开或还原该窗口，按 Esc 回到打开总览前的窗口。
+应用有多扇窗口时，可在它的 Dock 菜单里选择 **Show Application Windows**，查看该应用在各个工作区的窗口。状态栏显示所选窗口所在的桌面。点按窗口或按 Enter 会切到它的工作区并打开或还原窗口，按 Esc 回到打开总览前的工作区和窗口。
 
 按 **Super+F2** 进入顶部菜单栏，用左右方向键选择菜单，再按 **Enter** 或数字小键盘的 **Enter** 打开。用 **Esc** 退出菜单，回到菜单栏后再按 **Esc** 返回原应用。
 
