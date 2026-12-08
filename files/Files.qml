@@ -836,7 +836,7 @@ ApplicationWindow {
         ContextAction {
             text: propertiesAction.text
             included: !fileMenu.backgroundMenu
-            enabled: fileMenu.actions.rename === true && propertiesAction.enabled
+            enabled: fileMenu.actions.transfer === true && propertiesAction.enabled
             onTriggered: if (fileMenu.current()) propertiesAction.trigger()
         }
     }
@@ -2623,6 +2623,16 @@ ApplicationWindow {
                     model: {
                         const detail = propertiesDialog.snapshot
                         if (!detail.key) return []
+                        if (detail.items > 1) {
+                            const rows = [[qsTr("Items"), String(detail.items)]]
+                            if (detail.counts.files) rows.push([qsTr("Files"), String(detail.counts.files)])
+                            if (detail.counts.folders) rows.push([qsTr("Folders"), String(detail.counts.folders)])
+                            if (detail.counts.links) rows.push([qsTr("Links"), String(detail.counts.links)])
+                            if (detail.counts.other) rows.push([qsTr("Other items"), String(detail.counts.other)])
+                            if (detail.size) rows.push([qsTr("Total file size"), detail.size])
+                            rows.push([qsTr("Location"), detail.location])
+                            return [].concat(...rows)
+                        }
                         const access = !detail.available ? qsTr("Unavailable")
                             : detail.readable ? (detail.writable ? qsTr("Read and write") : qsTr("Read only"))
                             : detail.writable ? qsTr("Write only") : qsTr("No access")
@@ -3973,7 +3983,7 @@ ApplicationWindow {
     Action {
         id: propertiesAction
         text: qsTr("Properties")
-        enabled: browser.selectedCount === 1 && !browser.busy
+        enabled: browser.selectedCount > 0 && !browser.busy
         onTriggered: propertiesDialog.showSelection()
     }
     Action {

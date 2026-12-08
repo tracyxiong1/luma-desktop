@@ -2722,6 +2722,45 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'a replacement inode dismisses the panel and restores file list focus')
                 record('a same-name replacement cannot take over another file’s Properties panel')
 
+                sibling = parent/'More bytes.txt'
+                sibling.write_bytes(b'x'*9)
+                folder = parent/'Subfolder'
+                folder.mkdir()
+                (folder/'nested.bin').write_bytes(b'x'*4000)
+                expected_names = {inspected.name, sibling.name, folder.name, dangling.name}
+                wait(lambda: not files()['busy'] and {row['name'] for row in files()['rows']} == expected_names,
+                     'the directory scan includes each real item for multi-selection')
+                list_focus()
+                ev('key', 'ctrl+a')
+                wait(lambda: selected_names() == expected_names, 'Control+A selects the four items')
+                show_row_menu(inspected.name)
+                focus_menu_item('Properties')
+                ev('key', 'Return')
+                summary = wait(properties, 'the row menu opens Properties for the entire selection')
+                assert summary['items'] == 4 and summary['counts'] == {'files': 2, 'folders': 1, 'links': 1, 'other': 0}
+                assert summary['location'] == str(parent) and summary['size'] == '23 B', summary
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
+                for label in ('Items', 'Folders', 'Links', 'Total file size', '23 B'):
+                    actor.node(label, 'label')
+                capture(session['display'], session['xauthority'], run/'properties-selection.png', session['host_window'])
+                record('Properties reports selected file, folder and link counts and the non-recursive file total',
+                       summary=summary)
+
+                sibling.write_bytes(b'x'*31)
+                refreshed = wait(lambda: value if (value := properties()) and value['size'] == '45 B' else None,
+                                 'the selected file total refreshes in place')
+                assert refreshed['key'] == summary['key']
+                actor.node('45 B', 'label')
+                actor.close()
+                actor = None
+                replacement = fixture/'multi-selection replacement.txt'
+                replacement.write_bytes(b'replacement')
+                replacement.replace(sibling)
+                wait(lambda: not properties() and files()['ui']['listingFocused'],
+                     'replacing one selected inode retires the aggregate Properties panel')
+                record('the total updates for the same files and a new inode closes the original selection summary')
+
                 choose(dangling.name, False)
                 ev('key', 'alt+Return')
                 link = wait(properties, 'Alt+Return opens the selected link Properties')
@@ -2762,6 +2801,18 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Escape')
                 wait(lambda: not properties() and files()['ui']['listingFocused'], 'Escape returns focus to the same file selection')
                 assert selected_names() == {dangling.name}
+                if remote:
+                    ev('key', 'ctrl+a', 'alt+Return')
+                    compact_summary = wait(properties, 'the keyboard opens the aggregate properties at compact width')
+                    assert compact_summary['items'] == 4 and compact_summary['size'] == '25 B', compact_summary
+                    wait(lambda: files()['ui']['propertiesClose']['height'] > 0
+                         and files()['ui']['propertiesClose']['y'] < window()['height'],
+                         'Close remains available for the compact selection summary')
+                    ev('key', 'Escape')
+                    wait(lambda: not properties() and files()['ui']['listingFocused'],
+                         'closing the compact summary returns to the selected items')
+                    assert selected_names() == expected_names
+                    record('the compact fractional-scale selection summary preserves all four items and the close action')
                 show_folder(fixture)
 
             if args.duplicate:

@@ -5,6 +5,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -634,16 +635,34 @@ class Browser(QAbstractListModel):
     @Slot(result='QVariantMap')
     def selectedProperties(self):
         tab = self.current
-        row = self.sole_selection()
-        if not row or not (identity := row.get('_identity')):
+        if self._closing or tab.loading or not tab.selection:
             return {}
+        rows = [row for row in tab.rows if row['_name'] in tab.selection]
+        if len(rows) != len(tab.selection) or any(not row.get('_identity') for row in rows):
+            return {}
+        digest = sha256()
+        for row in sorted(rows, key=lambda row: row['_name']):
+            identity = row['_identity']
+            digest.update(os.fsencode(row['_name']) + b'\0')
+            digest.update(f"{identity['dev']}:{identity['ino']}\0".encode('ascii'))
+        key = f'{tab.identity}:{digest.hexdigest()}'
+        if len(rows) > 1:
+            identities = [row['_identity'] for row in rows]
+            kinds = Counter(stat.S_IFMT(identity['mode']) for identity in identities)
+            counts = dict(files=kinds[stat.S_IFREG], folders=kinds[stat.S_IFDIR], links=kinds[stat.S_IFLNK])
+            counts['other'] = len(rows) - sum(counts.values())
+            size = sum(identity['size'] for identity in identities if stat.S_ISREG(identity['mode']))
+            return dict(key=key, items=len(rows), location=display(tab.path), counts=counts,
+                        size=size_label(size) if counts['files'] else '')
+        row = rows[0]
+        identity = row['_identity']
         mode = identity['mode']
         try:
             modified = datetime.fromtimestamp(identity['mtime'] // 1_000_000_000).strftime('%Y-%m-%d %H:%M:%S')
         except (OverflowError, OSError, ValueError):
             modified = row['modified_label']
         return dict(
-            key=f"{tab.identity}:{identity['dev']}:{identity['ino']}", name=row['name'],
+            key=key, name=row['name'],
             location=display(tab.path), kind=row['kind'], modified=modified, permissions=stat.filemode(mode),
             type_label=row.get('type_label', row['kind']),
             size=size_label(identity['size']) if stat.S_ISREG(mode) else '',
