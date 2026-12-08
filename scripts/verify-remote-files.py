@@ -490,15 +490,16 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
 
     hold_download_prefix(page, '/files/download')
     file = page.locator('#files-outbox').get_by_role('button', name=path.name, exact=True)
+    resume_button = desk.panel.get_by_role('button', name='继续下载', exact=True)
     saved = downloads/path.name
 
-    def save():
+    def save(action=file):
         if download_event:
             with page.expect_download() as pending:
-                file.click()
+                action.click()
             pending.value.save_as(saved)
         else:
-            file.click()
+            action.click()
 
     def interrupt():
         page.evaluate('() => { window.downloadProbe.interrupt = true; window.downloadProbe.waiting = false; }')
@@ -534,9 +535,12 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         assert desk.post('/files/download', dict(request, offset=retained), lease=old_lease) == (409, {'error':'stale_connection'})
         desk.button.click()
         expect(desk.status).to_contain_text('继续下载')
-        save()
+        expect(resume_button).to_be_enabled()
+        expect(resume_button).to_have_attribute('title', path.name)
+        save(resume_button)
         wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'the browser saves the assembled original bytes')
         expect(page.locator('#files-progress')).to_be_hidden()
+        expect(resume_button).to_be_hidden()
         requested = page.evaluate('() => window.downloadProbe.requests')
         assert requested == [dict(request, offset=0, lease=old_lease), dict(request, offset=retained, lease=fresh_lease)]
         record('disconnect clears the background notice and a fresh authenticated lease resumes the exact partial')
@@ -550,6 +554,7 @@ def exercise_resumable_download(desk, outbox, downloads, record, *, download_eve
         page.locator('#files-refresh').click()
         expect(file).to_be_enabled()
         expect(desk.status).to_be_empty()
+        expect(resume_button).to_be_hidden()
         save()
         wait(lambda: saved.is_file() and saved.read_bytes() == replacement, 'changed revision starts a complete new download')
         latest = page.evaluate('() => window.downloadProbe.requests.at(-1)')
@@ -602,6 +607,7 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
 
     hold_download_prefix(page,'/files/archive',65536)
     button = page.locator('#files-archive')
+    resume_button = desk.panel.get_by_role('button', name='继续下载', exact=True)
     choices = [page.get_by_role('checkbox',name='选择 '+path.name,exact=True) for path in (first,second)]
 
     def select():
@@ -618,13 +624,13 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
         assert 0 < prefix < len(expected) and not saved.exists()
         return prefix
 
-    def save():
+    def save(action=button):
         if download_event:
             with page.expect_download() as pending:
-                button.click()
+                action.click()
             pending.value.save_as(saved)
         else:
-            button.click()
+            action.click()
 
     try:
         desk.button.click()
@@ -647,7 +653,8 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
         expect(desk.status).to_contain_text('继续下载')
         for choice in choices:
             expect(choice).to_be_checked()
-        save()
+        expect(resume_button).to_be_enabled()
+        save(resume_button)
         wait(lambda: saved.is_file() and saved.read_bytes()==expected, 'the resumed browser save is byte-identical')
         assert page.evaluate('() => window.downloadProbe.requests') == [
             dict(lease=original_lease, files=selected, offset=0), dict(lease=new_lease, **resume)]
@@ -667,6 +674,7 @@ def exercise_resumable_archive(desk, outbox, downloads, record, *, download_even
         expect(choices[0]).not_to_be_checked()
         expect(choices[1]).to_be_checked()
         expect(button).to_be_disabled()
+        expect(resume_button).to_be_hidden()
         select()
         save()
         wait(saved.is_file,'changed members are downloaded from zero')
@@ -739,6 +747,7 @@ def exercise_folder_download(desk, outbox, downloads, record, *, download_event=
     assert baseline.status==200 and baseline.headers['x-luma-archive-revision']==digest
     saved = downloads/(folder.name+'.zip')
     button = page.locator('#files-outbox').get_by_role('button',name='下载文件夹 '+folder.name,exact=True)
+    resume_button = desk.panel.get_by_role('button', name='继续下载', exact=True)
     hold_download_prefix(page,endpoint,65536)
 
     def interrupt():
@@ -749,14 +758,14 @@ def exercise_folder_download(desk, outbox, downloads, record, *, download_event=
         assert 0 < prefix < len(expected) and not saved.exists()
         return prefix
 
-    def save():
+    def save(action=button):
         if download_event:
             with page.expect_download() as pending:
-                button.click()
+                action.click()
             assert pending.value.suggested_filename==saved.name
             pending.value.save_as(saved)
         else:
-            button.click()
+            action.click()
         wait(saved.is_file,'browser saves the named directory ZIP')
 
     def contents(expected_member):
@@ -782,7 +791,9 @@ def exercise_folder_download(desk, outbox, downloads, record, *, download_event=
         assert desk.post(endpoint,resume,lease=original_lease) == (409, {'error':'stale_connection'})
         desk.button.click()
         expect(desk.status).to_contain_text('继续下载')
-        save()
+        expect(resume_button).to_be_enabled()
+        expect(resume_button).to_have_attribute('title', saved.name)
+        save(resume_button)
         assert saved.read_bytes()==expected
         contents(payload)
         assert page.evaluate('() => window.downloadProbe.requests')==[
@@ -795,8 +806,9 @@ def exercise_folder_download(desk, outbox, downloads, record, *, download_event=
         page.evaluate('() => window.downloadProbe.breakRead()')
         expect(desk.status).to_contain_text('继续下载')
         assert folder_offer(folder)==offer
-        button.click()
+        resume_button.click()
         expect(desk.status).to_contain_text('归档内容已变化')
+        expect(resume_button).to_be_hidden()
         assert not saved.exists()
         save()
         latest = page.evaluate('() => window.downloadProbe.requests.at(-1)')
@@ -968,9 +980,10 @@ def upload_observation(page):
     }""")
 
 
-def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record):
+def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, *, download_event=False):
     page = desk.page
     pause = desk.panel.get_by_role('button', name='暂停传输')
+    resume_button = desk.panel.get_by_role('button', name='继续下载', exact=True)
     lease = desk.leases[-1]
     name, next_name = 'paused-transfer.bin', 'queued-after-pause.txt'
     outgoing, saved = outbox/name, downloads/name
@@ -996,7 +1009,20 @@ def exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record):
             expect(pause).to_be_hidden()
             expect(desk.panel).to_be_visible()
             assert not saved.exists()
-            action.press('Enter')
+            viewport = page.viewport_size
+            try:
+                page.set_viewport_size({'width':320, 'height':150})
+                expect(resume_button).to_be_in_viewport(ratio=1)
+                if download_event:
+                    with page.expect_download() as pending:
+                        resume_button.press('Enter')
+                    pending.value.save_as(saved)
+                else:
+                    resume_button.press('Enter')
+                expect(resume_button).to_be_hidden()
+                expect(page.locator('#files-refresh')).to_be_focused()
+            finally:
+                page.set_viewport_size(viewport)
             wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'same-panel retry saves the exact file')
             requests = page.evaluate('() => window.downloadProbe.requests')
             assert [part['offset'] for part in requests] == [0, download_offset]
@@ -1486,12 +1512,39 @@ def enabled_session(root, playwright, record, profile, *, launch=LAUNCH, product
             browser.close()
 
 
+def download_resume_session(root, playwright, record, profile, firefox, *, launch):
+    run, home, browser_home = root/'session', root/'home', root/'browser-home'
+    downloads = browser_home/'Downloads'
+    home.mkdir()
+    downloads.mkdir(parents=True)
+    options = ('--with-remote-files', '--profile', profile)
+    with launch(run, home, None, remote=True, extra_args=options) as (_, session), ControlClient(session['runtime']) as control:
+        browser = BrowserFixture(run, playwright, environment={'HOME':str(browser_home)},
+                                 firefox=bool(firefox), firefox_executable=firefox)
+        try:
+            desk = Viewer(run, session, control, browser.page)
+            browser.focus()
+            inbox, outbox, staging = (run/'remote-files'/name for name in ('Inbox', 'Outbox', '.staging'))
+            exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, download_event=bool(firefox))
+            exercise_resumable_download(desk, outbox, downloads, record, download_event=bool(firefox))
+            exercise_resumable_archive(desk, outbox, downloads, record, download_event=bool(firefox))
+            exercise_folder_download(desk, outbox, downloads, record, download_event=bool(firefox))
+            assert not desk.errors, desk.errors
+            return session['compositor_build']['sha256']
+        finally:
+            browser.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
+    parser.add_argument('--resume-downloads', action='store_true', help='run the pause and download resume scenarios')
+    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for download resume')
     args = parser.parse_args()
+    if args.firefox_executable and not args.resume_downloads:
+        parser.error('--firefox-executable requires --resume-downloads')
     if args.report_dir:
         base = args.report_dir.resolve()
         base.mkdir(mode=0o700, parents=True)
@@ -1507,6 +1560,7 @@ def main():
         profile = manifest['profile']
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     result['files_js_sha256'] = hashlib.sha256((product/'remote/files.js').read_bytes()).hexdigest()
+    result['browser'] = 'firefox' if args.firefox_executable else 'chromium'
     result['browser_fixture_sha256'] = hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest()
 
     def record(message):
@@ -1515,9 +1569,13 @@ def main():
 
     try:
         with sync_playwright() as playwright:
-            default_session(base/'default',playwright,record,profile,launch=launch)
-            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,profile,
-                                                            launch=launch,product=product)
+            if args.resume_downloads:
+                result['running_core_sha256'] = download_resume_session(
+                    base, playwright, record, profile, args.firefox_executable, launch=launch)
+            else:
+                default_session(base/'default',playwright,record,profile,launch=launch)
+                result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,profile,
+                                                                launch=launch,product=product)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     finally:

@@ -136,7 +136,7 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   #files-panel .dialog-heading { gap: 4px; }
   #files-title { font-size: 15px; }
   .files-dialog-actions { gap: 4px; }
-  .files-dialog-actions button, #files-pause { padding: 4px 5px; font-size: 12px; }
+  .files-dialog-actions button, .files-transfer-controls button { padding: 4px 5px; font-size: 12px; }
   #files-progress { flex-basis: 42px; }
   .files-feedback { margin-top: 8px; }
   #files-status { max-height: 25dvh; overflow: auto; overscroll-behavior: contain; }

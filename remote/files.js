@@ -38,6 +38,7 @@ export class RemoteFiles {
     this.panel = document.querySelector('#files-panel');
     this.backgroundButton = document.querySelector('#files-background');
     this.pauseButton = document.querySelector('#files-pause');
+    this.resumeButton = document.querySelector('#files-resume-download');
     this.backgroundLabel = document.querySelector('#files-background-label');
     this.backgroundStatus = document.querySelector('#files-background-status');
     this.input = document.querySelector('#files-input');
@@ -97,6 +98,13 @@ export class RemoteFiles {
       this.fileSlotRetryUntil = performance.now() + FILE_SLOT_GRACE_MS;
       this.pauseCompletion = this.pauseUpload?.() ?? null;
       this.request.abort(TRANSFER_PAUSED);
+    });
+    this.resumeButton.addEventListener('click', () => {
+      if (this.resumeButton.disabled) return;
+      const partial = this.partial;
+      if (partial.archive) void this.receiveArchive();
+      else if (partial.directory) void this.receiveFolder(partial.directory);
+      else void this.receive(partial.file);
     });
     this.panel.addEventListener('close', () => {
       if (!this.panel.open && !this.backgrounded) this.clear();
@@ -190,6 +198,9 @@ export class RemoteFiles {
     this.button.disabled = !enabled;
     this.button.title = this.capability ? '打开远程文件传输' : '此会话未启用文件传输';
     this.backgroundButton.hidden = this.pauseButton.hidden = !this.transferActive;
+    const pending = this.partial?.received > 0 && this.partial.received < this.partial.buffer.byteLength;
+    this.resumeButton.disabled = this.resumeButton.hidden = !enabled || busy || !pending;
+    this.resumeButton.title = pending ? this.partial.name : '';
     this.backgroundLabel.hidden = !this.backgrounded;
     const transferLabel = this.downloadWaiting ? '等待画面' : '传输中';
     this.backgroundLabel.textContent = this.backgrounded ? (busy ? transferLabel : '查看结果') : '';
@@ -306,6 +317,7 @@ export class RemoteFiles {
           if (target.disabled) {
             if (target === this.upload) target = this.input;
             else if (target === this.folderUpload) target = this.folderInput;
+            else if (target === this.resumeButton) target = this.refresh;
           }
           if (this.panel.contains(target) && !target.disabled) target.focus();
         }
@@ -623,8 +635,7 @@ export class RemoteFiles {
   resumeMessage() {
     const partial = this.partial;
     if (!partial?.received) return '';
-    const action = partial.archive ? '下载 ZIP' : partial.directory?.name ?? partial.name;
-    return `已保留 ${partial.received.toLocaleString()} 字节。点「${action}」继续下载。`;
+    return `已保留 ${partial.received.toLocaleString()} 字节，可继续下载「${partial.name}」。`;
   }
 
   async receive(file) {
