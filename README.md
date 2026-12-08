@@ -554,7 +554,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 使用 `--orca-runtime /path/to/runtime` 可在启动时登记运行时，读屏初始关闭。打开 **System Settings → Accessibility**，或按 Ctrl+F 搜索 **Screen Reader**。在复选框上按空格可开关当前会话的读屏。这两个启动选项支持私有 X11 显示后端。对于摘要完全匹配的 Debian Orca 43.1 和 48.1，会话自动在私有临时目录准备兼容模块，退出时一并回收。原版 Orca 的同用户实例限制仍适用。[准备与验证](dependencies/orca/README.md)
 
-麦克风回传默认关闭。启动时合用 `--with-remote --with-remote-microphone`，连接后点击「开启麦克风」并允许浏览器访问。远端应用默认从 `Luma_Remote_Microphone` 录音。关闭麦克风、切到其他标签页、锁屏或断开都会结束共享，恢复后须再次点击。可以同时启用桌面声音播放，两个方向各自开关。[麦克风回传验证](docs/verification/2026-11-20-m4-remote-audio.md#浏览器麦克风回传)
+麦克风回传默认关闭。启动时合用 `--with-remote --with-remote-microphone`，连接后点击「开启麦克风」并允许浏览器访问。远端应用默认从 `Luma_Remote_Microphone` 录音。关闭麦克风、切到其他标签页、锁屏或断开都会结束共享。切回原标签页时，工具栏会提示麦克风已关闭。需要继续共享时可再次点击「开启麦克风」。可以同时启用桌面声音播放，两个方向各自开关。[麦克风回传验证](docs/verification/2026-11-20-m4-remote-audio.md#浏览器麦克风回传)
 
 远程文本剪贴板默认关闭。启动时合用 `--with-remote --with-remote-clipboard`，即可从浏览器工具栏打开“剪贴板”。输入或粘贴文本后点“发送到远端”，再在远端应用内粘贴。要取回文本，先在远端 Wayland 或 XWayland 应用中复制，再点“读取远端”和“复制到本机”。同一连接调整桌面尺寸时保留窗口内的文本，调整完成后可以继续发送或读取。单次上限为 3 KiB UTF-8。锁屏和断开会撤回浏览器发来的剪贴板内容。[远程文本剪贴板验证](docs/verification/2026-11-20-m4-remote-clipboard.md)
 

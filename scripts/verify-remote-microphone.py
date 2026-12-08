@@ -86,7 +86,7 @@ def record_level(audio, log, audible, *, device='@DEFAULT_SOURCE@'):
         raise AssertionError(f'Expected {device} to be {"audible" if audible else "silent"}')
 
 
-def exercise(root, desk, browser, source, destination, commands, log, record, firefox):
+def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility):
     page = browser.page
     button = page.locator('#microphone')
     status = page.locator('#microphone-status')
@@ -178,18 +178,33 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     start()
     record('disconnect retires input, the old lease is rejected and reconnect needs another click')
 
-    if not firefox:
-        other = page.context.new_page()
-        other.bring_to_front()
-        wait(lambda: page.evaluate('document.hidden'), 'remote tab is hidden', 5)
+    if not firefox or native_tab_visibility:
+        current_lease = desk.leases[-1]
+        requested = page.evaluate('micRequests')
+        page.evaluate('''() => {
+            window.micVisibility = [];
+            document.addEventListener('visibilitychange', event => {
+                micVisibility.push({state: document.visibilityState, trusted: event.isTrusted});
+            });
+        }''')
+        browser.focus()
+        subprocess.run(['xdotool', 'key', 'ctrl+t'], env=browser.env, check=True, timeout=5)
+        wait(lambda: page.evaluate('document.hidden'), 'real browser shortcut hides the remote tab', 5)
         stopped()
-        other.close()
-        page.bring_to_front()
-        wait(lambda: page.evaluate('!document.hidden'), 'remote tab is visible', 5)
+        silence = record_level(destination, log, False)
+        subprocess.run(['xdotool', 'key', 'ctrl+Page_Up'], env=browser.env, check=True, timeout=5)
+        wait(lambda: page.evaluate('!document.hidden'), 'real browser shortcut returns to the remote tab', 5)
+        visibility = page.evaluate('micVisibility')
+        assert visibility == [dict(state='hidden', trusted=True), dict(state='visible', trusted=True)], visibility
+        expect(status).to_have_text('切到后台后麦克风已关闭，请重新开启。')
         expect(button).to_have_attribute('aria-pressed', 'false')
-        assert not sink_input()
-        start()
-        record('leaving the tab stops the stream and returning to it requires another click')
+        assert not sink_input() and page.evaluate('micRequests') == requested
+        assert desk.leases[-1] == current_lease and desk.owner()['browser_lease'] == current_lease
+        page.screenshot(path=str(root/'microphone-tab-return.png'))
+        peak = start()
+        assert page.evaluate('micRequests') == requested + 1
+        record('real tab switching stops the microphone, explains why and requires another click on the same lease',
+               visibility=visibility, silent_level=silence, microphone_peak=peak, same_lease=True)
 
     page.goto('about:blank')
     wait(lambda: not sink_input(), 'page exit retires the microphone writer')
@@ -414,6 +429,8 @@ def main():
                          help='launch and verify an installed sealed bundle')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--native-tab-visibility', action='store_true',
+                        help='also check tab switching with a Firefox fixture that exposes native visibility')
     parser.add_argument('--one-way-delay-ms', type=int, default=0)
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
@@ -426,6 +443,8 @@ def main():
     parser.add_argument('--dpr', type=float, choices=(1,1.25,1.5,2), default=1)
     parser.add_argument('--resize-bits-per-second', type=int, help='change the shared bit rate immediately before the Firefox 2x resize')
     args = parser.parse_args()
+    if args.native_tab_visibility and not args.firefox_executable:
+        parser.error('--native-tab-visibility requires --firefox-executable')
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     if args.shared_link and (not args.shape_desktop or args.bits_per_second is None):
@@ -658,7 +677,8 @@ def main():
                                 pressed=browser.page.locator('#microphone').get_attribute('aria-pressed'),
                                 close=browser.page.evaluate('window.micClose ?? null'))
                     else:
-                        exercise(root, desk, browser, source, destination, commands, log, record, firefox)
+                        exercise(root, desk, browser, source, destination, commands, log, record, firefox,
+                                 args.native_tab_visibility)
             finally:
                 if desk is not None:
                     result['browser_connection_events'] = list(desk.connection_events)

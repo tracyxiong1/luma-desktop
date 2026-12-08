@@ -10,7 +10,7 @@ export class RemoteMicrophone {
       else void this.start();
     });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.capture) this.stop();
+      if (document.hidden && this.capture) this.stop('切到后台后麦克风已关闭，请重新开启。');
     });
     window.addEventListener('pagehide', () => this.stop());
   }
