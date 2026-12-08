@@ -4771,6 +4771,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 details = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
                                              if b['name']=='details-batch-'+failed['id']), None), 'the failed batch Details control')
                 click_box(details)
+
+                def review_filter(active):
+                    ui = files()['ui']
+                    data = ui.get('batchResultFilter') or {}
+                    return data['button'] if (ui.get('batchDetailsId') == failed['id'] and ui.get('batchDetailsOpened') and data.get('ready')
+                                              and data.get('reviewOnly') == active) else None
+
+                click_box(wait(lambda: review_filter(False), 'the failed batch opens its review filter'))
+                wait(lambda: review_filter(True), 'the failure is available in Needs review')
                 retry = wait(lambda: next((b['geometry'] for b in files()['ui'].get('retryButtons', []) if b['id']==first['id']), None),
                              'the eligible item displays an enabled Retry button')
                 capture(session['display'],session['xauthority'],run/'file-item-retry.png',session['host_window'])
@@ -4785,6 +4794,42 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 click_box(details)
                 wait(lambda: files()['ui']['batchDetailsVisible'] and not files()['task_busy'], 'original Details reloads after retry')
                 assert not files()['ui']['retryButtons']
+                click_box(wait(lambda: review_filter(False), 'the original batch can be filtered again'))
+                wait(lambda: review_filter(True), 'the original failure remains in Needs review')
+                link = wait(lambda: next((row for row in files()['ui'].get('retryLinks', []) if row['id']==first['id']), None),
+                            'the original failed item offers a direct retry link')
+                assert link['retry'] == retried['id']
+                click_box(link['geometry'])
+
+                def retry_origin():
+                    ui = files()['ui']
+                    button = ui.get('retryOriginButton')
+                    if ui.get('batchDetailsId') == retried['id'] and ui.get('batchDetailsOpened') and button and button['enabled']:
+                        return ui
+
+                retry_details = wait(retry_origin, 'the link opens the exact completed retry without leaving Queue')
+                assert retry_details['queueVisible'] and retry_details['batchDetailsCount'] == 1
+                assert [row['destination'] for row in retry_details['resultButtons']] == [str(target)]
+                capture(session['display'], session['xauthority'], run/'file-retry-origin.png', session['host_window'])
+                click_box(retry_details['retryOriginButton'])
+
+                def original_in_view(filtered):
+                    ui = files()['ui']
+                    position = ui.get('batchDetailsReadingPosition') or {}
+                    return (review_filter(filtered) and ui.get('batchDetailsScroll', {}).get('focused')
+                            and position.get('id') == first['id'])
+
+                wait(lambda: original_in_view(True), 'returning restores Needs review and focuses the original item')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['batchDetailsVisible'] and files()['ui']['queueVisible'],
+                     'the original queue stays open after leaving the linked details')
+                details = wait(lambda: next((b['geometry'] for b in files()['ui']['batchButtons']
+                                             if b['name']=='details-batch-'+retried['id']), None), 'Queue has the completed retry')
+                click_box(details)
+                retry_details = wait(retry_origin, 'the persisted original link also appears when opening Retry directly')
+                click_box(retry_details['retryOriginButton'])
+                wait(lambda: original_in_view(False), 'a retry opened from Queue returns to the full original list')
+                record('the exact retry result is reachable from its original failure and the durable link returns to the same item')
                 ev('key', 'Escape')
                 wait(lambda: not files()['ui']['batchDetailsVisible'], 'close original Details')
                 ev('key', 'Escape')

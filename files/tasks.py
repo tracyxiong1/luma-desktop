@@ -39,6 +39,7 @@ class FileTasks(QObject):
     trashItemsChanged = Signal()
     trashSelectionChanged = Signal()
     batchResultRevealed = Signal()
+    batchDetailFocusRequested = Signal(str, str)
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
@@ -58,6 +59,7 @@ class FileTasks(QObject):
         self._deferred_journal = None
         self._details_request = None
         self._details_all_page = 0
+        self._retry_return = None
         self._result_targets = {}
         self._result_lookup = None
         self._result_error = ''
@@ -136,8 +138,11 @@ class FileTasks(QObject):
     @Slot(str)
     def reviewBatch(self, batch_id):
         if not self.closing:
-            self._details_all_page = 0
-            self.request_batch_page(batch_id, 0)
+            def opened():
+                self._details_all_page = 0
+                self._retry_return = None
+
+            self.request_batch_page(batch_id, 0, on_opened=opened)
 
     @Slot(int)
     def showBatchPage(self, page):
@@ -157,21 +162,65 @@ class FileTasks(QObject):
             self._details_all_page = batch['page']
             self.request_batch_page(batch['id'], 0, review_only=True)
 
-    def request_batch_page(self, batch_id, page, *, review_only=False):
+    @Slot(str)
+    def showBatchRetry(self, item_id):
+        if self.closing or self._details_request is not None:
+            return
+        batch = self._batch_details
+        retry = next((row['retry_batch'] for row in batch.get('items', []) if row['id'] == item_id), '')
+        if not retry:
+            return
+        context = dict(retry=retry, batch=batch['id'], review_only=batch.get('review_only', False),
+                       all_page=self._details_all_page)
+
+        def opened():
+            self._retry_return = context
+            self._details_all_page = 0
+
+        self.request_batch_page(retry, 0, on_opened=opened)
+
+    @Slot()
+    def showRetryOrigin(self):
+        batch = self._batch_details
+        if self.closing or self._details_request is not None or not (origin := batch.get('retry_origin')):
+            return
+        context = self._retry_return
+        if context and context['retry'] == batch['id'] and context['batch'] == origin['batch']:
+            review_only, all_page = context['review_only'], context['all_page']
+        else:
+            review_only, all_page = False, origin['page']
+
+        def opened():
+            self._details_all_page = all_page
+            self._retry_return = None
+
+        self.request_batch_page(origin['batch'], origin['page'], review_only=review_only, reveal_item=batch['retry_of'],
+                                on_opened=opened)
+
+    def request_batch_page(self, batch_id, page, *, review_only=False, reveal_item='', on_opened=None):
         self.cancel_result_lookup()
         request_id = str(uuid.uuid4())
         self._details_request = request_id
 
-        def returned(_events):
+        def returned(events):
             if self._details_request == request_id:
                 self._details_request = None
+                if any(event.get('event') == 'batch_details' and event.get('request_id') == request_id for event in events):
+                    if on_opened is not None:
+                        on_opened()
+                    if reveal_item:
+                        self.batchDetailFocusRequested.emit(batch_id, reveal_item)
 
-        self.sidecar(dict(operation='batch_details', id=request_id, target_id=batch_id, page=page,
-                          review_only=review_only), returned)
+        request = dict(operation='batch_details', id=request_id, target_id=batch_id, page=page,
+                       review_only=review_only)
+        if reveal_item:
+            request['reveal_item'] = reveal_item
+        self.sidecar(request, returned)
 
     @Slot()
     def dismissBatch(self):
         self._details_request = None
+        self._retry_return = None
         self._batch_details = {}
         self._result_targets.clear()
         self.cancel_result_lookup()

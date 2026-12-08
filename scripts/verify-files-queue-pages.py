@@ -39,6 +39,7 @@ def fixture(profile, home, task_list_reflow=False, *, review_filter=False):
     old_source = home.joinpath(*('source-segment-'+'x'*120 for _ in range(11)))
     old_destination = home.joinpath(*('destination-segment-'+'y'*120 for _ in range(11)))
     created = time.time_ns()
+    retry_batch = None
     with sqlite3.connect(database) as db:
         db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
                    (batch_id, created, 'copy', 'cancelled'))
@@ -55,6 +56,14 @@ def fixture(profile, home, task_list_reflow=False, *, review_filter=False):
             db.executemany('UPDATE items SET state=? WHERE batch=? AND position=?',
                            [('failed' if index % 2 == 0 else 'needs_attention', batch_id, position)
                             for index, position in enumerate(REVIEW_POSITIONS)])
+            retry_batch = str(uuid.uuid4())
+            origin, request = db.execute('SELECT id,request FROM items WHERE batch=? AND position=?',
+                                         (batch_id, REVIEW_POSITIONS[-1])).fetchone()
+            db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',
+                       (retry_batch, created-1, 'copy', 'completed'))
+            db.execute('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)',
+                       (str(uuid.uuid4()), retry_batch, 0, request, 'completed'))
+            db.execute('INSERT INTO retries(item,batch) VALUES(?,?)', (origin, retry_batch))
         if task_list_reflow:
             for index in range(12):
                 batch, item = str(uuid.uuid4()), str(uuid.uuid4())
@@ -70,7 +79,7 @@ def fixture(profile, home, task_list_reflow=False, *, review_filter=False):
             receipt = str(uuid.uuid4())
             (journals/f'{receipt}.json').write_text(json.dumps(dict(id=receipt, operation='copy', state='failed',
                 source=str(old_source/f'report-{index:02d}.txt'), destination=str(old_destination/f'report-{index:02d}.txt'))))
-    return batch_id, database
+    return batch_id, database, retry_batch
 
 
 def resize_primary(desk, width, height):
@@ -666,7 +675,7 @@ def main():
                 result['source_sha256'][source] = hashlib.sha256((product/source).read_bytes()).hexdigest()
         profile = SessionProfile(base/'profile')
         try:
-            batch_id, database = fixture(profile, home, args.task_list_reflow, review_filter=args.review_filter)
+            batch_id, database, retry_batch = fixture(profile, home, args.task_list_reflow, review_filter=args.review_filter)
         finally:
             profile.close()
         reply_sizes = []
@@ -691,6 +700,20 @@ def main():
                 assert tuple(item['position'] for item in data['items']) == expected
                 assert all(item['state'] in ('failed', 'needs_attention') for item in data['items'])
             record('the real worker filters before pagination and retains both failure and recovery states')
+            with REOPEN['request'](dict(os.environ, HOME=str(home), **profile.environment()),
+                                  'batch_details', target_id=retry_batch, page=0) as worker:
+                linked = json.loads(worker.stdout.readline())['batch']
+                assert worker.wait(timeout=5) == 0
+            assert linked['retry_origin'] == {'batch': batch_id, 'page': REVIEW_POSITIONS[-1] // PAGE}
+            for review_only, page in ((False, REVIEW_POSITIONS[-1] // PAGE), (True, 1)):
+                with REOPEN['request'](dict(os.environ, HOME=str(home), **profile.environment()),
+                                      'batch_details', target_id=batch_id, page=0, review_only=review_only,
+                                      reveal_item=linked['retry_of']) as worker:
+                    located = json.loads(worker.stdout.readline())['batch']
+                    assert worker.wait(timeout=5) == 0
+                assert (located['review_only'], located['page']) == (review_only, page)
+                assert any(item['id'] == linked['retry_of'] for item in located['items'])
+            record('the worker resolves a persisted retry to the current original item page in both views')
         run = base/'session'
         flags = ('--profile', 'release')
         extra_env = {}

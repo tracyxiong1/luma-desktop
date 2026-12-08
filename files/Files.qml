@@ -3857,9 +3857,11 @@ ApplicationWindow {
         title: "Batch item results"
         shortHeading: qsTr("Results")
         standardButtons: Dialog.Close
+        readonly property string detailsBatch: fileTasks.batchDetails.id || ""
         readonly property int currentPage: fileTasks.batchDetails.page || 0
         readonly property int pageCount: fileTasks.batchDetails.pages || 1
         readonly property bool reviewOnly: !!fileTasks.batchDetails.review_only
+        onDetailsBatchChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onCurrentPageChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onReviewOnlyChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onRejected: fileTasks.dismissBatch()
@@ -3888,6 +3890,14 @@ ApplicationWindow {
                 text: qsTr("No items need review")
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
+            }
+            Button {
+                id: retryOriginButton
+                parent: batchDetailsDialog.shortPanel ? batchDetailsDialog.shortPager : batchDetailsDialog.contentItem
+                visible: !!fileTasks.batchDetails.retry_origin
+                enabled: !fileTasks.batchDetailsLoading
+                text: qsTr("Original batch")
+                onClicked: fileTasks.showRetryOrigin()
             }
             RowLayout {
                 id: pageControls
@@ -3944,7 +3954,7 @@ ApplicationWindow {
                     objectName: "batch-item-" + modelData.id
                     Label {
                         Layout.fillWidth: true
-                        text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ") + (modelData.retry_batch ? " · Retry created" : "")
+                        text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ")
                         textFormat: Text.PlainText
                         wrapMode: Text.WordWrap
                     }
@@ -3961,6 +3971,13 @@ ApplicationWindow {
                         Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.undo(modelData.id) }
                         Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.reviewRecovery(modelData.id) }
                         Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.retryFailedItem(modelData.id) }
+                        Button {
+                            objectName: "show-retry-" + modelData.id
+                            text: qsTr("Show retry")
+                            visible: !!modelData.retry_batch
+                            enabled: !fileTasks.batchDetailsLoading
+                            onClicked: fileTasks.showBatchRetry(modelData.id)
+                        }
                     }
                     Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                     Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
@@ -3976,6 +3993,17 @@ ApplicationWindow {
             else batchDetailsDialog.close()
         }
         function onBatchResultRevealed() { queueDialog.close() }
+        function onBatchDetailFocusRequested(batchId, itemId) {
+            Qt.callLater(() => {
+                if (!batchDetailsDialog.visible || batchDetailsDialog.detailsBatch !== batchId) return
+                const view = batchDetailsViewport.view
+                const index = view.model.findIndex(row => row.id === itemId)
+                if (index < 0) return
+                view.forceLayout()
+                view.positionViewAtIndex(index, ListView.Beginning)
+                batchDetailsViewport.forceActiveFocus(Qt.OtherFocusReason)
+            })
+        }
     }
     Action { id: copyAction; text: "Copy…"; enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
     Action { id: moveAction; text: "Move…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
@@ -6469,6 +6497,7 @@ ApplicationWindow {
                 }
             }
             let retryButtons = [];
+            let retryLinks = [];
             let resultButtons = [];
             let trashRows = [];
             if (trashBrowser.visible) {
@@ -6496,6 +6525,8 @@ ApplicationWindow {
                         if (!item.objectName || !item.visible || !item.enabled) continue;
                         if (item.objectName.indexOf("retry-item-") === 0)
                             retryButtons.push({id: row.modelData.id, geometry: box(item)});
+                        if (item.objectName.indexOf("show-retry-") === 0)
+                            retryLinks.push({id: row.modelData.id, retry: row.modelData.retry_batch, geometry: box(item)});
                         if (item.objectName.indexOf("show-result-") === 0)
                             resultButtons.push({id: row.modelData.id, destination: row.modelData.destination, geometry: box(item)});
                     }
@@ -6595,6 +6626,9 @@ ApplicationWindow {
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons, resultButtons: resultButtons,
             batchResultPending: fileTasks.batchResultPending, batchResultError: fileTasks.batchResultError,
+            batchDetailsId: batchDetailsDialog.visible ? batchDetailsDialog.detailsBatch : "",
+            batchDetailsOpened: batchDetailsDialog.opened,
+            retryLinks: retryLinks, retryOriginButton: retryOriginButton.visible ? box(retryOriginButton) : ({}),
             batchResultFilter: batchDetailsDialog.visible ? {
                 button: box(resultsFilter), reviewOnly: batchDetailsDialog.reviewOnly,
                 matches: fileTasks.batchDetails.matches || 0, ready: !fileTasks.batchDetailsLoading,

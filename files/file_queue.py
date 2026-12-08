@@ -806,25 +806,41 @@ def details(request,channel,directory):
     review_only = request.get('review_only', False)
     if type(review_only) is not bool:
         raise ValueError('The batch details filter is invalid.')
+    reveal_item = valid_id(request['reveal_item']) if 'reveal_item' in request else None
     with connect(directory) as db:
         query = ('SELECT items.*, retries.batch AS retry_batch FROM items '
                  'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=?')
         parameters = (batch_id,)
-        if review_only:
-            query += ' AND items.state IN (?,?)'
-            parameters += REVIEW_STATES
-        query += ' ORDER BY position'
         # Count and page the same committed queue snapshot while tasks may be
         # finishing in another worker.
         db.execute('BEGIN')
         try:
             value=summary(db,batch_id)
+            if retry_of := value.get('retry_of'):
+                origin = db.execute('SELECT batch,position FROM items WHERE id=?', (retry_of,)).fetchone()
+                if origin is not None:
+                    value['retry_origin'] = dict(batch=origin['batch'], page=origin['position'] // DETAILS_PAGE_SIZE)
+            focused = (db.execute('SELECT position,state FROM items WHERE batch=? AND id=?',
+                                  (batch_id, reveal_item)).fetchone() if reveal_item else None)
+            if focused is not None and focused['state'] not in REVIEW_STATES:
+                review_only = False
+            if review_only:
+                query += ' AND items.state IN (?,?)'
+                parameters += REVIEW_STATES
+            query += ' ORDER BY position'
             matches = sum(value['counts'].get(state, 0) for state in REVIEW_STATES) if review_only else value['total']
             if 'page' in request:
                 page = request['page']
                 pages = max(1, (matches + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
-                if type(page) is not int or page < 0 or (not review_only and page >= pages):
+                if type(page) is not int or page < 0 or (focused is None and not review_only and page >= pages):
                     raise ValueError('This batch details page does not exist.')
+                if focused is not None:
+                    count = 'SELECT count(*) FROM items WHERE batch=? AND position<?'
+                    args = (batch_id, focused['position'])
+                    if review_only:
+                        count += ' AND state IN (?,?)'
+                        args += REVIEW_STATES
+                    page = db.execute(count, args).fetchone()[0] // DETAILS_PAGE_SIZE
                 page = min(page, pages - 1)
                 value.update(page=page, pages=pages, review_only=review_only, matches=matches)
                 query += ' LIMIT ? OFFSET ?'
