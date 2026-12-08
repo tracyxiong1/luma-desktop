@@ -25,10 +25,16 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 APP = 'org.luma.MagnificationProbe.desktop'
 SETTINGS = 'org.luma.Settings'
 COLOR = (226, 39, 161)
+NEIGHBORS = {
+    'org.luma.MagnifierFarStart.desktop': (34, 201, 186),
+    'org.luma.MagnifierStart.desktop': (246, 142, 45),
+    'org.luma.MagnifierEnd.desktop': (41, 143, 240),
+    'org.luma.MagnifierFarEnd.desktop': (126, 214, 54),
+}
 
 
 def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
-             live_reduced_motion):
+             live_reduced_motion, neighbors):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -46,6 +52,8 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     request = desk.remote.configure_output if desk.remote else lambda w, h, s: desk.control.request(
         'configure_output', width=w, height=h, scale=s)
     width, height = (640, 480) if scale == 2 else (800, 600)
+    if neighbors:
+        width, height = 1024, 768
     response = request(width, height, scale)
     assert response['status'] == 'accepted', response
     wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
@@ -163,6 +171,73 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
                   and abs(pixels[3]-bottom) <= 1 else None,
                   'the real unscaled fixture icon is painted at its updated position')
     assert entry()['icon_scale'] == 1
+
+    def neighbors_at_rest():
+        return all(row['icon_scale'] == 1 for row in ui()['dock_buttons'] if row['desktop_id'] in NEIGHBORS)
+
+    if neighbors:
+        start, near_start, near_end, end = NEIGHBORS
+        vertical = ui()['dock_scroll']['vertical']
+        expected = tuple(NEIGHBORS) if vertical else (near_end, end)
+        painted_apps = expected if vertical else (near_end,)
+
+        def rows():
+            return {row['desktop_id']: row for row in ui()['dock_buttons'] if row['desktop_id'] in NEIGHBORS}
+
+        initial = wait(lambda: visible if (visible := rows()).keys() == set(expected) else None,
+                       'the surrounding Dock entries exist')
+        axis, extent_key = ('y', 'height') if vertical else ('x', 'width')
+
+        def dimensions(frame, app):
+            pixels = color_pixels(frame, NEIGHBORS[app])
+            if pixels:
+                return (pixels[2]-pixels[0], pixels[3]-pixels[1])
+            return None
+
+        def painted_neighbors():
+            frame = capture_frame()
+            visible = {app: dimensions(frame, app) for app in painted_apps}
+            return visible if all(visible.values()) else None
+
+        before = wait(painted_neighbors, 'all surrounding application icons are painted')
+        changed = {}
+        for direction, fraction in (('start', 0.32), ('end', 0.68)):
+            pointer = {a: activation[a] + activation[length]/2 for a,length in (('x','width'),('y','height'))}
+            pointer[axis] = activation[axis] + activation[extent_key]*fraction
+            move(panel['x']-offset['x']+pointer['x'], panel['y']-offset['y']+pointer['y'])
+
+            def directed_growth():
+                state = rows()
+                assert {app: row['geometry'] for app,row in state.items()} == {
+                    app: row['geometry'] for app,row in initial.items()}
+                assert state[end]['icon_scale'] == 1
+                right = state[near_end]['icon_scale']
+                if not 1 < right < entry()['icon_scale']:
+                    return None
+                if vertical:
+                    assert state[start]['icon_scale'] == 1
+                    left = state[near_start]['icon_scale']
+                    toward, away = (left, right) if direction == 'start' else (right, left)
+                    if not 1 < away < toward < entry()['icon_scale'] or toward-away < 0.02:
+                        return None
+                elif direction == 'end' and right-changed['start']['near_end'] < 0.02:
+                    return None
+                frame = capture_frame()
+                after = {app: dimensions(frame, app) for app in painted_apps}
+                if not all(after[app] and after[app][0] >= before[app][0]+2
+                           for app in (near_start, near_end) if app in after):
+                    return None
+                if vertical and (after[start] != before[start] or after[end] != before[end]):
+                    return None
+                return dict(scales={app: row['icon_scale'] for app,row in state.items()}, near_end=right, pixels=after)
+
+            changed[direction] = wait(directed_growth, 'adjacent icons scale toward the real pointer', 6)
+        assert desk.state()['outputs'][0]['work_area'] == work_area
+        record('the real pointer favors its nearer neighbor while nonadjacent icons stay at their normal size',
+               axis=axis, before=before, directions=changed)
+        move(*outside)
+        wait(neighbors_at_rest, 'the adjacent icons settle after pointer exit')
+
     move(*hover)
     large = magnified_pixels(normal)
     assert entry()['geometry'] == box and desk.state()['outputs'][0]['work_area'] == work_area
@@ -201,6 +276,8 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
 
     wait(lambda: active_menu().get('native_focused')
          and entry()['icon_scale'] == 1, 'the actual Dock menu opens and dismisses magnification')
+    if neighbors:
+        wait(neighbors_at_rest, 'an open menu resets all neighboring icons')
     desk.send('key', 'Escape')
     wait(lambda: not active_menu().get('visible'), 'Escape closes the actual menu')
     wait(lambda: desk.control.request('metrics').get('shell_popup_geometry') is None, 'the native popup is retired')
@@ -217,7 +294,7 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     desk.send('key', 'Super_L+F6')
     wait(lambda: desk.state()['dock_keyboard']['active'] and color_pixels(capture_crop(), COLOR) == normal,
          'real Dock keyboard navigation restores the normal icon size')
-    if empty_desktop:
+    if empty_desktop and not neighbors:
         desk.send('key', 'End')
         wait(lambda: ui().get('dock_focus') == entry()['key'], 'End focuses the only app')
         def focused_frame():
@@ -262,10 +339,13 @@ def main():
     parser.add_argument('--live-reduced-motion', action='store_true',
                         help='change the motion preference during the icon animation')
     parser.add_argument('--compact', action='store_true', help='exercise a large side Dock on a 320×240 output')
+    parser.add_argument('--neighbors', action='store_true', help='measure the two neighboring icons as the pointer moves')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.compact and (args.dock_position == 'bottom' or args.settings):
         parser.error('--compact requires a side Dock and a preconfigured preference')
+    if args.compact and args.neighbors:
+        parser.error('--neighbors requires multiple Dock rows or columns in view')
     result = dict(args=vars(args), passed=False, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     base = Path(tempfile.mkdtemp(prefix='dock-magnification-', dir=ROOT/'.local/verification'))
@@ -298,7 +378,16 @@ def main():
                 appearance['dock_magnification'] = True
             preference = config/'appearance.json'
             write_private_json(preference, appearance)
-            write_private_json(config/'dock-pins.json', dict(version=1, entries=[APP]))
+            pins=[APP]
+            if args.neighbors:
+                start, near_start, near_end, end=NEIGHBORS
+                pins=[APP, near_end, end] if args.dock_position == 'bottom' else [start, near_start, APP, near_end, end]
+                for index,(entry_id,color) in enumerate(NEIGHBORS.items(),1):
+                    sample=Path(private)/f'neighbor-{index}.png'
+                    Image.new('RGB',(96,96),color).save(sample)
+                    install_fixture_entry(profile/'data',entry_id,f'Neighbor {index}', ['/usr/bin/true'],
+                                          visible=True,icon=str(sample))
+            write_private_json(config/'dock-pins.json', dict(version=1, entries=pins))
             Image.new('RGB', (96, 96), COLOR).save(icon)
             install_fixture_entry(profile/'data', APP, 'Magnification Probe', ['/usr/bin/touch', marker],
                                   visible=True, icon=str(icon))
@@ -316,7 +405,8 @@ def main():
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                              record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
-                             compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion)
+                             compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
+                             neighbors=args.neighbors)
                 finally:
                     if remote:
                         remote.close(control)

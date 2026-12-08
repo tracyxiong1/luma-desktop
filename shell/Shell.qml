@@ -2430,6 +2430,7 @@ ApplicationWindow {
                 readonly property real viewportExtent: shellWindow.dockExtent(dockApplications)
                 readonly property real contentExtent: shellWindow.verticalDock ? contentHeight : contentWidth
                 readonly property real scrollPosition: shellWindow.verticalDock ? contentY : contentX
+                property Item magnificationAnchor: null
                 readonly property real fileDropScrollEnd: {
                     if (minimizedRepeater.count === 0)
                         return Math.max(0, contentExtent - viewportExtent)
@@ -2607,6 +2608,7 @@ ApplicationWindow {
                         model: desktop.applications
                         Item {
                             id: applicationEntry
+                            required property int index
                             required property var applicationInfo
                             required property string applicationTarget
                             required property var desktopActions
@@ -2625,6 +2627,19 @@ ApplicationWindow {
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
                             readonly property int normalHeight: shellWindow.dockMetric(54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
+                            readonly property bool canMagnify: dockIconHover.hovered
+                                && applicationButton.showPointerFeedback && !applicationButton.down
+                            readonly property real hoverFraction: Math.min(1, Math.max(0,
+                                shellWindow.dockAxis(dockIconHover.point.position)
+                                    / Math.max(1, shellWindow.dockExtent(applicationButton))))
+                            readonly property real magnificationWeight: {
+                                const anchor = dockApplications.magnificationAnchor
+                                if (!anchor?.canMagnify || !applicationButton.showPointerFeedback) return 0
+                                if (anchor === applicationEntry) return 1
+                                if (compactRow || Math.abs(index - anchor.index) !== 1) return 0
+                                const towardEnd = shellWindow.dockAxis(applicationEntry) > shellWindow.dockAxis(anchor)
+                                return 0.28 + 0.28 * (towardEnd ? anchor.hoverFraction : 1 - anchor.hoverFraction)
+                            }
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
@@ -2686,6 +2701,11 @@ ApplicationWindow {
                                     enabled: theme.dockMagnification
                                     blocking: false
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                    onHoveredChanged: {
+                                        if (hovered) dockApplications.magnificationAnchor = applicationEntry
+                                        else if (dockApplications.magnificationAnchor === applicationEntry)
+                                            dockApplications.magnificationAnchor = null
+                                    }
                                 }
                                 keyboardMenu: function() {
                                     applicationButton.cancelActivation()
@@ -2811,8 +2831,7 @@ ApplicationWindow {
                                             value: 1
                                             duration: theme.tokens.motion.control
                                             animated: theme.dockMagnification && !theme.reduceMotion
-                                            targetValue: dockIconHover.hovered && !applicationButton.down
-                                                && applicationButton.showPointerFeedback ? dockIcon.maximumScale : 1
+                                            targetValue: 1 + applicationEntry.magnificationWeight * (dockIcon.maximumScale - 1)
                                         }
                                         source: applicationInfo.icon_url
                                     }
