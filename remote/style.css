@@ -86,13 +86,13 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px; margin: -5px; }
 .shortcut-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-#fixed-size-panel[open] { display: block; overflow: auto; overscroll-behavior: contain; }
-#fixed-size-form .dialog-body { overflow: visible; }
-#fixed-size-form .text-actions { flex-wrap: wrap; gap: 8px; }
-#fixed-size-apply { margin-inline-start: auto; }
-#fixed-size-help { margin-block-start: 0; color: #526079; }
+#fixed-size-form { display: flex; flex-direction: column; min-height: 0; }
+#fixed-size-form .dialog-body { margin-block: 0; padding-block: 2px; }
+.fixed-size-utilities { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.fixed-size-footer { flex: none; display: flex; justify-content: flex-end; margin-top: 12px; }
+#fixed-size-help { margin: 10px 0 0; color: #526079; }
 .fixed-size-fields { display: flex; flex-wrap: wrap; gap: 12px; }
-.fixed-size-fields label { flex: 1 1 120px; }
+.fixed-size-fields label { flex: 1 1 120px; min-width: 0; }
 .fixed-size-fields input { display: block; width: 100%; margin-top: 4px; padding: 7px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; }
 #clipboard-text, #local-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
@@ -131,6 +131,16 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 @media (max-height: 320px) {
   dialog { max-height: calc(100% - 12px); padding: 10px; }
   .dialog-heading { margin-bottom: 8px; }
+  #fixed-size-panel { padding: 8px; }
+  #fixed-size-form .dialog-heading { margin-bottom: 2px; }
+  #fixed-size-title { font-size: 15px; }
+  #fixed-size-form button { padding: 4px 5px; font-size: 12px; }
+  #fixed-size-help { margin-top: 6px; }
+  .fixed-size-fields { gap: 6px; }
+  .fixed-size-fields label { flex-basis: 72px; font-size: 12px; }
+  .fixed-size-fields input { margin-top: 2px; padding: 4px 5px; }
+  .fixed-size-utilities { margin-top: 6px; }
+  .fixed-size-footer { margin-top: 2px; }
   #clipboard-text, #local-text { max-height: 35dvh; }
   #files-outbox { max-height: none; overflow: visible; }
   #files-panel .dialog-heading { gap: 4px; }
