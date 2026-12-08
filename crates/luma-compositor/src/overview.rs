@@ -18,6 +18,10 @@ const STATUS_HEIGHT: i32 = 62;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
 const KEY_HOME: u32 = 110;
 const KEY_END: u32 = 115;
+const WORKSPACE_STRIP_TOP: i32 = 12;
+const WORKSPACE_STRIP_BOTTOM: i32 = 5;
+const WORKSPACE_TARGET_MIN_WIDTH: i32 = 28;
+const WORKSPACE_TARGET_MIN_HEIGHT: i32 = 22;
 
 fn status_layout(output_width: i32, workspaces: usize) -> ((i32, i32), i32) {
     let width = (output_width - 32).clamp(1, 560);
@@ -132,6 +136,22 @@ pub(crate) struct Board {
     pub ghost_backdrop: Id,
 }
 
+struct WorkspaceStrip {
+    columns: i32,
+    rows: i32,
+    gap: i32,
+    tile: Size<i32, Logical>,
+}
+
+impl WorkspaceStrip {
+    fn height(&self) -> i32 {
+        WORKSPACE_STRIP_TOP
+            + self.rows * self.tile.h
+            + (self.rows - 1) * self.gap
+            + WORKSPACE_STRIP_BOTTOM
+    }
+}
+
 impl Board {
     fn new(output: Output, viewport: Viewport, workspaces: &[u64]) -> Self {
         Self {
@@ -153,16 +173,32 @@ impl Board {
         self.viewport.area
     }
 
-    fn strip_height(&self, area: Rectangle<i32, Logical>) -> i32 {
-        if self.targets.is_empty() {
-            0
-        } else {
-            (area.size.h / 6).clamp(48, 76)
+    fn workspace_strip(&self) -> Option<WorkspaceStrip> {
+        let count = self.targets.len() as i32;
+        if count == 0 {
+            return None;
         }
+        let area = self.area();
+        let gap = if count > 8 { 5 } else { 10 };
+        let available = (area.size.w - 32).max(1);
+        let columns = ((available + gap) / (WORKSPACE_TARGET_MIN_WIDTH + gap)).clamp(1, count);
+        let rows = (count + columns - 1) / columns;
+        let width = ((available - gap * (columns - 1)) / columns).min(120);
+        let preferred = (area.size.h / 6).clamp(48, 76);
+        let height =
+            ((preferred - WORKSPACE_STRIP_TOP - WORKSPACE_STRIP_BOTTOM - gap * (rows - 1)) / rows)
+                .max(WORKSPACE_TARGET_MIN_HEIGHT);
+        Some(WorkspaceStrip {
+            columns,
+            rows,
+            gap,
+            tile: (width, height).into(),
+        })
     }
 
-    fn grid_area(&self, mut area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let strip = self.strip_height(area);
+    fn grid_area(&self) -> Rectangle<i32, Logical> {
+        let mut area = self.area();
+        let strip = self.workspace_strip().map_or(0, |strip| strip.height());
         let status = if self.viewport.primary {
             let ((_, height), _) = status_layout(area.size.w, self.targets.len());
             height + crate::window_layout::DOCK_MARGIN
@@ -176,15 +212,15 @@ impl Board {
 
     pub(crate) fn workspace_rect(&self, index: usize) -> Rectangle<i32, Logical> {
         let area = self.area();
+        let strip = self.workspace_strip().expect("workspace target exists");
         let count = self.targets.len() as i32;
-        let gap = if count > 8 { 5 } else { 10 };
-        let width = ((area.size.w - 32 - gap * (count - 1)) / count).clamp(1, 120);
-        let total = width * count + gap * (count - 1);
-        let x = (area.size.w - total) / 2 + index as i32 * (width + gap);
-        Rectangle::new(
-            area.loc + Point::from((x, 12)),
-            (width, self.strip_height(area) - 17).into(),
-        )
+        let row = index as i32 / strip.columns;
+        let column = index as i32 % strip.columns;
+        let in_row = (count - row * strip.columns).min(strip.columns);
+        let total = strip.tile.w * in_row + strip.gap * (in_row - 1);
+        let x = (area.size.w - total) / 2 + column * (strip.tile.w + strip.gap);
+        let y = WORKSPACE_STRIP_TOP + row * (strip.tile.h + strip.gap);
+        Rectangle::new(area.loc + Point::from((x, y)), strip.tile)
     }
 
     fn workspace_at(&self, position: Point<f64, Logical>) -> Option<u64> {
@@ -204,7 +240,7 @@ impl Board {
     }
 
     pub(crate) fn rect(&self, slot: usize) -> Rectangle<i32, Logical> {
-        let area = self.grid_area(self.area());
+        let area = self.grid_area();
         let (columns, rows) = self.dimensions(area);
         let (column, row) = ((slot % columns) as i32, (slot / columns) as i32);
         let (columns, rows) = (columns as i32, rows as i32);
@@ -288,7 +324,7 @@ impl Scene {
         }
         let card = self.card_rect(slot)?;
         let width = (card.size.w / 3).clamp(24, 168).min(area.size.w);
-        let grid = board.grid_area(area);
+        let grid = board.grid_area();
         let height = (card.size.h / 3).clamp(16, 105).min(grid.size.h);
         // Offset the lifted card from the cursor and keep the drop strip readable.
         let x =

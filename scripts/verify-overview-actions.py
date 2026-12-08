@@ -52,9 +52,10 @@ def resize_primary(desk, width, height, *, output_count=1):
             return False
         configuration = state['output_canvas'] or outputs[0]
         return (outputs[0]['width'] == width//output_count
+                and configuration['physical_height'] == height
                 and configuration['configuration_id'] == configuration['presented_configuration_id'])
 
-    wait(presented, 'the isolated host presents the requested primary width')
+    wait(presented, 'the isolated host presents the requested canvas size')
 
 
 def exercise(desk, a11y, record, compact_application=False):
@@ -242,6 +243,7 @@ def exercise(desk, a11y, record, compact_application=False):
 
 def exercise_compact(desk, a11y, limit, record):
     resize_primary(desk, 640, 480, output_count=2)
+    _, moved = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
     desk.send('key', 'Super_L+F9')
     wait(lambda: (view := desk.state().get('overview')) and len(view['workspaces']) == limit,
          'the actual profile loads the full workspace strip')
@@ -279,6 +281,65 @@ def exercise_compact(desk, a11y, limit, record):
          'the final workspace control switches to the exact destination')
     record('the full workspace control grid wraps inside the compact panel and its last item is operable',
            narrow=compact, wide=wide)
+
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: desk.state()['workspaces']['active'] == '1', 'the keyboard wraps to the first workspace')
+    desk.send('key', 'Super_L+F9')
+    resize_primary(desk, 640, 240, output_count=2)
+    wait(lambda: grid(2), 'the workspace controls map at 320 by 240')
+
+    def overview():
+        return desk.control.request('metrics')['overview']
+
+    primary = desk.state()['outputs'][0]
+    assert (primary['width'], primary['height'], primary['scale']) == (320, 240, 1)
+    view = wait(overview, 'the workspace overview remains open on the 320 by 240 primary')
+    card = next(row for row in view['slots'] if row['window'] == moved)
+    targets = [row for row in view['workspace_targets'] if row['output'] == primary['name']]
+    (desk.run/'compact-workspace-targets.json').write_text(json.dumps(targets, indent=2)+'\n')
+    assert card['output'] == primary['name']
+    assert [row['workspace'] for row in targets] == list(range(1, limit+1))
+    assert len({row['y'] for row in targets}) == 2, targets
+    assert all(row['width'] >= 28 and row['height'] >= 22
+               and 0 <= row['x'] < row['x']+row['width'] <= primary['width']
+               and row['y']+row['height'] <= card['y'] for row in targets), targets
+    for y in {row['y'] for row in targets}:
+        tiles = [row for row in targets if row['y'] == y]
+        assert all(left['x']+left['width'] < right['x'] for left, right in zip(tiles, tiles[1:]))
+
+    def center(rect):
+        return rect['x']+rect['width']//2, rect['y']+rect['height']//2
+
+    target = targets[-1]
+    screenshot = 'compact-workspace-drop.png'
+    unit = min(3, (target['width']-8)//7)
+    x = target['x'] + (target['width']-7*unit)//2
+    y = target['y'] + (target['height']-5*unit)//2
+
+    def label_pixels():
+        panel = next((row for row in desk.state()['windows'] if row.get('shell_panel') == 'overview'
+                      and row['mapped'] and row['visible']), None)
+        if not panel or panel['y'] >= primary['height']:
+            return None
+        image = capture(desk.session['display'], desk.session['xauthority'], desk.run/screenshot,
+                        desk.session['host_window'])
+        if image.getpixel((panel['x']+8, panel['y']+panel['height']//2))[0] < 180:
+            return None
+        pixels = [image.getpixel(point)[:3] for point in ((x+unit, y), (x+4*unit, y))]
+        return pixels if all(pixel[0] >= 210 for pixel in pixels) else None
+
+    digits = wait(label_pixels, 'both digits of workspace 16 are visible in the drop grid')
+    desk.send('mousemove', *center(card), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'the physical drag begins')
+    desk.send('mousemove', *center(target))
+    drag = wait(lambda: drag if (drag := overview()['drag']) and drag['window'] == moved
+                and drag['target'] == limit else None, 'the dragged window acquires workspace 16')
+    desk.send('mouseup', 1)
+    wait(lambda: any(row['id'] == moved and row['workspace'] == str(limit)
+                     for row in desk.state()['windows']), 'dropping moves the original window to workspace 16')
+    assert desk.state()['workspaces']['active'] == '1'
+    record('the compact drop grid wraps, displays both digits and accepts a real drop on workspace 16',
+           targets=targets, drag=drag, digits=digits, screenshot=screenshot)
 
 
 def main():
