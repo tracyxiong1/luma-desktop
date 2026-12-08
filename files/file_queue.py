@@ -15,6 +15,7 @@ from file_names import copy_path
 
 RECENT_SETTLED_LIMIT = 100
 DETAILS_PAGE_SIZE = 64
+REVIEW_STATES = ('failed', 'needs_attention')
 BATCH_PROGRESS_INTERVAL = .1
 SAMPLED_BATCH_MIN_ITEMS = 64
 UNSETTLED_STATES = ('queued', 'running', 'needs_attention')
@@ -802,33 +803,52 @@ def undo_batch(request, channel, directory):
 
 def details(request,channel,directory):
     batch_id=valid_id(request['target_id'])
+    review_only = request.get('review_only', False)
+    if type(review_only) is not bool:
+        raise ValueError('The batch details filter is invalid.')
     with connect(directory) as db:
-        value=summary(db,batch_id);items=[]
         query = ('SELECT items.*, retries.batch AS retry_batch FROM items '
-                 'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=? ORDER BY position')
+                 'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=?')
         parameters = (batch_id,)
-        if 'page' in request:
-            page = request['page']
-            pages = max(1, (value['total'] + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
-            if type(page) is not int or not 0 <= page < pages:
-                raise ValueError('This batch details page does not exist.')
-            value.update(page=page, pages=pages)
-            query += ' LIMIT ? OFFSET ?'
-            parameters += (DETAILS_PAGE_SIZE, page * DETAILS_PAGE_SIZE)
-        rows = db.execute(query, parameters).fetchall()
+        if review_only:
+            query += ' AND items.state IN (?,?)'
+            parameters += REVIEW_STATES
+        query += ' ORDER BY position'
+        # Count and page the same committed queue snapshot while tasks may be
+        # finishing in another worker.
+        db.execute('BEGIN')
+        try:
+            value=summary(db,batch_id)
+            matches = sum(value['counts'].get(state, 0) for state in REVIEW_STATES) if review_only else value['total']
+            if 'page' in request:
+                page = request['page']
+                pages = max(1, (matches + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
+                if type(page) is not int or page < 0 or (not review_only and page >= pages):
+                    raise ValueError('This batch details page does not exist.')
+                page = min(page, pages - 1)
+                value.update(page=page, pages=pages, review_only=review_only, matches=matches)
+                query += ' LIMIT ? OFFSET ?'
+                parameters += (DETAILS_PAGE_SIZE, page * DETAILS_PAGE_SIZE)
+            rows = db.execute(query, parameters).fetchall()
+        finally:
+            db.rollback()
+        items=[]
         for row in rows:
             channel.poll();child=json.loads(row['request']);state=row['state']
             receipt=item_receipt(directory, row['id'])
             actual=receipt.get('state')
-            if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
+            if not review_only and actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):
+                state=actual
             destination = child.get('destination', '')
             result = None
-            if (actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
+            if (not review_only and actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
                     and (path := receipt.get('destination')) and (identity := receipt.get('output_identity'))):
                 destination = path
                 result = dict(path=path, identity=identity)
             items.append(dict(id=row['id'],position=row['position'],source=child.get('source',''),destination=destination,
                 state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
-                result=result, can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
+                result=result, can_recover=state=='needs_attention'
+                and actual not in ('completed','failed','cancelled','skipped','undone','recovered'),
+                retry_batch=row['retry_batch'] or '',
                 can_retry=not row['retry_batch'] and can_retry(row, child, receipt, value['state'])))
         channel.emit(event='batch_details', request_id=request.get('id'), batch=dict(value, items=items))

@@ -57,6 +57,7 @@ class FileTasks(QObject):
         self._journal_ns = 0
         self._deferred_journal = None
         self._details_request = None
+        self._details_all_page = 0
         self._result_targets = {}
         self._result_lookup = None
         self._result_error = ''
@@ -135,6 +136,7 @@ class FileTasks(QObject):
     @Slot(str)
     def reviewBatch(self, batch_id):
         if not self.closing:
+            self._details_all_page = 0
             self.request_batch_page(batch_id, 0)
 
     @Slot(int)
@@ -142,9 +144,20 @@ class FileTasks(QObject):
         batch = self._batch_details
         if (batch and not self.closing and self._details_request is None
                 and 0 <= page < batch['pages'] and page != batch['page']):
-            self.request_batch_page(batch['id'], page)
+            self.request_batch_page(batch['id'], page, review_only=batch.get('review_only', False))
 
-    def request_batch_page(self, batch_id, page):
+    @Slot()
+    def toggleBatchReviewFilter(self):
+        batch = self._batch_details
+        if self.closing or not batch or self._details_request is not None:
+            return
+        if batch.get('review_only', False):
+            self.request_batch_page(batch['id'], self._details_all_page)
+        else:
+            self._details_all_page = batch['page']
+            self.request_batch_page(batch['id'], 0, review_only=True)
+
+    def request_batch_page(self, batch_id, page, *, review_only=False):
         self.cancel_result_lookup()
         request_id = str(uuid.uuid4())
         self._details_request = request_id
@@ -153,7 +166,8 @@ class FileTasks(QObject):
             if self._details_request == request_id:
                 self._details_request = None
 
-        self.sidecar(dict(operation='batch_details', id=request_id, target_id=batch_id, page=page), returned)
+        self.sidecar(dict(operation='batch_details', id=request_id, target_id=batch_id, page=page,
+                          review_only=review_only), returned)
 
     @Slot()
     def dismissBatch(self):
@@ -986,6 +1000,7 @@ class FileTasks(QObject):
             return
         batch_id = self._batch_details['id']
         page = self._batch_details['page']
+        review_only = self._batch_details.get('review_only', False)
 
         def admitted(accepted):
             if self.closing or self._batch_details.get('id') != batch_id:
@@ -993,7 +1008,7 @@ class FileTasks(QObject):
             if accepted:
                 self.dismissBatch()
             else:
-                self.request_batch_page(batch_id, page)
+                self.request_batch_page(batch_id, page, review_only=review_only)
 
         self.admit_batch(dict(operation='retry_batch_item', target_id=item_id), admitted)
 

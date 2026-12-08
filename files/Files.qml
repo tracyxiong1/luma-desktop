@@ -3859,8 +3859,20 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         readonly property int currentPage: fileTasks.batchDetails.page || 0
         readonly property int pageCount: fileTasks.batchDetails.pages || 1
+        readonly property bool reviewOnly: !!fileTasks.batchDetails.review_only
         onCurrentPageChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
+        onReviewOnlyChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onRejected: fileTasks.dismissBatch()
+        footer: DialogButtonBox {
+            Button {
+                id: resultsFilter
+                text: batchDetailsDialog.reviewOnly
+                    ? qsTr("All items (%1 to review)").arg(fileTasks.batchDetails.matches) : qsTr("Needs review")
+                enabled: !!fileTasks.batchDetails.id && !fileTasks.batchDetailsLoading
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: fileTasks.toggleBatchReviewFilter()
+            }
+        }
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
@@ -3868,6 +3880,14 @@ ApplicationWindow {
                 text: fileTasks.batchResultPending ? qsTr("Locating result…") : fileTasks.batchResultError
                 wrapMode: Text.WordWrap
                 Accessible.role: fileTasks.batchResultError ? Accessible.AlertMessage : Accessible.StaticText
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: batchDetailsDialog.reviewOnly && !fileTasks.batchDetails.matches
+                text: qsTr("No items need review")
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
             }
             RowLayout {
                 id: pageControls
@@ -3914,8 +3934,9 @@ ApplicationWindow {
                 id: batchDetailsViewport
                 objectName: "batch-item-results"
                 accessibleLabel: qsTr("Batch item results")
+                visible: !batchDetailsDialog.reviewOnly || !!fileTasks.batchDetails.matches
                 readingContext: batchDetailsDialog.visible && fileTasks.batchDetails.id
-                    ? fileTasks.batchDetails.id + ":" + batchDetailsDialog.currentPage : ""
+                    ? fileTasks.batchDetails.id + ":" + batchDetailsDialog.reviewOnly + ":" + batchDetailsDialog.currentPage : ""
                 model: fileTasks.batchDetails.items || []
                 delegate: ColumnLayout {
                     required property var modelData
@@ -6574,6 +6595,11 @@ ApplicationWindow {
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons, resultButtons: resultButtons,
             batchResultPending: fileTasks.batchResultPending, batchResultError: fileTasks.batchResultError,
+            batchResultFilter: batchDetailsDialog.visible ? {
+                button: box(resultsFilter), reviewOnly: batchDetailsDialog.reviewOnly,
+                matches: fileTasks.batchDetails.matches || 0, ready: !fileTasks.batchDetailsLoading,
+                viewport: batchDetailsViewport.visible ? box(batchDetailsViewport.view) : ({})
+            } : null,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             queueScroll: queueDialog.visible ? queueViewport.scrollState : null,

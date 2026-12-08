@@ -26,9 +26,10 @@ REOPEN = runpy.run_path(str(ROOT/'scripts/verify-files-queue-reopen.py'))
 HELPERS, FILES, STATE = REOPEN['HELPERS'], REOPEN['FILES'], REOPEN['state']
 ITEMS = 4096
 PAGE = 64
+REVIEW_POSITIONS = tuple(7 + 61 * index for index in range(PAGE + 1))
 
 
-def fixture(profile, home, task_list_reflow=False):
+def fixture(profile, home, task_list_reflow=False, *, review_filter=False):
     environment = dict(os.environ, HOME=str(home), **profile.environment())
     with REOPEN['request'](environment, 'queue_history') as worker:
         events = [json.loads(line) for line in worker.stdout]
@@ -50,6 +51,10 @@ def fixture(profile, home, task_list_reflow=False):
             for index in range(ITEMS)
         )
         db.executemany('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)', rows)
+        if review_filter:
+            db.executemany('UPDATE items SET state=? WHERE batch=? AND position=?',
+                           [('failed' if index % 2 == 0 else 'needs_attention', batch_id, position)
+                            for index, position in enumerate(REVIEW_POSITIONS)])
         if task_list_reflow:
             for index in range(12):
                 batch, item = str(uuid.uuid4()), str(uuid.uuid4())
@@ -481,7 +486,7 @@ def exercise(desk, batch_id, database, record, result, compact):
         record('a deliberate page change discards the previous reading position')
 
 
-def exercise_short_dialogs(desk, batch_id, record, result):
+def exercise_short_dialogs(desk, batch_id, record, result, *, review_database=None):
     original = desk.open_app('Files', FILES)
 
     def inside(box, bounds):
@@ -549,9 +554,10 @@ def exercise_short_dialogs(desk, batch_id, record, result):
         view = STATE(desk.run)['ui']
         navigation = view['batchDetailsNavigation']
         return (view['batchDetailsScroll']['focused'], view['batchDetailsClose']['focused'],
+                bool(view.get('batchResultFilter', {}).get('button', {}).get('focused')),
                 *(navigation[key]['focused'] for key in ('first', 'previous', 'next', 'last')))
 
-    for _ in range(5):
+    for _ in range(6):
         before = focus()
         if before[0]:
             break
@@ -571,6 +577,40 @@ def exercise_short_dialogs(desk, batch_id, record, result):
     resize(320, 240)
     tiny = wait(lambda: details_page(1, fitted=True), 'the same batch stays on page two after shrinking again')
     assert tiny['batchDetailsNavigation']['firstPosition'] == PAGE
+    if review_database is not None:
+        def filtered(active, count, matches):
+            ui = STATE(desk.run)['ui']
+            options = ui.get('batchResultFilter') or {}
+            if (options.get('ready') and options['reviewOnly'] == active and options['matches'] == matches
+                    and inside(options['button'], ui['batchDetailsFrame'])
+                    and inside(ui['batchDetailsClose'], ui['batchDetailsFrame']) and ui['batchDetailsCount'] == count):
+                if not count or (options['viewport']['height'] >= 20 and inside(options['viewport'], ui['batchDetailsFrame'])):
+                    return ui
+
+        desk.click(desk.window(FILES), tiny['batchResultFilter']['button'])
+        matched = wait(lambda: filtered(True, PAGE, PAGE+1), 'the actual filter finds 65 sparse review items')
+        nav = matched['batchDetailsNavigation']
+        assert (nav['page'], nav['pages'], nav['firstPosition'], nav['lastPosition']) == (
+            0, 2, REVIEW_POSITIONS[0], REVIEW_POSITIONS[-2])
+        result['review_first_page'] = nav
+        result['review_viewport'] = matched['batchResultFilter']['viewport']
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'short-batch-review.png',
+                desk.session['host_window'])
+        desk.click(desk.window(FILES), nav['next'])
+        last = wait(lambda: filtered(True, 1, PAGE+1), 'the final filtered page contains only the last affected item')
+        last_nav = last['batchDetailsNavigation']
+        assert last_nav['page'] == 1 and last_nav['firstPosition'] == last_nav['lastPosition'] == REVIEW_POSITIONS[-1]
+        record('review mode fits the short dialog and pages only the recorded problems with original item positions')
+        desk.click(desk.window(FILES), last['batchResultFilter']['button'])
+        tiny = wait(lambda: details_page(1, fitted=True) and filtered(False, PAGE, ITEMS),
+                    'All items restores the original unfiltered page')
+        assert tiny['batchDetailsNavigation']['firstPosition'] == PAGE
+        with sqlite3.connect(review_database) as db:
+            db.execute("UPDATE items SET state='recovered' WHERE batch=? AND state IN ('failed','needs_attention')", (batch_id,))
+        desk.click(desk.window(FILES), tiny['batchResultFilter']['button'])
+        tiny = wait(lambda: filtered(True, 0, 0), 'the reviewed batch stays visible with an empty result list')
+        assert not tiny['batchDetailsNavigation']
+        record('the filter restores the prior full page and keeps a usable Details dialog when there are no review items')
     desk.click(desk.window(FILES), tiny['batchDetailsClose'])
     wait(lambda: not STATE(desk.run)['ui']['batchDetailsVisible'] and STATE(desk.run)['ui']['queueVisible'],
          'clicking the short Close button returns to Queue')
@@ -588,10 +628,13 @@ def main():
     layout.add_argument('--short-output', action='store_true', help='verify the actual task dialogs at 320×240')
     parser.add_argument('--task-list-reflow', action='store_true',
                         help='exercise Queue and History reflow on a compact primary output')
+    parser.add_argument('--review-filter', action='store_true', help='exercise the review filter in the short Details dialog')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.task_list_reflow and not args.compact_primary:
         parser.error('--task-list-reflow requires --compact-primary')
+    if args.review_filter and not args.short_output:
+        parser.error('--review-filter requires --short-output')
     base = ROOT/'.local/verification'/f'files-queue-pages-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(mode=0o700, parents=True)
@@ -602,6 +645,7 @@ def main():
                'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
     result = dict(passed=False, remote_input=args.remote_input, compact_primary=args.compact_primary,
                   short_output=args.short_output,
+                  review_filter=args.review_filter,
                   task_list_reflow=args.task_list_reflow,
                   checks=[], item_count=ITEMS,
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
@@ -622,7 +666,7 @@ def main():
                 result['source_sha256'][source] = hashlib.sha256((product/source).read_bytes()).hexdigest()
         profile = SessionProfile(base/'profile')
         try:
-            batch_id, database = fixture(profile, home, args.task_list_reflow)
+            batch_id, database = fixture(profile, home, args.task_list_reflow, review_filter=args.review_filter)
         finally:
             profile.close()
         reply_sizes = []
@@ -637,6 +681,16 @@ def main():
                 reply_sizes.append(len(line))
         result['details_reply_bytes'] = reply_sizes
         record('both end pages fit below 256 KiB in the actual worker replies')
+        if args.review_filter:
+            for page, expected in ((0, REVIEW_POSITIONS[:PAGE]), (1, REVIEW_POSITIONS[PAGE:])):
+                with REOPEN['request'](dict(os.environ, HOME=str(home), **profile.environment()),
+                                      'batch_details', target_id=batch_id, page=page, review_only=True) as worker:
+                    data = json.loads(worker.stdout.readline())['batch']
+                    assert worker.wait(timeout=5) == 0
+                assert (data['page'], data['pages'], data['matches']) == (page, 2, PAGE+1)
+                assert tuple(item['position'] for item in data['items']) == expected
+                assert all(item['state'] in ('failed', 'needs_attention') for item in data['items'])
+            record('the real worker filters before pagination and retains both failure and recovery states')
         run = base/'session'
         flags = ('--profile', 'release')
         extra_env = {}
@@ -655,7 +709,8 @@ def main():
                     if args.task_list_reflow:
                         exercise_task_lists(desk, record, result)
                     elif args.short_output:
-                        exercise_short_dialogs(desk, batch_id, record, result)
+                        exercise_short_dialogs(desk, batch_id, record, result,
+                                               review_database=database if args.review_filter else None)
                     else:
                         exercise(desk, batch_id, database, record, result, args.compact_primary)
                     if bundle:
