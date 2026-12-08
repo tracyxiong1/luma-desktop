@@ -917,6 +917,51 @@ def exercise_dual(desk, backend, record):
     assert [output['name'] for output in outputs()] == [left, right]
     record('the workspace chord closes both overview boards without moving windows or reconfiguring outputs')
 
+    if desk.remote:
+        activate_window_menu(desk.control, run, second, desk.send, operation='move_to_other_display')
+        wait(on_secondary, 'the original window moves back to the rotated secondary output')
+        activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+        wait(lambda: window(second)['minimized'], 'the secondary window is minimized before display changes')
+        activate_window_menu(desk.control, run, first, desk.send)
+        activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
+        app_view = wait(overview, 'the Dock application overview opens on both displays')
+        assert slot(app_view, second)['output'] == right
+        painted_selection(second, 2)
+
+        def hold_card(model):
+            desk.send('mousemove', *point(slot(model, second)), 'mousedown', 1)
+            wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+                 'the original overview card press is held')
+            return state()['overview']['revision']
+
+        def release_over_card(model):
+            desk.send('mousemove', *point(slot(model, second)))
+            release()
+            assert overview() is not None and active() == first and workspace() == '2'
+            assert window(second)['minimized'] and window(second)['workspace'] == '1'
+
+        before_rotation = hold_card(app_view)
+        output_change('/output/secondary/rotation', rotation=0)
+        wait(lambda: outputs()[1]['rotation'] == 0 and state()['overview']['revision'] != before_rotation,
+             'rotation publishes a new Dock overview layout while the physical press stays held')
+        rotated_selection = painted_selection(second, 2)
+        release_over_card(overview())
+
+        before_unplug = hold_card(overview())
+        output_change('/output/secondary', connected=False)
+        wait(lambda: (model := overview()) and model['outputs'] == [left]
+             and slot(model, second)['output'] == left and state()['overview']['revision'] != before_unplug,
+             'unplug migrates the selected Dock card to the remaining display')
+        migrated_selection = painted_selection(second, 1)
+        release_over_card(overview())
+        caption = state()['overview']['selection']
+        assert caption['workspace'] == '1' and caption['minimized']
+        desk.send('key', 'Return')
+        wait(lambda: overview() is None and active() == second and workspace() == '1'
+             and not window(second)['minimized'], 'fresh confirmation restores the same window on the remaining display')
+        record('Dock overview preserves the selected window and discards pressed cards across rotation and unplug',
+               rotated=rotated_selection, migrated=migrated_selection, destination=caption['workspace'])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
