@@ -2,6 +2,7 @@
 import argparse
 from bisect import bisect_left, insort
 from collections import Counter, defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -68,6 +69,7 @@ class NavigationProbe:
     link_identity: dict | None = None
     target_identity: dict | None = None
     result_identity: dict | None = None
+    result_completed: Callable[[str], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -1302,10 +1304,12 @@ class Browser(QAbstractListModel):
 
     def clear_address_request(self):
         changed = self._address_probe is not None or bool(self._address_error)
-        self._address_probe = None
+        probe, self._address_probe = self._address_probe, None
         self._address_error = ''
         if self._address_reader is not None:
             self._address_reader.kill()
+        if probe is not None and probe.result_completed is not None:
+            probe.result_completed(self.tr('The folder or selection changed while locating the task result.'))
         return changed
 
     @Slot()
@@ -1351,15 +1355,20 @@ class Browser(QAbstractListModel):
         self.start_address_reader()
         self.publish()
 
-    def reveal_task_result(self, path, identity):
-        if self._closing or not isinstance(path, str) or not path.startswith('/') or '\0' in path:
+    def reveal_task_result(self, path, identity, completed):
+        if self._closing or not identity or not isinstance(path, str) or not path.startswith('/') or '\0' in path:
             return False
         self.clear_address_request()
         self._address_probe = NavigationProbe(path, self._navigation_revision, self._selection_revision,
-                                              result_identity=identity)
+                                              result_identity=identity, result_completed=completed)
         self.start_address_reader()
         self.publish()
         return True
+
+    def cancel_task_result(self, completed):
+        if self._address_probe is not None and self._address_probe.result_completed is completed:
+            self.clear_address_request()
+            self.publish()
 
     def start_address_reader(self):
         probe = self._address_probe
@@ -1380,6 +1389,8 @@ class Browser(QAbstractListModel):
             self._address_probe = None
             if (probe.navigation_revision != self._navigation_revision
                     or (probe.selection_revision is not None and probe.selection_revision != self._selection_revision)):
+                if probe.result_completed is not None:
+                    probe.result_completed(self.tr('The folder or selection changed while locating the task result.'))
                 self.publish()
                 return
             if original:
@@ -1394,8 +1405,9 @@ class Browser(QAbstractListModel):
             elif result:
                 if reply and reply.get('matches'):
                     self.reveal_address_entry(path, probe.result_identity)
+                    probe.result_completed('')
                 else:
-                    self._address_error = 'The task result has changed or is no longer available.'
+                    probe.result_completed(self.tr('The task result has changed or is no longer available.'))
                     self.publish()
             elif reply and reply.get('event') == 'address_probe' and (identity := reply.get('identity')):
                 self.reveal_address_entry(path, identity)

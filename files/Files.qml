@@ -110,12 +110,6 @@ ApplicationWindow {
             return
         }
     }
-    function showTaskResult(itemId) {
-        if (!fileTasks.showBatchResult(itemId)) return
-        fileTasks.dismissBatch()
-        queueDialog.close()
-        Qt.callLater(root.focusFiles)
-    }
     function restoreTrashItem(itemId) {
         if (!fileTasks.restoreTrashItem(itemId)) return
         trashBrowser.close()
@@ -3086,7 +3080,12 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         onOpened: queueViewport.view.positionViewAtBeginning()
         readonly property var view: fileTasks.queueView
-        onClosed: fileTasks.dismissQueue()
+        onClosed: {
+            fileTasks.dismissQueue()
+            Qt.callLater(() => {
+                if (root.active && !root.chromeBlocked && !previewDialog.visible) root.focusFiles()
+            })
+        }
         readonly property int page: view.page
         onPageChanged: Qt.callLater(queueViewport.view.positionViewAtBeginning)
         contentItem: ColumnLayout {
@@ -3863,6 +3862,13 @@ ApplicationWindow {
         onCurrentPageChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onRejected: fileTasks.dismissBatch()
         contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: fileTasks.batchResultPending ? qsTr("Locating result…") : fileTasks.batchResultError
+                wrapMode: Text.WordWrap
+                Accessible.role: fileTasks.batchResultError ? Accessible.AlertMessage : Accessible.StaticText
+            }
             RowLayout {
                 id: pageControls
                 parent: batchDetailsDialog.shortPanel ? batchDetailsDialog.shortPager : batchDetailsDialog.contentItem
@@ -3928,12 +3934,12 @@ ApplicationWindow {
                             text: qsTr("Show Result")
                             Accessible.description: modelData.destination
                             visible: modelData.can_show_result
-                            enabled: !fileTasks.batchDetailsLoading
-                            onClicked: root.showTaskResult(modelData.id)
+                            enabled: !fileTasks.batchDetailsLoading && !fileTasks.batchResultPending
+                            onClicked: fileTasks.showBatchResult(modelData.id)
                         }
-                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
-                        Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                        Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy; onClicked: fileTasks.retryFailedItem(modelData.id) }
+                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.undo(modelData.id) }
+                        Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                        Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy && !fileTasks.batchResultPending; onClicked: fileTasks.retryFailedItem(modelData.id) }
                     }
                     Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                     Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
@@ -3942,7 +3948,14 @@ ApplicationWindow {
             }
         }
     }
-    Connections { target: fileTasks; function onChanged() { if (fileTasks.batchDetails.id) batchDetailsDialog.open(); else batchDetailsDialog.close(); } }
+    Connections {
+        target: fileTasks
+        function onChanged() {
+            if (fileTasks.batchDetails.id) batchDetailsDialog.open()
+            else batchDetailsDialog.close()
+        }
+        function onBatchResultRevealed() { queueDialog.close() }
+    }
     Action { id: copyAction; text: "Copy…"; enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
     Action { id: moveAction; text: "Move…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
     Action {
@@ -6560,6 +6573,7 @@ ApplicationWindow {
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsViewport.view.count, batchButtons: batchButtons, retryButtons: retryButtons, resultButtons: resultButtons,
+            batchResultPending: fileTasks.batchResultPending, batchResultError: fileTasks.batchResultError,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
             queueScroll: queueDialog.visible ? queueViewport.scrollState : null,

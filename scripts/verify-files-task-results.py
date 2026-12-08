@@ -12,6 +12,8 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from application_model import install_fixture_entry
+from desktop_catalog import read_entry
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -21,7 +23,39 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record, screenshot):
+def hold_result_probe(run, directory, path):
+    gate = run/'task-result-hold'
+    gate.mkdir()
+    (gate/'sitecustomize.py').write_text('''import os
+from pathlib import Path
+import sys
+import time
+
+if sys.argv[0].endswith('/files/scan.py'):
+    gate = Path(GATE)
+    original = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == TARGET and (gate/'armed').exists():
+            pending = gate/'pid.tmp'
+            pending.write_text(str(os.getpid()))
+            pending.replace(gate/'pid')
+            deadline = time.monotonic()+30
+            while time.monotonic() < deadline:
+                time.sleep(.05)
+        return original(path, *args, **kwargs)
+
+    os.lstat = lstat
+'''.replace('GATE', repr(str(gate))).replace('TARGET', repr(str(path))))
+    desktop = FILES+'.desktop'
+    entry = read_entry(desktop, directory/'applications'/desktop, {})
+    argv = entry.argv({})
+    argv.insert(1, 'PYTHONPATH='+str(gate))
+    install_fixture_entry(directory, desktop, entry.name, argv, visible=True, app_ids=[FILES], icon=entry.icon)
+    return gate
+
+
+def exercise(desk, home, data, record, screenshot):
     source, target = (home/name for name in ('Source', 'Target'))
     source.mkdir()
     target.mkdir()
@@ -29,6 +63,8 @@ def exercise(desk, home, record, screenshot):
     (target/'Report.txt').write_text('The existing destination')
     raw_name = os.fsdecode(b'.notes-\xff.dat')
     (source/raw_name).write_bytes(b'Original raw-byte contents')
+    finished_folder = target/'Finished Folder'
+    hold = hold_result_probe(desk.run, data, finished_folder)
     window = desk.open_app('Files', FILES)
 
     def state():
@@ -76,7 +112,7 @@ def exercise(desk, home, record, screenshot):
         wait(lambda: ui()['batchDetailsVisible'] and ui()['batchDetailsCount'] == 1,
              'the results dialog displays the selected batch')
 
-    def show_result(path, shot=False):
+    def show_result(path, shot=False, *, closes=True):
         visible = str(path).encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
         button = wait(lambda: next((row['geometry'] for row in ui()['resultButtons']
                                     if row['destination'] == visible), None),
@@ -85,8 +121,9 @@ def exercise(desk, home, record, screenshot):
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-task-result.png',
                     desk.session['host_window'])
         click(button)
-        wait(lambda: not ui()['batchDetailsVisible'] and not ui()['queueVisible'],
-             'the Results and Queue dialogs close')
+        if closes:
+            wait(lambda: not ui()['batchDetailsVisible'] and not ui()['queueVisible'],
+                 'the Results and Queue dialogs close after finding the result')
 
     navigate(source)
     select('Report.txt')
@@ -114,10 +151,21 @@ def exercise(desk, home, record, screenshot):
     replacement.write_text('Another object with the same output name')
     replacement.replace(result)
     open_details(copied)
-    show_result(result)
-    wait(lambda: 'The task result has changed' in ui()['addressError'], 'a replaced output reports its stale receipt')
+    show_result(result, closes=False)
+    def stale_feedback():
+        visible = ui()
+        assert visible['batchDetailsVisible'] and visible['queueVisible'], 'stale results keep both dialogs open'
+        return 'The task result has changed' in visible.get('batchResultError', '')
+    wait(stale_feedback, 'the replaced destination reports its stale receipt inside Details')
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-stale-result.png',
+                desk.session['host_window'])
     assert state()['path'] == str(source) and result.read_text() == 'Another object with the same output name'
-    record('a same-path replacement reports the stale result without changing directory')
+    key('Escape')
+    wait(lambda: not ui()['batchDetailsVisible'] and ui()['queueVisible'], 'Escape returns to the original queue')
+    key('Escape')
+    wait(lambda: not ui()['queueVisible'] and ui()['listingFocused'], 'the original file list remains active')
+    record('a same-path replacement shows inline feedback and leaves the original queue and directory available')
 
     key('ctrl+h')
     raw_display = os.fsencode(raw_name).decode('utf-8', 'replace')
@@ -146,7 +194,22 @@ def exercise(desk, home, record, screenshot):
     folder = settled({copied, raw_id})
     navigate(source)
     open_details(folder)
-    show_result(target/'Finished Folder')
+    (hold/'armed').touch()
+    show_result(finished_folder, closes=False)
+    pid = wait(lambda: int((hold/'pid').read_text()) if (hold/'pid').is_file() else None,
+               'the real Files metadata worker reaches the held result')
+    wait(lambda: ui().get('batchResultPending') and ui()['batchDetailsVisible'],
+         'Details stays open during the lookup')
+    assert Path('/proc', str(pid)).exists()
+    key('Escape')
+    wait(lambda: ui()['queueVisible'] and not ui()['batchDetailsVisible'] and not ui()['batchResultPending'],
+         'closing Details cancels the held lookup and retains the Queue')
+    wait(lambda: not Path('/proc', str(pid)).exists(), 'the held result process retires')
+    (hold/'armed').unlink()
+    assert state()['path'] == str(source)
+    record('closing Details while the result is being read cancels only that lookup and preserves the original folder')
+    open_details(folder)
+    show_result(finished_folder)
     APP['expect_tabs'](desk.run, [target], 0)
     wait(lambda: selected(state()) == ['Finished Folder'], 'the created folder is selected in its parent')
     record('Show Result selects the created folder in its parent rather than entering it')
@@ -163,15 +226,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-task-results-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
-    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], bundle={
-        'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
-    })
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    if bundle:
+        result['bundle'] = dict(name=bundle['name'], commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
     sources = ('files/file_queue.py', 'files/tasks.py', 'files/main.py', 'files/scan.py', 'files/Files.qml')
     result['source_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest() for name in sources}
 
@@ -183,10 +248,10 @@ def main():
         with launch(run, home, profile, remote=args.remote_input, demo=False,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
-                product/'target'/bundle['profile']/'luma-compositor')
+                product/'target'/'release'/'luma-compositor')
             client = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, client), home, record, args.screenshot)
+                exercise(HELPERS.Desktop(run, session, control, client), home, profile/'data', record, args.screenshot)
             finally:
                 if client:
                     client.close(control)

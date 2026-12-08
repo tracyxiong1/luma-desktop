@@ -38,6 +38,7 @@ class FileTasks(QObject):
     restoreFolderPicked = Signal(str)
     trashItemsChanged = Signal()
     trashSelectionChanged = Signal()
+    batchResultRevealed = Signal()
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
@@ -57,6 +58,8 @@ class FileTasks(QObject):
         self._deferred_journal = None
         self._details_request = None
         self._result_targets = {}
+        self._result_lookup = None
+        self._result_error = ''
         self._trash_request = None
         self._trash_view = {}
         self._trash_items = []
@@ -121,6 +124,14 @@ class FileTasks(QObject):
     def batchDetailsLoading(self):
         return self._details_request is not None
 
+    @Property(bool, notify=changed)
+    def batchResultPending(self):
+        return self._result_lookup is not None
+
+    @Property(str, notify=changed)
+    def batchResultError(self):
+        return self._result_error
+
     @Slot(str)
     def reviewBatch(self, batch_id):
         if not self.closing:
@@ -134,6 +145,7 @@ class FileTasks(QObject):
             self.request_batch_page(batch['id'], page)
 
     def request_batch_page(self, batch_id, page):
+        self.cancel_result_lookup()
         request_id = str(uuid.uuid4())
         self._details_request = request_id
 
@@ -148,15 +160,39 @@ class FileTasks(QObject):
         self._details_request = None
         self._batch_details = {}
         self._result_targets.clear()
+        self.cancel_result_lookup()
         self.changed.emit()
 
-    @Slot(str, result=bool)
+    def cancel_result_lookup(self):
+        lookup, self._result_lookup = self._result_lookup, None
+        self._result_error = ''
+        if lookup is not None:
+            self.browser.cancel_task_result(lookup)
+
+    @Slot(str)
     def showBatchResult(self, item_id):
-        if self.closing or self._details_request is not None:
-            return False
+        if self.closing or self._details_request is not None or self._result_lookup is not None:
+            return
         if not (target := self._result_targets.get(item_id)):
-            return False
-        return self.browser.reveal_task_result(target['path'], target['identity'])
+            return
+
+        def completed(error):
+            if self._result_lookup is not completed:
+                return
+            self._result_lookup = None
+            self._result_error = error
+            if error:
+                self.changed.emit()
+            else:
+                self.dismissBatch()
+                self.batchResultRevealed.emit()
+
+        self._result_lookup = completed
+        self._result_error = ''
+        if self.browser.reveal_task_result(target['path'], target['identity'], completed):
+            self.changed.emit()
+        else:
+            completed(self.tr('The task result could not be located.'))
 
     @Property('QVariantMap', notify=changed)
     def trashView(self):
@@ -995,7 +1031,7 @@ class FileTasks(QObject):
     def dismissQueue(self):
         self._queue_view = None
         self._queue_request = None
-        self.changed.emit()
+        self.dismissBatch()
 
     @Slot(int)
     def showQueuePage(self, page):
@@ -1193,6 +1229,7 @@ class FileTasks(QObject):
 
     def shutdown(self):
         self.closing=True;self.cancel()
+        self.cancel_result_lookup()
         self.discardRestoreTrashTo()
         self.endFileDrag()
         for batch_id in list(self._pending):
