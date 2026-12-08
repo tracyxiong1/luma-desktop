@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture
+from browser_fixture import BrowserFixture, clipboard_action_layout
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import path_identity, wait
@@ -218,8 +218,12 @@ def xwayland(desk, browser, session, root, record, firefox):
     client = X11Selection(session['xwayland_display'], session['xwayland_authority'])
     read = desk.panel.locator('#clipboard-receive-image')
     copy = desk.panel.locator('#clipboard-copy')
+    page = desk.page
+    viewport = page.viewport_size
+    body = desk.panel.locator('.dialog-body')
+    layouts = []
     try:
-        def request_png():
+        def request_png(short=False):
             source = client.create('PNG clipboard source')
             client.own(source)
             targets = wait(lambda: client.take(30, lambda event: event.owner == source and
@@ -228,24 +232,44 @@ def xwayland(desk, browser, session, root, record, firefox):
             client.targets(targets, [PNG])
             wait(lambda: desk.generation() > generation, 'XWayland PNG is published')
             desk.button.click()
+            expect(desk.panel).to_be_visible()
+            layout = clipboard_action_layout(desk.panel) if short else None
+            if layout:
+                assert len(layout['actions']) == 5 and all(button['hit'] for button in layout['actions']), layout
             read.focus()
-            desk.page.keyboard.press('Enter')
-            return wait(lambda: client.take(30, lambda event: event.owner == source and
-                                            event.target == client.atom(PNG)), 'X11 reader requests PNG')
+            expect(read).to_be_focused()
+            page.keyboard.press('Enter')
+            request = wait(lambda: client.take(30, lambda event: event.owner == source and
+                                                event.target == client.atom(PNG)), 'X11 reader requests PNG')
+            return request, layout
 
-        request = request_png()
-        client.data(request, data)
-        expect(desk.status).to_contain_text('已读取图片')
-        expect(read).to_be_focused()
-        desk.page.keyboard.press('Tab')
-        expect(copy).to_be_focused()
-        desk.page.keyboard.press('Enter')
-        expect(desk.status).to_contain_text('图片已复制到本机')
-        desk.close_panel()
-        clipboard_pixels(browser.page, pixels)
-        record('keyboard Read and Copy preserve focus and deliver the real XWayland PNG to the browser clipboard')
+        for width, height in ((220, 125), (320, 150)):
+            page.set_viewport_size({'width': width, 'height': height})
+            request, before = request_png(short=True)
+            client.data(request, data)
+            expect(desk.status).to_contain_text('已读取图片')
+            expect(read).to_be_focused()
+            preview = desk.panel.locator('#clipboard-image')
+            wait(lambda: preview.evaluate('image => image.naturalWidth') == 120, 'PNG preview loads')
+            body.evaluate('body => { body.scrollTop = 0; }')
+            box = body.bounding_box()
+            page.mouse.move(box['x'] + 2, box['y'] + box['height']/2)
+            page.mouse.wheel(0, 480)
+            after = wait(lambda: layout if (layout := clipboard_action_layout(desk.panel))['scroll'] > 0 else None,
+                         'the short PNG clipboard scrolls with the wheel', 3)
+            assert after['actions'] == before['actions'] and not after['horizontalOverflow'], (before, after)
+            layouts.append(dict(viewport=[width, height], before=before, after=after))
+            page.keyboard.press('Tab')
+            expect(copy).to_be_focused()
+            page.keyboard.press('Enter')
+            expect(desk.status).to_contain_text('图片已复制到本机')
+            desk.close_panel()
+            clipboard_pixels(page, pixels)
+            record(f'{width}×{height} clipboard keeps all actions reachable while scrolling and copies the real PNG')
 
+        page.set_viewport_size({'width': 220, 'height': 125})
         paste_and_send(desk, 120)
+        page.set_viewport_size(viewport)
         requestor = client.create('PNG clipboard requestor')
         desk.focus_window('Luma X11 Probe')
         client.convert(requestor, PNG)
@@ -255,7 +279,7 @@ def xwayland(desk, browser, session, root, record, firefox):
         image_data = client.property_value(requestor, reply.property)[2]
         with Image.open(BytesIO(image_data)) as received:
             assert received.convert('RGBA').tobytes() == pixels
-        record('the real browser system clipboard PNG pastes back into an XWayland client')
+        record('the real system clipboard PNG sends from the 220×125 panel back to XWayland')
 
         request_png()
         close = desk.panel.get_by_role('button', name='关闭')
@@ -271,6 +295,7 @@ def xwayland(desk, browser, session, root, record, firefox):
         record('withdrawing the actual XWayland selection cancels the unfinished PNG transfer without stealing later focus')
     finally:
         client.close()
+    return layouts
 
 
 def main():
@@ -311,7 +336,8 @@ def main():
     locker_entry = root/'locker'
     locker_entry.write_text('#!/bin/sh\nexec '+shlex.join([str(locker), str(commands)])+'\n')
     locker_entry.chmod(0o700)
-    flags = ['--profile', profile, '--with-remote-clipboard', '--with-x11', '--session-locker', str(locker_entry)]
+    flags = ['--profile', profile, '--with-remote-clipboard', '--remote-fixed-size', '--with-x11',
+             '--session-locker', str(locker_entry)]
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:
@@ -330,7 +356,7 @@ def main():
                     fixture_bin = build_client(root/'fixture')
                     with SelectionFixture(fixture_bin, session, run) as fixture:
                         wayland(desk, fixture, root, commands, record)
-                xwayland(desk, browser, session, root, record, bool(firefox))
+                result['short_layouts'] = xwayland(desk, browser, session, root, record, bool(firefox))
                 assert not desk.errors, desk.errors
                 digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
                 assert digest == session['compositor_build']['sha256']

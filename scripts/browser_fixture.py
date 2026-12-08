@@ -67,6 +67,26 @@ def dialog_action_layout(action):
     }""", close.element_handle())
 
 
+def clipboard_action_layout(panel):
+    return panel.evaluate('''panel => {
+        const body = panel.querySelector('.dialog-body');
+        const actions = [...panel.querySelectorAll('.dialog-heading button, .clipboard-actions button')]
+            .filter(button => !button.hidden);
+        return {
+            scroll: body.scrollTop,
+            horizontalOverflow: body.scrollWidth - body.clientWidth,
+            actions: actions.map(button => {
+                const {left, top, width, height} = button.getBoundingClientRect();
+                return {
+                    label: button.textContent,
+                    top: Math.round(top),
+                    hit: button.contains(document.elementFromPoint(left + width/2, top + height/2))
+                };
+            })
+        };
+    }''')
+
+
 def apply_short_preview_size(page, width, height):
     page.get_by_role('button', name='桌面尺寸').click()
     panel = page.get_by_role('dialog', name='固定桌面尺寸')
