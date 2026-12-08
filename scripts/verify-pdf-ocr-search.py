@@ -288,7 +288,7 @@ def exercise(desk, home, profile, signature, record):
     assert state['cache_saved'] and state['limited']
     with cache.open() as stored:
         header = json.loads(stored.readline())
-        assert header['ocr_runtime'] == signature and header['version'] == 8
+        assert header['ocr_runtime'] == signature and header['version'] == 9
     assert INDEX['cache_names'](cache) == complete
     record('the actual Launcher blends scan OCR with UTF-8 text and saves a private runtime-bound index',
            recognized=len(complete)-1, settled_ms=round((time.monotonic()-started)*1000))

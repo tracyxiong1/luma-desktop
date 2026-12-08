@@ -1,5 +1,6 @@
 """Ephemeral filename and document indexes for the session launcher's XDG roots."""
 import argparse
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 import collections
 import ctypes
 import heapq
@@ -46,7 +47,7 @@ DOCUMENT_TIMEOUT = 0.8
 OCR_TIMEOUT = 3.5
 OCR_MAX_FILES = 8
 OCR_TOTAL_SECONDS = 18
-BINARY_CONTROLS = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
+BINARY_CONTROLS = re.compile(r'[\x00-\x08\x0b\x0e-\x1f\x7f]')
 
 
 def read_document(fd, name, identity, limit):
@@ -68,12 +69,12 @@ def read_document(fd, name, identity, limit):
 
 
 def read_text(data):
-    if BINARY_CONTROLS.search(data):
-        return ''
+    encoding = 'utf-16' if data.startswith((BOM_UTF16_LE, BOM_UTF16_BE)) else 'utf-8-sig'
     try:
-        return search_text(data.decode('utf-8-sig'))
+        value = data.decode(encoding)
     except UnicodeError:
         return ''
+    return '' if BINARY_CONTROLS.search(value) else search_text(value)
 
 
 def text_memory(body):

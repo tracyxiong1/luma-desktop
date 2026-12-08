@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise incremental filename and document search in a real session."""
 import argparse
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE
 import configparser
 import hashlib
 import json
@@ -379,6 +380,27 @@ def exercise(desk, home, document, restricted, record, *, short_results=None, sh
     state = matches(lookalike.name)
     assert not state['file_search']['contents'] and not Path(f'/proc/{contents_pid}').exists()
     record('leaving body mode destroys the text index and returns to filename matching')
+
+    text = 'UTF fixture 中文 CAFE\u0301 VIOLET RIDGE\r\n'
+    little = text.encode('utf-16-le')
+    big = text.encode('utf-16-be')
+    encoded = {
+        'Little endian.txt': BOM_UTF16_LE + little,
+        'Big endian.csv': BOM_UTF16_BE + big,
+        'UTF-8 signature.txt': text.encode('utf-8-sig'),
+        'Malformed surrogate.txt': BOM_UTF16_LE + little + b'\x00\xd8',
+        'Odd byte count.txt': BOM_UTF16_BE + big + b'\x01',
+        'Embedded control.txt': BOM_UTF16_BE + big + b'\x00\x00',
+        'Oversized UTF-16.txt': BOM_UTF16_LE + little + b'x\x00' * 32768,
+        'Without signature.txt': little,
+    }
+    for name, data in encoded.items():
+        (moved/name).write_bytes(data)
+    query('?? cafe violet ridge')
+    matches('Little endian.txt', 'Big endian.csv', 'UTF-8 signature.txt')
+    (moved/'Little endian.txt').write_bytes(BOM_UTF16_LE + 'Changed text'.encode('utf-16-le'))
+    matches('Big endian.csv', 'UTF-8 signature.txt')
+    record('BOM-marked UTF-16 searches in both byte orders, updates live, and excludes malformed or binary input')
     private.parent.chmod(0o700)
 
 

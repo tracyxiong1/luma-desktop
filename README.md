@@ -98,7 +98,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 文件名索引分批扫描目录。单次查询最多显示 64 条，结果有截断时会显示 **Search limits reached**，可继续缩小关键词。在原生与认证 RFB 会话中已用 32,000 个文件的目录验证。[大目录验证](docs/verification/2026-11-20-m3-large-file-search.md)
 
-输入 `?? 会议纪要` 可搜索 UTF-8 纯文本正文及 PDF 中可选中的文字。纯文本单份上限为 64 KiB。PDF 单份上限为 2 MiB、24 页和 64 KiB 提取文本。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md) · [PDF 搜索验证](docs/verification/2026-11-20-m3-pdf-search.md)
+输入 `?? 会议纪要` 可搜索 UTF-8 正文、带 BOM 的 UTF-16 正文及 PDF 中可选中的文字。纯文本单份上限为 64 KiB。PDF 单份上限为 2 MiB、24 页和 64 KiB 提取文本。默认只在搜索期间使用内存索引。[正文搜索验证](docs/verification/2026-11-20-m3-content-search.md) · [PDF 搜索验证](docs/verification/2026-11-20-m3-pdf-search.md)
 
 正文搜索会在索引期间逐步显示已找到的结果。每次索引最多纳入 4,096 份纯文本和 48 份结构化文档，也受输入量和内存上限约束。[大批量正文索引验证](docs/verification/2026-11-20-m3-large-body-search.md)
 

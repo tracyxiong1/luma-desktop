@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the opt-in document index through Settings, the Launcher and a staged writer."""
 import argparse
+from codecs import BOM_UTF16_BE
 import hashlib
 import json
 import os
@@ -133,6 +134,17 @@ def reopened_session(desk, preference, cache, home, record):
     close_launcher(desk)
     record('session restart reuses unchanged text and retires an edited body and a now-unreadable file')
 
+    header, *entries = cache.read_text().splitlines()
+    previous = dict(json.loads(header), version=8)
+    # A previous worker couldn't extract the UTF-16 document.
+    older = [entry for entry in entries if json.loads(entry)[1] != name]
+    cache.write_text('\n'.join([json.dumps(previous), *older])+'\n')
+    lookup(desk, ALL, [name], hits=0, saved=True)
+    assert json.loads(cache.read_text().splitlines()[0])['version'] == 9
+    assert cache_names(cache) == {name, Path(EDITED).name}
+    close_launcher(desk)
+    record('a previous text index is rebuilt so UTF-16 appears without changing the saved opt-in')
+
     with cache.open() as source:
         header = source.readline()
     cache.write_text(header+'null\n')
@@ -178,7 +190,8 @@ def main():
     home, profile = base/'home', base/'profile'
     for location in ('Desktop', 'Documents', 'Downloads'):
         (home/location).mkdir(parents=True, mode=0o700)
-    for name in (STABLE, EDITED, PRIVATE):
+    (home/STABLE).write_bytes(BOM_UTF16_BE + TEXT.encode('utf-16-be'))
+    for name in (EDITED, PRIVATE):
         (home/name).write_text(TEXT)
     lease = SessionProfile(profile)
     try:
