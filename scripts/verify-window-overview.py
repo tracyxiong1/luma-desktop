@@ -812,6 +812,37 @@ def exercise_dual(desk, backend, record):
     create_workspace(desk)
     desk.send('key', 'Super_L+Left')
     wait(lambda: workspace() == '1', 'actual shortcut returns to Desktop 1')
+    activate_window_menu(desk.control, run, second, desk.send)
+    desk.send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: window(second)['workspace'] == '2', 'the secondary window moves to Desktop 2')
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    wait(lambda: window(second)['minimized'] and window(second)['workspace'] == '2',
+         'the secondary window remains minimized on Desktop 2')
+    activate_window_menu(desk.control, run, first, desk.send)
+    wait(lambda: workspace() == '1' and active() == first, 'the primary window has source focus')
+    activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
+    app_view = wait(overview, 'Dock overview opens for the application on both desktops and displays')
+    placements = {row['window']: (row['output'], row['workspace']) for row in app_view['slots']}
+    assert placements == {first: (left, 1), second: (right, 2)}, placements
+    hovered = []
+    for identity, display, destination in ((first, 1, '1'), (second, 2, '2')):
+        desk.send('mousemove', *point(slot(app_view, identity)))
+        selection = painted_selection(identity, display)
+        caption = state()['overview']['selection']
+        assert caption['workspace'] == destination
+        assert workspace() == '1' and active() == first and window(second)['minimized']
+        hovered.append(dict(**selection, workspace=destination))
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and workspace() == '2' and active() == second
+         and not window(second)['minimized'], 'confirmation restores the original secondary window on Desktop 2')
+    assert on_secondary(), 'the restored window stays on its original output'
+    desk.send('key', 'Super_L+Shift_L+Left')
+    wait(lambda: window(second)['workspace'] == '1', 'the original secondary window returns to Desktop 1')
+    activate_window_menu(desk.control, run, first, desk.send)
+    wait(lambda: workspace() == '1' and active() == first, 'the primary focus is restored before the drag checks')
+    record('Dock hover crosses both displays without moving focus and confirmation restores the minimized window',
+           placements=placements, hovered=hovered)
+
     view = open_scope('workspace')
     assert len(view['workspace_targets']) == 4
 
