@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Withdraw exact window-state targets while real input remains held."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from capture import capture
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from qt_runtime import PREFIX_ENV, prepare
-from validation import path_identity, wait
+from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell
@@ -47,6 +48,9 @@ def main():
     reference_paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original_refs = [path_identity(path) for path in reference_paths]
     process = session = remote = fixture_pid = None
+    display_pins = ExitStack()
+    display_paths = {}
+    display_server_pid = None
     try:
         product, bundle = ROOT, None
         launch = [str(ROOT/'scripts/run-session.sh')]
@@ -69,6 +73,12 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'session startup', 40)
         session = json.loads((run / 'session.json').read_text())
+        for display in (session['display'], session.get('xwayland_display')):
+            if display:
+                display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(display))))
+        backend = json.loads((run/'backend-display.json').read_text())
+        assert all(display_paths[Path(path)] == identity for path, identity in backend['files'].items())
+        display_server_pid = backend['server_pid']
         result['compositor_build'] = session['compositor_build']
         image = Path('/proc', str(session['compositor_pid']), 'exe')
         result['running_core_sha256'] = hashlib.sha256(image.read_bytes()).hexdigest()
@@ -405,16 +415,24 @@ def main():
         if session:
             owned = [value for key,value in session.items() if key.endswith('_pid') and type(value)is int]
             owned += session.get('remote_pids',[])+([fixture_pid] if fixture_pid else [])
-            result['cleanup'] = process.returncode==0 and not Path(session['runtime']).exists() and all(not Path('/proc',str(pid)).exists() for pid in owned)
+            if display_server_pid is not None:
+                owned.append(display_server_pid)
+            display_after = {path: path_identity(path) for path in display_paths}
+            display_retired = bool(display_paths) and all(display_after[path] != before
+                                                         for path, before in display_paths.items())
+            remaining_pids = sorted({pid for pid in owned if Path('/proc',str(pid)).exists()})
+            runtime_removed = not Path(session['runtime']).exists()
+            result['cleanup_details'] = dict(
+                display_paths={str(path): dict(before=before, after=display_after[path])
+                               for path, before in display_paths.items()},
+                display_retired=display_retired, remaining_pids=remaining_pids, runtime_removed=runtime_removed)
+            result['cleanup'] = process.returncode==0 and runtime_removed and not remaining_pids and display_retired
             if session['remote']:
                 with socket.socket() as probe:
                     result['remote_port_closed'] = probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
                 result['cleanup'] &= result['remote_port_closed'] and not (run/'remote-url').exists()
-            for display in [session['display'],session.get('xwayland_display')]:
-                if display:
-                    number=display[1:].split('.')[0]
-                    result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
             result['checks'].append(dict(name='owned processes, runtime, displays and remote port cleanup',passed=result['cleanup']))
+        display_pins.close()
         result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
         result['reference_unchanged'] = [path_identity(path) for path in reference_paths] == original_refs
         result['passed'] = (result.get('passed',False) and result.get('cleanup',False)
