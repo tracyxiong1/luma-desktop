@@ -7,6 +7,8 @@ import re
 import stat
 
 from PySide6.QtCore import QObject, Property, QIODevice, QSaveFile, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QTextDocument
+from PySide6.QtQuick import QQuickTextDocument
 
 from profile_record import read_private_json, write_private_json
 
@@ -325,6 +327,18 @@ class NoteDocument(QObject):
             self.checkpoint.start()
         if self.modified != previously_dirty:
             self.changed.emit()
+
+    @Slot(QObject, str, int, bool, result='QVariantMap')
+    def findText(self, editor, query, position, backwards):
+        if not query or not isinstance(editor, QQuickTextDocument):
+            return {}
+        document = editor.textDocument()
+        end = document.characterCount() - 1
+        flags = QTextDocument.FindFlag.FindBackward if backwards else QTextDocument.FindFlag(0)
+        cursor = document.find(query, min(max(position, 0), end), flags)
+        if cursor.isNull():
+            cursor = document.find(query, end if backwards else 0, flags)
+        return {} if cursor.isNull() else dict(start=cursor.selectionStart(), end=cursor.selectionEnd())
 
     @Slot(int, int, float)
     def recordView(self, anchor, cursor, scroll_y):

@@ -26,6 +26,9 @@ ApplicationWindow {
     property bool approvedClose: false
     property bool applyingEditorView: false
     property int editorViewGeneration: 0
+    property bool findOpen: false
+    property bool findMissing: false
+    property var findMatch: null
 
     function fitToOutput() {
         const area = outputWorkArea
@@ -60,6 +63,7 @@ ApplicationWindow {
     }
 
     function replaceEditorDocument(text, view, focusEditor) {
+        if (findOpen) closeFind()
         applyingEditorView = true
         const generation = ++editorViewGeneration
         editor.text = text
@@ -79,6 +83,47 @@ ApplicationWindow {
             }
             applyingEditorView = false
         })
+    }
+
+    function openFind() {
+        findOpen = true
+        findQuery.forceActiveFocus(Qt.ShortcutFocusReason)
+        findQuery.selectAll()
+    }
+
+    function closeFind() {
+        findOpen = false
+        findQuery.clear()
+        editor.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
+
+    function stepFind(backwards) {
+        if (!findOpen) {
+            openFind()
+            return
+        }
+        if (!findQuery.text.length) return
+        const selected = findMatch && editor.selectionStart === findMatch.start && editor.selectionEnd === findMatch.end
+        const start = backwards || !selected ? editor.selectionStart : editor.selectionEnd
+        const result = noteDocument.findText(editor.textDocument, findQuery.text, start, backwards)
+        findMissing = result.start === undefined
+        findMatch = findMissing ? null : result
+        if (findMatch) {
+            editor.select(result.start, result.end)
+            Qt.callLater(revealFindMatch)
+        }
+    }
+
+    function revealFindMatch() {
+        if (!findOpen || !findMatch || editor.selectionStart !== findMatch.start
+                || editor.selectionEnd !== findMatch.end) return
+        const flick = noteScroll.contentItem
+        const rect = editor.positionToRectangle(findMatch.start)
+        const y = editor.y + rect.y
+        if (y < flick.contentY || y + rect.height > flick.contentY + flick.height) {
+            const bottom = flick.originY + Math.max(0, flick.contentHeight - flick.height)
+            flick.contentY = Math.min(bottom, Math.max(flick.originY, y - theme.tokens.space.sm))
+        }
     }
 
     Component.onCompleted: {
@@ -129,6 +174,9 @@ ApplicationWindow {
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.SaveAs]; onActivated: saveDialog.open() }
+    Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Find]; onActivated: root.openFind() }
+    Shortcut { enabled: root.findOpen; sequences: [StandardKey.FindNext]; onActivated: root.stepFind(false) }
+    Shortcut { enabled: root.findOpen; sequences: [StandardKey.FindPrevious]; onActivated: root.stepFind(true) }
     Shortcut { enabled: notesWindows ? notesWindows.canOpenWindow : false; sequence: "Ctrl+Shift+N"; onActivated: notesWindows.newWindow() }
 
     Dialogs.FileDialog {
@@ -186,6 +234,7 @@ ApplicationWindow {
     Action { id: openNote; text: "Open…"; enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("open") }
     Action { id: saveNoteAction; text: "Save"; enabled: root.canEditDocument; onTriggered: root.saveNote() }
     Action { id: saveNoteAs; text: "Save As…"; enabled: root.canEditDocument; onTriggered: saveDialog.open() }
+    Action { id: findInNote; text: qsTr("Find…"); enabled: root.canEditDocument; onTriggered: root.openFind() }
     Action {
         id: createWindow
         text: "New Window"
@@ -228,6 +277,8 @@ ApplicationWindow {
                 state.recoverNoteWindows = buttonGeometry(recoverNoteWindows)
             if (compact && documentMode) {
                 state.compactActions = buttonGeometry(actionsButton)
+                if (compactFind.visible)
+                    state.compactFind = buttonGeometry(compactFind)
                 if (noteActions.opened) {
                     state.compactNewWindow = buttonGeometry(menuNewWindow)
                     if (canEditDocument)
@@ -237,6 +288,16 @@ ApplicationWindow {
             if (documentMode) {
                 state.noteEditor = buttonGeometry(noteScroll)
                 state.editorView = currentEditorView()
+                if (findOpen) {
+                    const selected = findMatch && editor.selectionStart === findMatch.start
+                        && editor.selectionEnd === findMatch.end
+                    const rect = selected ? editor.positionToRectangle(findMatch.start) : null
+                    const flick = noteScroll.contentItem
+                    state.find = {field: buttonGeometry(findQuery), focused: findQuery.activeFocus,
+                        missing: findMissing, inView: !!rect &&
+                            editor.y + rect.y >= flick.contentY &&
+                            editor.y + rect.y + rect.height <= flick.contentY + flick.height}
+                }
             }
             probe.recordChrome(state)
         }
@@ -259,6 +320,13 @@ ApplicationWindow {
                 id: newNoteWindow
                 visible: notesWindows !== null && !root.compact
                 action: createWindow
+            }
+            ToolButton {
+                id: compactFind
+                visible: root.compact && findInNote.enabled
+                text: qsTr("Find")
+                Accessible.name: qsTr("Find in note")
+                onClicked: root.openFind()
             }
             ToolButton {
                 id: actionsButton
@@ -295,6 +363,7 @@ ApplicationWindow {
             Button { action: openNote }
             Button { action: saveNoteAction }
             Button { id: saveAsNote; action: saveNoteAs }
+            Button { action: findInNote }
         }
         Button {
             id: recoverNoteWindows
@@ -315,8 +384,58 @@ ApplicationWindow {
             color: theme.tokens.colors.errorStrong
             Accessible.role: Accessible.AlertMessage
         }
+        RowLayout {
+            visible: root.findOpen
+            Layout.fillWidth: true
+            spacing: theme.tokens.space.xs
+            Keys.onEscapePressed: root.closeFind()
+            TextField {
+                id: findQuery
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                placeholderText: qsTr("Find in note")
+                Accessible.name: placeholderText
+                selectByMouse: true
+                onTextChanged: {
+                    root.findMissing = false
+                    root.findMatch = null
+                }
+                Keys.onPressed: event => {
+                    if (inputMethodComposing) return
+                    if (event.key === Qt.Key_Escape) root.closeFind()
+                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        root.stepFind((event.modifiers & Qt.ShiftModifier) !== 0)
+                    else return
+                    event.accepted = true
+                }
+            }
+            ToolButton {
+                text: "‹"
+                Accessible.name: qsTr("Find previous")
+                enabled: findQuery.length > 0
+                onClicked: root.stepFind(true)
+            }
+            ToolButton {
+                text: "›"
+                Accessible.name: qsTr("Find next")
+                enabled: findQuery.length > 0
+                onClicked: root.stepFind(false)
+            }
+            ToolButton {
+                text: "×"
+                Accessible.name: qsTr("Close find")
+                onClicked: root.closeFind()
+            }
+        }
+        Label {
+            visible: root.findOpen && root.findMissing
+            text: qsTr("No matches")
+            color: theme.tokens.colors.muted
+            Accessible.role: Accessible.AlertMessage
+        }
         ScrollView {
             id: noteScroll
+            onHeightChanged: if (root.findMatch) Qt.callLater(root.revealFindMatch)
             focus: true
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -339,8 +458,14 @@ ApplicationWindow {
                     // AT-SPI can replay the title menu shortcut after returning focus to the editor.
                     if (event.key === Qt.Key_Space && event.modifiers === Qt.AltModifier)
                         event.accepted = true
+                    else if (root.findOpen && !editor.inputMethodComposing && event.key === Qt.Key_Escape) {
+                        root.closeFind()
+                        event.accepted = true
+                    }
                 }
                 onTextChanged: {
+                    root.findMatch = null
+                    root.findMissing = false
                     probe.record(text)
                     root.editorViewChanged()
                 }

@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Drive literal document search through real Notes windows."""
+import argparse
+from codecs import BOM_UTF16_BE
+from hashlib import sha256
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from appearance_preferences import Preferences
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ENCODING = runpy.run_path(str(ROOT/'scripts/verify-notes-encoding.py'))
+NOTES, HELPERS = ENCODING['NOTES'], ENCODING['HELPERS']
+
+
+def exercise(desk, note, record):
+    term = '[Agenda]'
+    first = f'项目 📝 {term}\n'
+    body = first + ('Away from the first match\n' * 70) + term.upper() + '\nEnd'
+    original = BOM_UTF16_BE + body.encode('utf-16-be')
+    note.write_bytes(original)
+    window = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
+    activate_window_menu(desk.control, desk.run, window['id'], desk.send)
+    ENCODING['open_note'](desk)
+    NOTES['note_state'](desk.run, window, body, name=note.name)
+
+    def state():
+        return NOTES['diagnostic'](desk.run, window)[1]
+
+    def find():
+        return state().get('chrome', {}).get('find', {})
+
+    def type_query(text):
+        wait(lambda: find().get('focused'), 'the search field is focused')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', text)
+
+    def match(offset):
+        start = len(body[:offset].encode('utf-16-le')) // 2
+        wait(lambda: state().get('selection') == [start, start + len(term)] and find().get('inView'),
+             'the original literal match is selected and inside the editor viewport')
+
+    desk.send('key', 'ctrl+f')
+    type_query(term.lower())
+    desk.send('key', 'Return')
+    match(body.index(term))
+    desk.send('key', 'F3')
+    match(body.index(term.upper()))
+    desk.send('key', 'F3')
+    match(body.index(term))
+    desk.send('key', 'shift+Return')
+    match(body.index(term.upper()))
+    record('literal search preserves UTF-16 offsets, ignores case, scrolls and wraps in both directions')
+
+    missing = '[never appears in the note]'
+    type_query(missing)
+    desk.send('key', 'Return')
+    wait(lambda: find().get('missing'), 'a missing literal query reports no matches')
+    assert missing not in json.dumps(state())
+    desk.send('key', 'Escape')
+    wait(lambda: not find() and state().get('focused'), 'Escape restores editor focus')
+    NOTES['note_state'](desk.run, window, body, name=note.name)
+    assert note.read_bytes() == original
+    record('no-match feedback and Escape leave document bytes, dirty state and private diagnostics intact')
+
+    subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320','240'],
+                   env=desk.env, check=True, timeout=5)
+    def resized():
+        output = desk.state()['outputs'][0]
+        current = desk.window(NOTES['APP'])
+        if ((output['width'], output['height']) == (320, 240) and current
+                and current['buffer']['width'] == current['width'] == output['work_area']['width']
+                and current['buffer']['height'] == current['height'] == output['work_area']['height']
+                and current['id'] in desk.control.request('metrics')['presented_windows']):
+            return current
+    narrow = wait(resized, 'the original editor is presented at its new output geometry')
+    activate_window_menu(desk.control, desk.run, narrow['id'], desk.send)
+    button = wait(lambda: state().get('chrome', {}).get('compactFind'), 'Notes exposes Find at compact size')
+    desk.click(desk.window(NOTES['APP']), button)
+    type_query(term)
+    desk.send('key', 'Return')
+    match(body.index(term.upper()))
+    desk.send('key', 'Return')
+    match(body.index(term))
+    assert find()['field']['width'] > 0 and desk.window(NOTES['APP'])['id'] == window['id']
+    record('the compact Find button opens search on the original editor and scrolls both matches into view')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='notes-find-', dir=ROOT/'.local/verification'))
+    home, profile, run = (base/name for name in ('home','profile','session'))
+    home.mkdir()
+    SessionProfile(profile).close()
+    config = profile/'config/luma'
+    config.mkdir(mode=0o700)
+    position = 'right' if args.remote_input else 'left'
+    write_private_json(config/'appearance.json', Preferences(dock_size='large', dock_position=position).document())
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = list(map(path_identity, refs))
+    sources = NOTES['sources']()
+    for path in ('scripts/verify-notes-find.py','scripts/verify-notes-encoding.py','scripts/appearance_preferences.py'):
+        sources[path] = sha256((ROOT/path).read_bytes()).hexdigest()
+    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=sources)
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        with HELPERS.launch(run, home, profile, demo=False, remote=args.remote_input,
+                            extra_args=('--profile','release'),
+                            extra_env={'LUMA_VERIFY_NOTE_DIGEST':'1'}) as (process, session), ControlClient(session['runtime']) as control:
+            result['core'] = session['compositor_build']['sha256']
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            try:
+                desk = HELPERS.Desktop(run, session, control, remote)
+                wait(lambda: desk.state()['dock_position'] == position, 'the side Dock preference is applied')
+                exercise(desk, home/'Agenda.txt', record)
+            finally:
+                if remote:
+                    remote.close(control)
+        assert process.returncode == 0 and list(map(path_identity, refs)) == before
+        result['passed'] = True
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        print(base, flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -1027,6 +1027,8 @@ Files 也会恢复各标签的排序、隐藏项设置和仍匹配原文件身�
 
 使用持久配置时，从启动器打开 Luma Notes，可编辑本地 UTF-8 和带 BOM 的 UTF-16 文本文档。保存和另存会保留原编码、BOM 和字节序。会话恢复会重开原文档，并在有草稿时恢复最后一次成功保留的未保存修改。普通启动时也可以点 **Recover Draft**。原文件在此期间被修改、重新编码或删除时，用 **Save As…** 另存恢复的内容。[Notes 草稿恢复](docs/verification/2026-11-19-m3-notes-draft-recovery.md)
 
+在 Notes 按 **Ctrl+F** 或点击 **Find** 可查找当前文档正文。按 **Enter** 查找下一处，按 **Shift+Enter** 查找上一处。到达首尾时会从另一端继续。按 **Esc** 关闭查找并返回编辑器。
+
 Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` 可逐窗重开文档和草稿，并恢复窗口位置、工作区、插入点、选区和滚动位置。普通启动后可点 **Recover Other Windows** 找回其他窗口。[Notes 编辑视图恢复](docs/verification/2026-11-19-m3-notes-view-recovery.md)
 
 如需恢复由 Files 打开的本地文档，在原会话和重开会话都添加 `--restore-documents`。它会记录受支持应用中仍打开的文件，重开时需通过原文件和桌面条目校验。受支持的 Wayland 和 XWayland 主窗可恢复各自的布局和工作区。需要 XWayland 的处理程序还需在两次启动中启用 `--with-x11`。已实测独立 Qt、GTK 阅读器和使用独立临时配置的系统 Chromium。它可与 `--restore-apps` 同用。[Wayland 文档恢复](docs/verification/2026-11-19-m3-document-window-layout.md) · [XWayland 文档恢复](docs/verification/2026-11-23-m3-xwayland-document-recovery.md)
