@@ -122,7 +122,9 @@ ApplicationWindow {
         const y = editor.y + rect.y
         if (y < flick.contentY || y + rect.height > flick.contentY + flick.height) {
             const bottom = flick.originY + Math.max(0, flick.contentHeight - flick.height)
-            flick.contentY = Math.min(bottom, Math.max(flick.originY, y - theme.tokens.space.sm))
+            const padding = Math.min(theme.tokens.space.sm, Math.max(0, (flick.height - rect.height) / 2))
+            const target = y < flick.contentY ? y - padding : y + rect.height + padding - flick.height
+            flick.contentY = Math.min(bottom, Math.max(flick.originY, target))
         }
     }
 

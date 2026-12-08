@@ -23,7 +23,7 @@ ENCODING = runpy.run_path(str(ROOT/'scripts/verify-notes-encoding.py'))
 NOTES, HELPERS = ENCODING['NOTES'], ENCODING['HELPERS']
 
 
-def exercise(desk, note, record):
+def exercise(desk, note, record, *, bottom_dock):
     term = '[Agenda]'
     first = f'项目 📝 {term}\n'
     body = first + ('Away from the first match\n' * 70) + term.upper() + '\nEnd'
@@ -78,11 +78,21 @@ def exercise(desk, note, record):
     def resized():
         output = desk.state()['outputs'][0]
         current = desk.window(NOTES['APP'])
-        if ((output['width'], output['height']) == (320, 240) and current
-                and current['buffer']['width'] == current['width'] == output['work_area']['width']
-                and current['buffer']['height'] == current['height'] == output['work_area']['height']
-                and current['id'] in desk.control.request('metrics')['presented_windows']):
+        if ((output['width'], output['height']) != (320, 240) or not current
+                or current['id'] not in desk.control.request('metrics')['presented_windows']):
+            return None
+        area = output['work_area']
+        if current['buffer']['width'] != current['width'] or current['buffer']['height'] != current['height']:
+            return None
+        if bottom_dock:
+            frame = current.get('presentation')
+            if frame and current['height'] > area['height'] and 0 < frame['scale'] < 1:
+                assert abs(frame['height'] - area['height']) < .01 and frame['y'] == area['y'], frame
+                assert frame['width'] < area['width'] and frame['x'] == area['x'], frame
+                return current
+        elif current['width'] == area['width'] and current['height'] == area['height']:
             return current
+        return None
     narrow = wait(resized, 'the original editor is presented at its new output geometry')
     activate_window_menu(desk.control, desk.run, narrow['id'], desk.send)
     button = wait(lambda: state().get('chrome', {}).get('compactFind'), 'Notes exposes Find at compact size')
@@ -94,11 +104,21 @@ def exercise(desk, note, record):
     match(body.index(term))
     assert find()['field']['width'] > 0 and desk.window(NOTES['APP'])['id'] == window['id']
     record('the compact Find button opens search on the original editor and scrolls both matches into view')
+    if bottom_dock:
+        subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'960','640'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 960
+             and (current := desk.window(NOTES['APP'])) and 'presentation' not in current,
+             'widening retires the temporary presentation transform')
+        assert desk.window(NOTES['APP'])['id'] == window['id']
+        NOTES['note_state'](desk.run, window, body, name=note.name)
+        record('widening retires the fit while keeping the same open document and its editor')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--bottom-dock', action='store_true', help='use the default Dock and a fitted Notes window')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='notes-find-', dir=ROOT/'.local/verification'))
     home, profile, run = (base/name for name in ('home','profile','session'))
@@ -106,14 +126,15 @@ def main():
     SessionProfile(profile).close()
     config = profile/'config/luma'
     config.mkdir(mode=0o700)
-    position = 'right' if args.remote_input else 'left'
-    write_private_json(config/'appearance.json', Preferences(dock_size='large', dock_position=position).document())
+    position = 'bottom' if args.bottom_dock else 'right' if args.remote_input else 'left'
+    size = 'medium' if args.bottom_dock else 'large'
+    write_private_json(config/'appearance.json', Preferences(dock_size=size, dock_position=position).document())
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = list(map(path_identity, refs))
     sources = NOTES['sources']()
     for path in ('scripts/verify-notes-find.py','scripts/verify-notes-encoding.py','scripts/appearance_preferences.py'):
         sources[path] = sha256((ROOT/path).read_bytes()).hexdigest()
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=sources)
+    result = dict(passed=False, remote=args.remote_input, dock_position=position, checks=[], source_sha256=sources)
 
     def record(name):
         result['checks'].append(name)
@@ -127,8 +148,8 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 desk = HELPERS.Desktop(run, session, control, remote)
-                wait(lambda: desk.state()['dock_position'] == position, 'the side Dock preference is applied')
-                exercise(desk, home/'Agenda.txt', record)
+                wait(lambda: desk.state()['dock_position'] == position, 'the Dock preference is applied')
+                exercise(desk, home/'Agenda.txt', record, bottom_dock=args.bottom_dock)
             finally:
                 if remote:
                     remote.close(control)
