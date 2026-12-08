@@ -17,6 +17,17 @@ IDLE_CASES = (
 )
 
 
+def overview_cases():
+    cases = []
+    for mode in ('native', 'rfb'):
+        options = ('--remote-input',) if mode == 'rfb' else ()
+        cases.extend((
+            (f'{mode}-window-overview', 'verify-window-overview.py', options),
+            (f'{mode}-overview-actions', 'verify-overview-actions.py', options),
+        ))
+    return cases
+
+
 def case_lanes():
     visuals, files, associations = [], [], []
     for mode in ('native', 'rfb'):
@@ -59,19 +70,24 @@ def case_lanes():
 
 def main():
     lanes = case_lanes()
-    names = tuple(case[0] for lane in (IDLE_CASES, *lanes) for case in lane)
+    overview = overview_cases()
+    names = tuple(case[0] for lane in (IDLE_CASES, *lanes, overview) for case in lane)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
+    parser.add_argument('--overview-regressions', action='store_true',
+                        help='include window overview and its controls in the full matrix')
     parser.add_argument('--case', action='append', choices=names, metavar='NAME',
                         help='run a named check on the sealed bundle; repeat to select multiple checks')
     parser.epilog = 'Available checks: ' + ', '.join(names)
     args = parser.parse_args()
 
-    selected = set(args.case or names)
-    complete_matrix = selected == set(names)
+    overview_names = {case[0] for case in overview}
+    matrix_names = set(names) if args.overview_regressions else set(names) - overview_names
+    selected = set(args.case) if args.case else matrix_names
+    complete_matrix = selected == matrix_names
     idle_cases = [case for case in IDLE_CASES if case[0] in selected]
-    selected_lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
+    selected_lanes = [[case for case in lane if case[0] in selected] for lane in (*lanes, overview)]
     selected_lanes = [lane for lane in selected_lanes if lane]
 
     store, name = args.installed_bundle
@@ -100,7 +116,8 @@ def main():
             seal_error = str(error)
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
     scope = 'M2 software matrix' if complete_matrix else 'M2 selected software checks'
-    result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix, bundle=manifest,
+    result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix,
+                  overview_regressions=args.overview_regressions, bundle=manifest,
                   cases=cases, sealed_after_run=sealed)
     if seal_error:
         result['seal_error'] = seal_error
