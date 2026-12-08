@@ -251,32 +251,44 @@ def exercise_compact(desk, a11y, limit, record):
     last = f'Switch to workspace {limit}'
     names = [first, *(f'Switch to workspace {index}' for index in range(2, limit+1))]
 
-    def grid(rows):
+    def grid(rows, labels=names, paged=False):
         nodes = a11y.snapshot()
         frame = next((node for node in nodes if node.get('name') == 'Luma Overview' and node.get('role') == 'frame'), None)
-        buttons = {node.get('name'): node for node in nodes if node.get('role') == 'push button'}
-        if not frame or not all(name in buttons for name in names):
+        buttons = {node['name']: node for node in nodes if node.get('role') == 'push button'
+                   and {'showing', 'visible'}.issubset(node['states'])}
+        workspace_buttons = {name for name in buttons if name.startswith(('Current workspace ', 'Switch to workspace '))}
+        if not frame or workspace_buttons != set(labels):
+            return None
+        controls = [*labels, previous_page, next_page] if paged else labels
+        if not all(name in buttons for name in controls):
             return None
         x, y, w, h = frame['rect']
-        boxes = [buttons[name]['rect'] for name in names]
+        boxes = [buttons[name]['rect'] for name in controls]
         if (len({box[1] for box in boxes}) != rows
                 or not all(x <= bx and bx+bw <= x+w and y <= by and by+bh <= y+h
                            and bw > 0 and bh > 0 for bx, by, bw, bh in boxes)):
             return None
-        assert 'enabled' not in buttons[first]['states'] and 'enabled' in buttons[last]['states']
-        return dict(panel=frame['rect'], buttons=boxes)
+        return dict(panel=frame['rect'], buttons=boxes,
+                    enabled=[name for name in controls if 'enabled' in buttons[name]['states']])
+
+    previous_page = 'Previous workspace page'
+    next_page = 'Next workspace page'
+
+    def press(name):
+        if desk.remote:
+            desk.send('mousemove', *overview_button_point(desk, a11y, name), 'click', 1)
+        else:
+            a11y.press(name, 'push button')
 
     wait(lambda: grid(2), '16 workspace buttons fit into two rows on the compact primary')
     resize_primary(desk, 1280, 800, output_count=2)
     wide = wait(lambda: grid(1), 'all buttons reflow into a single row while overview remains open')
     resize_primary(desk, 640, 480, output_count=2)
     compact = wait(lambda: grid(2), 'all buttons reflow back into two rows')
+    assert first not in compact['enabled'] and last in compact['enabled']
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-workspaces.png',
             desk.session['host_window'])
-    if desk.remote:
-        desk.send('mousemove', *overview_button_point(desk, a11y, last), 'click', 1)
-    else:
-        a11y.press(last, 'push button')
+    press(last)
     wait(lambda: not desk.state().get('overview') and desk.state()['workspaces']['active'] == str(limit),
          'the final workspace control switches to the exact destination')
     record('the full workspace control grid wraps inside the compact panel and its last item is operable',
@@ -286,7 +298,40 @@ def exercise_compact(desk, a11y, limit, record):
     wait(lambda: desk.state()['workspaces']['active'] == '1', 'the keyboard wraps to the first workspace')
     desk.send('key', 'Super_L+F9')
     resize_primary(desk, 640, 240, output_count=2)
-    wait(lambda: grid(2), 'the workspace controls map at 320 by 240')
+
+    def page(index, active=1):
+        page_size = 6
+        labels = [f'Current workspace {number}' if number == active else f'Switch to workspace {number}'
+                  for number in range(index*page_size+1, min((index+1)*page_size, limit)+1)]
+        return grid(1, labels, paged=True)
+
+    initial = wait(lambda: page(0), 'the short overview shows the first page of workspace controls')
+    assert initial['panel'][3] == 80 and previous_page not in initial['enabled']
+    if desk.remote:
+        a11y.press(next_page, 'push button')
+        assert page(0), 'unavailable native AT does not navigate the remote panel'
+        press(next_page)
+    else:
+        actions = desk.run/'shell-state.json'
+        before = helpers.read(actions)['preview_actions']['last']
+        desk.send('mousemove', *overview_button_point(desk, a11y, names[1]), 'mousedown', 1)
+        wait(lambda: helpers.read(actions).get('preview_actions', {}).get('pending') == 1,
+             'the old workspace button has a pending press')
+        press(next_page)
+        wait(lambda: page(1), 'paging replaces the held workspace button')
+        desk.send('mouseup', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+             'the compositor consumes the original release')
+        assert helpers.read(actions)['preview_actions']['last'] == before
+    wait(lambda: page(1), 'the next page shows desktops seven through twelve')
+    assert desk.state()['workspaces']['active'] == '1'
+    press(previous_page)
+    wait(lambda: page(0), 'moving back restores the first workspace page')
+    press(next_page)
+    wait(lambda: page(1), 'the second workspace page is reachable again')
+    press(next_page)
+    final_page = wait(lambda: page(2), 'the last workspace page shows desktop 16')
+    assert next_page not in final_page['enabled'] and last in final_page['enabled']
 
     def overview():
         return desk.control.request('metrics')['overview']
@@ -298,6 +343,7 @@ def exercise_compact(desk, a11y, limit, record):
     targets = [row for row in view['workspace_targets'] if row['output'] == primary['name']]
     (desk.run/'compact-workspace-targets.json').write_text(json.dumps(targets, indent=2)+'\n')
     assert card['output'] == primary['name']
+    assert card['width'] >= 56 and card['height'] >= 32, card
     assert [row['workspace'] for row in targets] == list(range(1, limit+1))
     assert len({row['y'] for row in targets}) == 2, targets
     assert all(row['width'] >= 28 and row['height'] >= 22
@@ -339,7 +385,16 @@ def exercise_compact(desk, a11y, limit, record):
                      for row in desk.state()['windows']), 'dropping moves the original window to workspace 16')
     assert desk.state()['workspaces']['active'] == '1'
     record('the compact drop grid wraps, displays both digits and accepts a real drop on workspace 16',
-           targets=targets, drag=drag, digits=digits, screenshot=screenshot)
+           targets=targets, drag=drag, card=card, digits=digits, screenshot=screenshot)
+    wait(lambda: page(2), 'moving a window preserves the current workspace page')
+    press(last)
+    wait(lambda: not desk.state().get('overview') and desk.state()['workspaces']['active'] == str(limit)
+         and any(row['id'] == moved and row['visible'] for row in desk.state()['windows']),
+         'the last page activates desktop 16 with the original window visible')
+    desk.send('key', 'Super_L+F9')
+    reopened = wait(lambda: page(2, active=limit), 'reopening lands on the current desktop page')
+    record('the short panel pages through workspaces and reopens on the active workspace page',
+           first=initial, last=final_page, reopened=reopened)
 
 
 def main():

@@ -1799,7 +1799,7 @@ impl Luma {
                 self.screen_keyboard
                     .panel_size(inset.size, self.bottom_dock_clearance())
             } else if overview {
-                self.overview_status_size(geometry.size.w)
+                self.overview_status_size(geometry.size)
             } else {
                 self.dock_bounds(geometry).size.into()
             };

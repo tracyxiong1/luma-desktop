@@ -38,6 +38,18 @@ Window {
     property string publishedAnnouncement: ""
     property string publishedRevision: ""
     property var workspaceIds: []
+    property int workspacePage: 0
+    readonly property int workspacePageSize: model.workspace_page_size || 0
+    readonly property int workspacePages: workspacePageSize ? Math.ceil(workspaceIds.length / workspacePageSize) : 1
+    readonly property var displayedWorkspaces: workspacePageSize
+        ? workspaceIds.slice(workspacePage * workspacePageSize, (workspacePage + 1) * workspacePageSize)
+        : workspaceIds
+
+    function resetWorkspacePage() {
+        const active = workspaceIds.indexOf(model.active_workspace)
+        workspacePage = workspacePageSize && active >= 0 ? Math.floor(active / workspacePageSize) : 0
+    }
+    onWorkspacePageSizeChanged: resetWorkspacePage()
 
     function publishNotification() {
         if (!visible || !presented) return
@@ -62,19 +74,25 @@ Window {
     onAnnouncementChanged: refreshNotification()
     function refreshWorkspaceIds() {
         const ids = model.workspaces || []
-        if (workspaceIds.length !== ids.length || workspaceIds.some((id, index) => id !== ids[index]))
+        if (workspaceIds.length !== ids.length || workspaceIds.some((id, index) => id !== ids[index])) {
             workspaceIds = ids
+            resetWorkspacePage()
+        }
     }
     onModelChanged: {
         refreshWorkspaceIds()
         Qt.callLater(refreshNotification)
     }
     Component.onCompleted: refreshWorkspaceIds()
-    onVisibleChanged: if (!visible) {
-        presented = false
-        captionVisible = false
-        publishedAnnouncement = ""
-        publishedRevision = ""
+    onVisibleChanged: {
+        if (visible) {
+            resetWorkspacePage()
+        } else {
+            presented = false
+            captionVisible = false
+            publishedAnnouncement = ""
+            publishedRevision = ""
+        }
     }
     onFrameSwapped: {
         if (visible && !presented) {
@@ -109,6 +127,25 @@ Window {
         onVisibleChanged: if (!visible) cancelPress()
         Component.onDestruction: cancelPress()
         Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision, workspaceId)
+    }
+
+    component WorkspacePageButton: Button {
+        required property int direction
+        readonly property int destination: status.workspacePage + direction
+        focusPolicy: Qt.NoFocus
+        visible: status.workspacePageSize > 0
+        enabled: visible && destination >= 0 && destination < status.workspacePages
+        Layout.minimumWidth: 28
+        Layout.preferredWidth: 28
+        Layout.maximumWidth: 28
+        Layout.preferredHeight: 28
+        function turnPage() {
+            if (enabled) status.workspacePage = destination
+        }
+        onClicked: turnPage()
+        Accessible.onPressAction: {
+            if (status.bridge.canPageOverviewAccessible(status.publishedRevision)) turnPage()
+        }
     }
 
     Rectangle {
@@ -186,31 +223,44 @@ Window {
                     Accessible.name: qsTr("Close overview")
                 }
             }
-            GridLayout {
-                visible: workspaceButtons.count > 0
+            RowLayout {
+                visible: status.workspaceIds.length > 0
                 Layout.alignment: Qt.AlignHCenter
-                columns: status.model.workspace_columns || 1
-                columnSpacing: 4
-                rowSpacing: 4
-                Repeater {
-                    id: workspaceButtons
-                    model: status.workspaceIds
-                    delegate: OverviewButton {
-                        required property string modelData
-                        workspaceId: modelData
-                        operation: "switch_workspace"
-                        text: modelData
-                        clip: true
-                        font.pixelSize: theme.tokens.font.caption
-                        Layout.preferredWidth: 28
-                        Layout.preferredHeight: 28
-                        Layout.minimumWidth: 28
-                        Layout.maximumWidth: 28
-                        readonly property bool current: status.model.active_workspace === workspaceId
-                        enabled: status.publishedRevision.length > 0 && !current
-                        Accessible.name: current ? qsTr("Current workspace %1").arg(workspaceId)
-                                                 : qsTr("Switch to workspace %1").arg(workspaceId)
+                spacing: 4
+                WorkspacePageButton {
+                    direction: -1
+                    text: "‹"
+                    Accessible.name: qsTr("Previous workspace page")
+                }
+                GridLayout {
+                    columns: status.workspacePageSize || status.model.workspace_columns || 1
+                    Layout.preferredWidth: status.workspacePageSize ? status.workspacePageSize * 32 - 4 : -1
+                    columnSpacing: 4
+                    rowSpacing: 4
+                    Repeater {
+                        model: status.displayedWorkspaces
+                        delegate: OverviewButton {
+                            required property string modelData
+                            workspaceId: modelData
+                            operation: "switch_workspace"
+                            text: modelData
+                            clip: true
+                            font.pixelSize: theme.tokens.font.caption
+                            Layout.preferredWidth: 28
+                            Layout.preferredHeight: 28
+                            Layout.minimumWidth: 28
+                            Layout.maximumWidth: 28
+                            readonly property bool current: status.model.active_workspace === workspaceId
+                            enabled: status.publishedRevision.length > 0 && !current
+                            Accessible.name: current ? qsTr("Current workspace %1").arg(workspaceId)
+                                                     : qsTr("Switch to workspace %1").arg(workspaceId)
+                        }
                     }
+                }
+                WorkspacePageButton {
+                    direction: 1
+                    text: "›"
+                    Accessible.name: qsTr("Next workspace page")
                 }
             }
         }

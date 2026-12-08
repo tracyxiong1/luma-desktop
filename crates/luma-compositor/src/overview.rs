@@ -15,6 +15,8 @@ use crate::{ime_gate::KeyEvent, Luma};
 const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
 const STATUS_HEIGHT: i32 = 62;
+const COMPACT_STATUS_HEIGHT: i32 = 48;
+const SHORT_OUTPUT_HEIGHT: i32 = 320;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
 const KEY_HOME: u32 = 110;
 const KEY_END: u32 = 115;
@@ -23,14 +25,27 @@ const WORKSPACE_STRIP_BOTTOM: i32 = 5;
 const WORKSPACE_TARGET_MIN_WIDTH: i32 = 28;
 const WORKSPACE_TARGET_MIN_HEIGHT: i32 = 22;
 
-fn status_layout(output_width: i32, workspaces: usize) -> ((i32, i32), i32) {
-    let width = (output_width - 32).clamp(1, 560);
+struct StatusLayout {
+    size: Size<i32, Logical>,
+    columns: i32,
+    page_size: i32,
+}
+
+fn status_layout(output: Size<i32, Logical>, workspaces: usize) -> StatusLayout {
+    let width = (output.w - 32).clamp(1, 560);
     let columns = ((width - 32) / WORKSPACE_BUTTON_PITCH).max(1);
     let rows = workspaces.div_ceil(columns as usize) as i32;
-    (
-        (width, STATUS_HEIGHT + rows * WORKSPACE_BUTTON_PITCH),
+    let paged = rows > 1 && columns > 2 && output.h < SHORT_OUTPUT_HEIGHT;
+    let height = if paged {
+        COMPACT_STATUS_HEIGHT + WORKSPACE_BUTTON_PITCH
+    } else {
+        STATUS_HEIGHT + rows * WORKSPACE_BUTTON_PITCH
+    };
+    StatusLayout {
+        size: (width, height).into(),
         columns,
-    )
+        page_size: if paged { columns - 2 } else { 0 },
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,8 +215,7 @@ impl Board {
         let mut area = self.area();
         let strip = self.workspace_strip().map_or(0, |strip| strip.height());
         let status = if self.viewport.primary {
-            let ((_, height), _) = status_layout(area.size.w, self.targets.len());
-            height + crate::window_layout::DOCK_MARGIN
+            status_layout(area.size, self.targets.len()).size.h + crate::window_layout::DOCK_MARGIN
         } else {
             0
         };
@@ -454,13 +468,13 @@ pub(crate) enum OverviewAction {
 }
 
 impl Luma {
-    pub(crate) fn overview_status_size(&self, output_width: i32) -> (i32, i32) {
+    pub(crate) fn overview_status_size(&self, output_size: Size<i32, Logical>) -> (i32, i32) {
         let count = self
             .overview
             .scene
             .as_ref()
             .map_or(0, |scene| scene.workspace_ids.len());
-        status_layout(output_width, count).0
+        status_layout(output_size, count).size.into()
     }
 
     fn overview_viewports(&self) -> impl Iterator<Item = (&Output, Viewport)> {
@@ -1059,10 +1073,7 @@ impl Luma {
 
     pub(crate) fn overview_summary(&self, windows: &[Value]) -> Option<Value> {
         let scene = self.overview.scene.as_ref()?;
-        let (_, columns) = status_layout(
-            scene.boards.first()?.area().size.w,
-            scene.workspace_ids.len(),
-        );
+        let layout = status_layout(scene.boards.first()?.area().size, scene.workspace_ids.len());
         let workspace_ids: Vec<_> = scene
             .workspace_ids
             .iter()
@@ -1107,7 +1118,7 @@ impl Luma {
             json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},
             "revision": self.overview.revision.to_string(),
             "workspaces":workspace_ids, "active_workspace":self.workspaces.active.to_string(),
-            "workspace_columns":columns,
+            "workspace_columns":layout.columns, "workspace_page_size":layout.page_size,
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
     }
