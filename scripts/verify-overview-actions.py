@@ -256,6 +256,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-workspaces', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -274,17 +275,26 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
     profile = base/'profile'
-    flags = ('--profile', args.profile)
-    if args.compact_workspaces:
-        limit = 16
-        journal = profile/'state/workspaces.json'
-        SessionProfile(profile).close()
-        journal.write_text(json.dumps(dict(version=1, ids=list(range(1, limit+1)), active=1, next=limit+1)))
-        journal.chmod(0o600)
-        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     try:
-        with helpers.launch(run, home, profile, remote=args.remote_input, extra_args=flags, demo=not args.compact_workspaces,
-                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+        product, bundle, launch = ROOT, None, helpers.launch
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        flags = ('--profile', bundle['profile'] if bundle else args.profile)
+        if args.compact_workspaces:
+            limit = 16
+            journal = profile/'state/workspaces.json'
+            SessionProfile(profile).close()
+            journal.write_text(json.dumps(dict(version=1, ids=list(range(1, limit+1)), active=1, next=limit+1)))
+            journal.chmod(0o600)
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+        with launch(run, home, profile, remote=args.remote_input, extra_args=flags,
+                    demo=not args.compact_workspaces,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
