@@ -51,6 +51,8 @@ pub(crate) struct Card {
     pub(crate) border: Id,
     pub(crate) selected_border: Id,
     pub(crate) backdrop: Id,
+    pub(crate) workspace_badge: Id,
+    pub(crate) workspace_label: Id,
 }
 
 #[derive(Clone, Copy)]
@@ -107,13 +109,17 @@ impl WorkspaceTarget {
             highlighted: Id::new(),
             backdrop: Id::new(),
             label: Id::new(),
-            digits: workspace
-                .to_string()
-                .bytes()
-                .map(|digit| usize::from(digit - b'0'))
-                .collect(),
+            digits: workspace_digits(workspace),
         }
     }
+}
+
+pub(crate) fn workspace_digits(workspace: u64) -> Vec<usize> {
+    workspace
+        .to_string()
+        .bytes()
+        .map(|digit| usize::from(digit - b'0'))
+        .collect()
 }
 
 pub(crate) struct Board {
@@ -234,6 +240,10 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    pub(crate) fn is_dock_application(&self) -> bool {
+        self.scope == Scope::DockApplication
+    }
+
     fn board_at(&self, position: Point<f64, Logical>) -> Option<&Board> {
         self.boards
             .iter()
@@ -593,6 +603,8 @@ impl Luma {
                         border: Id::new(),
                         selected_border: Id::new(),
                         backdrop: Id::new(),
+                        workspace_badge: Id::new(),
+                        workspace_label: Id::new(),
                     })
                 })
                 .collect(),

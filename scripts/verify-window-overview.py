@@ -427,6 +427,26 @@ def exercise(desk, backend, record):
     paint = pixel_check('dock-overview-across-workspaces',
                         [('first', slot(model, replacement), 2), ('second', slot(model, second), 1)])
 
+    def workspace_badges():
+        image = capture(desk.session['display'], desk.session['xauthority'],
+                        run/'dock-overview-workspace-badges.png', desk.session['host_window'])
+        result = []
+        for identity, workspace in ((replacement, 1), (second, 2)):
+            card = slot(model, identity)
+            left, top = card['x'] + card['width'] - 28, card['y'] + 8
+
+            def pixel(x, y):
+                return image.getpixel((round((left+x)*scale), round((top+y)*scale)))
+
+            background, first, center = pixel(2, 2), pixel(6, 4), pixel(9, 4)
+            if not (max(background) < 45 and min(center) > 205
+                    and (first == background if workspace == 1 else min(first) > 205)):
+                return None
+            result.append(dict(workspace=workspace, background=background, glyph=[first, center]))
+        return result
+
+    badges = wait(workspace_badges, 'both cards paint their own workspace number before pointer selection')
+
     def hover_card(identity, desktop):
         desk.send('mousemove', *point(slot(model, identity)))
 
@@ -448,7 +468,7 @@ def exercise(desk, backend, record):
     wait(lambda: overview() is None and workspace() == '1' and active() == note,
          'Escape leaves the source workspace and editor focused')
     record('the Dock previews the same application across desktops without leaving the source workspace',
-           pixels=paint, slots=model['slots'], hovered=hovered)
+           pixels=paint, slots=model['slots'], hovered=hovered, badges=badges)
 
     open_dock_app_overview(second)
     desk.send('key', 'Return')

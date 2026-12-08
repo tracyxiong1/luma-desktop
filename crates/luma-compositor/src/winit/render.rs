@@ -933,6 +933,17 @@ fn overview_elements(
         fill(elements, id, pixels, color);
     }
     let dragged_slot = scene.dragged_slot();
+    let show_workspace_badges = scene.is_dock_application() && {
+        let mut workspaces = scene
+            .slots
+            .iter()
+            .flatten()
+            .filter(|card| !window_scene.omits(&card.window))
+            .filter_map(|card| state.window_workspace(&card.window));
+        workspaces
+            .next()
+            .is_some_and(|first| workspaces.any(|workspace| workspace != first))
+    };
     for (local, &slot) in board.slots.iter().enumerate() {
         let Some(card) = scene.slots[slot]
             .as_ref()
@@ -946,6 +957,27 @@ fn overview_elements(
         }
         let pixels = physical(rect);
         let inner = inset(pixels, (3.0 * scale).round() as i32);
+        if show_workspace_badges {
+            if let Some(workspace) = state.window_workspace(&card.window) {
+                let digits = crate::overview::workspace_digits(workspace);
+                if let Some(badge) = overview_workspace_badge(rect, digits.len()) {
+                    overview_label(&digits, badge, |segment| {
+                        fill(
+                            elements,
+                            &card.workspace_label,
+                            physical(segment),
+                            [0.87, 0.91, 0.96, 1.0],
+                        );
+                    });
+                    fill(
+                        elements,
+                        &card.workspace_badge,
+                        physical(badge),
+                        [0.07, 0.09, 0.14, 1.0],
+                    );
+                }
+            }
+        }
         if dragged_slot != Some(slot) {
             append_thumbnail(state, renderer, &card.window, inner, clip, elements);
         }
@@ -963,6 +995,24 @@ fn overview_elements(
         clip,
         [0.035, 0.044, 0.066, 1.0],
     );
+}
+
+fn overview_workspace_badge(
+    card: Rectangle<i32, Logical>,
+    digits: usize,
+) -> Option<Rectangle<i32, Logical>> {
+    const INSET: i32 = 8;
+    const HEIGHT: i32 = 21;
+    let glyph_columns = digits as i32 * 4 - 1;
+    let available = card.size.w - 2 * INSET;
+    if available < glyph_columns + 8 || card.size.h < HEIGHT + 2 * INSET {
+        return None;
+    }
+    let width = (glyph_columns * 3 + 8).max(20).min(available);
+    Some(Rectangle::new(
+        card.loc + Point::from((card.size.w - INSET - width, INSET)),
+        (width, HEIGHT).into(),
+    ))
 }
 
 /// Workspace numbers fit into the compositor's compact drop targets. Each
