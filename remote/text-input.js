@@ -16,6 +16,7 @@ export class TextInputPanel {
     this.healthy = healthy;
     this.button = document.querySelector('#local-text-open');
     this.dialog = document.querySelector('#local-text-panel');
+    this.body = this.dialog.querySelector('.dialog-body');
     this.closeButton = document.querySelector('#local-text-close');
     this.field = document.querySelector('#local-text');
     this.count = document.querySelector('#local-text-count');
@@ -79,10 +80,18 @@ export class TextInputPanel {
       bytes === 0 || bytes > this.limit;
     this.reselect.hidden = !this.edit?.canReselect || bytes === 0;
     this.reselect.disabled = !this.ready || this.composing;
+    this.submit.hidden = !this.reselect.hidden;
   }
 
   dismiss() {
     if (!this.edit?.submitting) this.close({ refocus: true });
+  }
+
+  showError(edit, message, fallback) {
+    edit.canReselect = reselectErrors.has(message);
+    this.status.textContent = errors[message] ?? fallback;
+    this.render();
+    this.body.scrollTop = this.body.scrollHeight;
   }
 
   async request(edit, operation, text) {
@@ -116,9 +125,7 @@ export class TextInputPanel {
       this.field.focus();
     } catch (error) {
       if (this.edit !== edit) return;
-      edit.canReselect = reselectErrors.has(error.message);
-      this.status.textContent = errors[error.message] ?? '无法打开远端输入框。';
-      this.render();
+      this.showError(edit, error.message, '无法打开远端输入框。');
     }
   }
 
@@ -142,9 +149,7 @@ export class TextInputPanel {
       if (!confirmed) {
         if (error.message !== 'text_input_invalid') edit.ticket = null;
         edit.submitting = false;
-        edit.canReselect = reselectErrors.has(error.message);
-        this.status.textContent = known ?? '无法确认是否已插入，请核对远端文本。';
-        this.render();
+        this.showError(edit, error.message, '无法确认是否已插入，请核对远端文本。');
         return;
       }
     }

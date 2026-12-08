@@ -374,7 +374,7 @@ def exercise(view, browser, record, use_system_ime):
     expect(field).to_have_value('改选🙂')
     expect(submit).to_be_disabled()
     read(qt_log, '你好')
-    reselect = page.get_by_role('button', name='选输入框并保留草稿')
+    reselect = page.locator('#local-text-reselect')
     expect(reselect).to_be_visible()
     reselect.focus()
     page.keyboard.press('Enter')
@@ -525,6 +525,69 @@ def exercise(view, browser, record, use_system_ime):
     assert view.text_input('receipt', ticket=receipt_ticket) == (200, {'committed': False})
     read(qt_log, '你好核对🙂保留🙂')
     record('a new connection cannot claim the old connection receipt')
+
+    expected = '你好核对🙂保留🙂'
+    focus(QT_NOTE, None)
+    page.keyboard.press('Control+End')
+    panel = page.locator('#local-text-panel')
+    body = panel.locator('.dialog-body')
+    count = panel.locator('#local-text-count')
+
+    def pointer_reachable(element):
+        return element.evaluate('''element => {
+            const box = element.getBoundingClientRect();
+            return element.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
+        }''')
+
+    for width, height in ((220, 125), (320, 150)):
+        page.set_viewport_size({'width': width, 'height': height})
+        field = view.open_editor()
+        draft = ''.join(f'\n第 {line} 行 🙂' for line in range(1, 11))
+        field.fill(draft)
+        expect(count).to_contain_text(f'{len(draft.encode())} / ')
+        expect(submit).to_be_enabled()
+        before = dialog_action_layout(submit)
+        assert before['actionHit'] and before['closeHit'] and pointer_reachable(count), before
+
+        field.hover()
+        field.evaluate('field => { field.scrollTop = 0; }')
+        page.mouse.wheel(0, 480)
+        scroll = wait(lambda: field.evaluate('field => field.scrollTop'),
+                      'the multiline textarea scrolls in the short viewer', 3)
+        assert dialog_action_layout(submit) == before
+
+        if width == 220:
+            view.submit_with_changed_ticket()
+            status = page.locator('#local-text-status')
+            expect(status).to_have_text('远端输入框已失效。')
+            expect(field).to_have_value(draft)
+            expect(submit).to_be_disabled()
+            assert pointer_reachable(status) and pointer_reachable(reselect)
+            reselect.click()
+            expect(panel).to_be_hidden()
+            read(qt_log, expected)
+            field = view.open_editor()
+            expect(field).to_have_value(draft)
+            expect(submit).to_be_enabled()
+            assert dialog_action_layout(submit) == before
+            record('the 220×125 dialog keeps a multiline draft while reselecting the remote field')
+
+        body.evaluate('body => { body.scrollTop = 0; }')
+        box = body.bounding_box()
+        page.mouse.move(box['x'] + 3, box['y'] + box['height'] / 2)
+        page.mouse.wheel(0, 480)
+        panel_scroll = wait(lambda: body.evaluate('body => body.scrollTop'),
+                            'the dialog content scrolls in the short viewer', 3)
+        assert body.evaluate('body => body.scrollWidth === body.clientWidth')
+        assert dialog_action_layout(submit) == before
+        assert pointer_reachable(count)
+        view.submit()
+        expected += draft
+        read(qt_log, expected)
+        record('a short dialog keeps Insert, Close and the byte count reachable during multiline editing',
+               viewport=[width, height], textarea_scroll=scroll, dialog_scroll=panel_scroll, layout=before)
+    page.set_viewport_size(viewport)
+    assert view.window(QT_NOTE)['id'] == original_window
 
     assert view.generation()==clipboard_generation and not view.errors, view.errors
     record('retirement clears the browser draft and the new lease preserves the original editor')

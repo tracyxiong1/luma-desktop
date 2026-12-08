@@ -101,12 +101,12 @@
   <div class="dialog-body">
     <label for="local-text">要插入到远端输入框的文本</label>
     <textarea id="local-text" rows="4" spellcheck="false" autocomplete="off" disabled></textarea>
-    <div class="text-actions">
-      <span id="local-text-count"></span>
-      <button id="local-text-submit" type="button" disabled>插入</button>
-    </div>
     <p id="local-text-status" role="status"></p>
-    <button id="local-text-reselect" type="button" hidden>选输入框并保留草稿</button>
+  </div>
+  <div class="local-text-actions">
+    <span id="local-text-count"></span>
+    <button id="local-text-submit" type="button" disabled>插入</button>
+    <button id="local-text-reselect" type="button" hidden>重选并保留草稿</button>
   </div>
 </dialog>
 <dialog id="clipboard-panel" aria-labelledby="clipboard-title">
