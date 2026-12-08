@@ -234,6 +234,19 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    fn board_at(&self, position: Point<f64, Logical>) -> Option<&Board> {
+        self.boards
+            .iter()
+            .find(|board| board.area().to_f64().contains(position))
+    }
+
+    fn card_at(&self, board: &Board, position: Point<f64, Logical>) -> Option<usize> {
+        board.slots.iter().enumerate().find_map(|(local, &slot)| {
+            (self.slots[slot].is_some() && board.rect(local).to_f64().contains(position))
+                .then_some(slot)
+        })
+    }
+
     fn card_rect(&self, slot: usize) -> Option<Rectangle<i32, Logical>> {
         self.boards.iter().find_map(|board| {
             board
@@ -818,17 +831,34 @@ impl Luma {
         let Some(scene) = self.overview.scene.as_mut() else {
             return;
         };
-        let Some(press) = scene.press.as_mut() else {
-            return;
-        };
         // Crossing out of the host canvas cannot leave an earlier drop target armed.
         let Some(position) = position else {
             scene.press = None;
             return;
         };
-        let delta = position - press.start;
-        press.moved |= delta.x.hypot(delta.y) >= DRAG_DISTANCE;
-        press.hover = Some(position);
+        if let Some(press) = scene.press.as_mut() {
+            let delta = position - press.start;
+            press.moved |= delta.x.hypot(delta.y) >= DRAG_DISTANCE;
+            press.hover = Some(position);
+            return;
+        }
+        if scene.scope != Scope::DockApplication
+            || !self.pressed_pointer_buttons.is_empty()
+            || self
+                .seat
+                .get_pointer()
+                .is_some_and(|pointer| pointer.current_location() == position)
+        {
+            return;
+        }
+        if let Some(slot) = scene
+            .board_at(position)
+            .and_then(|board| scene.card_at(board, position))
+            .filter(|slot| *slot != scene.selected)
+        {
+            scene.selected = slot;
+            self.overview_changed();
+        }
     }
 
     pub(crate) fn overview_key(&mut self, code: u32, logo: bool, shift: bool) {
@@ -892,17 +922,9 @@ impl Luma {
         let Some(scene) = self.overview.scene.as_mut() else {
             return true;
         };
-        let board = scene
-            .boards
-            .iter()
-            .find(|board| board.area().to_f64().contains(position));
+        let board = scene.board_at(position);
         let target = board.and_then(|board| board.workspace_at(position));
-        let hit = board.and_then(|board| {
-            board.slots.iter().enumerate().find_map(|(local, &slot)| {
-                (scene.slots[slot].is_some() && board.rect(local).to_f64().contains(position))
-                    .then_some(slot)
-            })
-        });
+        let hit = board.and_then(|board| scene.card_at(board, position));
         if state == ButtonState::Pressed {
             if scene.press.is_some() {
                 return true;

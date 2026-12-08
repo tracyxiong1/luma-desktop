@@ -426,12 +426,29 @@ def exercise(desk, backend, record):
          'the selected window exposes its workspace label')
     paint = pixel_check('dock-overview-across-workspaces',
                         [('first', slot(model, replacement), 2), ('second', slot(model, second), 1)])
+
+    def hover_card(identity, desktop):
+        desk.send('mousemove', *point(slot(model, identity)))
+
+        def selected():
+            view = overview()
+            summary = (desk.state().get('overview') or {}).get('selection') or {}
+            if (view and view['slots'][view['selected_slot']]['window'] == identity
+                    and summary.get('workspace') == desktop):
+                return summary
+            return None
+
+        selection = wait(selected, 'pointer hover selects the card and publishes its destination desktop')
+        assert workspace() == '1' and active() == note and window(second)['minimized']
+        return selection
+
+    hovered = [hover_card(replacement, '1'), hover_card(second, '2')]
     assert workspace() == '1' and active() == note
     desk.send('key', 'Escape')
     wait(lambda: overview() is None and workspace() == '1' and active() == note,
          'Escape leaves the source workspace and editor focused')
     record('the Dock previews the same application across desktops without leaving the source workspace',
-           pixels=paint, slots=model['slots'])
+           pixels=paint, slots=model['slots'], hovered=hovered)
 
     open_dock_app_overview(second)
     desk.send('key', 'Return')
