@@ -1929,6 +1929,13 @@ impl Luma {
                 let mut value = old_windows.next().unwrap_or_else(|| json!({}));
                 let modal_target = self.modal_target(window);
                 let can_center = self.can_center_window(window);
+                let visible = self.window_is_presented(window);
+                let presentation = visible.then(|| self.presentation_fit(window)).flatten().map(|fit| {
+                    let origin = fit.project(location.to_f64());
+                    json!({"x":origin.x, "y":origin.y, "scale":fit.scale,
+                           "width":f64::from(geometry.size.w) * fit.scale,
+                           "height":f64::from(geometry.size.h) * fit.scale})
+                });
                 update_window_fields!(value, windows_changed, {"id":id, "app_id":app_id.chars().take(512).collect::<String>(),
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
@@ -1948,7 +1955,7 @@ impl Luma {
                 "mapped":self.mapped_windows.contains(window),
                 "minimized":self.minimized_windows.contains_key(window),
                 "restoring":self.restoring_windows.contains_key(window),
-                "visible":self.window_is_presented(window),
+                "visible":visible,
                 "workspace":self.window_workspace(window).map(|id|id.to_string()),
                 "maximized":maximized,
                 "maximized_horizontal":maximized_axes.0,
@@ -1966,6 +1973,7 @@ impl Luma {
                 "active":self.active_window.as_ref() == Some(window)});
                 windows_changed |= update_field(&mut value, "geometry_offset",
                     json!({"x":geometry.loc.x,"y":geometry.loc.y}));
+                windows_changed |= update_optional_field(&mut value, "presentation", presentation);
                 windows_changed |= update_optional_field(&mut value, "requested_mode", requested_mode);
                 let x11_owner = self.window_owners.window_snapshot(window);
                 let has_x11_owner = x11_owner.is_object();

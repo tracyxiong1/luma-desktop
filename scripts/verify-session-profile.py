@@ -148,8 +148,11 @@ class Desktop:
     def click(self, window, box):
         scale = self.state()['outputs'][0]['scale']
         offset = window['geometry_offset']
-        self.send('mousemove', round((window['x']-offset['x']+box['x']+box['width']/2)*scale),
-                  round((window['y']-offset['y']+box['y']+box['height']/2)*scale), 'click', 1)
+        displayed = window.get('presentation', window)
+        fit = displayed.get('scale', 1)
+        x = displayed['x'] + (box['x'] + box['width']/2 - offset['x']) * fit
+        y = displayed['y'] + (box['y'] + box['height']/2 - offset['y']) * fit
+        self.send('mousemove', round(x*scale), round(y*scale), 'click', 1)
 
     def open_app(self, name, app_id, *, desktop_id=None):
         self.request_app(desktop_id or app_id+'.desktop')
