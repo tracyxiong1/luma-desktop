@@ -12,6 +12,7 @@ import tempfile
 from appearance_preferences import Preferences
 from control_client import ControlClient
 from profile_record import write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -119,6 +120,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--bottom-dock', action='store_true', help='use the default Dock and a fitted Notes window')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='notes-find-', dir=ROOT/'.local/verification'))
     home, profile, run = (base/name for name in ('home','profile','session'))
@@ -141,19 +143,35 @@ def main():
         print(name, flush=True)
 
     try:
-        with HELPERS.launch(run, home, profile, demo=False, remote=args.remote_input,
-                            extra_args=('--profile','release'),
-                            extra_env={'LUMA_VERIFY_NOTE_DIGEST':'1'}) as (process, session), ControlClient(session['runtime']) as control:
+        launch, bundle, profile_name = HELPERS.launch, None, 'release'
+        if args.installed_bundle:
+            product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            profile_name = bundle['profile']
+            result['installed_bundle'] = bundle
+            paths = ('shell/Probe.qml', 'shell/note_document.py', 'shell/main.py')
+            result['installed_sources'] = {path: sha256((product/path).read_bytes()).hexdigest() for path in paths}
+            assert all(result['installed_sources'][path] == sources[path] for path in paths)
+        with launch(run, home, profile, demo=False, remote=args.remote_input,
+                    extra_args=('--profile', profile_name),
+                    extra_env={'LUMA_VERIFY_NOTE_DIGEST':'1'}) as (process, session), ControlClient(session['runtime']) as control:
             result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                proof['verify_compositor'](session, product, bundle)
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 desk = HELPERS.Desktop(run, session, control, remote)
                 wait(lambda: desk.state()['dock_position'] == position, 'the Dock preference is applied')
                 exercise(desk, home/'Agenda.txt', record, bottom_dock=args.bottom_dock)
+                if bundle:
+                    proof['verify_qt'](desk.window(NOTES['APP'])['pid'], product, 'shell/main.py')
             finally:
                 if remote:
                     remote.close(control)
         assert process.returncode == 0 and list(map(path_identity, refs)) == before
+        if bundle:
+            assert Releases(Path(args.installed_bundle[0])).validate(bundle['name']) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
