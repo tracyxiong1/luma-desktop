@@ -297,28 +297,43 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                     assert chosen['window']==str(window_id)
                     if chosen['operation']==operation:
                         if pointer:
-                            def in_view():
+                            def presented_pointer_target():
                                 current_menu = menu()
-                                if not current_menu or current_menu['opening'] != opening:
+                                if (not current_menu or current_menu['opening'] != opening
+                                        or not current_menu['native_focused']):
                                     return None
-                                return next((control for control in current_menu['state_controls']
-                                             if control['operation'] == operation
-                                             and control['window'] == str(window_id)
-                                             and control['focused'] and control['in_view']
-                                             and control['geometry']['enabled']), None)
-                            chosen = wait(in_view, 'the original state button is visible after scrolling')
+                                button = next((item for item in current_menu['state_controls']
+                                               if item['operation'] == operation
+                                               and item['window'] == str(window_id)
+                                               and item['focused'] and item['in_view']
+                                               and item['geometry']['enabled']), None)
+                                if not button:
+                                    return None
+                                state = control.state()['state']
+                                shell = next((w for w in state['windows'] if w['shell_panel'] == 'dock'
+                                              and w['mapped'] and w['visible'] and w['buffer']), None)
+                                popup = control.request('metrics').get('shell_popup_geometry')
+                                if not shell or not popup:
+                                    return None
+                                rect = button['geometry']
+                                offset = shell['geometry_offset']
+                                x = shell['x'] - offset['x'] + rect['x']
+                                y = shell['y'] - offset['y'] + rect['y']
+                                if not (popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
+                                        and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
+                                    return None
+                                scale = state['outputs'][0]['scale']
+                                return dict(x=round((x + rect['width']/2)*scale),
+                                            y=round((y + rect['height']/2)*scale),
+                                            scale=scale, dock=shell['id'], control=button, popup=popup)
+
+                            pointer_attempt = wait(presented_pointer_target,
+                                                   'the original state button fits the presented native popup')
+                            chosen = pointer_attempt['control']
                         if inspect_action is not None:
                             inspect_action(chosen)
                         if pointer:
-                            rect = chosen['geometry']
-                            now = control.state()['state']
-                            shell = next(w for w in now['windows'] if w['shell_panel']=='dock' and w['mapped'])
-                            scale = now['outputs'][0]['scale']
-                            offset = shell['geometry_offset']
-                            x = round((shell['x']-offset['x']+rect['x']+rect['width']/2)*scale)
-                            y = round((shell['y']-offset['y']+rect['y']+rect['height']/2)*scale)
-                            pointer_attempt = dict(x=x, y=y, scale=scale, dock=shell['id'], control=chosen)
-                            send_input('mousemove', x, y, 'click', 1)
+                            send_input('mousemove', pointer_attempt['x'], pointer_attempt['y'], 'click', 1)
                         else:
                             send_input('key','Return')
                         break
@@ -359,7 +374,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                 raise
             return dict(window=window_id, expected_focus=expected, application=application,
                         opening=opening, dock_visited=visited, menu_visited=selected,
-                        operation=operation, pointer=pointer,
+                        operation=operation, pointer=pointer, pointer_target=pointer_attempt,
                         method='Dock keyboard Super+F6 and native window menu',
                         window_action=diagnostic.get('window_actions',{}).get('last'))
         previous = focused['window']
