@@ -159,6 +159,8 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     wait(lambda: (commands/'keyboard').exists(), 'locker focused')
     stopped()
     expect(status).to_contain_text('桌面已锁定')
+    locked_close = page.evaluate('window.micClose')
+    assert locked_close == dict(code=4001, reason='microphone_locked', clean=True), locked_close
     button.click()
     expect(status).to_contain_text('桌面已锁定')
     stopped()
@@ -168,7 +170,8 @@ def exercise(root, desk, browser, source, destination, commands, log, record, fi
     wait(lambda: (commands/'unlocked').exists(), 'real unlock')
     assert not sink_input()
     start()
-    record('lock retires input and rejects a new stream until unlock and another click')
+    record('lock retires input with a clean close and rejects a new stream until unlock and another click',
+           locked_close=locked_close)
 
     former = desk.leases[-1]
     desk.reconnect()
@@ -535,6 +538,19 @@ def main():
                 result.update(browser=browser.browser.version, running_core_sha256=digest,
                               verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
                 browser.page.add_init_script('''(() => {
+                    const Socket = window.WebSocket;
+                    window.WebSocket = new Proxy(Socket, {
+                        construct(target, args) {
+                            const socket = Reflect.construct(target, args);
+                            if (new URL(args[0], location.href).pathname === '/microphone') {
+                                window.micClose = null;
+                                socket.addEventListener('close', event => {
+                                    window.micClose = {code: event.code, reason: event.reason, clean: event.wasClean};
+                                });
+                            }
+                            return socket;
+                        }
+                    });
                     const devices = navigator.mediaDevices;
                     if (!devices) return;
                     window.micRequests = 0;
@@ -599,9 +615,6 @@ def main():
                                 socket.addEventListener('message', () => {
                                     const since = sent.shift();
                                     if (since !== undefined) micAckRounds.push(performance.now() - since);
-                                });
-                                socket.addEventListener('close', event => {
-                                    window.micClose = {code: event.code, reason: event.reason};
                                 });
                                 const send = socket.send.bind(socket);
                                 socket.send = frame => {

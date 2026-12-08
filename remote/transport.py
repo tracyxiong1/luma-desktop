@@ -68,6 +68,27 @@ class BoundedWebSocket(CompatibleWebSocket):
         self.receipt_count = 0
         self.peer_close_frame = False
 
+    def close_gracefully(self, code, reason, timeout):
+        deadline = time.monotonic() + timeout
+        try:
+            while self.socket is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.settimeout(remaining)
+                try:
+                    self.shutdown(socket.SHUT_RDWR, code, reason)
+                    # Discard application frames while waiting for the peer's close.
+                    if self.recvmsg() is None:
+                        break
+                except (WebSocketWantReadError, WebSocketWantWriteError):
+                    continue
+        except (Expired, OSError):
+            pass
+        finally:
+            if self.socket is not None:
+                self._close()
+
     def handle_ping(self, data):
         # All writes go through one scheduler. Calling upstream pong() here
         # could interleave it with a partially written binary message.
