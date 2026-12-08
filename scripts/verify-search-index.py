@@ -15,6 +15,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from search_preferences import CACHE, STAGING
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -65,11 +66,12 @@ def lookup(desk, locations, names, *, hits, saved):
     return state
 
 
-def first_session(desk, preference, cache, record):
+def first_session(desk, preference, cache, record, product):
     names = [Path(path).name for path in (STABLE, EDITED, PRIVATE)]
     LOCATIONS['location_page'](desk)
     assert not LOCATIONS['read_settings'](desk.run)['search']['keeps_index']
-    lookup(desk, ALL, names, hits=0, saved=False)
+    initial = lookup(desk, ALL, names, hits=0, saved=False)
+    LOCATIONS['verify_worker'](initial['worker_pid'], product)
     close_launcher(desk)
     assert not cache.exists()
     record('document search stays memory-only for an existing profile until explicitly enabled')
@@ -90,7 +92,7 @@ def first_session(desk, preference, cache, record):
     record('real opt-in writes one private index and a newly opened Launcher reuses it unchanged')
 
 
-def stale_writer(desk, preference, cache, home):
+def stale_writer(desk, preference, cache, home, product):
     code = """import sys
 from pathlib import Path
 from search_index_cache import SearchIndexCache
@@ -106,7 +108,7 @@ cache.write = pause
 cache.save({(Path('Desktop'), 'Fixture.txt'): ((1, 2, 3, 4, 5, 6), 'obsolete fixture')})
 assert not cache.saved
 """
-    environment = dict(os.environ, PYTHONPATH=str(ROOT/'scripts'),
+    environment = dict(os.environ, PYTHONPATH=str(product/'scripts'),
                        XDG_CONFIG_HOME=str(preference.parent), XDG_STATE_HOME=str(cache.parent))
     with subprocess.Popen([sys.executable, '-c', code, str(home)], env=environment,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as writer:
@@ -127,7 +129,7 @@ assert not cache.saved
                 writer.kill()
 
 
-def reopened_session(desk, preference, cache, home, record):
+def reopened_session(desk, preference, cache, home, record, product):
     name = Path(STABLE).name
     lookup(desk, ALL, [name], hits=1, saved=True)
     assert cache_names(cache) == {name, Path(EDITED).name}
@@ -139,7 +141,8 @@ def reopened_session(desk, preference, cache, home, record):
     # A previous worker couldn't extract the UTF-16 document.
     older = [entry for entry in entries if json.loads(entry)[1] != name]
     cache.write_text('\n'.join([json.dumps(previous), *older])+'\n')
-    lookup(desk, ALL, [name], hits=0, saved=True)
+    migrated = lookup(desk, ALL, [name], hits=0, saved=True)
+    LOCATIONS['verify_worker'](migrated['worker_pid'], product)
     assert json.loads(cache.read_text().splitlines()[0])['version'] == 9
     assert cache_names(cache) == {name, Path(EDITED).name}
     close_launcher(desk)
@@ -173,7 +176,7 @@ def reopened_session(desk, preference, cache, home, record):
     close_launcher(desk)
     record('changing scope discards the old snapshot and the next index has only allowed files')
 
-    stale_writer(desk, preference, cache, home)
+    stale_writer(desk, preference, cache, home, product)
     record('turning persistence off removes the committed and staged indexes and a prior writer cannot restore them')
     keep_index(desk, preference, False)
     lookup(desk, remaining, [name], hits=0, saved=False)
@@ -185,6 +188,7 @@ def reopened_session(desk, preference, cache, home, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'search-index-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -214,6 +218,15 @@ def main():
         print(name, flush=True)
 
     try:
+        product, bundle, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = bundle
+            paths = ('scripts/file_search_worker.py', 'scripts/search_index_cache.py',
+                     'scripts/search_preferences.py', 'shell/file_search.py', 'settings/Search.qml')
+            result['installed_sources'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in paths}
+            assert all(result['installed_sources'][path] == result['source_sha256'][path] for path in paths)
         for stage in ('initial', 'reopened'):
             if stage == 'reopened':
                 edited = home/EDITED
@@ -222,21 +235,27 @@ def main():
                 os.utime(edited, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
                 (home/PRIVATE).chmod(0)
             run = base/stage
-            with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
+            with launch(run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
                 result['compositor_builds'].append(session['compositor_build']['sha256'])
+                if bundle:
+                    proof['verify_compositor'](session, product, bundle)
+                    proof['verify_qt'](session['shell_pid'], product, 'shell/main.py')
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         desk = SESSION['Desktop'](run, session, control, remote)
                         if stage == 'initial':
-                            first_session(desk, preference, cache, record)
+                            first_session(desk, preference, cache, record, product)
                         else:
-                            reopened_session(desk, preference, cache, home, record)
+                            reopened_session(desk, preference, cache, home, record, product)
                     finally:
                         if remote:
                             remote.close(control)
             assert proc.returncode == 0 and [path_identity(path) for path in refs] == before
         record('each isolated session cleans up and leaves the reference display untouched')
+        if bundle:
+            assert Releases(Path(args.installed_bundle[0])).validate(bundle['name']) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

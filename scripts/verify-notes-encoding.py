@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise encoded Notes documents and crash recovery through the editor."""
+import argparse
 from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF8
 from hashlib import sha256
 import json
@@ -9,6 +10,7 @@ import runpy
 import time
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -35,6 +37,9 @@ def append(desk, text):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'notes-encoding-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -51,17 +56,32 @@ def main():
     sources = NOTES['sources']()
     sources['scripts/verify-notes-encoding.py'] = sha256(Path(__file__).read_bytes()).hexdigest()
     result = dict(passed=False, source_sha256=sources, checks=[], core_builds=[])
+    launch, bundle = HELPERS.launch, None
+
+    def verify_session(session, window):
+        result['core_builds'].append(session['compositor_build']['sha256'])
+        if bundle:
+            proof['verify_compositor'](session, product, bundle)
+            proof['verify_qt'](window['pid'], product, 'shell/main.py')
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
 
     try:
+        if args.installed_bundle:
+            product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            options['extra_args'] = ('--profile', bundle['profile'])
+            result['installed_bundle'] = bundle
+            paths = ('shell/note_document.py', 'shell/notes_windows.py', 'shell/Probe.qml', 'shell/main.py')
+            result['installed_sources'] = {path: sha256((product/path).read_bytes()).hexdigest() for path in paths}
+            assert all(result['installed_sources'][path] == sources[path] for path in paths)
         run = base/'native'
-        with HELPERS.launch(run, home, profile, **options) as (process, session), ControlClient(session['runtime']) as control:
-            result['core_builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, **options) as (process, session), ControlClient(session['runtime']) as control:
             desk = HELPERS.Desktop(run, session, control)
             window = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+            verify_session(session, window)
             activate_window_menu(control, run, window['id'], desk.send)
             for name, bom in formats:
                 note.write_bytes(bom + original.encode(name))
@@ -97,9 +117,9 @@ def main():
         external = BOM_UTF16_BE + disk.encode('utf-16-be')
         note.write_bytes(external)
         run = base/'remote'
-        with HELPERS.launch(run, home, profile, remote=True, restore_apps=True, **options) as (process, session), ControlClient(session['runtime']) as control:
-            result['core_builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, remote=True, restore_apps=True, **options) as (process, session), ControlClient(session['runtime']) as control:
             window = wait(lambda: named_window(control, 'Luma Notes'), 'automatically reopened Notes')
+            verify_session(session, window)
             recovered = note_state(run, window, draft, dirty=True, name=note.name, reopened=True)
             assert 'Save a copy' in recovered['message']
             remote = RemoteInput(session, run, control)
@@ -126,10 +146,10 @@ def main():
             application.stop_core(process, session)
 
         run = base/'unchanged'
-        with HELPERS.launch(run, home, profile, restore_apps=True, **options) as (_, session), ControlClient(session['runtime']) as control:
-            result['core_builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, restore_apps=True, **options) as (_, session), ControlClient(session['runtime']) as control:
             desk = HELPERS.Desktop(run, session, control)
             window = wait(lambda: named_window(control, 'Luma Notes'), 'automatically reopened the unchanged copy')
+            verify_session(session, window)
             recovered = note_state(run, window, draft + extra, dirty=True, name=copy.name, reopened=True)
             assert recovered['message'] == 'Recovered unsaved changes.'
             activate_window_menu(control, run, window['id'], desk.send)
@@ -139,6 +159,9 @@ def main():
             assert note.read_bytes() == external and 'draft' not in HELPERS.read(pointer)
             record('an unchanged UTF-16 base accepts the recovered draft on explicit Save')
         assert len(set(result['core_builds'])) == 1 and [path_identity(path) for path in refs] == before
+        if bundle:
+            assert Releases(Path(args.installed_bundle[0])).validate(bundle['name']) == (product, bundle)
+            result['sealed_after_run'] = True
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
