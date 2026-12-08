@@ -17,6 +17,10 @@ import tarfile
 import tempfile
 import time
 
+if __name__ == '__main__':
+    # Launches can run from a byte-for-byte copy of a verification revision.
+    sys.dont_write_bytecode = True
+
 from profile_record import write_private_json
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
