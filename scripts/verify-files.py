@@ -628,10 +628,20 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             'newFolderTask', 'copyFiles', 'cutFiles', 'pasteFiles'}:
                     invoke_file_action(name, lambda: files()['ui'], click_box, lambda key: ev('key', key))
                     return
+                conflict = name in {'keepBoth', 'replaceTask', 'skipTask', 'cancelConflict', 'closeConflict'}
+                item_id = files()['task']['id'] if conflict else None
+
                 def enabled_box():
-                    ui = files().get('ui', {})
+                    value = files()
+                    ui = value.get('ui', {})
+                    if conflict:
+                        task = value['task']
+                        if (task.get('state') != 'waiting_conflict' or task.get('id') != item_id
+                                or not ui.get('conflictOpened') or ui.get('conflictItemId') != item_id):
+                            return None
                     box = ui.get('chrome', {}).get('close', {}) if name == 'windowClose' else ui.get(name, {})
                     return box if box.get('enabled') else None
+
                 box = wait(enabled_box, 'actual enabled control ' + name)
                 click_box(box)
             def list_focus():
