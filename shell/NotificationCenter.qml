@@ -495,6 +495,7 @@ Popup {
                         spacing: theme.tokens.space.xs
                         required property var notificationInfo
                         readonly property string title: notificationInfo.title || qsTr("Untitled notification")
+                        readonly property string criticalLabel: notificationInfo.critical === true ? qsTr("Critical") : ""
                         readonly property string applicationName: notificationInfo.application || qsTr("Unknown application")
                         readonly property int groupCount: notificationInfo.group_count || 0
                         readonly property bool collapsed: notificationInfo.collapsed === true
@@ -601,7 +602,8 @@ Popup {
                                         Keys.onPressed: event => { event.accepted = center.navigateHistory(event) }
                                         Accessible.role: Accessible.StaticText
                                         Accessible.focusable: true
-                                        Accessible.name: [row.notificationInfo.application, row.title, row.notificationInfo.body]
+                                        Accessible.name: [row.criticalLabel, row.notificationInfo.application,
+                                                          row.title, row.notificationInfo.body]
                                             .filter(part => part && part.trim().length).join(". ")
                                         Accessible.description: row.receivedAt
                                             ? qsTr("Received %1").arg(Qt.formatDateTime(row.receivedTime, "yyyy-MM-dd HH:mm:ss"))
@@ -626,6 +628,14 @@ Popup {
                                             font.bold: true
                                             color: theme.tokens.colors.text
                                         }
+                                    }
+                                    Label {
+                                        text: row.criticalLabel
+                                        visible: text.length > 0
+                                        color: theme.tokens.colors.errorStrong
+                                        font.pixelSize: theme.tokens.font.caption
+                                        font.bold: true
+                                        Accessible.ignored: true
                                     }
                                     Label {
                                         visible: row.receivedAt > 0

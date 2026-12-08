@@ -77,10 +77,12 @@ class Notice:
     timeout: int
     transient: bool
     resident: bool
+    critical: bool
     retained: bool = False
 
     def view(self):
         return dict(ticket=self.ticket, application=self.application, title=self.title, body=self.body,
+                    critical=self.critical,
                     actions=[dict(key=key, label=label) for key, label in self.actions])
 
 
@@ -166,10 +168,17 @@ class NotificationService:
         transient = hints.get('transient')
         resident_hint = hints.get('resident')
         resident = bool(resident_hint and resident_hint.signature == 'b' and resident_hint.value)
+        urgency_hint = hints.get('urgency')
+        urgency = urgency_hint.value if urgency_hint and urgency_hint.signature == 'y' else 1
+        critical = urgency == 2
+        if critical:
+            timeout = 0
+        elif timeout == -1:
+            timeout = 3000 if urgency == 0 else 6000
         notice = Notice(message.sender, identity, secrets.token_hex(16), app, title, body, received_at_ms,
-                        tuple(zip(keys, actions[1::2])), 6000 if timeout == -1 else timeout,
+                        tuple(zip(keys, actions[1::2])), timeout,
                         bool(transient and transient.signature == 'b' and transient.value),
-                        resident, retained=bool(resident and existing and existing.retained))
+                        resident, critical, retained=bool(resident and existing and existing.retained))
         self.active[identity] = notice
         # An update keeps its place in the banner queue. A suppressed ID
         # remains suppressed even if the sender updates it after Quiet ends.

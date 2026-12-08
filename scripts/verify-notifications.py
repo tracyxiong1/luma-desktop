@@ -220,6 +220,26 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
         assert not other_signals and note()
         record('the original pointer action sends its key to the original client and preserves application focus')
 
+        ordinary = await notify('Ordinary before upgrade', timeout=1600)
+        shown('Ordinary before upgrade')
+        critical_hint = {'urgency': Variant('y', 2)}
+        assert await notify('Critical upgrade', timeout=500, replaces=ordinary, hints=critical_hint) == ordinary
+        shown('Critical upgrade')
+        await asyncio.sleep(1.7)
+        assert not any(signal[:2] == ('NotificationClosed', ordinary) for signal in signals), signals
+        shown('Critical upgrade')
+        a11y.node('Critical. Luma fixture. Critical upgrade. Literal <b>body</b>', 'notification')
+        assert note()
+        capture(desk.session['display'], desk.session['xauthority'], run/'critical-banner.png', desk.session['host_window'])
+        assert await notify('Ordinary after downgrade', timeout=1200, replaces=ordinary,
+                            hints={'urgency': Variant('u', 2)}) == ordinary
+        shown('Ordinary after downgrade')
+        a11y.node('Luma fixture. Ordinary after downgrade. Literal <b>body</b>', 'notification')
+        await event(('NotificationClosed', ordinary, 1))
+        wait(lambda: not banner() and note(), 'the replacement respects its finite timeout')
+        record('critical replacement cancels the old timer, stays visible and announces its urgency without taking focus')
+        record('a non-byte urgency falls back to normal and a finite replacement timeout restarts')
+
         resident_hint = {'resident': Variant('b', True)}
         resident = await notify('Resident download', timeout=2500, app='Downloads', hints=resident_hint,
                                 actions=['show', 'Show download'])
@@ -1079,6 +1099,24 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Queued before quiet', 'label')
     assert ('NotificationClosed', visible, 1) not in signals
     record('Quiet stops current and queued banners, starts queued expiry, and retains both entries')
+
+    critical = await notify('Critical during Quiet', timeout=500, hints={'urgency': Variant('y', 2)},
+                            actions=['review', 'Review critical notice'])
+    ephemeral = {'transient': Variant('b', True)}
+    low = await notify('Low default timeout', timeout=-1, hints=dict(ephemeral, urgency=Variant('y', 0)))
+    normal = await notify('Normal default timeout', timeout=-1, hints=dict(ephemeral, urgency=Variant('y', 1)))
+    await event(('NotificationClosed', low, 1))
+    assert ('NotificationClosed', normal, 1) not in signals, signals
+    await event(('NotificationClosed', normal, 1))
+    record('the default timeout for Low is shorter than for Normal')
+    assert banner() is None and center().get('quiet')
+    a11y.node('Critical. Luma fixture. Critical during Quiet. Literal <b>body</b>', 'label')
+    a11y.node('Review critical notice', 'push button')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'critical-center.png', desk.session['host_window'])
+    click('Remove Critical during Quiet')
+    await event(('NotificationClosed', critical, 2))
+    assert banner() is None
+    record('Quiet keeps the critical notice actionable in the center and its removal reaches the sender')
 
     pin = await notify('Quiet source A', actions=['review', 'Review suppressed'], app='Fixture A')
     second = await notify('Quiet source B', timeout=900, app='Fixture B')

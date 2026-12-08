@@ -12,6 +12,7 @@ Window {
     required property bool centerOpen
     readonly property var notice: controller.banner
     readonly property string ticket: notice.ticket || ""
+    readonly property string criticalLabel: notice.critical === true ? qsTr("Critical") : ""
     property string presentedTicket: ""
     property string announcedTicket: ""
     property string announcement: ""
@@ -24,7 +25,7 @@ Window {
     color: theme.tokens.colors.transparent
     function publishAnnouncement() {
         if (!visible || ticket !== presentedTicket || ticket === announcedTicket) return
-        const parts = [notice.application, notice.title, notice.body].filter(part => part && part.trim().length)
+        const parts = [criticalLabel, notice.application, notice.title, notice.body].filter(part => part && part.trim().length)
         announcement = parts.length ? parts.join(". ") : qsTr("Notification")
         announcedTicket = ticket
         spokenNotice.visible = true
@@ -92,14 +93,26 @@ Window {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: 2
-                    Label {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: bannerWindow.notice.application || ""
-                        visible: text.length > 0
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: theme.tokens.colors.muted
-                        font.pixelSize: theme.tokens.font.caption
+                        visible: bannerWindow.criticalLabel.length > 0 || !!bannerWindow.notice.application
+                        spacing: theme.tokens.space.xs
+                        Label {
+                            text: bannerWindow.criticalLabel
+                            visible: text.length > 0
+                            color: theme.tokens.colors.errorStrong
+                            font.pixelSize: theme.tokens.font.caption
+                            font.bold: true
+                            Accessible.ignored: true
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: bannerWindow.notice.application || ""
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: theme.tokens.colors.muted
+                            font.pixelSize: theme.tokens.font.caption
+                        }
                     }
                     Label {
                         Layout.fillWidth: true
