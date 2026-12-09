@@ -2073,7 +2073,7 @@ class FilesWindows(QObject):
                 browser.tasks.receive_journal(journal)
 
     def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False,
-             before_show=None, extra_folders=()):
+             before_show=None, extra_folders=(), review_empty_trash=False):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
                           reveal=reveal, favorites=self.favorites, initial_tab=initial_tab, extra_folders=extra_folders)
         engine = QQmlApplicationEngine()
@@ -2091,7 +2091,7 @@ class FilesWindows(QObject):
         context.setContextProperty('fileWindows', self)
         context.setContextProperty('fileThumbnails', self.thumbnails)
         if start_in_trash:
-            engine.setInitialProperties({'startInTrash': True})
+            engine.setInitialProperties({'startInTrash': True, 'reviewEmptyTrashOnOpen': review_empty_trash})
         engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
         if not engine.rootObjects():
             shiboken6.delete(engine)
@@ -2301,6 +2301,7 @@ def main():
     parser.add_argument('--reveal-selection')
     startup_view = parser.add_mutually_exclusive_group()
     startup_view.add_argument('--trash', action='store_true')
+    startup_view.add_argument('--review-empty-trash', action='store_true', help='open Trash and review its current contents for deletion')
     startup_view.add_argument('--new-window', action='store_true', help='open a fresh Files window in Home')
     parser.add_argument('folders', nargs='*')
     args = parser.parse_args()
@@ -2309,7 +2310,8 @@ def main():
     folders = [args.directory] if args.directory is not None else args.folders
     if len(folders) > MAX_TABS:
         parser.error(f'Choose at most {MAX_TABS} folders')
-    if (args.trash or args.new_window) and (folders or args.reveal_selection is not None):
+    opens_trash = args.trash or args.review_empty_trash
+    if (opens_trash or args.new_window) and (folders or args.reveal_selection is not None):
         parser.error('Choose Trash, a new Home window, or folders')
     reveal = None
     if args.reveal_selection is not None:
@@ -2329,15 +2331,15 @@ def main():
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
     state_home = os.environ.get('XDG_STATE_HOME')
-    if not (args.trash or args.new_window or folders) and mode in ('save', 'restore') and state_home:
+    if not (opens_trash or args.new_window or folders) and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
     initial = folders[0] if folders else str(Path.home())
     windows = FilesWindows(appearance, outputs, tab_session)
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
         for slot in slots:
-            if not windows.open(initial, slot, starting=True, reveal=reveal, start_in_trash=args.trash,
-                                extra_folders=folders[1:]):
+            if not windows.open(initial, slot, starting=True, reveal=reveal, start_in_trash=opens_trash,
+                                extra_folders=folders[1:], review_empty_trash=args.review_empty_trash):
                 return 1
         return app.exec()
     finally:

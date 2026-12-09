@@ -30,6 +30,16 @@ class LaunchOwners(QObject):
                         and row['instance'] == popup.property('dockActionInstance')
                         for row in self.desktop._applications.rows))
 
+    def dock_trash_action(self, popup, item, desktop_id, action):
+        if desktop_id != FOLDER_HANDLER:
+            return False
+        menu = popup is not None and popup.property('dockTrashMenu') is True
+        if action == 'OpenTrash':
+            return not self.desktop.dockTrashTarget and (menu or (
+                popup is None and item.property('launchDockTrash') is True))
+        trash = self.desktop._dock_trash
+        return action == 'ReviewEmptyTrash' and menu and trash.contents == 'full' and not trash.busy
+
     def capture(self, popup, item, desktop_id):
         desktop = self.desktop
         if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
@@ -49,9 +59,7 @@ class LaunchOwners(QObject):
         elif item.property('launchContentRequest'):return None
         desktop_action = item.property('launchDesktopAction') or ''
         if desktop_action:
-            dock_trash = (popup is None and item.property('launchDockTrash') is True
-                          and desktop_id == FOLDER_HANDLER and desktop_action == 'OpenTrash'
-                          and not desktop.dockTrashTarget)
+            dock_trash = self.dock_trash_action(popup, item, desktop_id, desktop_action)
             if (content_payload is not None or entry is None or
                     not (dock_trash or (popup is not None and self.action_app_matches(popup, desktop_id)))):
                 return None

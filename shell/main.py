@@ -277,9 +277,16 @@ class ApplicationDirectory(QObject):
 
     @Property(str, notify=changed)
     def dockTrashFingerprint(self):
+        return self.trash_action_fingerprint('OpenTrash')
+
+    @Property(str, notify=changed)
+    def dockEmptyTrashFingerprint(self):
+        return self.trash_action_fingerprint('ReviewEmptyTrash')
+
+    def trash_action_fingerprint(self, name):
         entry = next((row for row in self.entries if row['desktop_id'] == FOLDER_HANDLER), {})
         return next((action['entry_fingerprint'] for action in entry.get('actions', ())
-                     if action['desktop_action'] == 'OpenTrash' and not action.get('launch_blocked')), '')
+                     if action['desktop_action'] == name and not action.get('launch_blocked')), '')
 
     @Property(str, notify=changed)
     def message(self):

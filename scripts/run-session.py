@@ -1244,6 +1244,7 @@ def launch_generation(parser, args, core_recovery=None):
             desktop_actions=[
                 ('NewWindow', 'New Window', [*files_command, '--new-window']),
                 ('OpenTrash', 'Open Trash', [*files_command, '--trash']),
+                ('ReviewEmptyTrash', 'Empty Trash…', [*files_command, '--review-empty-trash']),
             ])
         if args.with_screen_text or args.with_context_assistant:
             text_command = ['/usr/bin/env', *[

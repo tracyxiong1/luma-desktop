@@ -591,6 +591,7 @@ ApplicationWindow {
             dock_magnification: theme.dockMagnification,
             dock_separate_minimized: theme.dockSeparateMinimized,
             dock_controls: controls, trash_drop_active: trashDrop.containsDrag,
+            trash_menu: trashMenuLoader.item?.snapshot() ?? {},
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
@@ -4456,12 +4457,209 @@ ApplicationWindow {
                 readonly property bool launchDockTrash: true
                 property string actionHandle: ""
                 property string launchHandle: ""
-                cancelDockPress: function() { cancelAction() }
+                cancelDockPress: function() { cancelAction(); trashMenuPress.cancel() }
+                keyboardMenu: function() {
+                    cancelDockPress()
+                    const menu = ensureMenu()
+                    if (menu && desktop.beginPopupInput(menu, 1, desktop.capturePopupInput(), ""))
+                        menu.present(true)
+                }
+                function ensureMenu() {
+                    if (!enabled || trashDrop.containsDrag) return null
+                    trashMenuLoader.active = true
+                    return trashMenuLoader.item
+                }
                 function cancelAction() {
                     if (actionHandle.length) desktop.cancelDockActivation(actionHandle)
                     if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
                     actionHandle = ""
                     launchHandle = ""
+                }
+                PopupPress { id: trashMenuPress }
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    onPressedChanged: {
+                        if (pressed) {
+                            trashButton.cancelAction()
+                            trashMenuPress.begin()
+                        } else {
+                            const original = trashMenuPress.value
+                            Qt.callLater(() => desktop.releasePopupCapture(original))
+                        }
+                    }
+                    onCanceled: trashMenuPress.cancel()
+                    onTapped: {
+                        const press = trashMenuPress.take()
+                        const menu = trashButton.ensureMenu()
+                        if (!menu) desktop.releasePopupCapture(press)
+                        else if (desktop.beginPopupInput(menu, 0, press, desktop.capturePopupInput()))
+                            menu.present(false)
+                    }
+                }
+                Loader {
+                    id: trashMenuLoader
+                    active: false
+                    sourceComponent: Popup {
+                        id: trashMenu
+                        parent: shellWindow.contentItem
+                        popupType: Popup.Window
+                        focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                        palette: Luma.ControlPalette { appearance: theme }
+                        background: PopupBackdrop { appearance: theme }
+                        width: shellWindow.dockPopupWidth(216)
+                        padding: theme.tokens.space.xs
+                        readonly property bool dockTrashMenu: true
+                        readonly property string selectedWindowTarget: trashButton.windowTarget
+                        readonly property var windowInfo: ({available: !!selectedWindowTarget, window: !!selectedWindowTarget,
+                            enabled_operations: ["open_files_trash"]})
+                        property bool keyboardOpener: false
+                        property string pendingAction: ""
+                        property string pendingLaunch: ""
+                        property string pendingLaunchError: ""
+                        property string actionError: ""
+                        Accessible.name: qsTr("Trash actions")
+                        Component.onCompleted: desktop.registerPopup(trashMenu)
+                        function present(keyboard) {
+                            shellWindow.returningDockMenu = null
+                            keyboardOpener = keyboard
+                            pendingAction = ""
+                            pendingLaunch = ""
+                            actionError = ""
+                            const position = shellWindow.popupAlongDockButton(trashButton, width, implicitHeight)
+                            x = position.x
+                            y = position.y
+                            open()
+                        }
+                        function identify() {
+                            if (opened) desktop.identifyDockWindowMenu(trashMenu)
+                        }
+                        function restoreOpener() {
+                            if (!keyboardOpener) return
+                            keyboardOpener = false
+                            if (trashButton.visible && trashButton.enabled) {
+                                trashButton.forceActiveFocus(Qt.TabFocusReason)
+                                shellWindow.recordDockKeyboardFocus()
+                            }
+                        }
+                        function openItem() { return selectedWindowTarget.length ? reuseTrash : launchTrash }
+                        function moveStateFocus(item, direction) {
+                            if (pendingAction.length || pendingLaunch.length) return
+                            const first = openItem()
+                            const next = item === first && reviewTrash.enabled ? reviewTrash : first
+                            if (next.enabled) next.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+                        }
+                        function handleKey(event) {
+                            if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                            if ([Qt.Key_Up, Qt.Key_Down, Qt.Key_Tab, Qt.Key_Backtab].includes(event.key)) {
+                                event.accepted = true
+                                const back = event.key === Qt.Key_Up || event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
+                                moveStateFocus(reviewTrash.activeFocus ? reviewTrash : openItem(), back ? -1 : 1)
+                                return true
+                            }
+                            return false
+                        }
+                        function snapshot() {
+                            return {visible: visible, native_focused: desktop.windowMenuFocused(trashMenu),
+                                opening: desktop.windowMenuOpening(trashMenu), open_focused: openItem().activeFocus,
+                                review_focused: reviewTrash.activeFocus, review_enabled: reviewTrash.enabled,
+                                pending: pendingAction || pendingLaunch, error: actionError}
+                        }
+                        onOpened: {
+                            if (openItem().enabled) openItem().forceActiveFocus(Qt.PopupFocusReason)
+                            else if (reviewTrash.enabled) reviewTrash.forceActiveFocus(Qt.PopupFocusReason)
+                            Qt.callLater(identify)
+                            Qt.callLater(shellWindow.recordSwitcherUi)
+                        }
+                        onAboutToHide: {
+                            desktop.cancelWindowMenu(trashMenu)
+                            reuseTrash.cancelState()
+                            launchTrash.cancelActivation()
+                            reviewTrash.cancelActivation()
+                        }
+                        onClosed: {
+                            if (keyboardOpener) {
+                                shellWindow.returningDockMenu = trashMenu
+                                Qt.callLater(shellWindow.restoreDockMenuOpener)
+                            }
+                            Qt.callLater(shellWindow.recordSwitcherUi)
+                        }
+                        Connections {
+                            target: desktop
+                            function onNativeFocusChanged() {
+                                Qt.callLater(trashMenu.identify)
+                                Qt.callLater(shellWindow.recordSwitcherUi)
+                            }
+                            function onWindowActionFinished(id, accepted, reason) {
+                                if (id !== trashMenu.pendingAction) return
+                                trashMenu.pendingAction = ""
+                                if (accepted) { trashMenu.keyboardOpener = false; trashMenu.close() }
+                                else trashMenu.actionError = qsTr("Could not open Trash.")
+                            }
+                            function onLaunchActionFinished(id, accepted, reason) {
+                                if (id !== trashMenu.pendingLaunch) return
+                                trashMenu.pendingLaunch = ""
+                                if (accepted) { trashMenu.keyboardOpener = false; trashMenu.close() }
+                                else trashMenu.actionError = trashMenu.pendingLaunchError
+                            }
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: theme.tokens.space.xxs
+                            Keys.onPressed: event => trashMenu.handleKey(event)
+                            DockWindowActionButton {
+                                id: reuseTrash
+                                menu: trashMenu
+                                quick: true
+                                modelData: ({operation: "open_files_trash", label: qsTr("Open Trash")})
+                                enabled: visible && !trashMenu.pendingLaunch.length
+                                Accessible.role: Accessible.MenuItem
+                                Accessible.description: qsTr("Open or return to the existing Trash window")
+                            }
+                            DockMenuLaunchItem {
+                                id: launchTrash
+                                menu: trashMenu
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                visible: !trashMenu.selectedWindowTarget.length
+                                enabled: visible && !!launchFingerprint && desktop.directory.ready
+                                text: qsTr("Open Trash")
+                                launchTarget: trashButton.launchTarget
+                                launchOwnerKey: "dock-trash-open"
+                                launchDesktopAction: "OpenTrash"
+                                launchFingerprint: trashButton.launchFingerprint
+                                launchError: qsTr("Could not open Trash.")
+                            }
+                            DockMenuLaunchItem {
+                                id: reviewTrash
+                                menu: trashMenu
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                enabled: trashButton.hasItems && !desktop.dockTrash.busy
+                                    && !!launchFingerprint && desktop.directory.ready && !trashMenu.pendingAction.length
+                                text: qsTr("Empty Trash…")
+                                Accessible.description: qsTr("Review the items before permanently deleting them")
+                                launchTarget: trashButton.launchTarget
+                                launchOwnerKey: "dock-trash-empty-review"
+                                launchDesktopAction: "ReviewEmptyTrash"
+                                launchFingerprint: desktop.directory.dockEmptyTrashFingerprint
+                                launchError: qsTr("Could not open the Empty Trash review.")
+                                onEnabledChanged: {
+                                    if (!enabled && activeFocus && trashMenu.openItem().enabled)
+                                        trashMenu.openItem().forceActiveFocus(Qt.OtherFocusReason)
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: trashMenu.actionError
+                                textFormat: Text.PlainText
+                                wrapMode: Text.Wrap
+                                color: theme.tokens.colors.errorStrong
+                                Accessible.role: Accessible.AlertMessage
+                            }
+                        }
+                    }
                 }
                 contentItem: Item {
                     Item {
@@ -4541,11 +4739,11 @@ ApplicationWindow {
                     Qt.callLater(shellWindow.recordSwitcherUi)
                 }
                 onVisibleChanged: {
-                    if (!visible) cancelAction()
+                    if (!visible) { cancelDockPress(); trashMenuLoader.item?.close() }
                     Qt.callLater(shellWindow.recordSwitcherUi)
                 }
                 onEnabledChanged: {
-                    if (!enabled) cancelAction()
+                    if (!enabled) { cancelDockPress(); trashMenuLoader.item?.close() }
                     Qt.callLater(shellWindow.recordSwitcherUi)
                 }
                 onXChanged: Qt.callLater(shellWindow.recordSwitcherUi)

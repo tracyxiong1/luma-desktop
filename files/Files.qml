@@ -19,6 +19,7 @@ ApplicationWindow {
     readonly property bool shortBrowser: height < 262
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property bool startInTrash: false
+    property bool reviewEmptyTrashOnOpen: false
     readonly property bool showingTrash: trashBrowser.visible
     onShowingTrashChanged: fileWindows.setTrashVisible(browser, showingTrash)
     property QtObject popupForAddress: null
@@ -79,7 +80,9 @@ ApplicationWindow {
                 root.startInTrash = false
                 trashBrowser.open()
             })
-        } else if (!active) {
+        } else if (active) {
+            Qt.callLater(trashBrowser.prepareStartupReview)
+        } else {
             popupForAddress = null
             fileMenu.close()
             tabMenu.close()
@@ -3342,8 +3345,16 @@ ApplicationWindow {
             pendingFocusRow = 0
             updateFilterAndFocus()
         }
-        onViewChanged: if (!view.loading && (pendingFocusRow >= 0 || nameFilter !== loadedFilter))
-            Qt.callLater(updateFilterAndFocus)
+        function prepareStartupReview() {
+            if (!root.reviewEmptyTrashOnOpen || !root.active || !opened || view.loading) return
+            root.reviewEmptyTrashOnOpen = false
+            if (view.total > 0 && !view.error) fileTasks.prepareEmptyTrash()
+        }
+        onViewChanged: {
+            if (view.loading) return
+            if (pendingFocusRow >= 0 || nameFilter !== loadedFilter) Qt.callLater(updateFilterAndFocus)
+            if (root.reviewEmptyTrashOnOpen) Qt.callLater(prepareStartupReview)
+        }
         Timer {
             id: trashFilterDelay
             interval: 200
@@ -3364,6 +3375,7 @@ ApplicationWindow {
         }
         onOpened: requestPage(0, 0)
         onClosed: {
+            root.reviewEmptyTrashOnOpen = false
             pendingFocusRow = -1
             trashFilterDelay.stop()
             filterOpen = false
