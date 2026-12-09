@@ -109,7 +109,7 @@ class Notifications(QObject):
                 if not any(self.query in fold_name(row[field]) for field in ('application', 'title', 'body')):
                     continue
                 application = row['application']
-                rows.append(dict(row, heading=application not in groups, history_ticket=''))
+                rows.append(dict(row, heading=application not in groups, history_ticket='', dismiss_ticket=''))
                 groups.add(application)
         else:
             for row in self.notice_rows:
@@ -215,6 +215,8 @@ class Notifications(QObject):
             self.send('clear_history')
         elif operation == 'clear_group' and not self.query:
             self.send('clear_group_history', ticket=ticket)
+        elif operation == 'dismiss_group' and not self.query:
+            self.send('dismiss_group', ticket=ticket)
         elif operation == 'toggle_group' and not self.query:
             if sum(row['application'] == key for row in self.notice_rows) < 2:
                 return

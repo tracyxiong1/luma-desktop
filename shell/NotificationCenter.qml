@@ -217,7 +217,7 @@ Popup {
         historyFocus = null
         if (!anchor || !opened || !bridge.windowMenuFocused(center)) return
         let target = null
-        const groupControl = anchor.part.operation === "clear_group" || anchor.part.operation === "toggle_group"
+        const groupControl = ["clear_group", "dismiss_group", "toggle_group"].includes(anchor.part.operation)
         for (let index = 0; index < history.count; ++index) {
             const row = history.itemAt(index)
             if (!row) continue
@@ -506,6 +506,9 @@ Popup {
                             if (item === clearGroup) {
                                 return {operation: "clear_group", application: row.notificationInfo.application}
                             }
+                            if (item === dismissGroup) {
+                                return {operation: "dismiss_group", application: row.notificationInfo.application}
+                            }
                             if (item === groupToggle) {
                                 return {operation: "toggle_group", application: row.notificationInfo.application}
                             }
@@ -520,6 +523,7 @@ Popup {
                         }
                         function focusTarget(part) {
                             if (part.operation === "clear_group" && clearGroup.visible && clearGroup.enabled) return clearGroup
+                            if (part.operation === "dismiss_group" && dismissGroup.visible && dismissGroup.enabled) return dismissGroup
                             if ((part.operation === "toggle_group" || row.collapsed) && groupToggle.visible) return groupToggle
                             if (part.operation === "dismiss" && removeButton.enabled) return removeButton
                             if (part.operation === "toggle_body" && bodyToggle.visible && bodyToggle.enabled) return bodyToggle
@@ -566,6 +570,15 @@ Popup {
                                 revealOnFocus: true
                                 operation: "clear_group"
                                 ticket: row.notificationInfo.history_ticket || ""
+                            }
+                            CenterButton {
+                                id: dismissGroup
+                                visible: ticket.length > 0
+                                text: qsTr("Dismiss")
+                                Accessible.name: qsTr("Dismiss %1 notifications").arg(row.applicationName)
+                                revealOnFocus: true
+                                operation: "dismiss_group"
+                                ticket: row.notificationInfo.dismiss_ticket || ""
                             }
                         }
                         Rectangle {

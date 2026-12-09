@@ -520,6 +520,32 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
     assert box['x'] <= x <= box['x']+box['width']-w and box['y'] <= y <= box['y']+box['height']-h
     record('the app history control fits the compact popup and returns focus to Quiet when empty',
            control=bounds, returned_focus=quiet)
+    if live_center is None:
+        app = 'Compact grouped alerts'
+        past = await notify('Closed slim notification', timeout=650, app=app)
+        await event(('NotificationClosed', past, 1))
+        first = await notify('Compact live alert one', app=app)
+        second = await notify('Compact live alert two', app=app)
+        dismiss = f'Dismiss {app} notifications'
+        focus_action(dismiss)
+        names = (f'Collapse {app} notifications', f'Clear {app} history', dismiss)
+        group_buttons = [a11y.node(name, 'push button')['rect'] for name in names]
+        bounds = popup()
+        assert all(bounds['x'] <= x < x+w <= bounds['x']+bounds['width']
+                   and bounds['y'] <= y < y+h <= bounds['y']+bounds['height']
+                   for x, y, w, h in group_buttons), group_buttons
+        assert all(left[0]+left[2] <= right[0] for left, right in zip(group_buttons, group_buttons[1:]))
+        screenshot = 'notification-group-dismiss-compact.png'
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/screenshot, desk.session['host_window'])
+        desk.send('key', 'space')
+        await event(('NotificationClosed', first, 2))
+        await event(('NotificationClosed', second, 2))
+        a11y.node('Closed slim notification', 'label')
+        record('group controls fit the narrow popup and keyboard dismissal keeps the prior archive',
+               buttons=group_buttons, popup=bounds, screenshot=screenshot)
+        focus_action(f'Clear {app} history')
+        desk.send('key', 'space')
+        a11y.node('No notifications', 'label')
     close_keyboard()
     record('leaving the scrolled center returns to the same editor')
 
@@ -1155,11 +1181,11 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     clear_app = 'Clear Fixture A history'
     send('mousemove', *point('Quiet source A latest', 'label'), 'click', 4, 'click', 4, 'click', 4)
 
-    def visible_group_button():
-        button = a11y.find(clear_app, 'push button')
+    def visible_group_button(name=clear_app):
+        button = a11y.find(name, 'push button')
         quiet = a11y.find('Do Not Disturb', 'check box')
         if button and quiet and button['rect'][1] >= quiet['rect'][1] + quiet['rect'][3]:
-            return point(clear_app, 'push button')
+            return point(name, 'push button')
 
     target = wait(visible_group_button, 'the group clear button is scrolled below the fixed header')
     send('mousemove', *target)
@@ -1200,6 +1226,60 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Quiet source B', 'label')
     assert len(signals) == before_clear and not a11y.find(clear_app, 'push button')
     record('keyboard group clear preserves the live action and other apps and focuses the live summary')
+
+    # A different app keeps the earlier group-clear and Quiet assertions intact.
+    app = 'Grouped alerts'
+    history_title = 'Previously closed alert'
+    closed_alert = await notify(history_title, app=app)
+    await close(closed_alert)
+    await event(('NotificationClosed', closed_alert, 3))
+    first = await notify('First live alert', app=app)
+    second = await notify('Second live alert', app=app, hints={'resident': Variant('b', True)})
+    dismiss_app = f'Dismiss {app} notifications'
+    a11y.node(dismiss_app, 'push button')
+    send('key', 'Home')
+    send('mousemove', *point('Second live alert', 'label'), 'click', 4, 'click', 4, 'click', 4)
+    target = wait(lambda: visible_group_button(dismiss_app), 'the live group action is visible beneath the header')
+    send('mousemove', *target)
+    wait(lambda: point(dismiss_app, 'push button') == target, 'the original group action is under the pointer')
+    send('mousedown', 1)
+    try:
+        wait(lambda: captured_press(a11y, dismiss_app), 'the live group action records the original press')
+        third = await notify('Arrived during grouped dismissal', app=app)
+        a11y.node('Arrived during grouped dismissal', 'label')
+    finally:
+        send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+         'the stale live group press has released')
+    for title in ('First live alert', 'Second live alert', 'Arrived during grouped dismissal'):
+        a11y.node(title, 'label')
+    assert all(('NotificationClosed', identity, 2) not in signals for identity in (first, second, third))
+    record('an arrival invalidates a held group dismissal without removing any original or new alert')
+
+    target = wait(lambda: visible_group_button(f'Collapse {app} notifications'),
+                  'the group can be collapsed without leaving its own header')
+    send('mousemove', *target, 'click', 1)
+    a11y.node(f'Expand {app} notifications', 'push button', focused=True)
+    if desk.remote:
+        a11y.press(dismiss_app, 'push button')
+        await asyncio.sleep(.15)
+        assert all(('NotificationClosed', identity, 2) not in signals for identity in (first, second, third))
+        send('key', 'Tab', 'Tab')
+        a11y.node(dismiss_app, 'push button', focused=True)
+        send('key', 'space')
+    else:
+        a11y.press(dismiss_app, 'push button')
+    for identity in (first, second, third):
+        await event(('NotificationClosed', identity, 2))
+        assert signals.count(('NotificationClosed', identity, 2)) == 1
+    wait(lambda: not a11y.find(dismiss_app, 'push button'), 'the cleared group no longer offers dismissal')
+    a11y.node(history_title, 'label')
+    a11y.node('Review live member', 'push button')
+    a11y.node('Quiet source B', 'label')
+    assert ('NotificationClosed', latest, 2) not in signals
+    record('dismissing a collapsed app group closes each live alert once and preserves history and other apps')
+    click(f'Clear {app} history')
+    wait(lambda: not a11y.find(history_title, 'label'), 'the separate history action removes the remaining record')
 
     if desk.remote:
         a11y.press('Do Not Disturb', 'check box')
@@ -1299,7 +1379,9 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Open focused notice', 'push button')
     send('key', 'Tab')
     a11y.node('Collapse Luma fixture notifications', 'push button', focused=True)
-    send('key', 'Tab', 'Tab', 'Tab')
+    send('key', 'Home')
+    a11y.node('Luma fixture. Focused live notice. Literal <b>body</b>', 'label', focused=True)
+    send('key', 'Tab', 'Tab')
     a11y.node('Open focused notice', 'push button', focused=True)
     newer = await notify('Newer focus neighbor', app='Fixture B')
     a11y.node('Newer focus neighbor', 'label')

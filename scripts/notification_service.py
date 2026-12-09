@@ -95,6 +95,7 @@ class NotificationService:
         self.pending = {}
         self.recent = {}
         self.history_groups = {}
+        self.active_groups = {}
         self.preference = preference
         self.preference_error = ''
         self.quiet_revision = secrets.token_hex(16)
@@ -197,10 +198,13 @@ class NotificationService:
     def update_view(self):
         groups = {}
         closed = {}
+        live = {}
         for identity, notice in reversed(self.recent.items()):
             active = identity in self.active
             row = notice.view()
-            if not active:
+            if active:
+                live.setdefault(notice.application, []).append(notice)
+            else:
                 row['actions'] = []
                 closed.setdefault(notice.application, []).append(notice)
             rows = groups.setdefault(notice.application, [])
@@ -212,6 +216,13 @@ class NotificationService:
             ticket = sha256(''.join(notice.ticket for notice in notices).encode('ascii')).hexdigest()
             self.history_groups[ticket] = tuple(notice.identity for notice in notices)
             groups[application][0]['history_ticket'] = ticket
+        self.active_groups = {}
+        for application, notices in live.items():
+            if len(notices) > 1:
+                # Bind the action to the live versions displayed at the press.
+                ticket = sha256(''.join(notice.ticket for notice in notices).encode('ascii')).hexdigest()
+                self.active_groups[ticket] = tuple(notices)
+                groups[application][0]['dismiss_ticket'] = ticket
         history = [row for rows in groups.values() for row in rows]
         notice = self.current()
         self.publish(dict(banner=notice.view() if notice else None, history=history, quiet=self.quiet,
@@ -264,6 +275,13 @@ class NotificationService:
                 del self.recent[identity]
             self.update_view()
 
+    def dismiss_group(self, ticket):
+        if notices := self.active_groups.get(ticket):
+            for notice in notices:
+                del self.recent[notice.identity]
+                self.remove(notice, 2, publish=False)
+            self.update_view()
+
     def start_timeout(self, notice):
         if notice.timeout and notice.identity not in self.expiry:
             self.expiry[notice.identity] = self.loop.call_later(notice.timeout / 1000, self.remove, notice, 1)
@@ -311,7 +329,7 @@ class NotificationService:
                 return
         self.remove(notice, 2)
 
-    def remove(self, notice, reason):
+    def remove(self, notice, reason, *, publish=True):
         identity = notice.identity
         if self.active.get(identity) is not notice:
             return
@@ -326,7 +344,8 @@ class NotificationService:
             oldest = next(identity for identity in self.recent if identity not in self.active)
             del self.recent[oldest]
         self.signal(notice, 'NotificationClosed', 'uu', [identity, reason])
-        self.update_view()
+        if publish:
+            self.update_view()
 
     def signal(self, notice, member, signature, body):
         self.bus.send(self.dbus.Message(destination=notice.sender, path=PATH, interface=INTERFACE,
@@ -490,6 +509,8 @@ class NotificationBroker:
             self.service.clear_history()
         elif operation == 'clear_group_history' and isinstance(ticket, str) and len(ticket) == 64:
             self.service.clear_group_history(ticket)
+        elif operation == 'dismiss_group' and isinstance(ticket, str) and len(ticket) == 64:
+            self.service.dismiss_group(ticket)
         elif isinstance(ticket, str) and len(ticket) == 32 and (key is None or isinstance(key, str)):
             if operation == 'presented':
                 self.service.presented(ticket)
