@@ -77,7 +77,7 @@ def main():
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
     parser.add_argument('--trace-chooser-protocol', action='store_true',
                         help='record the isolated chooser’s Wayland protocol in the portal backend log')
-    parser.add_argument('--compact', action='store_true', help='exercise the real chooser at 320×360')
+    parser.add_argument('--compact', action='store_true', help='exercise narrow chooser layouts and reviews')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -161,7 +161,12 @@ def main():
             finally:os.close(fd)
         with ControlClient(session['runtime'])as control:
             if args.remote_input:
-                remote=RemoteInput(session,desktop,control);remote.configure_output(640,480,1.5)
+                remote = RemoteInput(session, desktop, control)
+                reply = remote.configure_output(640, 480, 1.5)
+                assert reply['status'] == 'accepted', reply
+                wait(lambda: (output := control.state()['state']['outputs'][0])['configuration_id'] == reply['configuration_id']
+                     and output['scale'] == 1.5 and not output['pending_configuration_id'],
+                     'the initial private RFB output is presented at 1.5×')
             def state():return control.state()['state']
             if args.x11_parent:
                 wait(lambda: not any(w['pid'] == sample_pid for w in state()['windows']), 'built-in sample exits')
@@ -321,16 +326,25 @@ def main():
                     if (not w or w['layout_pending'] or w['id'] != original_window or w['width'] != 320
                             or (view['width'], view['height']) != (w['width'], w['height'])):
                         return None
+                    area = state()['outputs'][0]['work_area']
                     fields = {key: view.get(key, {}) for key in ('nameFilterInput', 'nameFilterButton', 'listing',
-                                                                'options', 'filename', 'cancel', 'accept')}
+                                                                'options', 'requester', 'filename', 'cancel', 'accept')}
+                    evidence = result['name_filter_compact'] = dict(
+                        window={key: w[key] for key in ('id', 'x', 'y', 'width', 'height')},
+                        work_area=area, presentation=w.get('presentation'), controls=fields)
+                    if w.get('presentation') or any(
+                            not area[axis] <= w[axis] < w[axis]+w[size] <= area[axis]+area[size]
+                            for axis, size in (('x', 'width'), ('y', 'height'))):
+                        return None
                     if (view.get('nameFilterText') == 'other' and fields['nameFilterInput'].get('focused')
                             and fields['nameFilterInput']['width'] >= 120
+                            and fields['listing']['height'] >= view['listingRowHeight']
                             and all(box.get('enabled') and 0 <= box['x'] < box['x']+box['width'] <= w['width']
                                     and 0 <= box['y'] < box['y']+box['height'] <= w['height'] for box in fields.values())):
-                        return dict(window={key:w[key] for key in ('id','width','height')},
-                                    presentation=w.get('presentation'), controls=fields)
+                        return evidence
 
-                result['name_filter_compact'] = wait(compact_filter_view, 'the same filter and save controls fit the 320 logical pixel output')
+                wait(compact_filter_view, 'the 320 by 240 output shows the chooser at unit scale with a full file row')
+                capture(session['display'], session['xauthority'], run/'short-save-filter.png', session['host_window'])
                 ev('key', 'Escape')
                 wait(lambda: ui()['ui']['listingFocused'] and ui()['ui']['address']['enabled']
                      and not ui()['ui']['nameFilterInput']['enabled'], 'Escape clears the filter and returns to the list')
@@ -341,11 +355,24 @@ def main():
                 assert 'response' not in read(current['client_state']) and ui()['ui']['nameFilterInput']['focused']
                 ev('key', 'ctrl+l')
                 wait(lambda: ui()['ui']['addressFocused'] and not ui()['ui']['nameFilterText'], 'Ctrl+L restores compact address entry')
+                click('options')
+                wait(lambda: ui()['ui']['optionsOpen'], 'Options opens on the short output')
+                click('filter')
+                wait(lambda: ui()['ui']['filterPopupOpen'], 'the options filter opens on the short output')
+                ev('key', 'Escape', 'Escape')
+                wait(lambda: not ui()['ui']['optionsOpen'], 'both option menus close without submitting')
+                click('newFolder')
+                wait(lambda: ui()['ui']['folderName']['focused'], 'the short New Folder dialog takes keyboard focus')
+                ev('type', '--clearmodifiers', 'Cancelled folder')
+                ev('key', 'Escape')
+                wait(lambda: not ui()['ui']['newFolderOpen'], 'the short New Folder dialog closes without submitting')
+                assert not (directory/'Cancelled folder').exists()
                 assert ui()['file_name'] == 'draft.txt'
                 click('accept')
                 assert response(0)['uris'] == [(directory/'draft.txt').as_uri()] and not (directory/'draft.txt').exists()
                 record('the 320 by 240 save chooser retains filter focus and the original draft during live resize')
                 record('an empty filter does not submit, and compact Escape and Ctrl+L return to browsing')
+                record('Options and New Folder remain usable at 320 by 240 and cancellation preserves the save draft')
 
                 request(current_folder=hint)
                 settled(directory)
@@ -393,7 +420,8 @@ def main():
                     def ready():
                         w = window()
                         view = ui().get('ui', {})
-                        if not w or w['layout_pending'] or (w['width'], w['height']) != (view.get('width'), view.get('height')):
+                        if (not w or w['layout_pending'] or w.get('presentation')
+                                or (w['width'], w['height']) != (view.get('width'), view.get('height'))):
                             return None
                         evidence = result.setdefault('compact_layout', {})[label] = {
                             'work_area': area,
@@ -525,7 +553,7 @@ def main():
                     return last['focused'] and review['y'] <= last['y'] and last['y']+last['height'] <= review['y']+review['height']+1
 
                 wait(final_name_visible, 'the last proposed file name is focused and visible')
-                resize(320, 360)
+                resize(320, 240)
                 review = layout('compact-batch-review', ('reviewDetails', 'review', 'overwriteYes', 'overwriteNo'))
                 assert review['id'] == batch_window
                 wait(final_name_visible, 'the same last name is still focused and visible after resizing')

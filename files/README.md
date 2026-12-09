@@ -273,6 +273,8 @@ python3 scripts/verify-files.py --preview-animation
 
 独立会话可通过 `scripts/run-session.sh --with-portal` 启动标准门户前端及 Luma Qt Quick 文件选择器。使用门户的客户端可请求打开、多选、保存或目录选择。过滤器和附加选择随结果返回。保存已有文件需要覆盖确认，确认对象改变时重新选择。选择器返回文件位置，实际保存由调用应用负责。
 
+在 320×240 输出上，选择器收紧标题栏和控件间距，保留请求应用、文件列表和底部按钮。用 Ctrl+F 筛选文件名，用 Ctrl+L 返回地址编辑。批量保存和覆盖确认里的长文件名与路径可滚动查看。
+
 在保存窗口或目录选择器中，点击 **New Folder…** 或按 Ctrl+Shift+N。确认创建后会自动进入新目录，保存时保留已输入的文件名。按 Esc 可关闭新建弹窗并返回列表。已经创建的文件夹会在取消保存后保留。[新建文件夹验证](../docs/verification/2026-11-16-m2-file-chooser.md#在保存窗口或目录选择器中新建文件夹)
 
 文件列表接受方向键、Home、End 和 Page Up／Page Down。翻页步长取决于当前可见行数。多选时按住 Shift 扩展选区，按住 Ctrl 只移动焦点，按 Ctrl+Space 增减焦点所在的一项。打开文件时，焦点在文件行，Enter 提交选区。如果选区为空，窗口会提示先选择一项。焦点在目录行时，Enter 进入目录。多选目录用 **Select folder** 提交所选目录。[键盘多选验证](../docs/verification/2026-11-16-m2-file-chooser.md#键盘增减不相邻的选中项)

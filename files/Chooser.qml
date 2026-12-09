@@ -10,8 +10,9 @@ ApplicationWindow {
     palette: Luma.ControlPalette { appearance: theme }
     width: 840; height: 600
     minimumWidth: outputs.workArea.width ? 320 : 540
-    minimumHeight: outputs.workArea.height ? 200 : 320
+    minimumHeight: outputs.workArea.height ? 148 : 320
     readonly property bool compact: width < 540 || height < 300
+    readonly property bool shortLayout: height < 200
     property bool nameFilterOpen: browser.nameFilter.length > 0
     readonly property bool compactFilter: compact && nameFilterOpen
     readonly property bool hasOptions: filters.count > 0 || choiceRepeater.count > 0
@@ -21,6 +22,7 @@ ApplicationWindow {
     readonly property bool modalOpen: chooser.confirming || chooser.creatingFolder || placesMenu.visible || optionsPopup.visible
     header: Luma.WindowTitleBar {
         id: chrome; targetWindow: root; appearance: theme
+        height: root.shortLayout ? 28 : implicitHeight
         canMinimize: false; canFullscreen: false; modalBlocked: root.modalOpen
         caption: root.compact ? chooser.title : root.title
     }
@@ -389,39 +391,43 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.compact ? 6 : 12
-        spacing: root.compact ? 4 : 8
+        anchors.margins: root.shortLayout ? 3 : root.compact ? 6 : 12
+        spacing: root.shortLayout ? 2 : root.compact ? 4 : 8
         enabled: !chooser.creatingFolder
         Label { visible: !root.compact; Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
-        Label { Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
+        Label { id: requester; Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
         Label {
             Layout.fillWidth: true; visible: chooser.modeName === "save-files"
-            text: "Choose a folder for " + chooser.fileCount + " files. Review the file names before returning their locations."
+            text: root.shortLayout ? qsTr("Files to save: %1").arg(chooser.fileCount)
+                                   : "Choose a folder for " + chooser.fileCount + " files. Review the file names before returning their locations."
             textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text
         }
         RowLayout {
             Layout.fillWidth: true
             spacing: root.compact ? 4 : 5
-            ToolButton {
+            component NavigationButton: ToolButton {
+                Layout.preferredHeight: root.shortLayout ? 24 : implicitHeight
+            }
+            NavigationButton {
                 id: back
                 text: "‹"; Accessible.name: "Back"
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canBack
                 onClicked: { browser.back(); listing.forceActiveFocus(); }
             }
-            ToolButton {
+            NavigationButton {
                 id: forward
                 text: "›"; Accessible.name: "Forward"
                 visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canForward
                 onClicked: { browser.forward(); listing.forceActiveFocus(); }
             }
-            ToolButton { id: up; visible: !root.compactFilter; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            NavigationButton { id: up; visible: !root.compactFilter; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
             Item {
                 id: addressSlot
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                implicitHeight: root.compactFilter ? nameFilterInput.implicitHeight : address.implicitHeight
+                implicitHeight: root.shortLayout ? 24 : root.compactFilter ? nameFilterInput.implicitHeight : address.implicitHeight
                 FolderAddress {
                     id: address
                     anchors.fill: parent
@@ -430,8 +436,8 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                 }
             }
-            ToolButton { id: refresh; visible: !root.compactFilter; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
-            ToolButton {
+            NavigationButton { id: refresh; visible: !root.compactFilter; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            NavigationButton {
                 id: filterButton
                 text: root.nameFilterOpen ? (root.compact ? "×" : qsTr("Clear Filter"))
                                           : (root.compact ? "⌕" : qsTr("Filter"))
@@ -442,7 +448,7 @@ ApplicationWindow {
                 ToolTip.text: Accessible.name
                 onClicked: root.nameFilterOpen ? root.closeNameFilter() : root.openNameFilter()
             }
-            ToolButton {
+            NavigationButton {
                 id: placesButton
                 visible: root.compact
                 text: qsTr("Places")
@@ -465,7 +471,7 @@ ApplicationWindow {
                     }
                 }
             }
-            ToolButton {
+            NavigationButton {
                 id: optionsButton
                 visible: root.compact && root.hasOptions
                 text: qsTr("Options…")
@@ -513,7 +519,7 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    readonly property int rowHeight: root.compact ? 28 : 36
+                    readonly property int rowHeight: root.shortLayout ? 20 : root.compact ? 28 : 36
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         chooser.stepSelection(distance, modifiers)
@@ -614,7 +620,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true; visible: chooser.modeName === "save"
             Label { text: "File name"; color: theme.tokens.colors.text }
-            TextField { id: filename; Layout.fillWidth: true; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
+            TextField { id: filename; Layout.fillWidth: true; Layout.preferredHeight: root.shortLayout ? 24 : implicitHeight; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
         }
         Item {
             id: inlineOptions
@@ -667,7 +673,7 @@ ApplicationWindow {
             component FooterButton: Button {
                 horizontalPadding: root.compact ? 6 : padding + 2
                 Layout.preferredWidth: root.compact ? contentItem.implicitWidth + leftPadding + rightPadding : implicitWidth
-                Layout.preferredHeight: root.compact ? 28 : implicitHeight
+                Layout.preferredHeight: root.shortLayout ? 24 : root.compact ? 28 : implicitHeight
             }
             FooterButton {
                 id: newFolderButton
@@ -722,7 +728,7 @@ ApplicationWindow {
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 back:box(back),forward:box(forward),places:box(placesButton),placesOpen:placesMenu.opened,options:box(optionsButton),optionsOpen:optionsPopup.opened,filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
-                nameFilterButton:box(filterButton),nameFilterInput:box(nameFilterInput),nameFilterText:browser.nameFilter,noNameMatches:noNameMatches.visible,
+                requester:box(requester),listingRowHeight:listing.rowHeight,nameFilterButton:box(filterButton),nameFilterInput:box(nameFilterInput),nameFilterText:browser.nameFilter,noNameMatches:noNameMatches.visible,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
                 reviewDetails:box(reviewDetails),reviewDetailsOffset:reviewDetails.contentItem.contentY - reviewDetails.topY,reviewDetailsRange:reviewDetails.bottomY - reviewDetails.topY,
                 newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});
