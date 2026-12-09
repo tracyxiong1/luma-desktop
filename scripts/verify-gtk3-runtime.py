@@ -124,7 +124,9 @@ def main():
         launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
         result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'])
-    sources = ['scripts/run-session.py', 'scripts/gtk3_runtime.py', 'scripts/bootstrap-gtk3.sh']
+    sources = ['scripts/run-session.py', 'scripts/gtk3_runtime.py']
+    if (product_root/'scripts/bootstrap-gtk3.sh').is_file():
+        sources.append('scripts/bootstrap-gtk3.sh')
     sources += [str(path.relative_to(product_root)) for path in sorted((product_root/'dependencies/gtk3').iterdir())]
     result['source_sha256'] = {name: hashlib.sha256((product_root/name).read_bytes()).hexdigest() for name in sources}
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -138,7 +140,8 @@ def main():
         with SESSION['launch'](run, home, None, demo=False, extra_args=flags,
                                session_root=product_root, launcher=launcher) as (process, session):
             runtime = session['gtk3_runtime']
-            assert (runtime is not None) == (args.gtk3 != 'system')
+            expect_luma = args.gtk3 == 'luma' or (args.gtk3 is None and bundle is not None and 'gtk3' in bundle)
+            assert (runtime is not None) == expect_luma
             if bundle and runtime:
                 assert Path(runtime['libdir']).is_relative_to(product_root)
                 assert runtime['libraries']==bundle['gtk3']['libraries']

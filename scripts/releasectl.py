@@ -42,6 +42,7 @@ REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
 CHROMIUM_LOCK = 'dependencies/chromium/runtime-lock.json'
 CHROMIUM_RUNTIME = '.local/chromium'
+GTK3_BOOTSTRAP = 'scripts/bootstrap-gtk3.sh'
 STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
 INSTALL_PREFIX = '.install-'
@@ -339,9 +340,9 @@ def prepare_fcitx_addon(candidate, runtime, addon, work):
 
 
 def prepare_gtk3(candidate, work):
-    checker = candidate/'scripts/gtk3_runtime.py'
-    if not checker.is_file():
+    if not (candidate/GTK3_BOOTSTRAP).is_file():
         return None
+    checker = candidate/'scripts/gtk3_runtime.py'
     command = ['/usr/bin/python3', '-EBs', str(checker)]
     env = bundle_environment()
     output = work.output(command, cwd=candidate, env=env, text=True)
@@ -358,7 +359,7 @@ def prepare_gtk3(candidate, work):
         downloads = candidate/'.local/gtk3-downloads'
         downloads.symlink_to(cache, target_is_directory=True)
         try:
-            work.run(['bash', 'scripts/bootstrap-gtk3.sh'], cwd=candidate,
+            work.run(['bash', GTK3_BOOTSTRAP], cwd=candidate,
                      env=env, check=True, stdout=sys.stderr)
         finally:
             downloads.unlink()
@@ -716,7 +717,7 @@ class Releases:
 
         def reuse():
             directory, manifest = self.validate(name)
-            with_gtk3 = not without_gtk3 and (directory/'scripts/gtk3_runtime.py').is_file()
+            with_gtk3 = not without_gtk3 and (directory/GTK3_BOOTSTRAP).is_file()
             remote = manifest.get('remote', {})
             if (manifest['commit'] != commit or manifest['profile'] != profile
                     or ('remote' in manifest) != with_remote

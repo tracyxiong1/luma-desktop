@@ -502,11 +502,14 @@ def main():
                  ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
                  ROOT / 'scripts/x11-modal-state.py', ROOT / 'scripts/x11_minimize_checks.py', ROOT / 'scripts/x11_layout_checks.py',
                  ROOT / 'scripts/validation_dock.py', ROOT / 'scripts/validation_remote.py',
-                 ROOT / 'scripts/run-session.py', ROOT / 'scripts/gtk3_runtime.py', ROOT / 'scripts/bootstrap-gtk3.sh',
+                 ROOT / 'scripts/run-session.py', ROOT / 'scripts/gtk3_runtime.py',
                  *sorted((ROOT / 'dependencies/gtk3').glob('*')),
                  ROOT / 'shell/main.py', ROOT / 'shell/Shell.qml', ROOT / 'shell/Probe.qml',
                  ROOT / 'shell/window_actions.py',
                  *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
+        bootstrap = ROOT / 'scripts/bootstrap-gtk3.sh'
+        if bootstrap.is_file():
+            files.append(bootstrap)
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

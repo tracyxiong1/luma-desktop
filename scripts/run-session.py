@@ -28,8 +28,6 @@ from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILIT
 from application_process import OwnedApplicationProcess
 from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cleanup_xserver_paths
 from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
-from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
-                          input_hashes as gtk3_inputs, load as load_gtk3)
 import keyboard_profile
 from logind_supervision import LogindMonitor
 from orca_runtime import OrcaRuntime, ScreenReader
@@ -315,8 +313,7 @@ def session_options():
     parser.add_argument("--allow-widget-extensions", action="store_true",
                         help="allow explicitly declared programs in the isolated widget sandbox")
     parser.add_argument("--with-gtk", action="store_true")
-    parser.add_argument("--gtk3", choices=("system", "luma"),
-                        help="select the GTK3 runtime (defaults to the prepared Luma build when present)")
+    parser.add_argument("--gtk3", choices=("system",), help="use the system GTK3 runtime (the default)")
     gtk4_backend = parser.add_mutually_exclusive_group()
     gtk4_backend.add_argument("--with-gtk4", action="store_true", help="start the GTK 4 application menu sample")
     gtk4_backend.add_argument("--with-gtk4-x11", action="store_true", help="start the GTK 4 menu sample on private XWayland")
@@ -553,12 +550,6 @@ def launch_generation(parser, args, core_recovery=None):
     if not compositor_binary.is_file():
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
-    try:
-        use_luma_gtk3 = args.gtk3 == 'luma' or (
-            args.gtk3 is None and os.path.lexists(gtk3_destination(gtk3_inputs())))
-        gtk3_runtime = load_gtk3() if use_luma_gtk3 else None
-    except (OSError, ValueError) as error:
-        parser.error(f'Prepare the GTK3 runtime with scripts/bootstrap-gtk3.sh ({error})')
     try:
         fcitx_gtk_modules = load_fcitx_gtk_modules() if args.with_x11_ime else None
     except (OSError, ValueError) as error:
@@ -1095,7 +1086,6 @@ def launch_generation(parser, args, core_recovery=None):
             bus_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
             if args.with_x11_ime:
                 bus_env['XMODIFIERS'] = '@im=fcitx'
-        apply_gtk3(bus_env, gtk3_runtime)
         session_bus = launch(['setpriv', '--pdeathsig', 'TERM', 'dbus-daemon', '--session', '--nofork',
                               f'--address={bus_address}'],
                              'session-bus', bus_env, hold_application=True)
@@ -1303,9 +1293,7 @@ def launch_generation(parser, args, core_recovery=None):
                 install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.GtkProbe.desktop', 'GTK Probe',
                                       ['/usr/bin/python3', str(ROOT / 'tests/clients/gtk_probe.py')])
             if args.with_gtk:
-                native_gtk_env = gtk_env.copy()
-                apply_gtk3(native_gtk_env, gtk3_runtime)
-                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", native_gtk_env,
+                gtk = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "gtk", gtk_env,
                              hold_application=True)
                 application_model.track(gtk, 'org.luma.GtkProbe.desktop', 'validation', 'GTK Probe', ['gtk_probe.py'])
             if args.with_gtk4 or args.with_gtk4_x11:
@@ -1327,7 +1315,6 @@ def launch_generation(parser, args, core_recovery=None):
                 # Keep the built-in X11 probe on XIM so it exercises the
                 # service even when installed apps have a GTK D-Bus module.
                 x11_env['GTK_IM_MODULE'] = 'xim' if args.with_x11_ime else 'gtk-im-context-simple'
-                apply_gtk3(x11_env, gtk3_runtime)
                 x11 = launch(["/usr/bin/python3", "tests/clients/gtk_probe.py"], "x11", x11_env,
                              hold_application=True)
                 application_model.track(x11, 'org.luma.GtkProbe.desktop', 'validation-x11', 'GTK Probe', ['Gtk_probe.py'])
@@ -1359,7 +1346,6 @@ def launch_generation(parser, args, core_recovery=None):
                      if args.restore_documents else None)
         if args.with_portal:
             portal_worker, portal_launcher = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        apply_gtk3(app_env, gtk3_runtime)
         application_service = ApplicationService(application_model, runtime, run, app_env,
             bootstrap_capability=worker_capability, recovery=recovery,
             document_recovery=documents, portal_socket=portal_worker,
@@ -1693,7 +1679,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
                     "qt_build": qt_build,
-                    "gtk3_runtime": gtk3_runtime,
+                    "gtk3_runtime": None,
                     "font_profile": env['LUMA_FONT_PROFILE'],
                     "shell_qt_build": shell_qt_build,
                     "gtk_pid": gtk.pid if gtk else None, "chromium_pid": chromium.pid if chromium else None,
