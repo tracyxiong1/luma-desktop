@@ -120,6 +120,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 
+在 `Super+F9` 工作区总览中，点击底部「＋」或按 Insert 可创建空工作区，继续留在原工作区。可把窗口拖到新编号上，或点击编号切过去。[总览中新建工作区](docs/verification/2026-12-09-overview-create-workspace-8fc2e14.md)
+
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
 按 `Super+F12` 可进入应用分组模式。当前组的窗口留在桌面上，主屏右侧以实时缩略图显示同一工作区的其他组。点击缩略图切组，再按一次快捷键恢复普通窗口布局。[应用分组验证](docs/verification/2026-11-20-m5-grouped-work.md)
