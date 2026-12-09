@@ -237,29 +237,28 @@ def private_x11_keyboard_profile(environment, lease, server):
             'on_invalidation': 'permanent core keyboard fence until new private session'}
 
 
-def wait_until(check, children, timeout=20):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        for child in children:
-            if child.poll() is not None:
-                raise RuntimeError(f"Process {child.args[0]} exited: {child.returncode}")
-        if check():
-            return
-        time.sleep(0.05)
-    raise TimeoutError("Session readiness timed out; see the session logs")
-
-
-def run_input_setup(option, name, run, environment, timeout, *arguments):
+def run_input_setup(option, name, run, environment, timeout, *arguments, check_stop):
     log = run / f'{name}.log'
     if timeout <= 0:
         raise TimeoutError(f'{name} could not start before its deadline')
+    check_stop()
+    deadline = time.monotonic() + timeout
     with log.open('wb') as output, subprocess.Popen(
         ['/usr/bin/python3', 'remote/input_state.py', option, *arguments],
         env=environment, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
         start_new_session=True,
     ) as job:
         try:
-            status = job.wait(timeout=timeout)
+            while True:
+                check_stop()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(job.args, timeout)
+                try:
+                    status = job.wait(timeout=min(remaining, .2))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
         except BaseException as error:
             # The helper can be waiting on setxkbmap or xmodmap. Cancel the
             # entire owned process group even when startup is interrupted.
@@ -715,7 +714,24 @@ def launch_generation(parser, args, core_recovery=None):
         except OSError as error:
             print(f'Cannot update session shutdown status: {error}', file=sys.stderr)
 
+    def check_stop():
+        if operator_stop or (core_recovery and core_recovery.stopping):
+            raise KeyboardInterrupt
+
+    def wait_until(check, processes, timeout=20):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            check_stop()
+            for child in processes:
+                if child.poll() is not None:
+                    raise RuntimeError(f"Process {child.args[0]} exited: {child.returncode}")
+            if check():
+                return
+            time.sleep(.05)
+        raise TimeoutError("Session readiness timed out; see the session logs")
+
     def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
+        check_stop()
         log = (run / f"{name}.log").open("wb")
         try:
             process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
@@ -751,9 +767,12 @@ def launch_generation(parser, args, core_recovery=None):
         return failure['acknowledged']
 
     def stop(_signum, _frame):
+        # Raising from a signal handler can interrupt subprocess.poll() after
+        # it acquires its reap lock, leaving the cleanup wait blocked forever.
+        nonlocal operator_stop
+        operator_stop = True
         if core_recovery:
             core_recovery.request_stop(_signum, _frame)
-        raise KeyboardInterrupt
 
     restart_requested = False
     ime_restart_requested = False
@@ -797,8 +816,7 @@ def launch_generation(parser, args, core_recovery=None):
     signal.signal(signal.SIGRTMIN + 2, request_logind_retry)
     signal.signal(signal.SIGRTMIN + 3, request_locker_retry)
     try:
-        if core_recovery and core_recovery.stopping:
-            raise KeyboardInterrupt
+        check_stop()
         if reader_runtime:
             from orca_compat import prepare_if_stock
             try:
@@ -905,17 +923,18 @@ def launch_generation(parser, args, core_recovery=None):
                            "-nolisten", "tcp", "-auth", env["XAUTHORITY"], "-noreset"], "xvfb",
                           pass_fds=backend_fds)
             ready_deadline = time.monotonic() + 20
-            wait_xserver(xvfb, display, timeout=ready_deadline - time.monotonic())
+            wait_xserver(xvfb, display, timeout=ready_deadline - time.monotonic(), check_stop=check_stop)
             backend_paths = snapshot_xserver_paths(xvfb, display)
             (run / 'backend-display.json').write_text(json.dumps(backend_paths, indent=2) + '\n')
             # The socket and lock can exist before Xvfb answers client setup.
             # Finish backend readiness before spending the keymap's budget.
-            run_input_setup('--probe-x11', 'xvfb-protocol', run, env, ready_deadline - time.monotonic())
+            run_input_setup('--probe-x11', 'xvfb-protocol', run, env, ready_deadline - time.monotonic(),
+                            check_stop=check_stop)
             host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
             if source_epoch is None:
                 if keyboard_layout:
                     run_input_setup('--configure-x11-layout', 'keyboard-layout', run, env,
-                                    ready_deadline - time.monotonic(), *keyboard_layout)
+                                    ready_deadline - time.monotonic(), *keyboard_layout, check_stop=check_stop)
                 try:
                     host_keyboard = private_x11_keyboard_profile(env, display_lease, xvfb)
                 except Exception as error:
@@ -927,7 +946,8 @@ def launch_generation(parser, args, core_recovery=None):
         if args.host_wayland is None and source_epoch is None and host_keyboard['status'] != 'enabled':
             raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
         if source_epoch is not None:
-            run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3, *keyboard_layout)
+            run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3, *keyboard_layout,
+                            check_stop=check_stop)
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
         compositor_fds = ()
@@ -1557,7 +1577,8 @@ def launch_generation(parser, args, core_recovery=None):
 
             def install_layout(selection, phase):
                 names = (selection['layout'], selection['variant']) if selection['layout'] else ()
-                run_input_setup('--configure-remote-keys', f'remote-keyboard-{revision}-{phase}', run, env, 3, *names)
+                run_input_setup('--configure-remote-keys', f'remote-keyboard-{revision}-{phase}', run, env, 3, *names,
+                                check_stop=check_stop)
 
             applied = True
             try:
@@ -1719,10 +1740,12 @@ def launch_generation(parser, args, core_recovery=None):
         core_early_sample = None
         next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
+            check_stop()
             response = watchdog_reply(core_health)
             if response == b'S':
                 manifest['session_stop_reason'] = 'emergency_shortcut'
                 stop(None, None)
+                check_stop()
             if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
                 manifest['usage_time_pid'] = None

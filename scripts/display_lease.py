@@ -80,10 +80,12 @@ class DisplayLease:
         self.close()
 
 
-def wait_xserver(process, number, timeout=20):
+def wait_xserver(process, number, timeout=20, *, check_stop=None):
     """Require the lock PID and socket of this child, not another server's socket."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if check_stop is not None:
+            check_stop()
         if process.poll() is not None:
             raise RuntimeError(f'Owned X server :{number} exited with status {process.returncode}')
         try:
