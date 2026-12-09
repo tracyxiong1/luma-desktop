@@ -45,8 +45,12 @@ def exercise(desk, record, preference, *, short_output=None, short_height=280):
 
     def query(text):
         if not ready():
-            button = wait(lambda: shell()['switcher_ui']['buttons']['launcher'], 'actual Launcher entry')
-            desk.click(wait(dock, 'actual dock root'), button)
+            if shell().get('catalog_popup_visible'):
+                target = wait(lambda: box if (box := shell()['switcher_ui']['catalog_actions'].get('search'))
+                              and box.get('visible') else None, 'visible Launcher search field')
+            else:
+                target = wait(lambda: shell()['switcher_ui']['buttons']['launcher'], 'actual Launcher entry')
+            desk.click(wait(dock, 'actual dock root'), target)
             wait(ready, 'native Launcher focus')
         send('key', 'ctrl+a', 'BackSpace')
         send('type', '--clearmodifiers', '--', text)
