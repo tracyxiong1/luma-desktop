@@ -838,7 +838,7 @@ class ApplicationService(NativeWindowOwners):
         readers = array('i')
         try:
             data, ancillary, flags, _ = self.portal_socket.recvmsg(
-                MAX_PORTAL_MESSAGE+1, socket.CMSG_LEN(2*readers.itemsize), socket.MSG_CMSG_CLOEXEC)
+                MAX_PORTAL_MESSAGE+1, socket.CMSG_SPACE(3*readers.itemsize), socket.MSG_CMSG_CLOEXEC)
         except BlockingIOError:
             return
         except OSError:
@@ -862,10 +862,13 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('Invalid or expired portal launch')
             if self.portal_waiting is not None or self.portal_bus_open is not None:
                 raise EntryError('A portal launch is still executing')
-            if len(readers) != 2:
+            if len(readers) not in (2, 3):
                 raise EntryError('Portal launch requires request and backend lifetime descriptors')
             synchronous_reveal = validate_launch_request(readers[0])
-            validate_reader(readers[1])
+            if synchronous_reveal != (len(readers) == 3):
+                raise EntryError('The file manager requires a compositor reveal lifetime')
+            for reader in readers[1:]:
+                validate_reader(reader)
             require_live_request(*readers)
             content = ContentIntent.parse(intent)
             if (len(content.sources) != 1 or (content.folder and content.reveal is None)

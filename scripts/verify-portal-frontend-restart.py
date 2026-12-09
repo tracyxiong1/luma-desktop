@@ -9,7 +9,6 @@ from pathlib import Path
 import runpy
 import select
 import signal
-import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -18,7 +17,7 @@ from uuid import uuid4
 from PIL import Image
 
 from control_client import ControlClient
-from validation import path_identity, wait
+from validation import path_identity, portal_launch_is_queued, wait
 from validation_remote import RemoteInput
 
 
@@ -126,17 +125,6 @@ async def exercise(desk, folder, product, record, *, backend=False, upstream_fro
                                     ['', uri, {'handle_token': Variant('s', 'uri_'+uuid4().hex)}])
         return handle
 
-    def launch_is_queued(pid):
-        command = Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')
-        descriptor = command[command.index(b'--open-uri-fd')+1].decode()
-        inode = Path('/proc', str(pid), 'fd', descriptor).stat().st_ino
-
-        def queued():
-            rows = subprocess.check_output(['ss', '-xanH'], text=True, timeout=3).splitlines()
-            return any(fields[0] == 'u_seq' and fields[-1] == str(inode) and int(fields[2]) > 0
-                       for fields in map(str.split, rows))
-        return queued
-
     def pause(peer, process):
         signal.pidfd_send_signal(peer, signal.SIGSTOP)
         wait(lambda: Path('/proc', str(process), 'stat').read_text().rsplit(') ', 1)[1].startswith('T '),
@@ -146,7 +134,7 @@ async def exercise(desk, folder, product, record, *, backend=False, upstream_fro
         previous = status()
         pid = await find_owner(service)
         frontend = await find_owner(FRONTEND)
-        queued = launch_is_queued(pid)
+        queued = portal_launch_is_queued(pid)
         launch_log = run/'application-authority.jsonl'
         opened = run.parent/'opened.jsonl'
         supervisor = session['session_pid']
@@ -195,7 +183,7 @@ async def exercise(desk, folder, product, record, *, backend=False, upstream_fro
         frontend = await find_owner(FRONTEND)
         backend_pid = await find_owner(PORTAL['BACKEND'])
         assert (frontend, backend_pid) == (previous['portal_frontend_pid'], previous['portal_backend_pid'])
-        queued = launch_is_queued(backend_pid)
+        queued = portal_launch_is_queued(backend_pid)
         first, fresh = folder/'interrupted.txt', folder/'reopened.txt'
         first.touch()
         fresh.touch()

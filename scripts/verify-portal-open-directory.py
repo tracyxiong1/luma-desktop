@@ -2,11 +2,13 @@
 """Open the actual containing directory in Files from an original portal FD."""
 import argparse
 import asyncio
+from contextlib import contextmanager, ExitStack, suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import select
 import shlex
 import signal
 import tempfile
@@ -16,7 +18,7 @@ from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
-from validation import path_identity, wait
+from validation import path_identity, portal_launch_is_queued, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +35,19 @@ HANDLERS_DISABLED = 'disable-application-handlers'
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@contextmanager
+def paused_process(pid):
+    with os.fdopen(os.pidfd_open(pid), 'rb') as process:
+        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+        try:
+            wait(lambda: Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].startswith('T '),
+                 'the private session process is stopped', 3)
+            yield process.fileno()
+        finally:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
 
 async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=None, scoped_path=None):
@@ -61,29 +76,21 @@ async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=
                 changed.clear()
         assert await read_state() is expected
 
-    bus.add_message_handler(observe)
-    try:
-        rule = (f"type='signal',sender='{PORTAL['BACKEND']}',interface='{PROPERTIES}',"
-                f"member='PropertiesChanged',arg0='{LOCKDOWN}'")
-        await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
-                          'AddMatch', 's', [rule])
-        assert await read_state() is False
-        await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], PROPERTIES, 'Set', 'ssv',
-                          [LOCKDOWN, HANDLERS_DISABLED, Variant('b', True)],
-                          error='org.freedesktop.DBus.Error.PropertyReadOnly')
+    async def open_item(descriptor, method, token):
+        return await asyncio.wait_for(bus.call(Message(
+            destination=PORTAL['FRONTEND'], path=PORTAL['OBJECT'],
+            interface='org.freedesktop.portal.OpenURI', member=method,
+            signature='sha{sv}', body=['', 0, {'handle_token': Variant('s', token)}],
+            unix_fds=[descriptor])), 6)
 
+    async def lock_and_check(descriptor):
         desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
         wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'the real locker confirms')
         await await_change(True)
-        with path.open('rb') as descriptor:
-            for method in ('OpenDirectory', 'OpenFile'):
-                reply = await asyncio.wait_for(bus.call(Message(
-                    destination=PORTAL['FRONTEND'], path=PORTAL['OBJECT'],
-                    interface='org.freedesktop.portal.OpenURI', member=method,
-                    signature='sha{sv}', body=['', 0, {'handle_token': Variant('s', 'locked_'+method)}],
-                    unix_fds=[descriptor.fileno()])), 6)
-                assert (reply.message_type == Kind.ERROR
-                        and reply.error_name == 'org.freedesktop.portal.Error.NotAllowed'), reply.body
+        for method in ('OpenDirectory', 'OpenFile'):
+            reply = await open_item(descriptor, method, 'locked_'+method)
+            assert (reply.message_type == Kind.ERROR
+                    and reply.error_name == 'org.freedesktop.portal.Error.NotAllowed'), reply.body
         await caller.call(PORTAL['FRONTEND'], PORTAL['OBJECT'], 'org.freedesktop.portal.OpenURI',
                           'OpenURI', 'ssa{sv}', ['', 'luma-validation:locked', {}],
                           error='org.freedesktop.portal.Error.NotAllowed')
@@ -95,13 +102,66 @@ async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=
             assert denied['error'] == 'org.freedesktop.portal.Error.NotAllowed', denied
             record('the same lock rejects the real Flatpak caller with an existing document grant')
 
+    async def unlock():
         (commands/'draw').touch()
         wait(lambda: (commands/'keyboard').is_file(), 'the locker receives keyboard focus')
         desk.send('key', 'a', 'Return')
         wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked', 'the locker approves unlock')
         await await_change(False)
         assert notices == [True, False], notices
-        record('the compositor publishes the unlock and the original portal re-enables application handlers')
+        record('the compositor publishes the unlock before the paused application worker resumes')
+
+    bus.add_message_handler(observe)
+    try:
+        rule = (f"type='signal',sender='{PORTAL['BACKEND']}',interface='{PROPERTIES}',"
+                f"member='PropertiesChanged',arg0='{LOCKDOWN}'")
+        dbus, dbus_path = 'org.freedesktop.DBus', '/org/freedesktop/DBus'
+        await caller.call(dbus, dbus_path, dbus, 'AddMatch', 's', [rule])
+        assert await read_state() is False
+        await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], PROPERTIES, 'Set', 'ssv',
+                          [LOCKDOWN, HANDLERS_DISABLED, Variant('b', True)],
+                          error='org.freedesktop.DBus.Error.PropertyReadOnly')
+
+        session = desk.session
+        frontend_pid, = await caller.call(dbus, dbus_path, dbus, 'GetConnectionUnixProcessID',
+                                          's', [PORTAL['FRONTEND']])
+        assert frontend_pid == session['portal_frontend_pid']
+        executable = Path(f'/proc/{frontend_pid}/exe').resolve(strict=True)
+        queued = portal_launch_is_queued(session['portal_backend_pid'])
+        journal = desk.run/'application-authority.jsonl'
+        before = journal.stat().st_size
+        with ExitStack() as paused_portal, path.open('rb') as original:
+            with paused_process(session['session_pid']):
+                reply = await open_item(original.fileno(), 'OpenDirectory', 'before_lock')
+                assert reply.message_type == Kind.METHOD_RETURN, reply.body
+                wait(queued, 'the real reveal has reached the paused application worker', 3)
+                await lock_and_check(original.fileno())
+                frontend = paused_portal.enter_context(paused_process(frontend_pid))
+                await unlock()
+
+            def rejection():
+                with journal.open('rb') as stream:
+                    stream.seek(before)
+                    return b'The original portal request closed before delivery' in stream.read()
+
+            wait(rejection, 'the worker discards the old reveal after unlock', 4)
+            assert not desk.window('org.luma.Files')
+            poller = select.poll()
+            poller.register(frontend, select.POLLIN)
+            assert not poller.poll(0), 'the original frontend had already exited'
+            record('the queued reveal stays revoked after unlock while its original frontend is still alive')
+            # Keep the verification within the Luma-managed handoff. Retire the
+            # private frontend before it can try a separate desktop handler.
+            signal.pidfd_send_signal(frontend, signal.SIGKILL)
+            assert poller.poll(3000), 'the private frontend did not exit'
+
+        def replacement():
+            state = HELPERS['read'](desk.run/'session.json')
+            if state.get('portal_status') == 'running' and state['portal_frontend_pid'] != frontend_pid:
+                return state
+        ready = wait(replacement, 'the supervisor replaces the private frontend', 18)
+        assert ready['portal_backend_pid'] == session['portal_backend_pid']
+        assert Path('/proc', str(ready['portal_frontend_pid']), 'exe').resolve(strict=True) == executable
     finally:
         bus.remove_message_handler(observe)
 
@@ -282,7 +342,8 @@ def main():
     files = [Path(__file__), *(ROOT/name for name in ('scripts/portal_open_uri.py', 'scripts/portal_backend.py',
         'scripts/application_content.py', 'scripts/application_service.py', 'scripts/application_exec_gate.py',
         'scripts/document_portal_probe.py', 'scripts/run-session.py', 'scripts/portal_lockdown.py',
-        'crates/luma-compositor/src/control.rs', 'files/main.py', 'files/Files.qml',
+        'scripts/portal_screenshot.py', 'scripts/validation.py', 'crates/luma-compositor/src/control.rs',
+        'crates/luma-compositor/src/screenshot.rs', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
     result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input,

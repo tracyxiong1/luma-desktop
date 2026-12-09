@@ -51,6 +51,18 @@ def wait(check, description, timeout=15):
     raise AssertionError(f"Timed out: {description}")
 
 
+def portal_launch_is_queued(backend_pid):
+    command = Path('/proc', str(backend_pid), 'cmdline').read_bytes().split(b'\0')
+    descriptor = command[command.index(b'--open-uri-fd')+1].decode()
+    inode = Path('/proc', str(backend_pid), 'fd', descriptor).stat().st_ino
+
+    def queued():
+        rows = subprocess.check_output(['ss', '-xanH'], text=True, timeout=3).splitlines()
+        return any(fields[0] == 'u_seq' and fields[-1] == str(inode) and int(fields[2]) > 0
+                   for fields in map(str.split, rows))
+    return queued
+
+
 def run_bundle_cases(report, bundle, cases):
     """Run one lane of isolated verifiers and record the exact commands and scripts."""
     directory = Path(__file__).resolve().parent

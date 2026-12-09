@@ -206,8 +206,8 @@ class OpenURI:
     async def show_item(self, message, uri):
         if self.backend.stopping or self.lock.locked():
             raise ValueError('The portal application worker is busy')
-        with ExitStack() as descriptors:
-            async with self.lock:
+        async with self.lock, self.backend.screenshot.reveal_lifetime() as lifetime:
+            with ExitStack() as descriptors:
                 async with asyncio.timeout(2):
                     pid = await self.backend.caller_pid(message.sender)
                     if pid is None:
@@ -218,7 +218,7 @@ class OpenURI:
                     content = await asyncio.to_thread(prepare_file_manager_reveal, uri, mount)
                     if not await self.backend.authorized(message):
                         raise ValueError('The portal frontend no longer owns the request')
-                if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend):
+                if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend, reveal_lifetime=lifetime):
                     raise ValueError('The file manager could not reveal the selected item')
 
     async def original_document(self, path, app_id):
@@ -250,14 +250,17 @@ class OpenURI:
             raise ValueError('The source path does not match the document grant')
         return original, relative
 
-    async def dispatch_launch(self, desktop_id, content, fingerprint, reader):
+    async def dispatch_launch(self, desktop_id, content, fingerprint, reader, *, reveal_lifetime=None):
         loop = asyncio.get_running_loop()
         request = secrets.token_hex(16)
         packet = json.dumps([request, desktop_id, content.public(), fingerprint,
                              time.monotonic_ns()+5_000_000_000]).encode()
+        readers = (reader, self.lifetime)
+        if reveal_lifetime is not None:
+            readers += (reveal_lifetime,)
         try:
-            require_live_request(reader)
-            if socket.send_fds(self.channel, [packet], [reader, self.lifetime]) != len(packet):
+            require_live_request(*readers)
+            if socket.send_fds(self.channel, [packet], readers) != len(packet):
                 raise OSError('Incomplete portal launch packet')
             async with asyncio.timeout(6):
                 while True:

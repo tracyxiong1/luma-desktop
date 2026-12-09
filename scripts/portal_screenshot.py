@@ -1,7 +1,7 @@
 """One approved screenshot per portal request, from the private compositor channel."""
 from array import array
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 import fcntl
 import io
 import json
@@ -116,6 +116,18 @@ class Screenshot:
 
     async def attach_application_chooser(self, chooser_socket):
         await self.exchange(b'D', chooser_socket.fileno())
+
+    @asynccontextmanager
+    async def reveal_lifetime(self):
+        reader, writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            try:
+                await self.exchange(b'G', writer)
+            finally:
+                os.close(writer)
+            yield reader
+        finally:
+            os.close(reader)
 
     async def attach_x11_file_chooser(self, chooser_socket, xid, pid, start, chooser_pid):
         await self.exchange(b'F' + struct.pack('<IiQi', xid, pid, start, chooser_pid), chooser_socket.fileno())

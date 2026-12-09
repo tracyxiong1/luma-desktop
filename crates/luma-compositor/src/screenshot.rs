@@ -12,7 +12,7 @@ use std::{
 };
 
 use rustix::{
-    fs::{fcntl_add_seals, SealFlags},
+    fs::{fcntl_add_seals, fcntl_getfl, fstat, FileType, OFlags, SealFlags},
     net::{
         recv, recvmsg, send, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
         SendFlags,
@@ -71,6 +71,7 @@ pub(crate) struct Screenshot {
     application_choosers: Vec<ClientId>,
     file_choosers: HashMap<ClientId, Option<Window>>,
     backend_lifetime: Option<RegistrationToken>,
+    reveal_lifetime: Option<OwnedFd>,
 }
 
 struct Review {
@@ -174,6 +175,7 @@ impl Luma {
     }
 
     fn retire_screenshot_backend(&mut self) {
+        self.screenshot.reveal_lifetime = None;
         self.screenshot.invalidate();
         self.revoke_application_choosers();
         if let Some(review) = self.screenshot.review.take() {
@@ -208,6 +210,7 @@ impl Luma {
     }
 
     pub(crate) fn revoke_screenshot_on_lock(&mut self) {
+        self.screenshot.reveal_lifetime = None;
         self.screenshot.invalidate();
         self.revoke_application_choosers();
         self.revoke_screenshot_picker();
@@ -665,6 +668,17 @@ pub(crate) fn install(
                     if state.register_screenshot_backend(lifetime) {
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
+                }
+                ([b'G'], Some(writer), None)
+                    if fstat(&writer)
+                        .is_ok_and(|info| FileType::from_raw_mode(info.st_mode) == FileType::Fifo)
+                        && fcntl_getfl(&writer)
+                            .is_ok_and(|flags| flags & OFlags::ACCMODE == OFlags::WRONLY) =>
+                {
+                    // Portal reveals are serialized. Only Core holds the write end
+                    // after acknowledgement, and locking closes it immediately.
+                    state.screenshot.reveal_lifetime = Some(writer);
+                    let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                 }
                 ([b'I', epoch @ ..], None, None) if epoch.len() == 8 => {
                     let reply: &[u8] = if !state.session_locked()
