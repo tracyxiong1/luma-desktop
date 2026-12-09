@@ -152,7 +152,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 总览底部的上一窗口、下一窗口、打开和关闭按钮支持鼠标点击及原生 AT-SPI Press。[AT-SPI 操作验证](docs/verification/2026-11-19-m2-overview-atspi-actions.md)
 
-可在菜单栏 **Desktops** 中选择 **Window Overview** 或 **Application Overview**。认证 RFB 可以直接点击菜单入口。[菜单入口验证](docs/verification/2026-11-19-m2-overview-menu.md)
+可在菜单栏 **Desktops** 中选择 **Window Overview** 或 **Application Overview**。认证 RFB 可以直接点击菜单入口。[菜单入口验证](docs/verification/2026-11-19-m2-overview-menu.md) · [应用总览跨工作区验收](docs/verification/2026-12-09-application-overview-all-workspaces-24d3351.md)
 
 应用有多扇窗口时，可在它的 Dock 菜单里选择 **Show Application Windows**，查看该应用在各个工作区的窗口。状态栏显示所选窗口所在的桌面。点按窗口或按 Enter 会切到它的工作区并打开或还原窗口，按 Esc 回到打开总览前的工作区和窗口。
 
