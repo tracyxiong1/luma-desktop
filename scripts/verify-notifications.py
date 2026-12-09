@@ -881,15 +881,18 @@ async def exercise_history_navigation(desk, a11y, record, notify, event, note, h
     wait(lambda: center().get('opening') == opening and not center().get('search_open'),
          'Escape returns to the original unfiltered popup')
     count(4)
-    desk.send('key', 'Down')
-    focused('Calendar. Schedule. One meeting')
-    desk.send('key', 'Down')
+    focused('Builds. Older build. Previous logs')
+    desk.send('key', 'Up')
+    focused('Builds. Recent build. New logs')
+    desk.send('key', 'Up')
     focused('Expand Checks notifications', 'push button')
+    desk.send('key', 'Up')
+    focused('Calendar. Schedule. One meeting')
     desk.send('key', 'Escape')
     wait(lambda: not center().get('visible') and panel().get('native_focused'), 'Escape returns to the borrowed bar')
     desk.send('key', 'Escape')
     wait(note, 'the original editor regains keyboard focus')
-    record('closing search restores the existing fold and closing the center restores editor focus')
+    record('closing search restores the original row and fold, and closing the center restores editor focus')
 
 
 async def exercise_message_preview(desk, a11y, record, notify, note, height):
