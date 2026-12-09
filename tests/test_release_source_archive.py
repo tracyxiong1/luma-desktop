@@ -12,7 +12,7 @@ import releasectl
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
-    def test_stage_reuses_only_a_valid_sealed_runtime(self):
+    def test_stage_and_install_reuse_only_a_valid_sealed_runtime(self):
         def prepare(candidate, work):
             runtime = candidate/'.local'
             runtime.mkdir()
@@ -26,7 +26,8 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
             executable.chmod(0o755)
 
         with tempfile.TemporaryDirectory() as temporary:
-            releases = releasectl.Releases(Path(temporary)/'releases')
+            root = Path(temporary)
+            releases = releasectl.Releases(root/'releases')
             with (patch.object(releasectl, 'resolve_revision', return_value='1'*40),
                   patch.object(releasectl, 'archive_revision'),
                   patch.object(releasectl, 'prepare_runtime', side_effect=prepare),
@@ -48,6 +49,21 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 self.assertTrue((second_path/'.local/library').samefile(first_path/'.local/library'))
                 self.assertTrue((second_path/'.local/alias').is_symlink())
                 self.assertEqual(releases.stage('second', 'HEAD', 'release', without_gtk3=True), second)
+
+            before = releases.export('first', root/'before.tar.gz')
+            after = releases.export('second', root/'after.tar.gz')
+            imported = releasectl.Releases(root/'imported')
+            self.assertEqual(imported.install(Path(before['archive']), before['sha256']), first)
+            self.assertEqual(imported.install(Path(after['archive']), after['sha256']), second)
+            imported_first, _ = imported.validate('first')
+            imported_second, _ = imported.validate('second')
+            shared = imported_second/'.local/library'
+            self.assertTrue(shared.samefile(imported_first/'.local/library'))
+            self.assertFalse(shared.samefile(second_path/'.local/library'))
+            self.assertTrue((imported_second/'.local/alias').is_symlink())
+            self.assertTrue(imported.remove('first')['removed'])
+            self.assertEqual(imported.install(Path(after['archive']), after['sha256']), second)
+            self.assertEqual(imported.validate('second')[1], second)
 
             self.assertTrue(releases.remove('first')['removed'])
             self.assertEqual(releases.validate('second')[1], second)

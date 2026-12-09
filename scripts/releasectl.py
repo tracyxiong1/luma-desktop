@@ -1118,6 +1118,7 @@ class Releases:
 
             with work.directory(self.versions, INSTALL_PREFIX, INSTALL_LEASE) as candidate:
                 unpack(archive, checksum, candidate)
+                self._reuse_local_runtime(candidate, work)
                 manifest = self.validate_directory(candidate, seal=True)
                 name = manifest['name']
                 try:
