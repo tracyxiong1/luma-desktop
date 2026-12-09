@@ -54,8 +54,8 @@ def request_data(message):
     for key in ('current_folder','current_file'):
         if key in options:
             raw=bytes(options[key])
-            if not raw or raw[-1]!=0 or b'\0'in raw[:-1]:raise ValueError('Invalid initial path')
-            request[key]=os.fsdecode(raw[:-1])
+            if raw.startswith(b'/') and raw.endswith(b'\0') and b'\0' not in raw[:-1]:
+                request[key]=os.fsdecode(raw[:-1])
     if message.member=='SaveFiles':
         values=options.get('files',[])
         if not isinstance(values,list)or not 1<=len(values)<=64:raise ValueError('Choose between one and 64 file names')
