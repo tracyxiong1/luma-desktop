@@ -186,14 +186,14 @@ class ContentOpen(QObject):
         self.start_lookup(dict(desktop_reveal=source) if reveal else dict(sources=[source], desktop_item=True))
         return True
 
-    @Slot(str,str,str,str,QByteArray,bool,QByteArray,result=bool)
-    def openDockDrop(self, desktop_id, fingerprint, name, application, payload, desktop_copy, binding):
+    @Slot(str,str,str,str,str,QByteArray,bool,QByteArray,result=bool)
+    def openDockDrop(self, desktop_id, fingerprint, capability, name, application, payload, desktop_copy, binding):
         if not self.desktop.ready or not self.desktop._directory.ready:
             return False
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
             return False
         self.identity = secrets.token_hex(16)
-        self.dock_drop = dict(desktop_id=desktop_id, entry_fingerprint=fingerprint, name=name)
+        self.dock_drop = dict(desktop_id=desktop_id, entry_fingerprint=fingerprint, file_drop_capability=capability, name=name)
         try:
             if not self.dock_target_is_current():
                 raise ValueError('This Dock application does not have a launchable file handler.')
@@ -207,7 +207,7 @@ class ContentOpen(QObject):
             self.publish(str(error), failure=True)
         else:
             self.timer.start()
-            lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
+            lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint, file_drop_capability=capability,
                                          uris=list(paths.values())))
             if sources is not None:
                 lookup['dock_drop']['desktop_sources'] = sources
@@ -251,9 +251,10 @@ class ContentOpen(QObject):
 
     def dock_target_is_current(self):
         target = self.dock_drop
-        return bool(target['entry_fingerprint'] and any(
+        return bool(target['entry_fingerprint'] and target['file_drop_capability'] and any(
             row['desktop_id'] == target['desktop_id']
             and row.get('entry_fingerprint') == target['entry_fingerprint']
+            and row.get('file_drop_capability') == target['file_drop_capability']
             for row in self.desktop._directory.entries))
 
     def start_lookup(self,request):
@@ -286,6 +287,8 @@ class ContentOpen(QObject):
             try:
                 result=json.loads(self.output)
                 if code or status!=QProcess.NormalExit or result.get('status')!='ready':raise ValueError(result.get('message','Could not inspect these files.'))
+                if self.dock_drop is not None and not self.dock_target_is_current():
+                    raise ValueError('This Dock application changed. Drop the files again.')
                 self.content=ContentIntent.parse(result['content'])
                 self.rows = [dict(row, icon_url=icon_url(row.get('icon', ''))) for row in result['handlers']]
                 if self.dock_drop is None:self.defaults.bind(result)
@@ -328,6 +331,9 @@ class ContentOpen(QObject):
     def described(self,action_id,message):
         if action_id!=self.awaiting:return
         self.awaiting=''
+        if self.dock_drop is not None and not self.dock_target_is_current():
+            self.refuse_folder_drop('This Dock application changed. Drop the files again.')
+            return
         if message.get('status')=='accepted'and message.get('desktop_id')==self.target.get('desktop_id')and message.get('content_fingerprint')==self.content.digest:
             self.rows[self.index]=dict(self.target,entry_fingerprint=message['entry_fingerprint']);self.publish('')
             if self.folder_stage == 'inspect':

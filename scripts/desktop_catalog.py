@@ -6,6 +6,8 @@ them without a shell. Terminal entries use an independent Wayland terminal.
 from configparser import ConfigParser, Error as ConfigError
 from dataclasses import dataclass
 from functools import cached_property
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -349,21 +351,23 @@ class DesktopEntry:
             entry['icon'] = self.icon
         if self.chinese_names:
             entry['chinese_names'] = self.chinese_names
-        if self.supports_file_drop:
-            entry['supports_file_drop'] = True
+        if self.file_drop_capability:
+            entry['file_drop_capability'] = self.file_drop_capability
         return entry
 
     @cached_property
-    def supports_file_drop(self):
+    def file_drop_capability(self):
         if not self.mime_types or self.unsupported:
-            return False
-        if self.dbus_name:
-            return True
-        try:
-            arguments = tokenize_exec(self.command)[1:]
-        except EntryError:
-            return False
-        return any(not quoted and token in ('%f', '%F', '%u', '%U') for token, quoted in arguments)
+            return ''
+        if not self.dbus_name:
+            try:
+                arguments = tokenize_exec(self.command)[1:]
+            except EntryError:
+                return ''
+            if not any(not quoted and token in ('%f', '%F', '%u', '%U') for token, quoted in arguments):
+                return ''
+        declared = json.dumps(sorted(set(self.mime_types)), ensure_ascii=True, separators=(',', ':'))
+        return hashlib.sha256(declared.encode()).hexdigest()
 
 
 def read_entry(identity, path, environment, *, for_handlers=False):

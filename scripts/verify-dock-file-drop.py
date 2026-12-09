@@ -36,7 +36,7 @@ NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
-             card_file_feedback=False, unsupported_targets=False, position='bottom'):
+             card_file_feedback=False, unsupported_targets=False, capability_change=False, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -720,6 +720,49 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     wait(lambda: not shell().get('catalog_popup_visible'), 'Launcher closes normally')
     record('changing the targeted desktop entry withdraws its open action without switching to the replacement')
 
+    if capability_change:
+        incompatible_entry = previous_entry.replace(b'MimeType=text/plain;', b'MimeType=image/png;')
+        assert incompatible_entry != previous_entry
+
+        def catalog_reader():
+            return next((row for row in shell()['application_catalog'] if row['desktop_id'] == documents.DESKTOP), {})
+
+        capability = catalog_reader().get('file_drop_capability')
+
+        def declaration(expected):
+            row = catalog_reader()
+            return (row.get('entry_fingerprint') == fingerprint
+                    and bool(row.get('file_drop_capability'))
+                    and (row['file_drop_capability'] == capability) == expected)
+
+        previous = drag([first], documents.DESKTOP)
+        desk.send('mouseup', 1)
+        window, value = visible_review(documents.DESKTOP, True)
+        check_source(previous, True)
+        entry.write_bytes(incompatible_entry)
+        desk.click(window, value['ui']['open'])
+        window, value = visible_review(documents.DESKTOP, False)
+        assert 'application changed' in value['message'] and launches() == original_count and copied_doc() is None
+        assert value['dock_drop']['entry_fingerprint'] == fingerprint
+        wait(lambda: declaration(False), 'only the file capability in the registered application changed')
+        close_review(window, value)
+        entry.write_bytes(previous_entry)
+        wait(lambda: declaration(True), 'the original MIME declaration is available again')
+        record('a MIME-only edit invalidates the original review before launch without changing its app identity',
+               fingerprint=fingerprint, capability=capability)
+
+        previous = drag([first], documents.DESKTOP)
+        entry.write_bytes(incompatible_entry)
+        wait(lambda: declaration(False), 'the file capability changes while the original drag remains held')
+        assert control.request('metrics')['pointer_internal_pressed_count'] == 1
+        desk.send('mouseup', 1)
+        wait(lambda: not dock_button(documents.DESKTOP, active=True), 'releasing the old drop clears its highlight')
+        check_source(previous, False)
+        assert not review().get('request') and launches() == original_count
+        entry.write_bytes(previous_entry)
+        wait(lambda: declaration(True), 'the next drag can use the restored application capability')
+        record('a capability change under a held pointer withdraws the drop before requesting the file offer')
+
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source items selected again')
@@ -847,6 +890,8 @@ def main():
                         help='check file drag guidance and rejection on an independent minimized tile')
     parser.add_argument('--unsupported-targets', action='store_true',
                         help='check rejection for apps without declared file types or file arguments')
+    parser.add_argument('--capability-change', action='store_true',
+                        help='change MIME declarations during a drag and again during review')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -894,7 +939,7 @@ def main():
     Image.new('RGB',(16,16),'blue').save(home/'Pictures/example.png')
     paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
-             'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py',
+             'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
@@ -903,7 +948,7 @@ def main():
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
-                  unsupported_targets=args.unsupported_targets,
+                  unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -942,7 +987,7 @@ def main():
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
-                             unsupported_targets=args.unsupported_targets,
+                             unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                              position=args.dock_position)
                 finally:
                     if desk.remote:

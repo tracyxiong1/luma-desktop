@@ -28,8 +28,9 @@ def resolve_dock_drop(request):
     entry = read_entry(desktop_id, path, os.environ, for_handlers=True)
     if entry_plan(entry, os.environ)[0] != request['entry_fingerprint']:
         raise EntryError('This Dock application changed. Drop the files again.')
-    if not entry.mime_types:
-        raise EntryError('This application does not declare file support.')
+    capability = request['file_drop_capability']
+    if not capability or capability != entry.file_drop_capability:
+        raise EntryError('This Dock application changed. Drop the files again.')
 
     gio = Gio()
     sources = []
@@ -55,7 +56,7 @@ def resolve_dock_drop(request):
         sources.append(dict(uri=uri, identity=meta['source_identity'],
                             target_identity=meta['target_identity']))
     version = 2 if desktop_id == FOLDER_HANDLER else 1
-    content = ContentIntent.parse(dict(version=version, sources=sources))
+    content = ContentIntent.parse(dict(version=version, sources=sources, dock_drop_capability=capability))
     launch_argv(entry, os.environ, content.uris)
     return dict(status='ready', content=content.public(), handlers=[handler(entry)])
 

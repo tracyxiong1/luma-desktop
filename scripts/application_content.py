@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 
 from desktop_catalog import EntryError,normalize_uri
@@ -75,6 +76,7 @@ class ContentIntent:
     grant: ContentSource | None = None
     desktop_reveal: bool = False
     terminal_folder: bool = False
+    dock_drop_capability: str | None = None
 
     @classmethod
     def parse(cls,value):
@@ -83,6 +85,11 @@ class ContentIntent:
         version = value['version']
         has_reveal = version in (3, 4)
         required = {'version', 'sources', 'reveal'} if has_reveal else {'version', 'sources'}
+        capability = value.get('dock_drop_capability')
+        if 'dock_drop_capability' in value:
+            if version not in (1, 2) or not isinstance(capability, str) or not re.fullmatch(r'[0-9a-f]{64}', capability):
+                raise EntryError('Invalid Dock file-drop capability')
+            required.add('dock_drop_capability')
         if set(value) != required and (version != 3 or set(value) != required | {'grant'}):
             raise EntryError('Invalid application content intent fields')
         folder = version != 1
@@ -99,7 +106,8 @@ class ContentIntent:
                 raise EntryError('The file to reveal must be a direct child of the target folder')
             if 'grant' in value:
                 grant = ContentSource.parse(value['grant'], local=True)
-        intent=cls(frozen, reveal, grant, desktop_reveal=version == 4, terminal_folder=version == 5)
+        intent=cls(frozen, reveal, grant, desktop_reveal=version == 4, terminal_folder=version == 5,
+                   dock_drop_capability=capability)
         if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
         return intent
 
@@ -118,6 +126,8 @@ class ContentIntent:
             value.update(version=4 if self.desktop_reveal else 3, reveal=self.reveal.public())
             if self.grant is not None:
                 value['grant'] = self.grant.public()
+        if self.dock_drop_capability is not None:
+            value['dock_drop_capability'] = self.dock_drop_capability
         return value
 
     def encoded(self):return json.dumps(self.public(),sort_keys=True,ensure_ascii=True,separators=(',',':')).encode()
@@ -171,6 +181,9 @@ def launch_argv(entry, environment, uris=(), action=None):
 
 def entry_plan(entry,environment,content=None,*,desktop_action=''):
     """The same command binding for execution and explicit preference changes."""
+    if (content is not None and content.dock_drop_capability is not None
+            and content.dock_drop_capability != entry.file_drop_capability):
+        raise EntryError('This Dock application changed. Drop the files again.')
     action = entry.action(desktop_action) if desktop_action else None
     terminal_folder = content is not None and content.terminal_folder
     argv=tuple(launch_argv(entry,environment,content.uris if content is not None and not terminal_folder else (),action))

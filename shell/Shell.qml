@@ -2891,7 +2891,8 @@ ApplicationWindow {
                                 property string pendingLaunch: ""
                                 readonly property string launchTarget: applicationInfo.desktop_id || ""
                                 readonly property string launchFingerprint: applicationInfo.entry_fingerprint || ""
-                                readonly property bool rejectsFileDrop: !applicationInfo.supports_file_drop
+                                readonly property string fileDropCapability: applicationInfo.file_drop_capability || ""
+                                readonly property bool rejectsFileDrop: !fileDropCapability.length
                                 readonly property string launchOwnerKey: "dock:" + applicationInfo.id + ":" + (applicationInfo.instance || "")
                                 PopupPress { id: applicationPopupPress }
                                 PopupPress { id: rightPopupPress }
@@ -3027,10 +3028,12 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     enabled: applicationButton.enabled && !applicationButton.rejectsFileDrop
                                         && !shellWindow.switcherState.active
+                                    readonly property string currentOwner: applicationButton.launchOwnerKey + ":"
+                                        + applicationButton.launchFingerprint + ":" + applicationButton.fileDropCapability
                                     property string dropOwner: ""
                                     onEntered: drag => {
                                         if (!shellWindow.offersDockFiles(drag)) { drag.accepted = false; return }
-                                        dropOwner = applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
+                                        dropOwner = currentOwner
                                         drag.accept(Qt.CopyAction)
                                     }
                                     onExited: dropOwner = ""
@@ -3041,9 +3044,10 @@ ApplicationWindow {
                                         const bindingFormat = "application/x-luma-desktop-file-copy+json"
                                         const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
                                         if (!applicationButton.rejectsFileDrop && shellWindow.offersDockFiles(drop)
-                                                && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
+                                                && owner === currentOwner
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
-                                                    applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
+                                                    applicationButton.fileDropCapability, applicationInfo.name, applicationTarget,
+                                                    drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
                                                     desktopCopy ? drop.getDataAsArrayBuffer(bindingFormat) : new ArrayBuffer(0)))
                                             drop.accept(Qt.CopyAction)
                                         else drop.accepted = false
