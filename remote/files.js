@@ -29,7 +29,7 @@ function fileError(code) {
 }
 
 function sameEntry(file, previous) {
-  return previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
+  return file && previous && file.name === previous.name && file.revision === previous.revision && file.bytes === previous.bytes;
 }
 
 export class RemoteFiles {
@@ -49,6 +49,10 @@ export class RemoteFiles {
     this.folderDrop.hidden = typeof window.DataTransferItem?.prototype.webkitGetAsEntry !== 'function';
     this.refresh = document.querySelector('#files-refresh');
     this.archive = document.querySelector('#files-archive');
+    this.searchForm = document.querySelector('#files-search');
+    this.searchInput = document.querySelector('#files-search-input');
+    this.searchSubmit = document.querySelector('#files-search-submit');
+    this.searchClear = document.querySelector('#files-search-clear');
     this.list = document.querySelector('#files-outbox');
     this.results = document.querySelector('#files-results');
     this.status = document.querySelector('#files-status');
@@ -73,6 +77,7 @@ export class RemoteFiles {
     this.downloadFetch = null;
     this.downloadWaiting = false;
     this.queue = [];
+    this.query = '';
     this.selected = new Map();
     this.resultRows = new Map();
     this.retry = false;
@@ -135,6 +140,15 @@ export class RemoteFiles {
     });
     this.refresh.addEventListener('click', () => void this.load());
     this.archive.addEventListener('click', () => void this.receiveArchive());
+    this.searchForm.addEventListener('submit', event => {
+      event.preventDefault();
+      void this.load(this.searchInput.value.trim());
+    });
+    this.searchClear.addEventListener('click', () => {
+      this.searchInput.value = '';
+      this.searchInput.focus();
+      void this.load('');
+    });
     this.render();
   }
 
@@ -177,6 +191,8 @@ export class RemoteFiles {
     if (!this.partial?.received || this.partial.received === this.partial.buffer.byteLength) this.partial = null;
     this.input.value = '';
     this.folderInput.value = '';
+    this.query = '';
+    this.searchInput.value = '';
     this.status.textContent = '';
     this.transferProgress.hidden = true;
     this.list.replaceChildren();
@@ -222,9 +238,13 @@ export class RemoteFiles {
     this.upload.textContent = this.retry ? `重试剩余 ${this.queue.length} 个文件` :
       this.queue.length > 1 ? `上传 ${this.queue.length} 个文件` : '上传';
     this.refresh.disabled = !enabled || busy;
+    this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !enabled || busy;
     this.archive.disabled = !enabled || busy || selected.length < 2 || Boolean(downloadError);
     this.archive.textContent = selected.length > 1 ? `下载 ZIP（${selected.length}）` : '下载 ZIP';
-    for (const control of this.list.querySelectorAll('button, input')) control.disabled = !enabled || busy;
+    for (const button of this.list.querySelectorAll('button')) button.disabled = !enabled || busy;
+    for (const choice of this.list.querySelectorAll('input')) {
+      choice.disabled = !enabled || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
+    }
     this.limit.textContent = this.capability ?
       `每个文件上限 ${this.capability.max_bytes / 1048576} MiB，每批最多 ${this.capability.batch_files} 个、${this.capability.batch_bytes / 1048576} MiB。` : '';
     if (uploadError || downloadError) this.limit.textContent += ' ' + (uploadError || downloadError);
@@ -559,16 +579,21 @@ export class RemoteFiles {
     item.textContent = `${file.name} · ${result}`;
   }
 
-  async load() {
+  async load(query = this.query) {
     await this.perform('正在读取远端发件箱…', async ({json, current}) => {
-      const response = await json('/files/list');
-      const {files, directories = [], truncated} = await response.json();
-      if (!current()) return;
       const previousSelection = this.partial?.archive ?? Array.from(this.selected.values());
-      const filesByName = new Map(files.map(file => [file.name, file]));
+      const tracked = previousSelection.map(file => file.name);
+      const partialItem = this.partial?.directory ?? this.partial?.file;
+      if (partialItem && !tracked.includes(partialItem.name)) tracked.push(partialItem.name);
+      const response = await json('/files/list', {query, tracked});
+      const {files, directories = [], truncated, tracked: retained = []} = await response.json();
+      if (!current()) return;
+      this.query = query;
+      this.searchInput.value = query;
+      const entries = new Map([...files, ...directories, ...retained].map(file => [file.name, file]));
       this.selected.clear();
       for (const previous of previousSelection) {
-        const file = filesByName.get(previous.name);
+        const file = entries.get(previous.name);
         if (file && sameEntry(file, previous)) this.selected.set(file.name, file);
       }
       const removed = previousSelection.length - this.selected.size;
@@ -578,12 +603,8 @@ export class RemoteFiles {
           this.partial = null;
           archiveChanged = true;
         }
-      } else if (this.partial?.directory) {
-        if (!directories.some(folder => sameEntry(folder, this.partial.directory))) {
-          this.partial = null;
-          archiveChanged = true;
-        }
-      } else if (this.partial && !files.some(file => sameEntry(file, this.partial.file))) {
+      } else if (partialItem && !sameEntry(entries.get(partialItem.name), partialItem)) {
+        archiveChanged = Boolean(this.partial.directory);
         this.partial = null;
       }
       const fileRows = files.map(file => {
@@ -623,8 +644,8 @@ export class RemoteFiles {
         return item;
       });
       this.list.replaceChildren(...folderRows, ...fileRows);
-      const listing = truncated ? '仅显示部分文件，请整理远端发件箱。' :
-        files.length || directories.length ? '' : '远端发件箱没有可下载的文件。';
+      const listing = truncated ? '仅显示部分文件，请缩小搜索范围或整理远端发件箱。' :
+        files.length || directories.length ? '' : query ? '没有匹配的文件或文件夹。' : '远端发件箱没有可下载的文件。';
       const selectionNotice = removed ? `已取消选择 ${removed} 项（文件已变更或不再可用）。` : '';
       this.status.textContent = [
         listing, archiveChanged ? messages.archive_changed : this.resumeMessage(), selectionNotice,

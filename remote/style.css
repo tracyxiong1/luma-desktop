@@ -120,6 +120,9 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .files-folder-drop[aria-disabled="true"] { opacity: .6; }
 .files-section { justify-content: space-between; margin-top: 18px; }
 .files-section h3 { margin: 0; font-size: 14px; }
+.files-search { display: flex; gap: 4px; margin-top: 6px; }
+.files-search input { min-width: 0; flex: 1; }
+.files-search button { flex: none; }
 #files-limit, .files-feedback, #files-outbox span { color: #526079; font-size: 13px; }
 #files-outbox { max-height: 26vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; }
 #files-outbox li { padding: 4px 0; justify-content: space-between; }

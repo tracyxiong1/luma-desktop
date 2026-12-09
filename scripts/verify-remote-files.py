@@ -13,6 +13,7 @@ import shutil
 import signal
 import socket
 import tempfile
+import unicodedata
 from urllib.parse import parse_qs, quote, urlsplit
 import uuid
 from zipfile import ZipFile
@@ -1512,7 +1513,93 @@ def enabled_session(root, playwright, record, profile, *, launch=LAUNCH, product
             browser.close()
 
 
-def browser_files_session(root, playwright, record, profile, firefox, *, launch, keyboard_focus=False):
+def exercise_outbox_search(desk, outbox, downloads, record, firefox):
+    names = [f'Cafe\u0301-sample-{index:03d}.txt' for index in range(MAX_ITEMS+32)]
+    for name in names:
+        (outbox/name).write_text(name)
+    folder = outbox/'Search folder'
+    folder.mkdir()
+    (outbox/'Invisible link').symlink_to(outbox/names[0])
+    code, initial = desk.post('/files/list')
+    assert code==200 and initial['truncated']
+    displayed = [row['name'] for row in initial['files']]
+    first, replaced = displayed[:2]
+    wanted = next(name for name in names if name not in displayed)
+    term = unicodedata.normalize('NFC', wanted.upper())
+
+    panel = desk.panel
+    page = desk.page
+    field = panel.locator('#files-search-input')
+    refresh = panel.locator('#files-refresh')
+    archive = panel.locator('#files-archive')
+    list_rows = panel.locator('#files-outbox li')
+
+    def choice(name):
+        return panel.get_by_role('checkbox', name=f'选择 {name}', exact=True)
+
+    def search(text):
+        field.fill(text)
+        with page.expect_response('**/files/list') as reply:
+            field.press('Enter')
+        assert reply.value.ok
+        expect(field).to_be_enabled()
+
+    desk.button.click()
+    expect(choice(first)).to_be_enabled()
+    choice(first).check()
+    choice(replaced).check()
+    expect(panel.get_by_role('button', name=wanted, exact=True)).to_have_count(0)
+    search(term)
+    expect(field).to_be_focused()
+    expect(list_rows).to_have_count(1)
+    expect(archive).to_have_text('下载 ZIP（2）')
+    choice(wanted).check()
+    expect(archive).to_have_text('下载 ZIP（3）')
+    record('search finds a file beyond the initial Outbox listing using a case-folded canonical query')
+
+    (outbox/replaced).unlink()
+    (outbox/replaced).write_text('replacement file')
+    refresh.click()
+    expect(archive).to_have_text('下载 ZIP（2）')
+    expect(desk.status).to_contain_text('已取消选择 1 项')
+    expect(choice(wanted)).to_be_checked()
+    path = downloads/'Luma Outbox.zip'
+    if firefox:
+        with page.expect_download() as pending:
+            archive.click()
+        pending.value.save_as(path)
+    else:
+        archive.click()
+        wait(path.is_file, 'Chromium saves both selected files')
+    with ZipFile(path) as package:
+        assert set(package.namelist())=={first,wanted}
+        assert all(package.read(name)==name.encode() for name in (first,wanted))
+    record('search preserves valid off-screen selections, refresh drops a replaced file, and ZIP contains the two original selections')
+
+    search('search folder')
+    expect(panel.get_by_role('button', name=f'下载文件夹 {folder.name}')).to_be_enabled()
+    search('Invisible link')
+    expect(list_rows).to_have_count(0)
+    expect(desk.status).to_contain_text('没有匹配')
+    panel.locator('#files-search-clear').click()
+    expect(field).to_have_value('')
+    expect(choice(first)).to_be_checked()
+    expect(archive).to_have_text('下载 ZIP（2）')
+    record('folders appear in search, links stay hidden, and clearing restores the original list and selection')
+
+    viewport = page.viewport_size
+    page.set_viewport_size({'width': 220, 'height': 125})
+    panel.locator('#files-search-submit').scroll_into_view_if_needed()
+    assert panel.locator('.dialog-body').evaluate('body => body.scrollWidth === body.clientWidth')
+    expect(panel.locator('#files-search-submit')).to_be_in_viewport()
+    search(term)
+    expect(list_rows).to_have_count(1)
+    page.set_viewport_size(viewport)
+    record('the search field and submit action fit a 220×125 browser viewport and remain usable with the keyboard')
+    desk.close_panel()
+
+
+def browser_files_session(root, playwright, record, profile, firefox, *, launch, scope):
     run, home, browser_home = root/'session', root/'home', root/'browser-home'
     downloads = browser_home/'Downloads'
     home.mkdir()
@@ -1525,7 +1612,7 @@ def browser_files_session(root, playwright, record, profile, firefox, *, launch,
             desk = Viewer(run, session, control, browser.page)
             browser.focus()
             inbox, outbox, staging = (run/'remote-files'/name for name in ('Inbox', 'Outbox', '.staging'))
-            if keyboard_focus:
+            if scope == 'keyboard-focus':
                 lease = desk.leases[-1]
                 requests = file_transfer_keyboard_focus(browser.page, inbox, outbox,
                     download_dir=None if firefox else downloads, resize_during_download=True)
@@ -1533,6 +1620,10 @@ def browser_files_session(root, playwright, record, profile, firefox, *, launch,
                 (run/'focus-download-requests.json').write_text(json.dumps(requests, indent=2)+'\n')
                 record('a real resize aborts the held download reply and the new reply saves the file with keyboard focus on the same lease')
                 record('refresh and upload restore the original action after a real reply and preserve a later focus choice')
+            elif scope == 'outbox-search':
+                lease = desk.leases[-1]
+                exercise_outbox_search(desk, outbox, downloads, record, firefox)
+                assert desk.leases == [lease] and desk.owner()['browser_lease'] == lease
             else:
                 exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, download_event=bool(firefox))
                 exercise_resumable_download(desk, outbox, downloads, record, download_event=bool(firefox))
@@ -1550,12 +1641,16 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
     scope = parser.add_mutually_exclusive_group()
-    scope.add_argument('--resume-downloads', action='store_true', help='run the pause and download resume scenarios')
-    scope.add_argument('--keyboard-focus', action='store_true', help='verify the file actions across a real display resize')
+    scope.add_argument('--resume-downloads', dest='scope', action='store_const', const='resume-downloads',
+                       help='run the pause and download resume scenarios')
+    scope.add_argument('--keyboard-focus', dest='scope', action='store_const', const='keyboard-focus',
+                       help='verify the file actions across a real display resize')
+    scope.add_argument('--outbox-search', dest='scope', action='store_const', const='outbox-search',
+                       help='verify lookup beyond the ordinary Outbox listing and preserve valid selections')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for a focused scenario')
     args = parser.parse_args()
-    if args.firefox_executable and not (args.resume_downloads or args.keyboard_focus):
-        parser.error('--firefox-executable requires --resume-downloads or --keyboard-focus')
+    if args.firefox_executable and args.scope is None:
+        parser.error('--firefox-executable requires a focused scenario')
     if args.report_dir:
         base = args.report_dir.resolve()
         base.mkdir(mode=0o700, parents=True)
@@ -1580,10 +1675,9 @@ def main():
 
     try:
         with sync_playwright() as playwright:
-            if args.resume_downloads or args.keyboard_focus:
+            if args.scope is not None:
                 result['running_core_sha256'] = browser_files_session(
-                    base, playwright, record, profile, args.firefox_executable, launch=launch,
-                    keyboard_focus=args.keyboard_focus)
+                    base, playwright, record, profile, args.firefox_executable, launch=launch, scope=args.scope)
             else:
                 default_session(base/'default',playwright,record,profile,launch=launch)
                 result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,profile,

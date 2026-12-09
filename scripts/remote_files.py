@@ -21,6 +21,10 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_INBOX_BYTES = 256 * 1024 * 1024
 MAX_ITEMS = 128
 MAX_LIST_SCAN = 1024
+MAX_OUTBOX_QUERY = 128
+# A maximum-length name can double in JSON due to quoting. One additional
+# entry may be needed to validate an interrupted single-file download.
+MAX_OUTBOX_LIST_REQUEST = 66 * 1024
 BLOCK_BYTES = 64 * 1024
 MAX_NAME_BYTES = 240
 MAX_BATCH_FILES = 16
@@ -93,6 +97,17 @@ def readable_file(info):
 def revision(info):
     fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
     return hashlib.sha256(':'.join(map(str, fields)).encode('ascii')).hexdigest()
+
+
+def outbox_entry(name, info):
+    if stat.S_ISDIR(info.st_mode):
+        return dict(name=name, revision=revision(info))
+    if readable_file(info):
+        return dict(name=name, revision=revision(info), bytes=info.st_size)
+
+
+def fold_outbox_name(value):
+    return unicodedata.normalize('NFC', value.casefold())
 
 
 def archive_key(name):
@@ -260,31 +275,47 @@ class FileTransfer:
                 if DIRECTORY_PART_NAME.fullmatch(row.name) and row.is_dir(follow_symlinks=False):
                     shutil.rmtree(row.name, dir_fd=directory)
 
-    def list_outbox(self):
+    def list_outbox(self, query='', tracked=None):
+        if not isinstance(query, str) or len(query) > MAX_OUTBOX_QUERY:
+            raise FileError('file_request', 400)
+        if tracked is not None and (not isinstance(tracked, list) or len(tracked) > MAX_ITEMS + 1):
+            raise FileError('file_request', 400)
+        tracked = dict.fromkeys(check_name(name) for name in tracked or ())
+        needle = fold_outbox_name(query.strip())
         available = []
         folders = []
+        retained = []
         truncated = False
         with self.directories('Outbox') as (directory,), os.scandir(directory) as entries:
+            for name in tracked:
+                try:
+                    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                except OSError:
+                    continue
+                if row := outbox_entry(name, info):
+                    retained.append(row)
             for index, entry in enumerate(entries):
                 if index >= MAX_LIST_SCAN:
                     truncated = True
                     break
                 try:
                     name = check_name(entry.name)
+                    if needle and needle not in fold_outbox_name(name):
+                        continue
                     info = entry.stat(follow_symlinks=False)
                 except (FileError, OSError):
                     continue
-                if readable_file(info) or stat.S_ISDIR(info.st_mode):
+                if row := outbox_entry(name, info):
                     if len(available) + len(folders) >= MAX_ITEMS:
                         truncated = True
                         break
-                    if stat.S_ISDIR(info.st_mode):
-                        folders.append(dict(name=name, revision=revision(info)))
-                    else:
-                        available.append(dict(name=name, bytes=info.st_size, revision=revision(info)))
+                    (available if 'bytes' in row else folders).append(row)
         available.sort(key=lambda row: row['name'].casefold())
         folders.sort(key=lambda row: row['name'].casefold())
-        return dict(files=available, directories=folders, truncated=truncated)
+        result = dict(files=available, directories=folders, truncated=truncated)
+        if tracked:
+            result['tracked'] = retained
+        return result
 
     @staticmethod
     def check_inbox(directory, name, size):

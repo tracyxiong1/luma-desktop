@@ -47,6 +47,8 @@ def case_lanes(firefox, native_firefox, chromium, orca):
         ('firefox-download-resume', 'verify-remote-files.py', ('--resume-downloads', *firefox)),
         ('chromium-file-focus', 'verify-remote-files.py', ('--keyboard-focus',)),
         ('firefox-file-focus', 'verify-remote-files.py', ('--keyboard-focus', *firefox)),
+        ('chromium-outbox-search', 'verify-remote-files.py', ('--outbox-search',)),
+        ('firefox-outbox-search', 'verify-remote-files.py', ('--outbox-search', *firefox)),
     )
     sound = (
         ('chromium-audio', 'verify-remote-audio.py', ()),

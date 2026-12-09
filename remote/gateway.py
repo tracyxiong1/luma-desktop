@@ -37,7 +37,7 @@ from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, O
 from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
-                          MAX_NAME_BYTES, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
+                          MAX_NAME_BYTES, MAX_OUTBOX_LIST_REQUEST, TRANSFER_BUDGET_BYTES_PER_SECOND, FileError, FileTransfer,
                           blocks, check_name, check_offer, check_upload_offer, read_directory_manifest)
 from remote_origin import https_origin
 from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
@@ -358,6 +358,7 @@ class Handler(ProxyRequestHandler):
         except ValueError:
             return self.json_response(400, {'error': 'request'}, close=True)
         limit = (MAX_OFFER + 2048 if self.path == '/video/offer' else
+                 MAX_OUTBOX_LIST_REQUEST if self.path == '/files/list' else
                  20480 if clipboard or text_input or self.path == '/files/archive' else 2048)
         if self.headers.get('Transfer-Encoding') or not 0 < size <= limit:
             return self.json_response(413, {'error': 'size'}, close=True)
@@ -578,7 +579,7 @@ class Handler(ProxyRequestHandler):
                     next_check = now + .05
 
             if self.path == '/files/list':
-                result = store.list_outbox()
+                result = store.list_outbox(data.get('query', ''), data.get('tracked'))
                 authorize(force=True)
                 return self.json_response(200, result, close=True)
             if self.path == '/files/upload':
