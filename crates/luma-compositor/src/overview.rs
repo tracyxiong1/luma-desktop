@@ -1101,6 +1101,24 @@ impl Luma {
         }
     }
 
+    pub(crate) fn close_overview_selection(&mut self, event: KeyEvent) {
+        let Some(window) = self
+            .overview
+            .scene
+            .as_ref()
+            .filter(|scene| scene.press.is_none())
+            .and_then(|scene| self.overview_window(scene.selected))
+            .filter(|window| self.can_request_window_close(window))
+        else {
+            return;
+        };
+        self.note_input_focus_choice(event.gesture);
+        self.cancel_overview();
+        if self.enter_window_workspace(&window) && self.workspaces.set_desktop_shown(false) {
+            self.close_window_for_user(&window, None);
+        }
+    }
+
     pub(crate) fn overview_motion(&mut self, position: Option<Point<f64, Logical>>) {
         let Some(scene) = self.overview.scene.as_mut() else {
             return;
@@ -1353,7 +1371,8 @@ impl Luma {
                     .position(|board| board.slots.contains(&scene.selected))?
                     + 1;
                 let mut summary = json!({"name": name.chars().take(160).collect::<String>(),
-                "minimized":window["minimized"] == true, "position":position,"display":display});
+                "minimized":window["minimized"] == true, "position":position,"display":display,
+                "can_close":window["can_close"] == true});
                 if scene.scope == Scope::DockApplication && self.workspaces.ids().len() > 1 {
                     summary["workspace"] = window["workspace"].clone();
                 }

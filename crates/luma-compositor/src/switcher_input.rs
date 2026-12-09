@@ -21,6 +21,7 @@ const PREFIX_LIMIT: usize = 32;
 const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
+const OVERVIEW_CLOSE_KEY: u32 = 25; // W
 const EMERGENCY_EXIT_KEY: u32 = 115; // Physical End, excluding KP_End.
 const LEFT_ALT: u32 = 64; // Right Alt can be AltGr.
 
@@ -486,15 +487,17 @@ impl Luma {
                     return true;
                 }
                 let workspace_arrow = logo_down && matches!(event.code.raw(), 113 | 114);
-                if workspace_arrow && !reverse {
+                let close_window = logo_down && event.code.raw() == OVERVIEW_CLOSE_KEY;
+                if (workspace_arrow || close_window) && !reverse {
                     let origin = self.capture_shell_input_origin();
-                    // A claimed Super can still be held from opening the overview.
-                    let owns_logo = self.system_keys.gesture
+                    // Closing a window requires a fresh Super press after opening overview.
+                    let owns_logo = (workspace_arrow && self.system_keys.gesture)
                         || prefix.is_some_and(|prefix| {
                             self.system_keys.physical.contains(&prefix.code)
                                 && self.shell_input.fresh_key_press(prefix, origin)
                         });
                     if owns_logo
+                        && (!close_window || !self.system_keys.gesture)
                         && self
                             .system_keys
                             .physical
@@ -503,7 +506,11 @@ impl Luma {
                         && self.switcher_pointer_ready()
                         && self.shell_input.fresh_key_press(event, origin)
                     {
-                        self.select_overview_neighbor(event);
+                        if close_window {
+                            self.close_overview_selection(event);
+                        } else {
+                            self.select_overview_neighbor(event);
+                        }
                     }
                 } else {
                     if matches!(event.code.raw(), 36 | 104) || workspace_arrow {

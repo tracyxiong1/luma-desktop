@@ -777,17 +777,17 @@ impl Luma {
         self.launch_intents.finish_foreground(authority, state);
     }
 
-    fn close_from_window_menu(
+    pub(crate) fn close_window_for_user(
         &mut self,
         window: &Window,
-        authority: ActivationAuthority,
+        authority: Option<ActivationAuthority>,
     ) -> ActionState {
         let minimized = self.minimized_windows.contains_key(window);
         if !minimized && !self.request_window_close(window) {
             return ActionState::Failed;
         }
         let return_target = self.remote_focus_target();
-        let focus = self.activate_with_authority(window, Some(authority));
+        let focus = self.activate_with_authority(window, authority);
         if minimized && matches!(focus, ActionState::Applied | ActionState::Deferred) {
             return self.close_after_activation(window, focus);
         }
@@ -1300,16 +1300,16 @@ impl Luma {
             self.launch_intents.note_choice();
             let window = target.as_ref().expect("window state target");
             let state = match operation {
-                WindowOperation::Close => self.close_from_window_menu(
+                WindowOperation::Close => self.close_window_for_user(
                     window,
-                    ActivationAuthority {
+                    Some(ActivationAuthority {
                         origin,
                         action_id: request.id.clone(),
                         order,
                         started,
                         choice: self.launch_intents.choice,
                         launch_id: None,
-                    },
+                    }),
                 ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
                 WindowOperation::Minimize => ActionState::Failed,

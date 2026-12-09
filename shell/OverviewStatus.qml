@@ -201,6 +201,8 @@ Window {
                         elide: Text.ElideRight
                         Accessible.name: status.publishedAnnouncement
                         Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
+                        Accessible.description: status.selection && status.selection.can_close
+                            ? qsTr("Press Super+W to close the selected window.") : ""
                         Accessible.focusable: false
                     }
                 }

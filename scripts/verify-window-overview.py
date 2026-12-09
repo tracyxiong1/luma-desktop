@@ -813,6 +813,86 @@ def exercise_workspace_keyboard_creation(desk, backend, record):
     record('Shift+Insert creates a workspace for the selected minimized window and preserves the source focus')
 
 
+def exercise_keyboard_close(desk, backend, record):
+    first, second = launch_probe(desk, backend)
+    launch = wait(lambda: next((row for row in helpers.read(desk.run/'application-service-state.json').get('launches', [])
+                              if row['desktop_id'] == APP+'.desktop' and row['pid'] == second['pid']), None),
+                  'the close test finds the real application process')
+    directory = desk.run/'applications'/launch['instance']
+    mode = directory/'overview-close-mode'
+    events = directory/'overview-close-events.jsonl'
+    mode.write_text('refuse')
+
+    def overview():
+        return desk.control.request('metrics')['overview']
+
+    def live(identity):
+        return next((row for row in desk.state()['windows'] if row['id'] == identity and row['mapped']), None)
+
+    def receipts():
+        return [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
+
+    def selected_window(view):
+        return view['slots'][view['selected_slot']]['window']
+
+    def select_second():
+        view = wait(overview, 'the real overview opens')
+        for _ in view['slots']:
+            if selected_window(view) == second['id']:
+                return view['slots'][view['selected_slot']]
+            previous = view['selected_slot']
+            desk.send('key', 'Tab')
+            view = wait(lambda: current if (current := overview()) and current['selected_slot'] != previous else None,
+                        'Tab selects a different original window')
+        raise AssertionError('The exact second window is missing from overview')
+
+    def keys_released():
+        state = desk.control.request('metrics')['system_keys']
+        return state['physical_keys'] == state['pending_prefix'] == state['consumed_keys'] == 0
+
+    activate_window_menu(desk.control, desk.run, second['id'], desk.send, operation='minimize')
+    activate_window_menu(desk.control, desk.run, first['id'], desk.send)
+    desk.send('keydown', 'Super_L', 'key', 'F9', 'key', 'w', 'keyup', 'Super_L')
+    target = select_second()
+    assert live(second['id'])['minimized'] and not receipts()
+    # RFB receives the shifted keysym. A lowercase w asks XKB to lower the level.
+    desk.send('key', 'Super_L+Shift_L+W' if desk.remote else 'Super_L+Shift_L+w')
+    wait(keys_released, 'the modified chord releases')
+    assert (unchanged := overview()) and selected_window(unchanged) == second['id'] and not receipts()
+    scale = desk.state()['outputs'][0]['scale']
+    desk.send('mousemove', round((target['x'] + target['width']/2)*scale),
+              round((target['y'] + target['height']/2)*scale), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'the card has a physical press')
+    desk.send('key', 'Super_L+w')
+    wait(keys_released, 'the guarded close chord releases')
+    assert overview() and live(second['id'])['minimized'] and not receipts()
+    desk.send('key', 'Escape', 'mouseup', 1)
+    wait(lambda: overview() is None and desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+         'the original card press drains after cancellation')
+    record('an opening chord, an extra modifier and a held overview card cannot request close')
+
+    desk.send('key', 'Super_L+F9')
+    select_second()
+    desk.send('key', 'Super_L+w')
+    expected = [dict(window=second['title'], refused=True)]
+    wait(lambda: receipts() == expected, 'a fresh shortcut sends the selected client a normal close request')
+    wait(lambda: overview() is None and live(second['id'])['active'] and live(second['id'])['visible'],
+         'a refusing client remains open and focused on the same original window')
+    assert not live(second['id'])['minimized'] and live(first['id'])
+    record('a minimized selected window can refuse the ordinary close request after restoring', events=expected)
+
+    mode.write_text('accept')
+    desk.send('key', 'Super_L+F10')
+    select_second()
+    desk.send('key', 'Super_L+w')
+    expected.append(dict(window=second['title'], refused=False))
+    wait(lambda: receipts() == expected and live(second['id']) is None and overview() is None,
+         'accepting the close removes only the selected window')
+    wait(keys_released, 'the close chord leaves no claimed key behind')
+    assert live(first['id']) and live(first['id'])['pid'] == first['pid']
+    record('the foreground application overview closes only the selected window', events=expected)
+
+
 def exercise_dual(desk, backend, record):
     run = desk.run
     state = desk.state
@@ -1217,6 +1297,7 @@ def main():
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--drag-create-workspace', action='store_true')
     scope.add_argument('--keyboard-create-workspace', action='store_true')
+    scope.add_argument('--keyboard-close', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1233,6 +1314,7 @@ def main():
                   dual_output=args.dual_output,
                   drag_create_workspace=args.drag_create_workspace,
                   keyboard_create_workspace=args.keyboard_create_workspace,
+                  keyboard_close=args.keyboard_close,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
 
@@ -1270,6 +1352,8 @@ def main():
                         exercise_workspace_drop_creation(desk, result['window_backend'], record)
                     elif args.keyboard_create_workspace:
                         exercise_workspace_keyboard_creation(desk, result['window_backend'], record)
+                    elif args.keyboard_close:
+                        exercise_keyboard_close(desk, result['window_backend'], record)
                     else:
                         exercise(desk, result['window_backend'], record)
                 finally:

@@ -33,6 +33,17 @@ class Tile(QWidget):
             stream.write(json.dumps({'vertical': event.angleDelta().y()})+'\n')
         event.accept()
 
+    def closeEvent(self, event):
+        mode = directory/'overview-close-mode'
+        if mode.is_file():
+            refused = mode.read_text() == 'refuse'
+            with (directory/'overview-close-events.jsonl').open('a') as stream:
+                print(json.dumps(dict(window=self.windowTitle(), refused=refused)), file=stream)
+            if refused:
+                event.ignore()
+                return
+        super().closeEvent(event)
+
     def paintEvent(self, event):
         with QPainter(self) as painter:
             center = self.width()//2
