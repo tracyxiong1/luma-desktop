@@ -1,0 +1,235 @@
+{
+  "schema": "luma.portal-modern-source.v1",
+  "version": "1.22.1",
+  "glib_version": "2.86.5",
+  "upstream_archive": {
+    "archive": "xdg-desktop-portal-1.22.1.tar.xz",
+    "url": "https://github.com/flatpak/xdg-desktop-portal/releases/download/1.22.1/xdg-desktop-portal-1.22.1.tar.xz",
+    "sha256": "d4879ddb3d65ff1a8f19187497e6f13dc5d267bcac404a5d501218be355753d3"
+  },
+  "glib_archive": {
+    "archive": "glib-2.86.5.tar.xz",
+    "url": "https://download.gnome.org/sources/glib/2.86/glib-2.86.5.tar.xz",
+    "sha256": "ce85a947bb8b3c0204dbeff79aec39bcb46371c6fafb64ba5b8726c71e038d5f"
+  },
+  "sdk_packages": [
+    {
+      "name": "meson",
+      "version": "1.7.0-1~bpo12+1",
+      "archive": "meson_1.7.0-1~bpo12+1_all.deb",
+      "sha256": "4b86d2f2cb4431d03826fa4b2c3a89508edeb8140509e7e4b285285ec3175bbe"
+    },
+    {
+      "name": "ninja-build",
+      "version": "1.11.1-2~deb12u1",
+      "archive": "ninja-build_1.11.1-2~deb12u1_amd64.deb",
+      "sha256": "e75fe14ee81334f52efe955aaaddac07d26f117bac60488ea19ea7a8b564e62c"
+    },
+    {
+      "name": "bison",
+      "version": "2:3.8.2+dfsg-1+b1",
+      "archive": "bison_3.8.2+dfsg-1+b1_amd64.deb",
+      "sha256": "a414afd7519c53bfa33415ba5b951bc8b4906877004c49723ffda50a6033c3e8"
+    },
+    {
+      "name": "flex",
+      "version": "2.6.4-8.2",
+      "archive": "flex_2.6.4-8.2_amd64.deb",
+      "sha256": "da3fd55dbb6aff4f7b3187580813e0ef707d0c596402e37c8fd144df60003636"
+    },
+    {
+      "name": "libpcre2-dev",
+      "version": "10.42-1+deb12u2",
+      "archive": "libpcre2-dev_10.42-1+deb12u2_amd64.deb",
+      "sha256": "420595d97c946994ea72f38ac1103d8bcc1b10385f3d2a2fe2627c52d2beed6e"
+    },
+    {
+      "name": "libpcre2-8-0",
+      "version": "10.42-1+deb12u2",
+      "archive": "libpcre2-8-0_10.42-1+deb12u2_amd64.deb",
+      "sha256": "d2f7edfcc7689b9e0761c2742cc824ac86a20768bc5e8057818dc6875291fe76"
+    },
+    {
+      "name": "libmount-dev",
+      "version": "2.38.1-5+deb12u3",
+      "archive": "libmount-dev_2.38.1-5+deb12u3_amd64.deb",
+      "sha256": "697afed24fbad876b86efe5104f0b5303a6394b9d0227682992654232a13fd4f"
+    },
+    {
+      "name": "libmount1",
+      "version": "2.38.1-5+deb12u3",
+      "archive": "libmount1_2.38.1-5+deb12u3_amd64.deb",
+      "sha256": "f46e2d6b006951825adde9757790b6609d7c66c7700f9b68f3db913eaac323c3"
+    },
+    {
+      "name": "libblkid-dev",
+      "version": "2.38.1-5+deb12u3",
+      "archive": "libblkid-dev_2.38.1-5+deb12u3_amd64.deb",
+      "sha256": "c0ca156af47937b94da0b3dc7c6df45d3a054068c2fb56b63bf0531b67429615"
+    },
+    {
+      "name": "libblkid1",
+      "version": "2.38.1-5+deb12u3",
+      "archive": "libblkid1_2.38.1-5+deb12u3_amd64.deb",
+      "sha256": "5a083377f29191cafcdf0f91ec124349b4a7895b531556633a136e43c6d53943"
+    },
+    {
+      "name": "libselinux1-dev",
+      "version": "3.4-1+b6",
+      "archive": "libselinux1-dev_3.4-1+b6_amd64.deb",
+      "sha256": "efd67cd1c09a19bb1f33a53bfa30e703cecee0345f66ba727a7cc64c34656206"
+    },
+    {
+      "name": "libselinux1",
+      "version": "3.4-1+b6",
+      "archive": "libselinux1_3.4-1+b6_amd64.deb",
+      "sha256": "2b07f5287b9105f40158b56e4d70cc1652dac56a408f3507b4ab3d061eed425f"
+    },
+    {
+      "name": "libsepol-dev",
+      "version": "3.4-2.1",
+      "archive": "libsepol-dev_3.4-2.1_amd64.deb",
+      "sha256": "c3822443d3c829727813f8c84746506944deff1f5f2dd4fb00f90bb5929ffa89"
+    },
+    {
+      "name": "libelf-dev",
+      "version": "0.188-2.1",
+      "archive": "libelf-dev_0.188-2.1_amd64.deb",
+      "sha256": "79cb66b55021bd0130308369524bac5240d0b5463cb252cd44be6a1500fdebec"
+    },
+    {
+      "name": "libelf1",
+      "version": "0.188-2.1",
+      "archive": "libelf1_0.188-2.1_amd64.deb",
+      "sha256": "619add379c606b3ac6c1a175853b918e6939598a83d8ebadf3bdfd50d10b3c8c"
+    },
+    {
+      "name": "libzstd-dev",
+      "version": "1.5.4+dfsg2-5+deb12u1",
+      "archive": "libzstd-dev_1.5.4+dfsg2-5+deb12u1_amd64.deb",
+      "sha256": "c60334929a7e6407ab92ae0d3bdede3f15ece2e7cb0a8d3b940b415f5c4c809e"
+    },
+    {
+      "name": "libffi-dev",
+      "version": "3.4.4-1",
+      "archive": "libffi-dev_3.4.4-1_amd64.deb",
+      "sha256": "89fb890aee5148f4d308a46cd8980a54fd44135f068f05b38a6ad06800bf6df3"
+    },
+    {
+      "name": "zlib1g-dev",
+      "version": "1:1.2.13.dfsg-1+deb12u1",
+      "archive": "zlib1g-dev_1.2.13.dfsg-1+deb12u1_amd64.deb",
+      "sha256": "99de052172986373ee8489feb360fc94aaccf800758884546236a90e70e8c12c"
+    },
+    {
+      "name": "zlib1g",
+      "version": "1:1.2.13.dfsg-1+deb12u1",
+      "archive": "zlib1g_1.2.13.dfsg-1+deb12u1_amd64.deb",
+      "sha256": "ad9f1ea0537a32c9eaecc619563a9db596a5dee33afce8393b1083f22d301e1d"
+    },
+    {
+      "name": "libgstreamer1.0-dev",
+      "version": "1.22.0-2+deb12u1",
+      "archive": "libgstreamer1.0-dev_1.22.0-2+deb12u1_amd64.deb",
+      "sha256": "708338b63a672e2ba699cc0074e51c80c9d554073f33c0ef008437e4e8526305"
+    },
+    {
+      "name": "libgstreamer1.0-0",
+      "version": "1.22.0-2+deb12u1",
+      "archive": "libgstreamer1.0-0_1.22.0-2+deb12u1_amd64.deb",
+      "sha256": "97fa34146e892871db0b60b70494b238519c5ae906ddbdd31c39a5a77b5e5499"
+    },
+    {
+      "name": "libgstreamer-plugins-base1.0-dev",
+      "version": "1.22.0-3+deb12u7",
+      "archive": "libgstreamer-plugins-base1.0-dev_1.22.0-3+deb12u7_amd64.deb",
+      "sha256": "40c576be35669f51cd2f257773555d6042a7b1cf0f071cfabc9f4167d65a6197"
+    },
+    {
+      "name": "libgstreamer-plugins-base1.0-0",
+      "version": "1.22.0-3+deb12u7",
+      "archive": "libgstreamer-plugins-base1.0-0_1.22.0-3+deb12u7_amd64.deb",
+      "sha256": "e602ec57f366fbb5dc82c06cf0acd44f99dd60abdbb715da15331859a15e5e8b"
+    },
+    {
+      "name": "liborc-0.4-dev",
+      "version": "1:0.4.33-2",
+      "archive": "liborc-0.4-dev_0.4.33-2_amd64.deb",
+      "sha256": "840d9083cc9f3aac66f773350a76c4b620b5afe2333049dff2062be20ded3ec8"
+    },
+    {
+      "name": "liborc-0.4-0",
+      "version": "1:0.4.33-2",
+      "archive": "liborc-0.4-0_0.4.33-2_amd64.deb",
+      "sha256": "f2b775c4281fc4d02432833cef274cfaa927a446bdf619f02292bd83b201fe3a"
+    },
+    {
+      "name": "libgudev-1.0-dev",
+      "version": "237-2",
+      "archive": "libgudev-1.0-dev_237-2_amd64.deb",
+      "sha256": "f9c013de633c7e4efcfd6f1424bb176689dfae56154766f6ffeac9d5f2eac9e8"
+    },
+    {
+      "name": "libgudev-1.0-0",
+      "version": "237-2",
+      "archive": "libgudev-1.0-0_237-2_amd64.deb",
+      "sha256": "9fc37e3420d2704119bd1989d2f93d84321f1f678a3634e86bc857becd55983a"
+    },
+    {
+      "name": "gstreamer1.0-plugins-base",
+      "version": "1.22.0-3+deb12u7",
+      "archive": "gstreamer1.0-plugins-base_1.22.0-3+deb12u7_amd64.deb",
+      "sha256": "e1757f06b9b1faa2aa78cbeaa1b196200908bd7ff7767aea397363877d2a530e"
+    },
+    {
+      "name": "gstreamer1.0-plugins-good",
+      "version": "1.22.0-5+deb12u4",
+      "archive": "gstreamer1.0-plugins-good_1.22.0-5+deb12u4_amd64.deb",
+      "sha256": "778a9f2c4d24e95208a83d8a9ba4f7ebc78578d310f771bf59e7dbe3b9248330"
+    }
+  ],
+  "files": {
+    "lib/gstreamer-1.0/libgstaudioconvert.so": "6ac40e3d8cc00364f4fbdbc0b2f85727b17254ac1fcd5a988b8aa327290382ae",
+    "lib/gstreamer-1.0/libgstaudioresample.so": "115ccd545cbcf42c4b7b1a7f915ee56ba5551361e0c1ad1e0ee84bd4d3a52597",
+    "lib/gstreamer-1.0/libgstcoreelements.so": "c0500115e86c5f423d5f194e74395b21bbde0e718c4bc41db9757a2b7383539c",
+    "lib/gstreamer-1.0/libgstogg.so": "0fb5ba88a67108dfe3e91ecdc86c6d7856134d699f061d174abece3acfb88373",
+    "lib/gstreamer-1.0/libgstopus.so": "5d6a01686f0ad5e339c66d5867222c94b8463573089500b2950d8dbc6f988137",
+    "lib/gstreamer-1.0/libgstplayback.so": "0840250eda67820437dbcaf233c7228076dff7c265469dfb9d862e4aec43e88c",
+    "lib/gstreamer-1.0/libgsttypefindfunctions.so": "17b219b9eb62a0cfd7211dfacdcd42ae64b1d0aa42e2e41cabe22620626a7376",
+    "lib/gstreamer-1.0/libgstvorbis.so": "3d58330b6b426b7c937699fb15b89e680f726331e3cea5cf8a35d456c31d42d3",
+    "lib/gstreamer-1.0/libgstwavparse.so": "4e58c35607fedc64a87537665b04167adce38c6620e0b42b575ad7d8e03b8b8e",
+    "lib/libblkid.so.1": "cc3d6ca965cab25eacb8d7d98f0b13be7c94a19583983fb864ba10163e5536b0",
+    "lib/libelf.so.1": "b58343c451efd4db9e7de55a9243fa388ea4fcfe53fc4f159d909dc878efe3e4",
+    "lib/libfuse3.so.3": "af29b8d26a57aa29416fb3333170aec8a77ce868db8693a546df2f122748ed53",
+    "lib/libgdk_pixbuf-2.0.so.0": "9cd4f4a139a6d253781f94754765f824594956099e247bafd285b2cb1ef6d3c6",
+    "lib/libgio-2.0.so.0": "7c444d422d316af2f9507b7676783f12f229cda40cb613cad7ffed138efafc82",
+    "lib/libglib-2.0.so.0": "abff65a17cc2ea09aff6d3d248c78f81b1d5f7315f5cbf83efb5c6d151113984",
+    "lib/libgmodule-2.0.so.0": "400df391b2645af930c93d1058522dd1c0e68c85a4f876ee20eac6194a8c3429",
+    "lib/libgobject-2.0.so.0": "c652150b68b546a926c3cc3f1d9d2abced5b7d344348a0ab94d8b608b08edec1",
+    "lib/libgstaudio-1.0.so.0": "2f5d75ef86ea588b18331aa48a6d002aff6a7e3d52c16fe305989506032abaa2",
+    "lib/libgstbase-1.0.so.0": "9c1ad6c03a9a5ed7b5f3ae0cca65d695fc0f2be93f82fc8bbb70ba6aa178d58c",
+    "lib/libgstpbutils-1.0.so.0": "c4178afb15384ac98e7c4fb3ca0a4bffd400844db418d0dc07c4c95786002f78",
+    "lib/libgstreamer-1.0.so.0": "508e4fee3455df8d4908e6de8e03489706f0effd867257553c607900ea7b05a4",
+    "lib/libgstriff-1.0.so.0": "3afb5f380a1a26899e2a1345f6ac640a6b9ea8cfdf594c15eac34b6245d7200c",
+    "lib/libgsttag-1.0.so.0": "85644daddec193baf0546de1a9cc22b8b4e3f3ac84503337e7515da16b014ca7",
+    "lib/libgstvideo-1.0.so.0": "2ec58c167869d6edf90a227084ce048396e219951e176e1f02fa97c8d3a8e61b",
+    "lib/libgthread-2.0.so.0": "fe4f5b551daa8710f4910a7d1866bce59ff0d78d7dd0f0141c127eaf09949927",
+    "lib/libgudev-1.0.so.0": "490b9b8be33c081571c124300c12263f08d9b4e717950e89fc25c54f0c6e3307",
+    "lib/libjson-glib-1.0.so.0": "ee3df02236ab66e47cd16cf6f5a13bbea6c901707337915b827f67c82274d99d",
+    "lib/libmount.so.1": "70c1da7f7a3d802c498f4938449bfc7a51877c46b16572d1a396901c032758bc",
+    "lib/liborc-0.4.so.0": "f0cbd8bd33e7acc1b9e8eb49fb9c9b2c970904b36c7024f04ae7b6ed3ae67aa3",
+    "lib/libpcre2-8.so.0": "092bc945140e65c691c7c717d71083111f46813f31a76dd848bf82e91450778b",
+    "lib/libpipewire-0.3.so.0": "e8e81409fb5be798e7ba8108b1adf0384e67ec4429f3dc3ef4ef3ae26846a2f9",
+    "lib/libselinux.so.1": "0207e4908ea384e186c75925b0e56996a3eccecd48c99252aeb757d0d3451c93",
+    "lib/libsystemd.so.0": "3880319ae776b622ad3c89201984065905d10271f78ef3a4db2ee0604a61256b",
+    "lib/libz.so.1": "ace5150912a174a4db94f1f8a92e201ded2cce24b50d535ef4617cb569efbb93",
+    "libexec/gio-launch-desktop": "702695242efccfaffb3ac2710b75fb5ecf690589486dd524f8294c516c4bd6c8",
+    "libexec/gst-plugin-scanner": "cb85acb7f52f87a9014ce738c29d5a75c8126b71ddec9461613f74804103605a",
+    "libexec/xdg-desktop-portal": "edfa691750829f56323756e1acfaa5e7719c48c0b0b7ddb4ccfabdf0041dae7e",
+    "libexec/xdg-desktop-portal-rewrite-launchers": "07a0df52470ceaea0d3762d19cdae859138fd3decb6fef0f6c113d0015e0e85b",
+    "libexec/xdg-desktop-portal-validate-icon": "71d4b013dba865469a2b5268552b2764d79845e4dc763d3f7a087888cc716269",
+    "libexec/xdg-desktop-portal-validate-sound": "94c442703b2ecf2e19c78c37d1d6a568db1be0fa48e14c73603769c517d77435",
+    "libexec/xdg-document-portal": "2720e6e5d38b68fb0bc4da816f6fa47a0f590df565fcc3c8ad1acde4991413f1",
+    "libexec/xdg-permission-store": "bdbc0b63b8793b384695759306ca9f27190182e41819df613ddfa87d594202ac"
+  }
+}

@@ -334,8 +334,11 @@ def session_options():
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
-    parser.add_argument("--with-upstream-portal", action="store_true",
-                        help="use the locked upstream portal frontend in this session")
+    upstream_portal = parser.add_mutually_exclusive_group()
+    upstream_portal.add_argument("--with-upstream-portal", action="store_true",
+                                 help="use the locked upstream 1.18.4 frontend")
+    upstream_portal.add_argument("--upstream-portal-version", choices=("1.22.1",),
+                                 help="use the selected newer upstream Portal in this session")
     parser.add_argument("--with-screen-text", action="store_true",
                         help="enable local OCR of a user-approved screen selection; implies --with-portal")
     parser.add_argument("--with-screen-cast", action="store_true",
@@ -548,6 +551,15 @@ def launch_generation(parser, args, core_recovery=None):
         from portal_documents import namespace as document_namespace
         document_namespace()
         args.with_portal=True
+    modern_portal = None
+    if args.upstream_portal_version:
+        from portal_upstream_runtime import verify as verify_modern_portal
+
+        try:
+            modern_portal = verify_modern_portal()
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(str(error))
+        args.with_upstream_portal = True
     if args.with_upstream_portal:
         args.with_portal = True
     if args.remote_input_source is not None and not re.fullmatch(r'[0-9a-fA-F]{32}', args.remote_input_source):
@@ -1394,7 +1406,17 @@ def launch_generation(parser, args, core_recovery=None):
             from portal_frontend import environment as portal_environment
             from portal_frontend_build import verify as portal_frontend_binary
             portal_env,portal_prefix=portal_environment(env)
-            frontend_binary = portal_frontend_binary(upstream=args.with_upstream_portal)
+            if modern_portal:
+                from portal_upstream_runtime import environment as modern_portal_environment
+
+                if 'LD_LIBRARY_PATH' in env:
+                    portal_env['LD_LIBRARY_PATH'] = env['LD_LIBRARY_PATH']
+                else:
+                    portal_env.pop('LD_LIBRARY_PATH', None)
+                portal_env = modern_portal_environment(portal_env, modern_portal, runtime)
+                frontend_binary = modern_portal/'libexec/xdg-desktop-portal'
+            else:
+                frontend_binary = portal_frontend_binary(upstream=args.with_upstream_portal)
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
             portal_permission = PortalProcess('permission',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],
@@ -1418,7 +1440,10 @@ def launch_generation(parser, args, core_recovery=None):
                 backend_fds += (cast_fd,)
                 cast_arguments = ['--screencast-fd', str(cast_fd), '--screencast-dir', str(cast_directory)]
                 frontend_env = cast_environment(portal_env, cast_runtime, cast_directory)
-                frontend_env['LD_LIBRARY_PATH'] = portal_env['LD_LIBRARY_PATH']
+                if 'LD_LIBRARY_PATH' in portal_env:
+                    frontend_env['LD_LIBRARY_PATH'] = portal_env['LD_LIBRARY_PATH']
+                else:
+                    frontend_env.pop('LD_LIBRARY_PATH', None)
             if args.with_upstream_portal or cast_portal is not None:
                 descriptors = runtime/'portal-descriptors'
                 descriptors.mkdir(mode=0o700)

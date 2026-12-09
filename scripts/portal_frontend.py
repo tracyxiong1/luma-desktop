@@ -71,9 +71,22 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
-    parser.add_argument('--upstream', action='store_true', help='use the locked unmodified upstream release')
+    upstream = parser.add_mutually_exclusive_group()
+    upstream.add_argument('--upstream', action='store_true', help='use the locked 1.18.4 upstream release')
+    upstream.add_argument('--upstream-version', choices=('1.22.1',),
+                          help='use the selected newer upstream release')
     args = parser.parse_args()
     directory=verify()if args.check else prepare()
+    if args.upstream_version:
+        import portal_upstream_runtime as modern
+
+        runtime = modern.verify() if args.check else modern.prepare(prepare_sandbox())
+        source = modern.load()
+        binary = runtime/'libexec/xdg-desktop-portal'
+        print(json.dumps(dict(directory=str(runtime), version=source['version'], glib=source['glib_version'],
+                              files=len(source['files']), lock_sha256=digest(modern.LOCK), frontend=str(binary),
+                              frontend_sha256=digest(binary), source_sha256=source['upstream_archive']['sha256'])))
+        return
     binary = (verify_frontend(upstream=args.upstream) if args.check
               else build_frontend(directory, prepare_sandbox(), upstream=args.upstream))
     data = lock()
