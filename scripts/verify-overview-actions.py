@@ -480,14 +480,20 @@ def exercise(desk, a11y, record, compact_application=False):
                     return None
                 x, y, width, height = frame['rect']
                 buttons = [nodes[name]['rect'] for name in names]
+                caption = next((node for node in nodes.values() if 'Thumbnail probe 1' in node.get('name', '')
+                                and 'Desktop 2' in node.get('name', '') and 'showing' in node['states']), None)
                 if all(x <= bx < bx+bw <= x+width and y <= by < by+bh <= y+height
-                       for bx, by, bw, bh in buttons):
-                    return dict(panel=frame['rect'], buttons=buttons)
+                       for bx, by, bw, bh in buttons) and caption:
+                    return dict(panel=frame['rect'], buttons=buttons, caption=caption['rect'])
                 return None
 
             compact = wait(compact_panel, 'all controls fit on the compact overview panel')
             capture(desk.session['display'], desk.session['xauthority'], run/'compact-application-overview.png',
                     desk.session['host_window'])
+            x, y, width, _ = compact['panel']
+            cx, cy, cw, ch = compact['caption']
+            assert cw >= width / 2 and x <= cx < cx + cw <= x + width, compact
+            assert y <= cy < cy + ch <= min(button[1] for button in compact['buttons']), compact
         if desk.remote:
             send('mousemove', *point(ACTIVATE), 'click', 1)
         else:

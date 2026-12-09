@@ -182,21 +182,33 @@ Window {
                 text: status.choosingWorkspaceToClose ? qsTr("Choose a workspace to close")
                     : status.details ? status.scopeName + " · " + status.details : status.scopeName
             }
-            Label {
-                id: caption
+            RowLayout {
                 Layout.fillWidth: true
-                visible: status.captionVisible
-                text: status.separateCaption && status.choosingWorkspaceToClose
-                    ? qsTr("Choose a workspace to close") : status.publishedName
-                textFormat: Text.PlainText
-                color: theme.tokens.colors.text
-                font.pixelSize: theme.tokens.font.subtitle
-                elide: Text.ElideRight
-                Accessible.name: status.publishedAnnouncement
-                Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-                Accessible.description: status.selection && status.selection.can_close
-                    ? qsTr("Press Super+W to close the selected window.") : ""
-                Accessible.focusable: false
+                spacing: theme.tokens.space.xs
+                Label {
+                    id: caption
+                    Layout.fillWidth: true
+                    visible: status.captionVisible
+                    text: status.separateCaption && status.choosingWorkspaceToClose
+                        ? qsTr("Choose a workspace to close") : status.publishedName
+                    textFormat: Text.PlainText
+                    color: theme.tokens.colors.text
+                    font.pixelSize: theme.tokens.font.subtitle
+                    elide: Text.ElideRight
+                    Accessible.name: status.publishedAnnouncement
+                    Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
+                    Accessible.description: status.selection && status.selection.can_close
+                        ? qsTr("Press Super+W to close the selected window.") : ""
+                    Accessible.focusable: false
+                }
+                Label {
+                    visible: status.separateCaption && !!status.workspaceText
+                    text: status.workspaceText
+                    textFormat: Text.PlainText
+                    color: theme.tokens.colors.muted
+                    font.pixelSize: theme.tokens.font.caption
+                    Accessible.ignored: true
+                }
             }
         }
         ColumnLayout {
