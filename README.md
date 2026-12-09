@@ -116,7 +116,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 可在同一页面开启 **Keep a document index between searches**，将可检索的正文缓存到私有会话配置。重用同一会话配置时，后续查询可复用未变化的条目。关闭开关会移除已保存的缓存。[正文索引验证](docs/verification/2026-11-20-m3-search-index.md)
 
-按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可直接按 `Super+F9` 找回它。点击实时缩略图，或用 Tab 和方向键选窗。Home 和 End 跳到 Tab 顺序中首个或末个可用窗口，按 Enter 打开，按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
+默认按 `Super+F9` 查看当前工作区的窗口，按 `Super+F10` 查看前台应用的窗口。两项快捷键都可以在 **System Settings → Keyboard → Keyboard Shortcuts** 更改。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可通过工作区总览找回它。点击实时缩略图，或用 Tab 和方向键选窗。Home 和 End 跳到 Tab 顺序中首个或末个可用窗口，按 Enter 打开，按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
 保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 
@@ -882,7 +882,7 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 认证 RFB 会话可点击 **Apply and Reconnect**，然后在原浏览器页面点 **Reconnect**。设置会应用到当前会话，原应用窗口继续运行。[远程即时切换验证](docs/verification/2026-12-02-m1-rfb-keyboard-layout.md)
 
-**Keyboard Shortcuts** 可更改显示桌面、锁屏和停止共享的组合。设置会检查重复绑定，其他固定系统组合仍保留。使用持久会话配置时，下次启动可恢复已保存的选择。[系统快捷键配置](docs/verification/2026-12-02-m1-shortcut-settings.md)
+**Keyboard Shortcuts** 可更改显示桌面、锁屏、停止共享、工作区总览和应用总览的组合。设置会检查重复绑定，其他固定系统组合仍保留。使用持久会话配置时，下次启动可恢复已保存的选择。[系统快捷键配置](docs/verification/2026-12-02-m1-shortcut-settings.md)
 
 应用切换预览和窗口总览打开时，当前锁屏快捷键仍可锁定会话。解锁会回到原编辑器。锁屏前未提交的拼音会清除，已提交文字保留。[预览中锁屏验证](docs/verification/2026-12-02-m1-preview-lock-priority.md)
 

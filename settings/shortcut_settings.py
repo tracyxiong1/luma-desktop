@@ -2,7 +2,7 @@
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 
-ACTIONS = ('show_desktop', 'lock_session', 'stop_sharing')
+ACTIONS = ('show_desktop', 'lock_session', 'stop_sharing', 'workspace_overview', 'application_overview')
 
 
 class ShortcutSettings(QObject):

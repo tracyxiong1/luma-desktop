@@ -67,16 +67,6 @@ pub(crate) enum Scope {
     DockApplication,
 }
 
-impl Scope {
-    pub(crate) fn shortcut(code: u32) -> Option<Self> {
-        match code {
-            75 => Some(Self::Workspace),   // Super+F9
-            76 => Some(Self::Application), // Super+F10
-            _ => None,
-        }
-    }
-}
-
 pub(crate) struct Card {
     pub window: Window,
     pub(crate) border: Id,
@@ -1209,7 +1199,13 @@ impl Luma {
         }
     }
 
-    pub(crate) fn overview_key(&mut self, event: KeyEvent, logo: bool, shift: bool) {
+    pub(crate) fn overview_key(
+        &mut self,
+        event: KeyEvent,
+        logo: bool,
+        shift: bool,
+        overview_shortcut: bool,
+    ) {
         let code = event.code.raw();
         let Some(scene) = self.overview.scene.as_mut() else {
             return;
@@ -1278,7 +1274,7 @@ impl Luma {
             KEY_HOME | KEY_END | 23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
                 self.step_overview(code, shift);
             }
-            _ if logo && Scope::shortcut(code).is_some() => self.cancel_overview(),
+            _ if overview_shortcut => self.cancel_overview(),
             _ => return,
         }
         self.needs_redraw = true;

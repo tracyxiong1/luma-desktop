@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use smithay::input::keyboard::Keycode;
 
 use crate::{
+    overview::Scope,
     profile_storage::{self, Writer},
     tiling::Tile,
     Luma,
@@ -15,7 +16,16 @@ pub(crate) enum Action {
     ShowDesktop,
     LockSession,
     StopSharing,
+    Overview(Scope),
 }
+
+const ACTIONS: [Action; 5] = [
+    Action::ShowDesktop,
+    Action::LockSession,
+    Action::StopSharing,
+    Action::Overview(Scope::Workspace),
+    Action::Overview(Scope::Application),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Key {
@@ -25,7 +35,14 @@ enum Key {
 
 // Fixed system chords use the other function keys. Letter choices refer to
 // the unshifted symbol in the active layout.
-const FUNCTION_KEYS: [(&str, u32); 4] = [("F1", 67), ("F4", 70), ("F5", 71), ("F7", 73)];
+const FUNCTION_KEYS: [(&str, u32); 6] = [
+    ("F1", 67),
+    ("F4", 70),
+    ("F5", 71),
+    ("F7", 73),
+    ("F9", 75),
+    ("F10", 76),
+];
 
 impl Key {
     fn parse(text: &str) -> Option<Self> {
@@ -46,6 +63,18 @@ struct Record {
     show_desktop: String,
     lock_session: String,
     stop_sharing: String,
+    #[serde(default = "workspace_overview_default")]
+    workspace_overview: String,
+    #[serde(default = "application_overview_default")]
+    application_overview: String,
+}
+
+fn workspace_overview_default() -> String {
+    "F9".into()
+}
+
+fn application_overview_default() -> String {
+    "F10".into()
 }
 
 impl Default for Record {
@@ -55,28 +84,41 @@ impl Default for Record {
             show_desktop: "d".into(),
             lock_session: "l".into(),
             stop_sharing: "F7".into(),
+            workspace_overview: workspace_overview_default(),
+            application_overview: application_overview_default(),
         }
     }
 }
 
 impl Record {
-    fn choices(&self) -> Result<[Key; 3], &'static str> {
+    fn choices(&self) -> Result<[Key; ACTIONS.len()], &'static str> {
         if self.version != 1 {
             return Err("invalid_shortcuts");
         }
-        let show = Key::parse(&self.show_desktop).ok_or("invalid_shortcut_key")?;
-        let lock = Key::parse(&self.lock_session).ok_or("invalid_shortcut_key")?;
-        let sharing = Key::parse(&self.stop_sharing).ok_or("invalid_shortcut_key")?;
-        if show == lock || show == sharing || lock == sharing {
-            return Err("shortcut_conflict");
+        let mut keys = [Key::Letter(b'a'); ACTIONS.len()];
+        for (index, binding) in [
+            &self.show_desktop,
+            &self.lock_session,
+            &self.stop_sharing,
+            &self.workspace_overview,
+            &self.application_overview,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let key = Key::parse(binding).ok_or("invalid_shortcut_key")?;
+            if keys[..index].contains(&key) {
+                return Err("shortcut_conflict");
+            }
+            keys[index] = key;
         }
-        Ok([show, lock, sharing])
+        Ok(keys)
     }
 }
 
 pub(crate) struct Shortcuts {
     record: Record,
-    keys: [Key; 3],
+    keys: [Key; ACTIONS.len()],
     revision: u64,
     writer: Option<Writer<Record>>,
     read_failed: bool,
@@ -182,8 +224,7 @@ impl Luma {
             if matches!(
                 raw,
                 9 | 23 | 49 | 113 | 114 | 95 | 96 | crate::grouped_work::WORK_RAIL_SHORTCUT
-            ) || crate::overview::Scope::shortcut(raw).is_some()
-                || crate::dock_keyboard::ShellEntryTarget::shortcut(raw).is_some()
+            ) || crate::dock_keyboard::ShellEntryTarget::shortcut(raw).is_some()
             {
                 return None;
             }
@@ -194,13 +235,7 @@ impl Luma {
             .keys
             .iter()
             .position(|candidate| *candidate == key)?;
-        Some(
-            [
-                Action::ShowDesktop,
-                Action::LockSession,
-                Action::StopSharing,
-            ][matched],
-        )
+        Some(ACTIONS[matched])
     }
 
     fn shortcut_letter(&mut self, code: Keycode) -> Option<u8> {

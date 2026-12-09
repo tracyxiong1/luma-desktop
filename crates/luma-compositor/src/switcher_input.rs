@@ -352,7 +352,7 @@ impl Luma {
                 self.retire_screencast();
                 true
             }
-            Action::ShowDesktop => false,
+            Action::ShowDesktop | Action::Overview(_) => false,
         }
     }
 
@@ -468,6 +468,10 @@ impl Luma {
         } else {
             None
         };
+        let overview_scope = match configured {
+            Some(Action::Overview(scope)) => Some(scope),
+            _ => None,
+        };
         let stop_sharing = configured == Some(Action::StopSharing)
             && self.screencast.active_generation().is_some();
         let preview_shortcut =
@@ -516,7 +520,13 @@ impl Luma {
                     if matches!(event.code.raw(), 36 | 104) || workspace_arrow {
                         self.note_input_focus_choice(event.gesture);
                     }
-                    self.overview_key(event, logo_down, reverse);
+                    let overview_shortcut = overview_scope.is_some()
+                        && self
+                            .system_keys
+                            .physical
+                            .iter()
+                            .all(|key| logo(*key) || *key == event.code);
+                    self.overview_key(event, logo_down, reverse, overview_shortcut);
                 }
                 self.system_keys.consumed.insert(event.code);
                 if self.overview.scene.is_none() {
@@ -737,22 +747,19 @@ impl Luma {
         {
             return true;
         }
-        if let Some(scope) = crate::overview::Scope::shortcut(event.code.raw()).filter(|_| {
-            pressed
-                && logo_down
-                && !self.system_keys.prefix.is_empty()
+        if let Some(scope) = overview_scope.filter(|_| {
+            !self.system_keys.prefix.is_empty()
                 && self
                     .system_keys
                     .physical
                     .iter()
                     .all(|key| logo(*key) || *key == event.code)
+                && self.shell_input.fresh_key_press(event, origin)
                 && self
-                    .shell_input
-                    .fresh_key_press(event, self.capture_shell_input_origin())
-                && self.system_keys.prefix.iter().all(|prefix| {
-                    self.shell_input
-                        .fresh_key_press(*prefix, self.capture_shell_input_origin())
-                })
+                    .system_keys
+                    .prefix
+                    .iter()
+                    .all(|prefix| self.shell_input.fresh_key_press(*prefix, origin))
         }) {
             let prefix = self.system_keys.held_logo_prefix();
             if self.start_overview(scope, event.time) {

@@ -22,8 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
 APP = 'org.luma.Settings'
-DEFAULTS = dict(version=1, show_desktop='d', lock_session='l', stop_sharing='F7')
-CUSTOM = dict(version=1, show_desktop='j', lock_session='F4', stop_sharing='F1')
+LEGACY = dict(version=1, show_desktop='j', lock_session='F4', stop_sharing='F1')
+DEFAULTS = dict(version=1, show_desktop='d', lock_session='l', stop_sharing='F7',
+                workspace_overview='F9', application_overview='F10')
+CUSTOM = dict(LEGACY, workspace_overview='F5', application_overview='u')
 
 
 def main():
@@ -102,14 +104,20 @@ def main():
     def choose(desk, action, key):
         expected = state(desk)['keys'].index(key)
         click(desk, action)
-        wait(lambda: panel(desk)[action]['popup'], 'shortcut choice opens')
+        try:
+            wait(lambda: panel(desk)[action]['popup'], f'{action} shortcut choice opens')
+        except AssertionError:
+            capture(desk.session['display'],desk.session['xauthority'],base/f'{action}-failure.png',
+                    window=desk.session['host_window'])
+            raise
         desk.send('mousemove',8,30,'key','Home')
         wait(lambda: panel(desk)[action]['highlight']==0, 'first shortcut choice')
         for index in range(1,expected+1):
             desk.send('key','Down')
             wait(lambda: panel(desk)[action]['highlight']==index, 'next shortcut choice')
         desk.send('key','Return')
-        wait(lambda: panel(desk)['draft'].get(action)==key, f'{action} draft is {key}')
+        wait(lambda: panel(desk)['draft'].get(action)==key and not panel(desk)[action]['popup_visible'],
+             f'{action} draft is {key} and its popup has closed')
 
     def request(desk, bindings, revision=None):
         if revision is None:
@@ -118,6 +126,25 @@ def main():
 
     def neutral(desk):
         wait(lambda: not desk.control.request('metrics')['system_keys']['physical_keys'], 'shortcut has released')
+
+    def verify_overview(desk, key, scope, inactive_key=None):
+        def overview():
+            return desk.control.request('metrics')['overview']
+
+        assert overview() is None
+        if inactive_key:
+            desk.send('key', 'Super_L+'+inactive_key)
+            neutral(desk)
+            assert overview() is None
+        desk.send('key', 'Super_L+'+key)
+        scene = wait(overview, f'{scope} overview opens with Super+{key}')
+        assert scene['scope']==scope
+        if inactive_key:
+            desk.send('key', 'Super_L+'+inactive_key)
+            neutral(desk)
+            assert overview()['scope']==scope
+        desk.send('key', 'Super_L+'+key)
+        wait(lambda: overview() is None, f'Super+{key} closes the overview')
 
     def verify_actions(desk):
         notes = wait(lambda: desk.window('org.luma.Probe'), 'original Notes')
@@ -134,6 +161,10 @@ def main():
         desk.send('key','Super_L+j')
         wait(lambda: not desk.state()['workspaces']['desktop_shown'] and desk.window('org.luma.Probe')['active'],
              'configured shortcut restores the same Notes')
+        verify_overview(desk, 'F5', 'workspace', 'F9')
+        verify_overview(desk, 'u', 'application', 'F10')
+        assert desk.window('org.luma.Probe')['active']
+        check('stored overview chords open their own scope, dismiss it and leave the original window focused')
         desk.send('key','Super_L+F4')
         wait(lambda: (commands/'locked').exists() and desk.control.request('metrics')['session_lock']=='locked',
              'configured shortcut locks the session')
@@ -158,6 +189,8 @@ def main():
                  'UI shows conflict and retains the original group')
             assert not panel(desk)['apply']['enabled']
             for change, reason in ((dict(DEFAULTS,show_desktop='l'),'shortcut_conflict'),
+                                   (dict(DEFAULTS,show_desktop='F9'),'shortcut_conflict'),
+                                   (dict(DEFAULTS,workspace_overview='F8'),'invalid_shortcut_key'),
                                    (dict(DEFAULTS,stop_sharing='F6'),'invalid_shortcut_key'),
                                    (dict(DEFAULTS,show_desktop='Tab'),'invalid_shortcut_key')):
                 assert request(desk,change)['reason']==reason
@@ -167,6 +200,8 @@ def main():
             choose(desk,'show_desktop','j')
             choose(desk,'lock_session','F4')
             choose(desk,'stop_sharing','F1')
+            choose(desk,'workspace_overview','F5')
+            choose(desk,'application_overview','u')
             desk.send('keydown','Shift_L')
             try:
                 wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys']==1,'held Shift')
@@ -205,6 +240,19 @@ def main():
                  'the defaults apply and replace the profile record')
             assert json.loads(path.read_text())==DEFAULTS
             check('Restore Defaults stages the choices and Apply replaces all bindings together')
+            verify_overview(desk, 'F9', 'workspace', 'F5')
+            verify_overview(desk, 'F10', 'application', 'u')
+
+        path.write_text(json.dumps(LEGACY))
+        with desktop('legacy-record') as desk:
+            assert state(desk)['bindings']==dict(LEGACY, workspace_overview='F9', application_overview='F10')
+            assert not state(desk)['read_failed'] and json.loads(path.read_text())==LEGACY
+            notes = wait(lambda: desk.window('org.luma.Probe'), 'legacy session Notes window')
+            desk.click(notes, dict(x=100, y=180, width=0, height=0))
+            wait(lambda: desk.window('org.luma.Probe')['active'], 'Notes is the front application')
+            verify_overview(desk, 'F9', 'workspace')
+            verify_overview(desk, 'F10', 'application')
+            check('legacy profiles preserve customized bindings and get both default overview chords')
 
         if not args.remote_input:
             invalid = json.dumps(dict(DEFAULTS, show_desktop='l'))
@@ -221,7 +269,7 @@ def main():
                 check('an invalid profile starts with the defaults and can be repaired explicitly')
 
         assert tuple(map(path_identity,reference))==original
-        check('both private sessions exit without touching the reference display')
+        check('private sessions exit without touching the reference display')
         result['passed']=True
     except Exception:
         result['error']=traceback.format_exc()

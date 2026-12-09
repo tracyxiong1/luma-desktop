@@ -7,12 +7,13 @@ Pane {
     required property var settingsWindow
     readonly property var state: shortcutSettings.model
     readonly property alias firstControl: desktop
-    readonly property list<Item> focusControls: [desktop, lock, sharing, apply, defaults, reload]
+    readonly property list<Item> focusControls: [desktop, lock, sharing, workspace, application, apply, defaults, reload]
     padding: theme.tokens.space.section
 
     function diagnostics() {
         return {show_desktop: desktop.diagnostics(), lock_session: lock.diagnostics(),
-            stop_sharing: sharing.diagnostics(), apply: settingsWindow.box(apply),
+            stop_sharing: sharing.diagnostics(), workspace_overview: workspace.diagnostics(),
+            application_overview: application.diagnostics(), apply: settingsWindow.box(apply),
             defaults: settingsWindow.box(defaults), reload: settingsWindow.box(reload),
             message: state.message, conflict: state.conflict, storage: state.storage,
             draft: state.draft, active: state.active, revision: state.revision}
@@ -31,7 +32,8 @@ Pane {
         popup.height: Math.min(popup.implicitHeight, 224, root.settingsWindow.height * 0.55)
         onActivated: shortcutSettings.select(action, currentValue)
         function diagnostics() {
-            return Object.assign(root.settingsWindow.box(this), {popup: popup.opened, highlight: highlightedIndex})
+            return Object.assign(root.settingsWindow.box(this), {popup: popup.opened,
+                popup_visible: popup.visible, highlight: highlightedIndex})
         }
     }
 
@@ -49,12 +51,22 @@ Pane {
             font.bold: true
             Accessible.role: Accessible.Heading
         }
-        Label { text: desktop.description }
-        BindingChoice { id: desktop; action: "show_desktop"; description: qsTr("Show Desktop") }
-        Label { text: lock.description }
-        BindingChoice { id: lock; action: "lock_session"; description: qsTr("Lock Session") }
-        Label { text: sharing.description }
-        BindingChoice { id: sharing; action: "stop_sharing"; description: qsTr("Stop Screen Sharing") }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: width >= 360 ? 2 : 1
+            rowSpacing: theme.tokens.space.md
+            columnSpacing: theme.tokens.space.md
+            Label { text: desktop.description }
+            BindingChoice { id: desktop; action: "show_desktop"; description: qsTr("Show Desktop") }
+            Label { text: lock.description }
+            BindingChoice { id: lock; action: "lock_session"; description: qsTr("Lock Session") }
+            Label { text: sharing.description }
+            BindingChoice { id: sharing; action: "stop_sharing"; description: qsTr("Stop Screen Sharing") }
+            Label { text: workspace.description }
+            BindingChoice { id: workspace; action: "workspace_overview"; description: qsTr("Workspace Overview") }
+            Label { text: application.description }
+            BindingChoice { id: application; action: "application_overview"; description: qsTr("Application Overview") }
+        }
         Flow {
             Layout.fillWidth: true
             spacing: theme.tokens.space.md
