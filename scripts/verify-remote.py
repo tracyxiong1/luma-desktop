@@ -2625,6 +2625,8 @@ try:
             # A static desktop must remain connected; forced 1-pixel updates
             # keep the graphics check independent of damage or caret blinking.
             page.locator('header strong').click()
+            if args.renderer_task_stall:
+                blur_editor()
             page.wait_for_timeout(4500)
             assert page.evaluate('document.body.dataset.state') == 'connected'
             static_probes = {key: health_frames[key] - before[key] for key in before}
@@ -2635,11 +2637,23 @@ try:
 
             if args.renderer_task_stall:
                 result['stage'] = 'browser-task-delays-probe-dispatch'
-                blur_editor()
                 original_lease = leases[-1]
                 connection = fault_proxy.latest()
                 timeout = page.evaluate("fetch('/session').then(r => r.json()).then(s => s.transport.browser.probe_timeout_s)")
                 replies_before = health_frames['received']
+                relay_timing = {}
+
+                def finish_probe_delay(started):
+                    connection['delay'] = 0
+                    relay_timing['delay_released_ms'] = (time.monotonic() - started) * 1000
+
+                def renderer_task_probe_sent():
+                    # Delay the probe and forced frame until the task is busy,
+                    # then let the real receipt travel promptly after it ends.
+                    relay_timing['timer'] = threading.Timer(.60, finish_probe_delay, args=(time.monotonic(),))
+                    relay_timing['timer'].start()
+
+                page.expose_function('rendererTaskProbeSent', renderer_task_probe_sent)
                 try:
                     connection['delay'] = .20
                     observation = page.evaluate('''async probeTimeout => {
@@ -2683,12 +2697,18 @@ try:
                             resolve({task_ms: performance.now() - stalledAt,
                               age_ms: performance.now() - requestedAt});
                           }, 150);
-                          return send.call(this, packet);
+                          const result = send.call(this, packet);
+                          void window.rendererTaskProbeSent();
+                          return result;
                         };
                       });
                     }''', timeout)
                     result['renderer_task_stall'] = observation
                 finally:
+                    relay_release = relay_timing.pop('timer', None)
+                    if relay_release is not None:
+                        relay_release.cancel()
+                        relay_release.join()
                     connection['delay'] = 0
 
                 def task_outcome():
@@ -2701,7 +2721,11 @@ try:
                     observation.update(wait(task_outcome, 'the stalled browser processes its next live reply', 8))
                 finally:
                     observation['checks'] = page.evaluate('window.finishRendererTaskStall?.() ?? []')
+                observation.update(relay_timing)
                 assert timeout * 1000 <= observation['age_ms'] and observation['task_ms'] > 2500, observation
+                assert 400 <= observation.get('delay_released_ms', 0) < observation['task_ms'], observation
+                assert any(check['purpose'] == 'response' and check['probe_ms'] is not None
+                           and check['probe_ms'] >= timeout * 1000 for check in observation['checks']), observation
                 assert observation['state'] == 'connected' and observation['reason'] is None, observation
                 assert fault_proxy.latest() is connection and leases[-1] == original_lease
                 editor()
