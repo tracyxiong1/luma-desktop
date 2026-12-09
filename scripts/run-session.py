@@ -1395,10 +1395,6 @@ def launch_generation(parser, args, core_recovery=None):
             from portal_frontend_build import verify as portal_frontend_binary
             portal_env,portal_prefix=portal_environment(env)
             frontend_binary = portal_frontend_binary(upstream=args.with_upstream_portal)
-            if args.with_upstream_portal:
-                config_directory = Path(env['XDG_CONFIG_HOME'])/'xdg-desktop-portal'
-                config_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-                (config_directory/'portals.conf').write_text('[preferred]\ndefault=luma\n')
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
             portal_permission = PortalProcess('permission',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],
@@ -1421,13 +1417,19 @@ def launch_generation(parser, args, core_recovery=None):
                 cast_fd = cast_portal.fileno()
                 backend_fds += (cast_fd,)
                 cast_arguments = ['--screencast-fd', str(cast_fd), '--screencast-dir', str(cast_directory)]
+                frontend_env = cast_environment(portal_env, cast_runtime, cast_directory)
+                frontend_env['LD_LIBRARY_PATH'] = portal_env['LD_LIBRARY_PATH']
+            if args.with_upstream_portal or cast_portal is not None:
                 descriptors = runtime/'portal-descriptors'
                 descriptors.mkdir(mode=0o700)
                 config = (ROOT/'portal/luma.portal').read_text()
-                (descriptors/'luma.portal').write_text(config.replace(
-                    'Interfaces=', 'Interfaces=org.freedesktop.impl.portal.ScreenCast;', 1))
-                frontend_env = cast_environment(portal_env, cast_runtime, cast_directory)
-                frontend_env.update(XDG_DESKTOP_PORTAL_DIR=str(descriptors), LD_LIBRARY_PATH=portal_env['LD_LIBRARY_PATH'])
+                if cast_portal is not None:
+                    config = config.replace('Interfaces=', 'Interfaces=org.freedesktop.impl.portal.ScreenCast;', 1)
+                (descriptors/'luma.portal').write_text(config)
+                if args.with_upstream_portal:
+                    # Both the descriptor and its selection config are read from this directory.
+                    (descriptors/'portals.conf').write_text('[preferred]\ndefault=luma\n')
+                frontend_env = dict(frontend_env, XDG_DESKTOP_PORTAL_DIR=str(descriptors))
             portal_backend = PortalProcess('backend',
                 ['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log', str(run/'portal-state.json'),
                  '--screenshot-fd', str(screenshot_fd), '--open-uri-fd', str(launch_fd),

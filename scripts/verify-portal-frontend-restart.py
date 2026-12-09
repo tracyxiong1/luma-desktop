@@ -339,6 +339,15 @@ def main():
     if args.backend_recovery:
         profile = base/'profile'
         runpy.run_path(str(ROOT/'scripts/verify-open-uri-portal.py'))['install'](profile, base)
+    if args.upstream_portal:
+        from session_profile import SessionProfile
+        profile = base/'profile'
+        SessionProfile(profile).close()
+        profile_config = profile/'config/xdg-desktop-portal/portals.conf'
+        profile_config.parent.mkdir(mode=0o700)
+        original_config = b'[preferred]\ndefault=none\n'
+        profile_config.write_bytes(original_config)
+        profile_config.chmod(0o600)
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     sources = ('scripts/run-session.py', 'scripts/portal_supervision.py', 'scripts/portal_backend.py',
@@ -368,6 +377,10 @@ def main():
             result['compositor'] = session['compositor_build']
             if package:
                 verify_core(session, product, package)
+            if args.upstream_portal:
+                current_config = Path(session['runtime'])/'portal-descriptors/portals.conf'
+                assert current_config.read_bytes() == b'[preferred]\ndefault=luma\n'
+                assert profile_config.read_bytes() == original_config
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -378,6 +391,9 @@ def main():
                         remote.close(control)
         assert before == [path_identity(path) for path in reference]
         record('recovery and normal shutdown leave the reference display intact')
+        if args.upstream_portal:
+            assert profile_config.read_bytes() == original_config
+            record('the private portal selection persists across restarts without changing the profile configuration')
         if package:
             assert releases.validate(name)[1] == package
             result['installed_bundle'] = dict(commit=package['commit'], sealed_after_run=True)
