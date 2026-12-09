@@ -58,6 +58,7 @@ def select(desk, name):
                   'actual Wallpaper display selector lists both outputs')
     if output['selected_output'] != name:
         desk.click(desk.window(wallpaper.SETTINGS), output['output_choice'])
+        wait(lambda: state().get('output_popup'), 'actual Wallpaper display selector opens')
         desk.send('key', 'Home' if name == PRIMARY else 'End', 'key', 'Return')
         wait(lambda: state().get('selected_output') == name, 'actual Wallpaper selector changes display')
 
