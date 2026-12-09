@@ -98,6 +98,7 @@ enum Action {
 enum WindowOperation {
     Close,
     ApplicationOverview,
+    NewFilesWindow,
     Minimize,
     Maximize,
     Unmaximize,
@@ -136,6 +137,7 @@ impl WindowOperation {
         match name {
             Some("close") => Ok(Self::Close),
             Some("application_overview") => Ok(Self::ApplicationOverview),
+            Some("new_files_window") => Ok(Self::NewFilesWindow),
             Some("minimize") => Ok(Self::Minimize),
             Some("maximize") => Ok(Self::Maximize),
             Some("unmaximize") => Ok(Self::Unmaximize),
@@ -155,6 +157,7 @@ impl WindowOperation {
         match self {
             Self::Close => "close",
             Self::ApplicationOverview => "application_overview",
+            Self::NewFilesWindow => "new_files_window",
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Unmaximize => "unmaximize",
@@ -755,6 +758,7 @@ impl Luma {
     }
 
     pub(crate) fn refresh_shell_actions(&mut self) {
+        self.cancel_expired_files_window();
         self.launch_intents.prune_windows();
         self.refresh_launch_foreground();
         for (origin, id) in self.launch_intents.revoked_actions() {
@@ -1333,6 +1337,17 @@ impl Luma {
                 }
                 operation => {
                     let submitted = match *operation {
+                        WindowOperation::NewFilesWindow => self.request_files_window(
+                            window,
+                            ActivationAuthority {
+                                origin,
+                                action_id: request.id.clone(),
+                                order,
+                                started,
+                                choice: self.launch_intents.choice,
+                                launch_id: None,
+                            },
+                        ),
                         WindowOperation::ArrangePair {
                             first,
                             second,

@@ -1,4 +1,4 @@
-//! Deliver a confirmed Dock drop to the exact managed Files surface.
+//! Deliver confirmed Dock requests to the exact managed Files surface.
 use std::{
     sync::Mutex,
     time::{Duration, Instant},
@@ -14,7 +14,12 @@ use smithay::{
     wayland::{compositor::with_states, seat::WaylandFocus},
 };
 
-use crate::{launch_intents::decimal, shell_input::InputOrigin, Luma};
+use crate::{
+    launch_intents::decimal,
+    shell_actions::{ActionState, ActivationAuthority},
+    shell_input::InputOrigin,
+    Luma,
+};
 
 mod protocol {
     #![allow(clippy::all)]
@@ -39,6 +44,16 @@ const REQUEST_TTL: Duration = Duration::from_secs(12);
 pub(crate) struct FolderDrop {
     release: Option<(InputOrigin, Instant)>,
     pending: Option<PendingDrop>,
+    new_window: Option<PendingFilesWindow>,
+}
+
+struct PendingFilesWindow {
+    target: LumaFolderTargetV1,
+    instance: u64,
+    first_id: u64,
+    workspace: u64,
+    authority: ActivationAuthority,
+    surface: Option<WlSurface>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -62,7 +77,7 @@ struct PendingDrop {
 type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaFolderOpenV1, _>(1, ());
+    display.create_global::<Luma, LumaFolderOpenV1, _>(2, ());
 }
 
 impl Luma {
@@ -112,6 +127,76 @@ impl Luma {
             let target = states.data_map.get::<FolderTarget>()?.lock().ok()?;
             target.as_ref().filter(|target| target.is_alive()).cloned()
         })
+    }
+
+    fn new_files_window_target(&self, window: &Window) -> Option<LumaFolderTargetV1> {
+        let application = self
+            .applications
+            .application_for(*self.window_ids.get(window)?)?;
+        self.folder_target(window, application)
+            .filter(|target| target.version() >= 2)
+    }
+
+    pub(crate) fn can_open_files_window(&self, window: &Window) -> bool {
+        self.new_files_window_target(window).is_some()
+    }
+
+    pub(crate) fn request_files_window(
+        &mut self,
+        window: &Window,
+        authority: ActivationAuthority,
+    ) -> bool {
+        let Some((target, instance)) = self
+            .new_files_window_target(window)
+            .zip(self.launch_window_instance(window))
+        else {
+            return false;
+        };
+        self.cancel_expired_files_window();
+        target.new_window(authority.action_id.clone());
+        self.dock_folder_drop.new_window = Some(PendingFilesWindow {
+            target,
+            instance,
+            first_id: self.next_window_id,
+            workspace: self.workspaces.active,
+            authority,
+            surface: None,
+        });
+        true
+    }
+
+    pub(crate) fn cancel_expired_files_window(&mut self) {
+        if self
+            .dock_folder_drop
+            .new_window
+            .as_ref()
+            .is_some_and(|pending| {
+                !pending.target.is_alive() || !self.activation_authority_valid(&pending.authority)
+            })
+        {
+            let pending = self.dock_folder_drop.new_window.take().unwrap();
+            self.finish_shell_action(&pending.authority, ActionState::Cancelled);
+        }
+    }
+
+    pub(crate) fn claim_files_window(&mut self, window: &Window) -> Option<ActivationAuthority> {
+        self.cancel_expired_files_window();
+        let pending = self.dock_folder_drop.new_window.as_ref()?;
+        if window.wl_surface().as_deref() != pending.surface.as_ref()
+            || self.launch_window_instance(window) != Some(pending.instance)
+            || *self.window_ids.get(window)? < pending.first_id
+            || window.toplevel()?.parent().is_some()
+        {
+            return None;
+        }
+        let pending = self.dock_folder_drop.new_window.take().unwrap();
+        if self.window_workspace(window) != Some(pending.workspace)
+            && !self.relocate_window_group(window, pending.workspace)
+        {
+            self.finish_shell_action(&pending.authority, ActionState::Failed);
+            return None;
+        }
+        Some(pending.authority)
     }
 
     pub(crate) fn dock_folder_command(
@@ -275,14 +360,38 @@ impl Dispatch<LumaFolderTargetV1, ()> for Luma {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        if let TargetRequest::Finished { request, opened } = request {
-            if let Some(pending) = state.dock_folder_drop.pending.as_mut().filter(|pending| {
-                pending.action == request
-                    && pending.target == *target
-                    && pending.delivery == Delivery::Sent
-            }) {
-                pending.delivery = Delivery::Finished(opened == 1);
+        match request {
+            TargetRequest::Finished { request, opened } => {
+                if let Some(pending) = state.dock_folder_drop.pending.as_mut().filter(|pending| {
+                    pending.action == request
+                        && pending.target == *target
+                        && pending.delivery == Delivery::Sent
+                }) {
+                    pending.delivery = Delivery::Finished(opened == 1);
+                }
             }
+            TargetRequest::WindowCreated { request, surface } => {
+                state.cancel_expired_files_window();
+                if let Some(pending) =
+                    state
+                        .dock_folder_drop
+                        .new_window
+                        .as_mut()
+                        .filter(|pending| {
+                            pending.authority.action_id == request
+                                && pending.target == *target
+                                && pending.surface.is_none()
+                        })
+                {
+                    if let Some(surface) = surface {
+                        pending.surface = Some(surface);
+                    } else {
+                        let pending = state.dock_folder_drop.new_window.take().unwrap();
+                        state.finish_shell_action(&pending.authority, ActionState::Failed);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

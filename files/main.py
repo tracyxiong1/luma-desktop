@@ -2061,7 +2061,8 @@ class FilesWindows(QObject):
             if slot != source:
                 browser.tasks.receive_journal(journal)
 
-    def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False):
+    def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False,
+             before_show=None):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
                           reveal=reveal, favorites=self.favorites, initial_tab=initial_tab)
         engine = QQmlApplicationEngine()
@@ -2098,6 +2099,8 @@ class FilesWindows(QObject):
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
                 browser.placement_warning = 'Files window positions could not be restored.'
         self.folder_drop.register(browser)
+        if before_show is not None:
+            before_show(browser.window)
         if self._compositor_fits_windows:
             # Keep the requested size for the compositor's floating-window restore.
             browser.window.show()
@@ -2211,13 +2214,20 @@ class FilesWindows(QObject):
             self.session.update_windows({source.window_slot: source.tab_state(),
                                          destination.window_slot: destination.tab_state()})
 
-    def open_new_window(self, source, path, *, initial_tab=None):
+    def open_dock_window(self, source, target, request):
+        created = self.folder_drop.library.files_window_created
+        slot = self.open_new_window(source, str(Path.home()),
+                                    before_show=lambda window: created(target, request, window.winId()))
+        if slot is None:
+            created(target, request, None)
+
+    def open_new_window(self, source, path, *, initial_tab=None, before_show=None):
         if source.window_slot in self.closing or source._closing:
             return
         slot = next((n for n in range(1, MAX_WINDOWS + 1) if n not in self.opened), None)
         if slot is None:
             source.current.error = f'You can have up to {MAX_WINDOWS} Files windows.'
-        elif self.open(path, slot, initial_tab=initial_tab):
+        elif self.open(path, slot, initial_tab=initial_tab, before_show=before_show):
             return slot
         else:
             source.current.error = 'Could not open a new Files window.'
@@ -2265,14 +2275,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
     parser.add_argument('--reveal-selection')
-    parser.add_argument('--trash', action='store_true')
+    startup_view = parser.add_mutually_exclusive_group()
+    startup_view.add_argument('--trash', action='store_true')
+    startup_view.add_argument('--new-window', action='store_true', help='open a fresh Files window in Home')
     parser.add_argument('folder', nargs='?')
     args = parser.parse_args()
     if args.directory is not None and args.folder is not None:
         parser.error('Choose one folder')
     directory = args.directory if args.directory is not None else args.folder
-    if args.trash and (directory is not None or args.reveal_selection is not None):
-        parser.error('Choose Trash or a folder')
+    if (args.trash or args.new_window) and (directory is not None or args.reveal_selection is not None):
+        parser.error('Choose Trash, a new Home window, or a folder')
     reveal = None
     if args.reveal_selection is not None:
         if directory is None:
@@ -2291,7 +2303,7 @@ def main():
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
     state_home = os.environ.get('XDG_STATE_HOME')
-    if not args.trash and directory is None and mode in ('save', 'restore') and state_home:
+    if not (args.trash or args.new_window) and directory is None and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
     initial = directory if directory is not None else str(Path.home())
     windows = FilesWindows(appearance, outputs, tab_session)

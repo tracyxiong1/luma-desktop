@@ -4048,6 +4048,7 @@ ApplicationWindow {
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
+                                                    {operation: "new_files_window", label: qsTr("New Window")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockMenuButton {
@@ -4065,13 +4066,14 @@ ApplicationWindow {
                                                 readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
                                                 Layout.columnSpan: arranging || operation === "move_to_other_display"
-                                                    || operation === "close" || operation === "application_overview" ? 2 : 1
+                                                    || operation === "close" || operation === "application_overview"
+                                                    || operation === "new_files_window" ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
                                                 visible: operation === "move_to_other_display"
                                                     ? !!(tileState && tileState.can_move_to_other_display)
-                                                    : operation === "application_overview"
+                                                    : operation === "application_overview" || operation === "new_files_window"
                                                     ? !!tileState && windowsMenu.windowInfo.enabled_operations.includes(operation)
                                                     : arranging ? !!companion
                                                     : !tiling || !!(tileState && tileState.can_tile)
@@ -4082,6 +4084,7 @@ ApplicationWindow {
                                                     ? (windowsMenu.windowInfo.arrangement_restrictions || {})[operation]
                                                       || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
                                                     : operation === "application_overview" ? qsTr("Open the selected application's window overview")
+                                                    : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
                                                     : tileRestriction || "Apply to the selected window"
                                                 function cancelState() {
                                                     if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
@@ -4172,7 +4175,9 @@ ApplicationWindow {
                                             Repeater {
                                                 id: desktopActionItems
                                                 model: windowsMenu.visible && windowsMenu.showingDesktopActions
-                                                    ? applicationEntry.desktopActions : []
+                                                    ? Array.from(applicationEntry.desktopActions).filter(action =>
+                                                        !(windowItems.count > 0 && windowsMenu.dockActionDesktop === "org.luma.Files.desktop"
+                                                            && action.desktop_action === "NewWindow")) : []
                                                 delegate: DockMenuLaunchItem {
                                                     required property var modelData
                                                     menu: windowsMenu

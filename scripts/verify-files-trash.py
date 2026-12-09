@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise browsing and restoring Trash through real Files input."""
+"""Exercise browsing and restoring Trash and the Files Dock actions through real input."""
 
 import argparse
 import hashlib
@@ -52,7 +52,8 @@ def fixture(home, trash, volume=None):
     return report, raw, stale
 
 
-def exercise_dock_open_trash(desk, home, profile, record):
+def exercise_dock_action(desk, home, profile, record, *, open_trash):
+    action_id, label = ('OpenTrash', 'Open Trash') if open_trash else ('NewWindow', 'New Window')
     trash = profile/'data/Trash'
     original, _, _ = fixture(home, trash)
     tabs_path = profile/'state/files-tabs.json'
@@ -62,7 +63,7 @@ def exercise_dock_open_trash(desk, home, profile, record):
     APP['expect_tabs'](desk.run, [home, original.parent], 1)
     tabs = wait(lambda: tabs_path.read_bytes() if tabs_path.is_file()
                 and os.fsencode(original.parent) in tabs_path.read_bytes() else None,
-                'the original two tabs are saved before opening Trash')
+                'the original two tabs are saved before invoking the Dock action')
     item = trash/'files/first'
     metadata = trash/'info/first.trashinfo'
     original_trash = item.read_bytes(), metadata.read_bytes()
@@ -79,55 +80,93 @@ def exercise_dock_open_trash(desk, home, profile, record):
         return x, y
 
     def invoke(menu, opening, *, pointer):
-        def trash_action():
+        def current_action():
             current = menu()
             if current and current['opening'] == opening:
                 return next((item for item in current['desktop_actions']
-                             if item['action'] == 'OpenTrash' and item['name'] == 'Open Trash'
-                             and item['geometry']['visible'] and item['geometry']['enabled']), None)
+                             if item['action'] == action_id and item['name'] == label
+                             and item['geometry']['visible'] and item['geometry']['enabled']
+                             and item['in_view']), None)
 
-        action = wait(trash_action, 'the original Files popup offers Open Trash')
+        action = wait(current_action, f'the original Files popup offers {label}')
         if pointer:
             desk.send('mousemove', *dock_point(action['geometry']))
-            wait(lambda: (item := trash_action()) and item['hovered'], 'the pointer reaches the original action')
+            wait(lambda: (item := current_action()) and item['hovered'], 'the pointer reaches the original action')
             press, release = ('mousedown', 1), ('mouseup', 1)
         else:
-            assert action['focused']
+            desk.send('key', 'End' if open_trash else 'Home')
+            wait(lambda: (item := current_action()) and item['focused'], f'{label} receives keyboard focus')
             press, release = ('keydown', 'Return'), ('keyup', 'Return')
         desk.send(*press)
         try:
             wait(lambda: shell()['launch_actions']['presses'] == 1,
-                 'the original menu captures the real Open Trash press')
+                 f'the original menu captures the real {label} press')
         finally:
             desk.send(*release)
 
-    def opened_trash():
+    def opened_window(slot=1, exclude=()):
         window = next((row for row in desk.state()['windows'] if row['app_id'] == FILES
-                       and row['id'] != original_window['id'] and row['visible'] and row['active']), None)
-        view = APP['files_state'](desk.run).get('ui', {})
-        if (window and view.get('rootActive') and view.get('trashVisible')
-                and view.get('trashTotal', 0) >= 66 and not view.get('trashLoading')):
+                       and row['id'] != original_window['id'] and row['id'] not in exclude
+                       and row['visible'] and row['active']
+                       and row['mapped'] and row['buffer']), None)
+        if not window:
+            return None
+        state = APP['files_state'](desk.run, slot)
+        view = state.get('ui', {})
+        if not view.get('rootActive') or state.get('busy', True):
+            return None
+        if open_trash:
+            if view.get('trashVisible') and view.get('trashTotal', 0) >= 66 and not view.get('trashLoading'):
+                return window
+        elif (not view.get('trashVisible') and state['path'] == str(home)
+              and [tab['path'] for tab in state['tabs']] == [str(home)]):
             return window
 
-    menu, opened, _ = open_window_menu(desk.control, desk.run, original_window['id'], desk.send)
-    assert opened['desktop_action_toggle']['visible']
-    desk.send('key', 'Down')
-    wait(lambda: menu()['desktop_action_toggle']['focused'], 'Actions receives the Dock menu focus')
-    desk.send('key', 'Return')
-    invoke(menu, opened['opening'], pointer=bool(desk.remote))
-    window = wait(opened_trash, 'the accepted Dock action opens the actual populated Trash view')
-    assert window['pid'] != original_window['pid'] and menu() is None
-    assert tabs_path.read_bytes() == tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
-    record('the authenticated Dock action opens the populated Trash view without changing its contents or the original saved tabs')
+    if open_trash:
+        menu, opened, _ = open_window_menu(desk.control, desk.run, original_window['id'], desk.send)
+        assert opened['desktop_action_toggle']['visible']
+        desk.send('key', 'Down')
+        wait(lambda: menu()['desktop_action_toggle']['focused'], 'Actions receives the Dock menu focus')
+        desk.send('key', 'Return')
+        invoke(menu, opened['opening'], pointer=bool(desk.remote))
+        window = wait(opened_window, f'{label} opens the requested view')
+        assert window['pid'] != original_window['pid'] and menu() is None
+        assert tabs_path.read_bytes() == tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
+        record('the authenticated Dock action opens the populated Trash view without changing its contents or the original saved tabs')
+    else:
+        receiver = wait(lambda: next((row for row in desk.state()['windows']
+                                     if row['id'] == original_window['id'] and row.get('can_open_files_window')), None),
+                        'the original Files surface accepts a New Window action')
+        APP['choose_desktop'](desk, 'New Desktop')
+        wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
+        activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
+                             operation='new_files_window', pointer=bool(desk.remote))
+        window = wait(lambda: opened_window(2), f'{label} opens the requested view')
+        assert window['pid'] == receiver['pid']
+        wait(lambda: any(row['id'] == window['id'] and row['application'] == receiver['application']
+                         for row in desk.state()['windows']), 'the new window joins the original Files application')
+        wait(lambda: [row['window_count'] for row in shell()['switcher_ui']['dock_buttons']
+                      if row['pin_id'] == FILES+'.desktop' and row['window_count']] == [2],
+             'one Files Dock entry lists both windows')
+        assert window['workspace'] == desk.state()['workspaces']['active'] == '2'
+        assert next(row for row in desk.state()['windows'] if row['id'] == original_window['id'])['workspace'] == '1'
+        def saved_windows():
+            saved = json.loads(tabs_path.read_bytes())['windows']
+            return saved if len(saved) == 2 else None
+        saved = wait(saved_windows, 'both managed windows are recorded')
+        assert saved[0] == json.loads(tabs)['windows'][0]
+        assert saved[1]['tabs'] == [APP['tab_history'](home)]
+        record('New Window opens a fresh Home view in the current workspace under the existing Files Dock group')
 
-    desk.send('key', 'Escape')
-    wait(lambda: not APP['files_state'](desk.run)['ui']['trashVisible'], 'Escape closes the Trash view')
-    desk.send('key', 'ctrl+q')
+    if open_trash:
+        desk.send('key', 'Escape')
+        wait(lambda: not APP['files_state'](desk.run)['ui']['trashVisible'], 'Escape closes the Trash view')
+    desk.send('key', 'ctrl+q' if open_trash else 'ctrl+w')
     wait(lambda: all(row['id'] != window['id'] for row in desk.state()['windows']), 'only the action window closes')
     activate_window_menu(desk.control, desk.run, original_window['id'], desk.send)
     APP['expect_tabs'](desk.run, [home, original.parent], 1)
     assert tabs_path.read_bytes() == tabs
-    record('the original Files window keeps its original tabs and active folder after closing the Trash window')
+    record('the original Files window keeps its original tabs and active folder after closing the action window')
 
     desk.send('key', 'ctrl+q')
     wait(lambda: all(row['app_id'] != FILES for row in desk.state()['windows']), 'Files has no open window')
@@ -141,18 +180,31 @@ def exercise_dock_open_trash(desk, home, profile, record):
     desk.send('mousemove', *dock_point(pinned['geometry']), 'click', 3)
 
     def pinned_menu():
-        return next((row for row in shell()['switcher_ui']['window_menus'] if row['application'] == pinned['application']
+        return next((row for row in shell()['switcher_ui']['window_menus'] if f"application:{row['dock_id']}" == pinned['key']
                      and row['opening'] and row['visible'] and row['native_focused']), None)
 
     opened = wait(pinned_menu, 'the stopped Files pin opens its own native menu')
     assert not opened['items']
     invoke(pinned_menu, opened['opening'], pointer=True)
-    wait(opened_trash, 'the pinned action starts Files in its populated Trash view')
+    pinned_window = wait(opened_window, f'the pinned action starts Files with {label}')
+    assert sum(row['app_id'] == FILES for row in desk.state()['windows']) == 1
     assert tabs_path.read_bytes() == closed_tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
-    record('a stopped pinned Files entry opens Trash directly without replacing the saved normal session')
+    record(f'a stopped pinned Files entry offers {label} directly without replacing the saved normal session')
+    if not open_trash:
+        pinned_window = wait(lambda: next((row for row in desk.state()['windows']
+                                           if row['id'] == pinned_window['id'] and row.get('can_open_files_window')), None),
+                             'the cold-launched Files window accepts a second New Window action')
+        activate_window_menu(desk.control, desk.run, pinned_window['id'], desk.send,
+                             operation='new_files_window', pointer=not bool(desk.remote))
+        next_window = wait(lambda: opened_window(2, (pinned_window['id'],)), 'New Window reuses the process launched by the pin')
+        assert next_window['pid'] == pinned_window['pid']
+        wait(lambda: any(row['id'] == next_window['id'] and row['application'] == pinned_window['application']
+                         for row in desk.state()['windows']), 'the second window joins the cold-launched Files application')
+        assert tabs_path.read_bytes() == closed_tabs
+        record('repeating New Window from a cold-launched Files instance keeps a single Dock group')
 
 
-def pin_files_for_dock_trash(profile):
+def pin_files_for_dock_action(profile):
     SessionProfile(profile).close()
     config = profile/'config/luma'
     config.mkdir(mode=0o700, exist_ok=True)
@@ -1279,6 +1331,7 @@ def main():
     parser.add_argument('--name-filter', action='store_true', help='verify filtering Trash names before pagination')
     parser.add_argument('--delete-selection', action='store_true', help='verify permanent deletion of a confirmed selection')
     parser.add_argument('--dock-open-trash', action='store_true', help='open the populated Trash from the Files Dock action')
+    parser.add_argument('--dock-new-window', action='store_true', help='open a new Home window from the Files Dock action')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
@@ -1286,25 +1339,26 @@ def main():
         parser.error('--purge uses a separate Trash fixture')
     if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
             args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection,
-            args.dock_open_trash)) > 1:
+            args.dock_open_trash, args.dock_new_window)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
-    if args.dock_open_trash:
-        pin_files_for_dock_trash(profile)
+    dock_action = args.dock_open_trash or args.dock_new_window
+    if dock_action:
+        pin_files_for_dock_action(profile)
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
-                  dock_open_trash=args.dock_open_trash,
+                  dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
-    if args.dock_open_trash:
+    if dock_action:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
@@ -1336,8 +1390,8 @@ def main():
                     from validation_orca import OrcaSpeech
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
-                if args.dock_open_trash:
-                    exercise_dock_open_trash(desk, home, profile, record)
+                if dock_action:
+                    exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash)
                 else:
                     exercise(desk, home, profile/'data/Trash', record,
                              args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,

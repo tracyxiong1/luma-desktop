@@ -22,7 +22,9 @@ static void global(void *data, struct wl_registry *registry, uint32_t name,
 {
     struct discovery *discovery = data;
     if (!discovery->manager && version >= 1 && !strcmp(interface, discovery->interface->name)) {
-        discovery->manager = wl_registry_bind(registry, name, discovery->interface, 1);
+        uint32_t supported = (uint32_t)discovery->interface->version;
+        discovery->manager = wl_registry_bind(registry, name, discovery->interface,
+                                               version < supported ? version : supported);
         if (discovery->manager && discovery->bound)
             discovery->bound(discovery->manager, discovery->context);
     }
@@ -138,7 +140,14 @@ static void open_folder(void *data, struct luma_folder_target_v1 *target,
     receiver->receive(receiver->slot, request, content);
 }
 
-static const struct luma_folder_target_v1_listener folder_events = { open_folder };
+static void new_window(void *data, struct luma_folder_target_v1 *target, const char *request)
+{
+    (void)target;
+    struct folder_receiver *receiver = data;
+    receiver->receive(receiver->slot, request, NULL);
+}
+
+static const struct luma_folder_target_v1_listener folder_events = { open_folder, new_window };
 
 struct luma_folder_open_v1 *files_folder_connect(struct wl_display *display)
 {
@@ -165,6 +174,12 @@ struct folder_receiver *files_folder_target(struct luma_folder_open_v1 *manager,
 void files_folder_finished(struct folder_receiver *receiver, const char *request, uint32_t opened)
 {
     luma_folder_target_v1_finished(receiver->target, request, opened);
+}
+
+void files_window_created(struct folder_receiver *receiver, const char *request,
+                          struct wl_surface *surface)
+{
+    luma_folder_target_v1_window_created(receiver->target, request, surface);
 }
 
 void files_folder_release(struct folder_receiver *receiver)

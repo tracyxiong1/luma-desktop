@@ -867,7 +867,10 @@ impl Luma {
     ) -> (bool, Option<crate::shell_actions::ActivationAuthority>) {
         if let Some(i) = self.launch_window_instance(w) {
             self.launch_intents.windows.insert(w.clone(), i);
-            if let Some(authority) = self.claim_exec_action_activation(w) {
+            if let Some(authority) = self
+                .claim_files_window(w)
+                .or_else(|| self.claim_exec_action_activation(w))
+            {
                 return (true, Some(authority));
             }
             let origin = self.capture_shell_input_origin();

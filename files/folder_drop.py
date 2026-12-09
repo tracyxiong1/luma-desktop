@@ -1,4 +1,4 @@
-"""Receive an authorized Dock folder drop on the original Files surface."""
+"""Receive authorized Dock folder drops and window requests in Files."""
 import ctypes
 import json
 import os
@@ -37,6 +37,8 @@ class FolderDrop(QObject):
             ):
                 function = getattr(self.library, 'files_folder_'+name)
                 function.restype, function.argtypes = restype, argtypes
+            self.library.files_window_created.restype = None
+            self.library.files_window_created.argtypes = (Pointer, ctypes.c_char_p, Pointer)
         except (OSError, AttributeError):
             return
         if display := native.display():
@@ -72,6 +74,9 @@ class FolderDrop(QObject):
         if not entry:
             return
         browser, target = entry
+        if content is None:
+            self.parent().open_dock_window(browser, target, request)
+            return
         if key in self.workers or browser._closing:
             self.library.files_folder_finished(target, request, 0)
             return

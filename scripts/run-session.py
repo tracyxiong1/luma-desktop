@@ -1241,7 +1241,10 @@ def launch_generation(parser, args, core_recovery=None):
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
             files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png',
-            desktop_actions=[('OpenTrash', 'Open Trash', [*files_command, '--trash'])])
+            desktop_actions=[
+                ('NewWindow', 'New Window', [*files_command, '--new-window']),
+                ('OpenTrash', 'Open Trash', [*files_command, '--trash']),
+            ])
         if args.with_screen_text or args.with_context_assistant:
             text_command = ['/usr/bin/env', *[
                 key + '=' + qt_base_environment[key]

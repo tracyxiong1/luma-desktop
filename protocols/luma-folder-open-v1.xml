@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_folder_open_v1">
-  <interface name="luma_folder_open_v1" version="1">
-    <description summary="open a dropped folder in an existing window">
+  <interface name="luma_folder_open_v1" version="2">
+    <description summary="open folders and windows in Files">
       Bind a receiver to a surface on the owning connection. Only a managed
-      Files window selected by an authorized Dock drop receives an open event.
+      Files window selected by an authorized Dock action receives an open event.
     </description>
     <request name="destroy" type="destructor"/>
     <request name="get_target">
@@ -11,7 +11,7 @@
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
   </interface>
-  <interface name="luma_folder_target_v1" version="1">
+  <interface name="luma_folder_target_v1" version="2">
     <request name="destroy" type="destructor"/>
     <request name="finished">
       <arg name="request" type="string"/>
@@ -20,6 +20,13 @@
     <event name="open_folder">
       <arg name="request" type="string"/>
       <arg name="content" type="string" summary="validated local folder intent"/>
+    </event>
+    <request name="window_created" since="2">
+      <arg name="request" type="string"/>
+      <arg name="surface" type="object" interface="wl_surface" allow-null="true"/>
+    </request>
+    <event name="new_window" since="2">
+      <arg name="request" type="string"/>
     </event>
   </interface>
 </protocol>

@@ -1070,6 +1070,8 @@ class Desktop(QObject):
                 summary = tile_size_summary(restrictions) if window.get('can_tile') else ''
                 companion, arrangements = window_arrangement(window, windows)
                 operations = menu_window_operations(window, restrictions)
+                if window.get('can_open_files_window'):
+                    operations.append('new_files_window')
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
                 roots = set(app['root_window_ids']) if app else set()
