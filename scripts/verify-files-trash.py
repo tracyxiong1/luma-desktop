@@ -86,10 +86,11 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
                                   if control['key'] == row['key'] and control['in_view']), None),
                     'the primary Dock control is in the presented strip')
 
-    def popup_point(action):
+    def popup_point(action, popup=None):
         if not (box := action.get('popup_geometry')):
             return dock_point(action['geometry'])
-        popup = desk.control.request('metrics')['shell_popup_geometry']
+        if popup is None:
+            popup = desk.control.request('metrics')['shell_popup_geometry']
         assert popup and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
         assert 0 <= box['y'] < box['y'] + box['height'] <= popup['height']
         scale = desk.state()['outputs'][0]['scale']
@@ -157,7 +158,7 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
         popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'native popup geometry')
         scale = desk.state()['outputs'][0]['scale']
         for action in buttons.values():
-            x, y = popup_point(action)
+            x, y = popup_point(action, popup)
             assert popup['x'] <= x/scale < popup['x'] + popup['width']
             assert popup['y'] <= y/scale < popup['y'] + popup['height']
         desk.send('mousemove', *popup_point(buttons[operation]))
