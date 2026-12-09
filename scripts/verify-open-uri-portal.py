@@ -282,7 +282,7 @@ def clear_link_defaults(settings, base, opened, record):
 
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
-                   scheme_lookup=False, upstream_evidence=None, live_choices=False):
+                   scheme_lookup=False, upstream_evidence=None, live_choices=False, product=ROOT):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -427,7 +427,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             assert not access.find('URI Handler C', 'list item') and not opened()
             with held_open(access, window):
                 associate(HTTPS, APP_A, APP_B, APP_C)
-                install_handler(profile, base, APP_C, (HTTPS,))
+                install_handler(profile, base, APP_C, (HTTPS,), product)
                 access.node('URI Handler C', 'list item')
                 access.node('URI Handler B', 'list item', selected=True)
             await asyncio.sleep(.35)
@@ -473,7 +473,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         fixture_mime = 'x-scheme-handler/luma-live-choices'
         associate(fixture_mime, APP_A, APP_C)
         for app_id in (APP_A, APP_C):
-            install_handler(profile, base, app_id, (HTTPS, fixture_mime))
+            install_handler(profile, base, app_id, (HTTPS, fixture_mime), product)
         handle = await open_uri('luma-live-choices://fixture/no-current-handlers', ask=True)
         window = wait(lambda: desk.window(CHOOSER), 'second chooser mapped')
         access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
@@ -801,10 +801,18 @@ def main():
     args = parser.parse_args()
     if args.upstream_portal and (args.installed_bundle or args.compact):
         parser.error('--upstream-portal requires a workspace run outside the compact chooser check')
-    if args.live_choices and not args.upstream_portal_version:
-        parser.error('--live-choices requires --upstream-portal-version')
     if args.upstream_portal_version and (not args.live_choices or args.installed_bundle or args.sandbox):
         parser.error('--upstream-portal-version requires a workspace run with --live-choices and without --sandbox')
+    if args.live_choices and args.sandbox:
+        parser.error('--live-choices needs the native application fixture')
+    product, bundle, launch = ROOT, None, HELPERS['launch']
+    portal_version = args.upstream_portal_version
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+        portal_version = bundle.get('portal', {}).get('version')
+    if args.live_choices and portal_version != '1.22.1':
+        parser.error('--live-choices requires --upstream-portal-version or an installed Portal 1.22.1 bundle')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
@@ -824,14 +832,12 @@ def main():
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
              'crates/luma-compositor/src/applications.rs', 'crates/luma-compositor/src/switcher.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py')
-    if not args.upstream_portal_version:
+    if not portal_version:
         names += ('dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
+    if portal_version:
+        names += ('dependencies/portal/modern-source.json',)
     inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
-    if args.upstream_portal_version:
-        from portal_upstream_runtime import LOCK
-
-        inputs.append(LOCK)
-    else:
+    if not portal_version:
         inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
     if args.web_default:
         inputs.extend(ROOT/name for name in (
@@ -842,16 +848,15 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
     compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
-    upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal or args.upstream_portal_version else None
+    upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal or portal_version else None
+    if portal_version:
+        upstream['version'] = portal_version
     def record(note):
         result['checks'].append(note)
         print(note, flush=True)
     try:
-        product, bundle, launch = ROOT, None, HELPERS['launch']
         extra_args = ['--with-document-portal' if args.sandbox else '--with-portal']
-        if args.installed_bundle:
-            store, bundle_name = args.installed_bundle
-            product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+        if bundle:
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = bundle
             product_names = (PROBE.relative_to(ROOT).as_posix(), *names)
@@ -880,7 +885,6 @@ def main():
                     from portal_upstream_runtime import verify as verify_upstream
 
                     assert executable == verify_upstream()/'libexec/xdg-desktop-portal'
-                    upstream['version'] = args.upstream_portal_version
                 with executable.open('rb') as binary:
                     result['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control:
@@ -894,7 +898,7 @@ def main():
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
                                              args.web_default, compact_geometry,
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
-                                             upstream_evidence=upstream, live_choices=args.live_choices))
+                                             upstream_evidence=upstream, live_choices=args.live_choices, product=product))
                     finally:
                         if sandbox:
                             sandbox.close()
@@ -909,7 +913,7 @@ def main():
             assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
             result['sealed_after_run'] = True
             record('the real OpenURI frontend and compositor use the selected sealed bundle')
-        if upstream is None or args.live_choices:
+        if upstream is None or args.live_choices or args.compact:
             result['passed'] = True
         else:
             upstream['behavior_checks_completed'] = True

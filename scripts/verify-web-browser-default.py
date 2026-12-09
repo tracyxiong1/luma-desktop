@@ -21,6 +21,8 @@ from uuid import uuid4
 
 from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
+from mime_preferences import parse as parse_preferences
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window
@@ -149,7 +151,7 @@ def install(home, profile, base, browsers, default, app_id):
     return tls
 
 
-async def exercise(desk, servers, report, record, default, app_id):
+async def exercise(desk, servers, report, record, default, app_id, profile):
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
     frontend, path = PORTAL['FRONTEND'], PORTAL['OBJECT']
@@ -209,7 +211,11 @@ async def exercise(desk, servers, report, record, default, app_id):
         assert receipt['href'] == url and receipt['request'] == f'/page/{token}?{query}'
         assert receipt['tls'] is (scheme == 'https')
         is_firefox = expected_engine == 'firefox'
-        assert ('Firefox/' if is_firefox else 'Chrome/') in receipt['agent'], receipt
+        if ('Firefox/' if is_firefox else 'Chrome/') not in receipt['agent']:
+            preferences = parse_preferences((profile/'config/mimeapps.list').read_bytes())
+            report['incorrect_browser'] = dict(receipt=receipt, expected=expected_engine,
+                profile_default=preferences.get('Default Applications', f'x-scheme-handler/{scheme}', fallback=None))
+            raise AssertionError('The real browser did not match the expected engine')
         title = f'{TITLE} {token}'
         window = wait(lambda: next((w for w in desk.state()['windows']
             if w['title'].startswith(title) and w['mapped'] and w['buffer']), None), 'the real Wayland browser window')
@@ -342,10 +348,17 @@ def main():
     upstream = parser.add_mutually_exclusive_group()
     upstream.add_argument('--upstream-portal', action='store_true')
     upstream.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    upstream.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--wait-for-portal-default', action='store_true',
                         help='diagnose delayed adoption by waiting for the stock chooser to show the saved default')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, HELPERS['launch']
+    portal_version = args.upstream_portal_version
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+        portal_version = bundle.get('portal', {}).get('version')
     app_id, default = ('google-chrome', CHROME) if args.chrome else ('chromium', CHROMIUM)
     browsers = {app_id: (args.chrome or args.chromium).resolve(strict=True),
                 'firefox': args.firefox.resolve(strict=True)}
@@ -354,27 +367,28 @@ def main():
     run = base/'session'
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
-    inputs = [Path(__file__), ROOT/'scripts/verify-open-uri-portal.py']
-    inputs.extend(ROOT/name for name in (
+    product_inputs = (
         'settings/DefaultApplications.qml', 'settings/default_applications.py', 'scripts/default_applications_model.py',
-        'scripts/mime_preferences.py', 'scripts/portal_open_uri.py', 'scripts/application_service.py',
+        'scripts/mime_preferences.py', 'scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/application_service.py',
+        'scripts/desktop_catalog.py', 'scripts/application_content.py', 'scripts/content_handlers.py',
         'scripts/run-session.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py',
         'scripts/validation_dock.py', 'scripts/application_model.py',
         'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/applications.rs',
         'crates/luma-compositor/src/switcher.rs', 'shell/Shell.qml', 'shell/main.py',
-    ))
-    if args.upstream_portal_version:
-        inputs.append(ROOT/'dependencies/portal/modern-source.json')
+    )
+    if portal_version:
+        product_inputs += ('dependencies/portal/modern-source.json',)
     elif args.upstream_portal:
-        inputs.append(ROOT/'dependencies/portal/upstream-source.json')
+        product_inputs += ('dependencies/portal/upstream-source.json',)
     else:
-        inputs.append(ROOT/'dependencies/portal/0002-openuri-through-luma-worker.patch')
+        product_inputs += ('dependencies/portal/0002-openuri-through-luma-worker.patch',)
+    inputs = [Path(__file__), ROOT/'scripts/verify-open-uri-portal.py', *(ROOT/name for name in product_inputs)]
 
     def sources():
         return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 
     report = dict(passed=False, remote_input=args.remote_input,
-                  upstream_portal=args.upstream_portal or bool(args.upstream_portal_version),
+                  upstream_portal=args.upstream_portal or bool(portal_version),
                   wait_for_portal_default=args.wait_for_portal_default,
                   checks=[], navigation=[], sources=sources())
 
@@ -383,6 +397,12 @@ def main():
         print(note, flush=True)
 
     try:
+        if bundle:
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            report['installed_bundle'] = bundle
+            report['product_source_sha256'] = {
+                name: hashlib.sha256((product/name).read_bytes()).hexdigest() for name in product_inputs
+            }
         report['browser_versions'] = {
             name: subprocess.check_output([path, '--version'], text=True, timeout=10).strip()
             for name, path in browsers.items()
@@ -397,18 +417,25 @@ def main():
                 extra = ('--upstream-portal-version', args.upstream_portal_version)
             else:
                 extra = ('--with-upstream-portal',) if args.upstream_portal else ()
-            with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                                   extra_args=('--profile', 'release', '--with-portal', *extra),
-                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.wait_for_portal_default
-                                   else None) as (_, session):
+            session_args = ('--with-portal',) if bundle else ('--profile', 'release', '--with-portal', *extra)
+            with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=session_args,
+                        extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.wait_for_portal_default
+                        else None) as (_, session):
                 report['core'] = session['compositor_build']
-                if report['upstream_portal']:
+                if bundle:
+                    proof['verify_compositor'](session, product, bundle)
+                    report['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+                elif report['upstream_portal']:
                     with Path('/proc', str(session['portal_frontend_pid']), 'exe').open('rb') as binary:
                         report['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
-                if args.upstream_portal_version:
-                    from portal_upstream_runtime import verify as verify_upstream
+                if portal_version:
+                    if bundle:
+                        binary, _ = proof['portal_frontend_path'](product)
+                        runtime = binary.parent.parent
+                    else:
+                        from portal_upstream_runtime import verify as verify_upstream
 
-                    runtime = verify_upstream()
+                        runtime = verify_upstream()
                     process = Path('/proc', str(session['portal_frontend_pid']))
                     assert (process/'exe').resolve(strict=True) == runtime/'libexec/xdg-desktop-portal'
                     mappings = (process/'maps').read_text()
@@ -418,7 +445,7 @@ def main():
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         desk = HELPERS['Desktop'](run, session, control, remote)
-                        processes = asyncio.run(exercise(desk, servers, report, record, default, app_id))
+                        processes = asyncio.run(exercise(desk, servers, report, record, default, app_id, profile))
                     finally:
                         if remote is not None:
                             remote.close(control)
@@ -427,6 +454,10 @@ def main():
         assert not fixture.exists()
         assert before == [path_identity(path) for path in refs]
         assert report['sources'] == sources()
+        if bundle:
+            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            report['sealed_after_run'] = True
+            record('the original portal and compositor were launched from the verified installed bundle')
         if report['upstream_portal']:
             record('all six browser windows resolve to the two original named Dock groups')
         record('the isolated session and browsers exit, temporary profiles are removed, and the reference display stays intact')
