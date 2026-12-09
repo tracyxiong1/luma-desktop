@@ -36,6 +36,9 @@ from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK_GUARD_NS = 1_000_000
+CLOCK_MAX_WIDTH_NS = 6_000_000
+CLOCK_ANCHOR_BATCH = 12
+CLOCK_ANCHOR_BATCHES = 4
 LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 Probe',
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
@@ -429,14 +432,18 @@ def summarize(values):
             'mean_ms': sum(values) / len(values), 'percentile_method': 'nearest rank'}
 
 
-def clock_anchors(page, count=12):
+def clock_anchors(page):
     anchors = []
-    for _ in range(count):
-        before = time.monotonic_ns()
-        browser = round(page.evaluate('performance.now()') * 1_000_000)
-        after = time.monotonic_ns()
-        anchors.append(dict(before_ns=before, browser_ns=browser, after_ns=after))
-    return anchors
+    for _ in range(CLOCK_ANCHOR_BATCHES):
+        for _ in range(CLOCK_ANCHOR_BATCH):
+            before = time.monotonic_ns()
+            browser = round(page.evaluate('performance.now()') * 1_000_000)
+            after = time.monotonic_ns()
+            anchors.append(dict(before_ns=before, browser_ns=browser, after_ns=after))
+        lower, upper = clock_bounds(anchors)
+        if upper - lower < CLOCK_MAX_WIDTH_NS:
+            return anchors
+    raise AssertionError(f'Clock calibration remained {upper - lower} ns wide after {len(anchors)} anchors')
 
 
 def clock_bounds(anchors):
@@ -444,7 +451,7 @@ def clock_bounds(anchors):
     # browser clock coarsening rather than assuming its exact timer resolution.
     lower = max(anchor['before_ns'] - anchor['browser_ns'] - CLOCK_GUARD_NS for anchor in anchors)
     upper = min(anchor['after_ns'] - anchor['browser_ns'] + CLOCK_GUARD_NS for anchor in anchors)
-    assert 0 < upper - lower < 6_000_000, (lower, upper)
+    assert lower < upper, f'Clock anchors do not intersect: lower={lower}, upper={upper}'
     return lower, upper
 
 
@@ -779,7 +786,8 @@ def main():
               'spacing_seed': 20261106, 'spacing_range_ms': args.spacing_ms,
               'samples_per_case': args.samples, 'scales': args.scales,
               'links': args.links,
-              'clock_guard_ns': CLOCK_GUARD_NS, 'host_clock': time.get_clock_info('monotonic').implementation,
+              'clock_guard_ns': CLOCK_GUARD_NS, 'clock_max_width_ns': CLOCK_MAX_WIDTH_NS,
+              'host_clock': time.get_clock_info('monotonic').implementation,
               'network_model': 'loopback TCP relay, no artificial loss',
               'source_sha256': {name: hashlib.sha256(path.read_bytes()).hexdigest()
                                 for name, path in source_files.items()}}
@@ -1033,7 +1041,7 @@ def main():
                 if args.expect_framebuffer_updates is not None and update_mode != args.expect_framebuffer_updates:
                     raise ValueError(f'Expected {args.expect_framebuffer_updates} framebuffer updates, '
                                      f'viewer reported {update_mode or "no settled mode"}')
-                stage = clock_anchors(page)
+                before_anchors = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
                                                        rfbRectangles=args.rfb_rectangles,
@@ -1083,7 +1091,8 @@ def main():
                                 'during_samples': packet_delta,
                                 'observed_percent': 100 * packet_delta['drops'] / packet_total}
                 redraw_after = control.request('metrics')
-                stage.extend(clock_anchors(page))
+                after_anchors = clock_anchors(page)
+                stage = before_anchors + after_anchors
                 bounds = clock_bounds(stage)
                 fixture.stdin.write(b'snapshot\n')
                 fixture.stdin.flush()
@@ -1167,6 +1176,8 @@ def main():
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summary,
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,
+                        'clock_anchors_before': len(before_anchors),
+                        'clock_anchors_after': len(after_anchors),
                         'warmup': state['samples'][:10], 'samples': measured, 'output': output, 'canvas': view,
                         'relay_bytes': {direction: relay['sent_' + direction] for direction in ('up', 'down')} if relay else None,
                         'relay_bytes_during_samples': {
