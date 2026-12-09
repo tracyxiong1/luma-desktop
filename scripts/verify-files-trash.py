@@ -219,8 +219,15 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
 
     def dismiss_trash(slot):
         if open_trash:
+            def view():
+                return APP['files_state'](desk.run, slot)['ui']
+
+            if view()['trashFilter']:
+                desk.send('key', 'Escape')
+                wait(lambda: not view()['trashFilter'] and not view()['trashLoading'],
+                     'Escape closes the retained Trash filter before closing the view')
             desk.send('key', 'Escape')
-            wait(lambda: not APP['files_state'](desk.run, slot)['ui']['trashVisible'], 'Escape closes the Trash view')
+            wait(lambda: not view()['trashVisible'], 'Escape closes the Trash view')
 
     receiver = receiver_for(original_window['id'])
     APP['choose_desktop'](desk, 'New Desktop')
