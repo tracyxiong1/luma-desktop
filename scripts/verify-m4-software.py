@@ -17,6 +17,7 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 LATENCY_SAMPLES = 100
 LATENCY_BUDGET_MS = 120
+LATENCY_LINKS = {'rtt20-50mbps': (20, 50_000_000), 'rtt80-5mbps': (80, 5_000_000)}
 
 
 def case_lanes(firefox, native_firefox, chromium, orca):
@@ -57,34 +58,61 @@ def case_lanes(firefox, native_firefox, chromium, orca):
     return display, recovery, clipboard, files, sound
 
 
-def measure_links(report, bundle, firefox):
+def latency_result(observed, manifest, loss):
+    expected_bundle = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
+    expected_bundle['sealed_after_run'] = True
+    cases = observed['cases']
+    observations = []
+    valid = (observed['passed'] and observed['installed_bundle'] == expected_bundle
+             and observed['window_pixels_only'] and observed['background_load']
+             and observed.get('tcp_loss_percent') == loss
+             and (loss is None or bool(observed.get('network_namespace')))
+             and len(cases) == len(LATENCY_LINKS) and {case['name'] for case in cases} == set(LATENCY_LINKS))
+    for case in cases:
+        link = case['name']
+        summary = case['summary']
+        observation = dict(link=link, samples=summary['count'], p95_ms=summary['p95_ms'], p99_ms=summary['p99_ms'])
+        valid &= (case['scale'] == 2 and case['framebuffer_updates'] == 'pull'
+                  and (case['propagation_rtt_ms'], case['bits_per_second_each_direction']) == LATENCY_LINKS.get(link)
+                  and len(case['samples']) == summary['count'] == LATENCY_SAMPLES
+                  and 0 <= summary['p95_ms'] <= summary['p99_ms'] < math.inf)
+        if loss is not None:
+            measured = case['tcp_packet_loss']
+            counts = measured['during_samples']
+            valid &= (measured['requested_percent'] == loss and counts['packets'] > 0
+                      and counts['overlimits'] == 0 and (counts['drops'] > 0 if loss else counts['drops'] == 0))
+            observation['netem'] = dict(packets=counts['packets'], drops=counts['drops'])
+        observations.append(observation)
+    return valid, observations
+
+
+def measure_links(report, bundle, firefox, manifest, loss=None):
     # Run measurements serially after the functional exercises have stopped.
     common = ('--input-kind', 'pointer', '--samples', str(LATENCY_SAMPLES), '--scales', '2',
               '--spacing-ms', '350', '650', '--background-load', '--host-timing', '--window-pixels-only',
-              '--links', 'rtt20-50mbps', 'rtt80-5mbps', '--expect-framebuffer-updates', 'pull')
+              '--links', *LATENCY_LINKS, '--expect-framebuffer-updates', 'pull')
     measurements = []
     for browser, options in (('chromium', ('--bundled-viewer',)), ('firefox', firefox)):
         label = f'{browser}-latency'
+        if loss is not None:
+            label += f'-loss-{loss}'
+            options += ('--tcp-loss-percent', str(loss))
         directory = report/label
         case = (label, 'measure-latency.py', (*options, *common, '--report-dir', str(directory)))
         run, = run_bundle_cases(report, bundle, (case,))
-        run['observations'] = []
+        run.update(observations=[], tcp_loss_percent=loss, valid=False)
         if run['exit_code'] == 0:
             evidence = directory/'result.json'
-            observed = json.loads(evidence.read_bytes())
-            for case in observed['cases']:
-                measurement = case['summary']
-                run['observations'].append(dict(link=case['name'], samples=measurement['count'],
-                                                p95_ms=measurement['p95_ms']))
-            links = {case['link']: case for case in run['observations']}
-            run['valid'] = (observed['passed'] and observed['installed_bundle']['sealed_after_run']
-                            and len(run['observations']) == 2 and set(links) == {'rtt20-50mbps', 'rtt80-5mbps'}
-                            and all(case['samples'] == LATENCY_SAMPLES and math.isfinite(case['p95_ms'])
-                                    for case in links.values()))
-            if run['valid']:
-                run['devbox_budget_met'] = links['rtt20-50mbps']['p95_ms'] <= LATENCY_BUDGET_MS
-            run['report'] = str(evidence.relative_to(report))
-            run['report_sha256'] = hashlib.sha256(evidence.read_bytes()).hexdigest()
+            try:
+                raw = evidence.read_bytes()
+                run['report'] = str(evidence.relative_to(report))
+                run['report_sha256'] = hashlib.sha256(raw).hexdigest()
+                run['valid'], run['observations'] = latency_result(json.loads(raw), manifest, loss)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                run['report_error'] = str(error)
+            if run['valid'] and not loss:
+                baseline = next(case for case in run['observations'] if case['link'] == 'rtt20-50mbps')
+                run['devbox_budget_met'] = baseline['p95_ms'] <= LATENCY_BUDGET_MS
         measurements.append(run)
     return measurements
 
@@ -98,12 +126,15 @@ def main():
                         help='Playwright-compatible Firefox with focus emulation disabled for native tab switching')
     parser.add_argument('--orca-runtime', type=Path, help='isolated Orca runtime for Firefox audio playback')
     parser.add_argument('--report', type=Path, help='new directory for the summary, logs and latency samples')
-    parser.add_argument('--case', action='append', choices=(*names, 'latency'), help='select specific checks')
+    latency_choices = ('latency', 'packet-loss')
+    parser.add_argument('--case', action='append', choices=(*names, *latency_choices),
+                        help='select specific checks (packet-loss compares isolated 0%% and 1%% TCP loss)')
     args = parser.parse_args()
 
-    selected = set(args.case or (*names, 'latency'))
-    full = selected == {*names, 'latency'}
-    if ('latency' in selected or any(name.startswith('firefox-') for name in selected - {'firefox-microphone'})) \
+    selected = set(args.case or (*names, *latency_choices))
+    full = selected == {*names, *latency_choices}
+    losses = (0, 1) if 'packet-loss' in selected else (None,) if 'latency' in selected else ()
+    if (losses or any(name.startswith('firefox-') for name in selected - {'firefox-microphone'})) \
             and not args.firefox_executable:
         parser.error('Firefox checks require --firefox-executable')
     if 'firefox-microphone' in selected and not args.firefox_native_executable:
@@ -156,7 +187,7 @@ def main():
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
             jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes if lane]
             cases = [case for job in jobs for case in job.result()]
-        latency = measure_links(report, bundle, firefox) if 'latency' in selected else []
+        latency = [measurement for loss in losses for measurement in measure_links(report, bundle, firefox, manifest, loss)]
         seal_error = None
         try:
             sealed = releases.validate(name) == (product, manifest)
