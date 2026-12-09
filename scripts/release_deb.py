@@ -20,7 +20,7 @@ HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libcairo2', 'li
                 'libpango-1.0-0', 'libpangocairo-1.0-0', 'libpangoft2-1.0-0', 'libxkbcommon0',
                 'libxkbcommon-x11-0', 'libxres1', 'util-linux', 'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
 REMOTE_HOST_RUNTIME = ('liblzo2-2', 'libsasl2-2', 'x11-xserver-utils')
-MEDIA_HOST_RUNTIME = ('libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)')
+MEDIA_HOST_RUNTIME = ('libglib2.0-0 (>= 2.70.0)',)
 VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
                       'libgnutls30', 'libgssapi-krb5-2', 'libnghttp2-14', 'libnspr4', 'libnss3',
                       'liborc-0.4-0', 'libpsl5', 'libpython3.11', 'libsqlite3-0', 'libssl3',
@@ -110,11 +110,14 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         directory/'.local/session-lock/luma-lock').is_file() else ()
     with_video = 'video' in manifest.get('remote', {})
     with_screencast = 'screencast' in manifest
+    with_upstream_portal = 'portal' in manifest
     remote = REMOTE_HOST_RUNTIME if 'remote' in manifest else ()
     media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ('libglib2.0-0',)
+    libc = (('libc6 (>= 2.36)',) if with_upstream_portal else
+            ('libc6 (>= 2.34)',) if with_video or with_screencast else ())
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
-    portal = UPSTREAM_PORTAL_HOST_RUNTIME if 'portal' in manifest else ()
+    portal = UPSTREAM_PORTAL_HOST_RUNTIME if with_upstream_portal else ()
     gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
 
     def populate(stage):
@@ -151,5 +154,5 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         return dict(package=f'luma-desktop-release-{slot}', bundle=f'system:{slot}')
 
     dependencies = dict.fromkeys((f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                                 *locker, *remote, *media, *video, *screencast, *gtk3, *portal))
+                                 *locker, *remote, *media, *libc, *video, *screencast, *gtk3, *portal))
     return build_deb(output, version, 'Luma Desktop sealed release bundle', dependencies, populate)
