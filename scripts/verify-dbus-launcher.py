@@ -820,6 +820,10 @@ def exercise_dock_actions(desk, base, record, owners):
         state = desk.state()
         dock = next(window for window in state['windows'] if window['shell_panel'] == 'dock')
         scale = state['outputs'][0]['scale']
+        if local := box.get('popup_geometry'):
+            if popup := desk.control.request('metrics')['shell_popup_geometry']:
+                return (popup['x'] + local['x'] + local['width']/2,
+                        popup['y'] + local['y'] + local['height']/2, scale)
         offset = dock['geometry_offset']
         return (dock['x'] - offset['x'] + box['x'] + box['width']/2,
                 dock['y'] - offset['y'] + box['y'] + box['height']/2, scale)
@@ -838,13 +842,16 @@ def exercise_dock_actions(desk, base, record, owners):
             return next((row for row in current['desktop_actions'] if row['action'] == action_id), None)
 
     def click_action(menu, action_id):
-        move_on_dock(action(menu, action_id)['geometry'])
+        def pointer_box(item):
+            return dict(item['geometry'], popup_geometry=item.get('popup_geometry'))
+
+        move_on_dock(pointer_box(action(menu, action_id)))
         def hovered():
             item = action(menu, action_id)
             if item and item['hovered']:
                 return item
             if item and item['geometry']['visible']:
-                move_on_dock(item['geometry'])
+                move_on_dock(pointer_box(item))
         wait(hovered, 'the original action receives the actual pointer')
         desk.send('mousedown', 1)
         try:

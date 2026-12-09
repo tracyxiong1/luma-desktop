@@ -316,10 +316,13 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                                 popup = metrics.get('shell_popup_geometry')
                                 if not shell or not popup:
                                     return None
-                                rect = button['geometry']
-                                offset = shell['geometry_offset']
-                                x = shell['x'] - offset['x'] + rect['x']
-                                y = shell['y'] - offset['y'] + rect['y']
+                                if rect := button.get('popup_geometry'):
+                                    x, y = popup['x'] + rect['x'], popup['y'] + rect['y']
+                                else:
+                                    rect = button['geometry']
+                                    offset = shell['geometry_offset']
+                                    x = shell['x'] - offset['x'] + rect['x']
+                                    y = shell['y'] - offset['y'] + rect['y']
                                 if not (popup['x'] <= x <= popup['x'] + popup['width'] - rect['width']
                                         and popup['y'] <= y <= popup['y'] + popup['height'] - rect['height']):
                                     return None

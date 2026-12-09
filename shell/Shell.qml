@@ -1062,6 +1062,107 @@ ApplicationWindow {
         appearance: theme
     }
 
+    component DockWindowActionButton: DockMenuButton {
+        id: windowStateButton
+        required property var modelData
+        required property var menu
+        property bool quick: false
+        readonly property string operation: modelData.operation
+        property string windowTarget: menu.selectedWindowTarget
+        property string stateHandle: ""
+        property int stateKey: 0
+        readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
+        readonly property bool arranging: operation.startsWith("arrange_")
+        readonly property var companion: menu.windowInfo.companion
+        readonly property var tileState: menu.windowInfo.window
+        readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
+        Layout.fillWidth: true
+        Layout.columnSpan: arranging || operation === "move_to_other_display"
+            || operation === "close" || operation === "application_overview"
+            ? 2 : 1
+        Layout.preferredHeight: 30
+        text: modelData.label
+        focusPolicy: Qt.StrongFocus
+        visible: operation === "move_to_other_display"
+            ? !!(tileState && tileState.can_move_to_other_display)
+            : operation === "application_overview" || quick
+            ? !!tileState && menu.windowInfo.enabled_operations.includes(operation)
+            : arranging ? !!companion
+            : !tiling || !!(tileState && tileState.can_tile)
+        enabled: visible && menu.windowInfo.available
+            && menu.windowInfo.enabled_operations.includes(operation)
+        Accessible.name: text
+        Accessible.description: arranging
+            ? (menu.windowInfo.arrangement_restrictions || {})[operation]
+              || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
+            : operation === "application_overview" ? qsTr("Open the selected application's window overview")
+            : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
+            : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
+            : tileRestriction || "Apply to the selected window"
+        function cancelState() {
+            if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
+            stateHandle = ""
+            stateKey = 0
+        }
+        function beginState(key) {
+            if (menu.pendingAction.length) return
+            cancelState()
+            stateKey = key
+            stateHandle = desktop.beginWindowState(menu, windowStateButton,
+                windowTarget, operation, desktop.captureInput())
+            menu.actionError = stateHandle.length ? "" : "Could not start this window action."
+        }
+        function finishState() {
+            const receipt = desktop.captureInput()
+            if (!stateHandle.length || !receipt.length) { cancelState(); return }
+            const original = stateHandle
+            stateHandle = ""
+            stateKey = 0
+            menu.pendingAction = desktop.completeWindowState(menu,
+                windowStateButton, windowTarget, operation, original, receipt)
+            menu.actionError = menu.pendingAction.length ? "" : "Could not complete this window action."
+        }
+        onPressed: beginState(0)
+        onClicked: finishState()
+        onCanceled: cancelState()
+        onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+        onActiveFocusChanged: {
+            if (!activeFocus) cancelState()
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
+        onVisibleChanged: if (!visible) cancelState()
+        onEnabledChanged: if (!enabled) cancelState()
+        onWindowTargetChanged: cancelState()
+        onOperationChanged: cancelState()
+        Component.onDestruction: cancelState()
+        Accessible.onPressAction: {
+            if (!enabled || !visible) return
+            cancelState()
+            if (!menu.pendingAction.length)
+                menu.pendingAction = desktop.stateWindowAccessible(menu,
+                    windowStateButton, windowTarget, operation)
+        }
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
+                event.accepted = true
+                menu.moveStateFocus(windowStateButton, -1)
+            } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
+                event.accepted = true
+                menu.moveStateFocus(windowStateButton, 1)
+            } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat && !stateHandle.length) beginState(event.key)
+            } else event.accepted = menu.handleKey(event)
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat && stateKey === event.key) finishState()
+            }
+        }
+    }
+
     component DockPreferenceButton: DockMenuButton {
         required property var menu
         required property var submit
@@ -3148,13 +3249,15 @@ ApplicationWindow {
                                     const desktopActions = []
                                     const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
                                     actionToggle.focused = dockActionToggle.activeFocus
+                                    actionToggle.in_view = dockActionToggle.visible && windowsMenu.visible
+                                    actionToggle.popup_geometry = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible, null)
                                     if (windowsMenu.visible) {
-                                        for (let i = 0; i < windowStateItems.count; ++i) {
-                                            const control = windowStateItems.itemAt(i)
-                                            if (control) stateControls.push({window: control.windowTarget,
+                                        for (const control of windowStateControls()) {
+                                            stateControls.push({window: control.windowTarget,
                                                 operation: control.operation, focused: control.activeFocus,
                                                 visible: control.visible, hovered: control.hovered,
-                                                in_view: windowsMenu.itemInView(control, windowMenuViewport),
+                                                in_view: windowsMenu.actionInView(control),
+                                                popup_geometry: shellWindow.buttonGeometry(control, true, null),
                                                 geometry: shellWindow.buttonGeometry(control, true)})
                                         }
                                         for (let i = 0; i < desktopActionItems.count; ++i) {
@@ -3163,6 +3266,7 @@ ApplicationWindow {
                                                 name: control.text, focused: control.activeFocus, hovered: control.hovered,
                                                 in_view: windowsMenu.itemInView(control, desktopActionFlick)
                                                     && windowsMenu.itemInView(control, windowMenuViewport),
+                                                popup_geometry: shellWindow.buttonGeometry(control, true, null),
                                                 geometry: shellWindow.buttonGeometry(control, true)})
                                         }
                                     }
@@ -3200,6 +3304,8 @@ ApplicationWindow {
                                 readonly property int heightLimit: Math.min(520, shellWindow.availableDockPopupHeight)
                                 readonly property real contentHeightLimit: Math.max(1,
                                     heightLimit - topPadding - bottomPadding)
+                                readonly property real scrollHeightLimit: Math.max(1, contentHeightLimit
+                                    - (dockQuickActions.visible ? dockQuickActions.implicitHeight + windowMenuLayout.spacing : 0))
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
                                 property point openingPosition: Qt.point(0, 0)
@@ -3215,9 +3321,8 @@ ApplicationWindow {
                                     return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, heightLimit)
                                 }
                                 onLayoutGeometryChanged: if (opened) cancelPresses()
-                                readonly property real footerHeight: (dockActionToggle.visible
-                                    ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
-                                    + (dockFailureText.visible ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
+                                readonly property real footerHeight: (dockFailureText.visible
+                                    ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
@@ -3228,14 +3333,14 @@ ApplicationWindow {
                                 readonly property real preferredWindowListHeight: windowItems.count <= 2
                                     ? windowList.implicitHeight : Math.min(96, windowList.implicitHeight)
                                 readonly property real previewHeight: Math.max(0, Math.min(116,
-                                    Math.floor(contentHeightLimit / 3),
-                                    contentHeightLimit - preferredWindowListHeight - windowMenuContent.spacing))
+                                    Math.floor(scrollHeightLimit / 3),
+                                    scrollHeightLimit - preferredWindowListHeight - windowMenuContent.spacing))
                                 // Keep the preview and window list together. The outer viewport
                                 // can scroll longer sets of actions and footer controls into view.
                                 readonly property real windowBodyHeight: Math.max(
                                     preferredWindowListHeight + (windowThumbnail.visible
                                         ? previewHeight + windowMenuContent.spacing : 0),
-                                    contentHeightLimit - footerHeight - windowActionHeading.implicitHeight
+                                    scrollHeightLimit - footerHeight - windowActionHeading.implicitHeight
                                         - windowStateGrid.implicitHeight - 2 * windowMenuContent.spacing)
                                 focus: true
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -3287,12 +3392,28 @@ ApplicationWindow {
                                         !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
                                         && !(action.desktop_action === "OpenTrash" && operations.includes("open_files_trash")))
                                 }
-                                function focusedStateControl() {
-                                    for (let i = 0; i < windowStateItems.count; ++i) {
-                                        const control = windowStateItems.itemAt(i)
-                                        if (control && control.activeFocus) return control
+                                readonly property bool needsActionToggle: showingDesktopActions ? windowItems.count > 0
+                                    : applicationActions.length > 0
+                                readonly property var filesQuickActions: [
+                                    {operation: "new_files_window", label: qsTr("New Window")},
+                                    {operation: "open_files_trash", label: qsTr("Open Trash")}
+                                ]
+                                readonly property bool showsFilesQuickActions: {
+                                    const operations = windowInfo.enabled_operations || []
+                                    return !showingDesktopActions && filesQuickActions.some(action => operations.includes(action.operation))
+                                }
+                                function windowStateControls() {
+                                    const controls = []
+                                    for (const repeater of [quickWindowItems, windowStateItems]) {
+                                        for (let i = 0; i < (repeater?.count || 0); ++i) {
+                                            const control = repeater.itemAt(i)
+                                            if (control) controls.push(control)
+                                        }
                                     }
-                                    return null
+                                    return controls
+                                }
+                                function focusedStateControl() {
+                                    return windowStateControls().find(control => control.activeFocus) || null
                                 }
                                 function refreshWindowInfo() {
                                     if (!visible) return
@@ -3322,6 +3443,13 @@ ApplicationWindow {
                                     viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height,
                                         Math.max(bottom - viewport.height, Math.min(top, viewport.contentY))))
                                 }
+                                function actionInView(control) {
+                                    return control.parent === dockQuickActions ? control.visible
+                                        : itemInView(control, windowMenuViewport)
+                                }
+                                function revealMenuControl(control) {
+                                    if (control.parent !== dockQuickActions) reveal(control, windowMenuViewport)
+                                }
                                 function revealFocusedControl() {
                                     if (!visible || !desktop.windowMenuFocused(windowsMenu)) return
                                     let control = focusedStateControl() || footerControls().find(item => item.activeFocus)
@@ -3336,7 +3464,7 @@ ApplicationWindow {
                                         }
                                     }
                                     if (control && control.visible && control.enabled) {
-                                        reveal(control, windowMenuViewport)
+                                        revealMenuControl(control)
                                         shellWindow.recordSwitcherUi()
                                     }
                                 }
@@ -3435,16 +3563,14 @@ ApplicationWindow {
                                         shellWindow.recordSwitcherUi()
                                     })
                                 }
-                                function focusState(index, direction = 1) {
-                                    if (!visible || !selectedWindowTarget.length || !windowStateItems.count) return
-                                    const count = windowStateItems.count
-                                    for (let i = 0; i < count; ++i) {
-                                        const item = windowStateItems.itemAt((index + 2 * count + i * direction) % count)
-                                        if (item && item.visible && item.enabled) {
-                                            focusMenuControl(item)
-                                            return
-                                        }
-                                    }
+                                function moveStateFocus(control, direction) {
+                                    if (!visible || !selectedWindowTarget.length) return
+                                    const controls = windowStateControls().filter(item => item.visible && item.enabled)
+                                    if (!controls.length) return
+                                    const index = controls.indexOf(control)
+                                    if (control && index < 0) return
+                                    if (index === 0 && direction < 0) choose(windowList.currentIndex)
+                                    else focusMenuControl(controls[(index + direction + controls.length) % controls.length])
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
                                 function openAtEntry(opener = null, anchor = null) {
@@ -3498,8 +3624,7 @@ ApplicationWindow {
                                         if (!keepKeyboardWindowPresses || !item?.activationKey)
                                             item?.cancelActivation?.()
                                     }
-                                    for (let i = 0; i < windowStateItems.count; ++i) {
-                                        const item = windowStateItems.itemAt(i)
+                                    for (const item of windowStateControls()) {
                                         if (!keepKeyboardWindowPresses || !item?.stateKey)
                                             item?.cancelState?.()
                                     }
@@ -3519,7 +3644,7 @@ ApplicationWindow {
                                         .filter(control => control.visible)
                                 }
                                 function clearRememberedFocus() {
-                                    for (const repeater of [windowItems, windowStateItems, desktopActionItems]) {
+                                    for (const repeater of [windowItems, quickWindowItems, windowStateItems, desktopActionItems]) {
                                         for (let i = 0; i < repeater.count; ++i) {
                                             const item = repeater.itemAt(i)
                                             if (item?.focus) item.focus = false
@@ -3531,7 +3656,7 @@ ApplicationWindow {
                                 }
                                 function focusMenuControl(control) {
                                     control.forceActiveFocus(Qt.TabFocusReason)
-                                    reveal(control, windowMenuViewport)
+                                    revealMenuControl(control)
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 function focusEmptyMenu() {
@@ -3630,7 +3755,7 @@ ApplicationWindow {
                                 }
                                 function tabWindows(direction) {
                                     const controls = []
-                                    for (const group of [windowItems, windowStateItems]) {
+                                    for (const group of [windowItems, quickWindowItems, windowStateItems]) {
                                         for (let i = 0; i < group.count; ++i) {
                                             const item = group.itemAt(i)
                                             if (item && item.visible && item.enabled)
@@ -3804,30 +3929,65 @@ ApplicationWindow {
                                     }
                                 }
                                 background: PopupBackdrop { appearance: theme }
-                                contentItem: Flickable {
-                                    id: windowMenuViewport
-                                    implicitHeight: Math.min(contentHeight, windowsMenu.contentHeightLimit)
-                                    contentWidth: width
-                                    contentHeight: windowMenuContent.implicitHeight
-                                    interactive: contentHeight > height
-                                    clip: true
-                                    boundsBehavior: Flickable.StopAtBounds
-                                    onContentYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
-                                    onHeightChanged: {
-                                        Qt.callLater(windowsMenu.revealFocusedControl)
-                                        Qt.callLater(windowsMenu.refreshThumbnail)
+                                contentItem: ColumnLayout {
+                                    id: windowMenuLayout
+                                    spacing: theme.tokens.space.xs
+                                    Accessible.role: Accessible.PopupMenu
+                                    Accessible.name: (windowsMenu.showingDesktopActions || !applicationInfo.window_count
+                                        ? "Actions for " : "Windows for ") + applicationInfo.name
+                                    Flickable {
+                                        id: windowMenuViewport
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.min(contentHeight, windowsMenu.scrollHeightLimit)
+                                        contentWidth: width
+                                        contentHeight: windowMenuContent.implicitHeight
+                                        interactive: contentHeight > height
+                                        clip: true
+                                        boundsBehavior: Flickable.StopAtBounds
+                                        onContentYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        onHeightChanged: {
+                                            Qt.callLater(windowsMenu.revealFocusedControl)
+                                            Qt.callLater(windowsMenu.refreshThumbnail)
+                                        }
+                                        onContentHeightChanged: Qt.callLater(windowsMenu.revealFocusedControl)
+                                        ScrollBar.vertical: ScrollBar {}
                                     }
-                                    onContentHeightChanged: Qt.callLater(windowsMenu.revealFocusedControl)
-                                    ScrollBar.vertical: ScrollBar {}
+                                    RowLayout {
+                                        id: dockQuickActions
+                                        Layout.fillWidth: true
+                                        uniformCellSizes: true
+                                        spacing: theme.tokens.space.xs
+                                        visible: windowsMenu.needsActionToggle || windowsMenu.showsFilesQuickActions
+                                        Repeater {
+                                            id: quickWindowItems
+                                            model: windowsMenu.visible && !windowsMenu.showingDesktopActions
+                                                ? windowsMenu.filesQuickActions : []
+                                            delegate: DockWindowActionButton { menu: windowsMenu; quick: true }
+                                        }
+                                        DockMenuButton {
+                                            id: dockActionToggle
+                                            Layout.fillWidth: true
+                                            visible: windowsMenu.needsActionToggle
+                                            text: windowsMenu.showingDesktopActions ? "Back" : "Actions"
+                                            Accessible.name: windowsMenu.showingDesktopActions ? "Back to windows" : "Application actions"
+                                            onClicked: windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
+                                            onActiveFocusChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                            Keys.priority: Keys.BeforeItem
+                                            Keys.onPressed: event => {
+                                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                    event.accepted = true
+                                                    if (!event.isAutoRepeat)
+                                                        windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
+                                                } else event.accepted = windowsMenu.handleKey(event)
+                                            }
+                                        }
+                                    }
                                 }
                                 ColumnLayout {
                                     id: windowMenuContent
                                     parent: windowMenuViewport.contentItem
                                     width: windowMenuViewport.width
                                     spacing: theme.tokens.space.xs
-                                    Accessible.role: Accessible.PopupMenu
-                                    Accessible.name: (windowsMenu.showingDesktopActions || !applicationInfo.window_count
-                                        ? "Actions for " : "Windows for ") + applicationInfo.name
                                     Keys.priority: Keys.BeforeItem
                                     Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
                                     Rectangle {
@@ -3994,7 +4154,7 @@ ApplicationWindow {
                                                     Keys.onPressed: event => {
                                                         if (event.key === Qt.Key_Right && !event.isAutoRepeat) {
                                                             event.accepted = true
-                                                            windowsMenu.focusState(0)
+                                                            windowsMenu.moveStateFocus(null, 1)
                                                             return
                                                         }
                                                         if (windowsMenu.handleKey(event)) return
@@ -4056,111 +4216,9 @@ ApplicationWindow {
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
-                                                    {operation: "new_files_window", label: qsTr("New Window")},
-                                                    {operation: "open_files_trash", label: qsTr("Open Trash")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
-                                            delegate: DockMenuButton {
-                                                id: windowStateButton
-                                                required property var modelData
-                                                required property int index
-                                                readonly property string operation: modelData.operation
-                                                property string windowTarget: windowsMenu.selectedWindowTarget
-                                                property string stateHandle: ""
-                                                property int stateKey: 0
-                                                readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
-                                                readonly property bool arranging: operation.startsWith("arrange_")
-                                                readonly property bool filesAction: operation === "new_files_window" || operation === "open_files_trash"
-                                                readonly property var companion: windowsMenu.windowInfo.companion
-                                                readonly property var tileState: windowsMenu.windowInfo.window
-                                                readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
-                                                Layout.fillWidth: true
-                                                Layout.columnSpan: arranging || operation === "move_to_other_display"
-                                                    || operation === "close" || operation === "application_overview"
-                                                    || filesAction ? 2 : 1
-                                                Layout.preferredHeight: 30
-                                                text: modelData.label
-                                                focusPolicy: Qt.StrongFocus
-                                                visible: operation === "move_to_other_display"
-                                                    ? !!(tileState && tileState.can_move_to_other_display)
-                                                    : operation === "application_overview" || filesAction
-                                                    ? !!tileState && windowsMenu.windowInfo.enabled_operations.includes(operation)
-                                                    : arranging ? !!companion
-                                                    : !tiling || !!(tileState && tileState.can_tile)
-                                                enabled: visible && windowsMenu.windowInfo.available
-                                                    && windowsMenu.windowInfo.enabled_operations.includes(operation)
-                                                Accessible.name: text
-                                                Accessible.description: arranging
-                                                    ? (windowsMenu.windowInfo.arrangement_restrictions || {})[operation]
-                                                      || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
-                                                    : operation === "application_overview" ? qsTr("Open the selected application's window overview")
-                                                    : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
-                                                    : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
-                                                    : tileRestriction || "Apply to the selected window"
-                                                function cancelState() {
-                                                    if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
-                                                    stateHandle = ""
-                                                    stateKey = 0
-                                                }
-                                                function beginState(key) {
-                                                    if (windowsMenu.pendingAction.length) return
-                                                    cancelState()
-                                                    stateKey = key
-                                                    stateHandle = desktop.beginWindowState(windowsMenu, windowStateButton,
-                                                        windowTarget, operation, desktop.captureInput())
-                                                    windowsMenu.actionError = stateHandle.length ? "" : "Could not start this window action."
-                                                }
-                                                function finishState() {
-                                                    const receipt = desktop.captureInput()
-                                                    if (!stateHandle.length || !receipt.length) { cancelState(); return }
-                                                    const original = stateHandle
-                                                    stateHandle = ""
-                                                    stateKey = 0
-                                                    windowsMenu.pendingAction = desktop.completeWindowState(windowsMenu,
-                                                        windowStateButton, windowTarget, operation, original, receipt)
-                                                    windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not complete this window action."
-                                                }
-                                                onPressed: beginState(0)
-                                                onClicked: finishState()
-                                                onCanceled: cancelState()
-                                                onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
-                                                onActiveFocusChanged: {
-                                                    if (!activeFocus) cancelState()
-                                                    Qt.callLater(shellWindow.recordSwitcherUi)
-                                                }
-                                                onVisibleChanged: if (!visible) cancelState()
-                                                onEnabledChanged: if (!enabled) cancelState()
-                                                onWindowTargetChanged: cancelState()
-                                                onOperationChanged: cancelState()
-                                                Component.onDestruction: cancelState()
-                                                Accessible.onPressAction: {
-                                                    if (!enabled || !visible) return
-                                                    cancelState()
-                                                    if (!windowsMenu.pendingAction.length)
-                                                        windowsMenu.pendingAction = desktop.stateWindowAccessible(windowsMenu,
-                                                            windowStateButton, windowTarget, operation)
-                                                }
-                                                Keys.priority: Keys.BeforeItem
-                                                Keys.onPressed: event => {
-                                                    if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
-                                                        event.accepted = true
-                                                        if (index === 0) windowsMenu.choose(windowList.currentIndex)
-                                                        else windowsMenu.focusState(index - 1, -1)
-                                                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
-                                                        event.accepted = true
-                                                        windowsMenu.focusState(index + 1)
-                                                    } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                        event.accepted = true
-                                                        if (!event.isAutoRepeat && !stateHandle.length) beginState(event.key)
-                                                    } else event.accepted = windowsMenu.handleKey(event)
-                                                }
-                                                Keys.onReleased: event => {
-                                                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                        event.accepted = true
-                                                        if (!event.isAutoRepeat && stateKey === event.key) finishState()
-                                                    }
-                                                }
-                                            }
+                                            delegate: DockWindowActionButton { menu: windowsMenu }
                                         }
                                     }
                                     Label {
@@ -4173,16 +4231,19 @@ ApplicationWindow {
                                         id: desktopActionFlick
                                         visible: windowsMenu.showingDesktopActions && desktopActionItems.count > 0
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.min(desktopActionList.implicitHeight,
-                                            Math.max(40, Math.min(320, windowsMenu.contentHeightLimit - windowsMenu.footerHeight)))
+                                            Layout.preferredHeight: Math.min(desktopActionList.implicitHeight,
+                                                Math.max(40, Math.min(320, windowsMenu.scrollHeightLimit - windowsMenu.footerHeight)))
                                         contentWidth: width
                                         contentHeight: desktopActionList.implicitHeight
                                         clip: true
                                         boundsBehavior: Flickable.StopAtBounds
                                         ScrollBar.vertical: ScrollBar {}
-                                        Column {
+                                        Grid {
                                             id: desktopActionList
                                             width: desktopActionFlick.width
+                                            columns: windowsMenu.dockActionDesktop === "org.luma.Files.desktop"
+                                                && !windowItems.count && desktopActionItems.count === 2 ? 2 : 1
+                                            columnSpacing: desktopActionList.columns > 1 ? theme.tokens.space.xs : 0
                                             Repeater {
                                                 id: desktopActionItems
                                                 model: windowsMenu.visible && windowsMenu.showingDesktopActions
@@ -4190,7 +4251,9 @@ ApplicationWindow {
                                                 delegate: DockMenuLaunchItem {
                                                     required property var modelData
                                                     menu: windowsMenu
-                                                    width: desktopActionList.width
+                                                    width: (desktopActionList.width
+                                                        - (desktopActionList.columns - 1) * desktopActionList.columnSpacing)
+                                                        / desktopActionList.columns
                                                     text: modelData.name
                                                     Accessible.description: blockedReason
                                                     launchTarget: windowsMenu.dockActionDesktop
@@ -4230,24 +4293,6 @@ ApplicationWindow {
                                         launchOwnerKey: "dock-retry:" + windowsMenu.dockActionRow
                                             + ":" + windowsMenu.dockActionInstance
                                         launchError: qsTr("Could not retry the application.")
-                                    }
-                                    DockMenuButton {
-                                        id: dockActionToggle
-                                        Layout.fillWidth: true
-                                        visible: windowsMenu.showingDesktopActions ? windowItems.count > 0
-                                            : windowsMenu.applicationActions.length > 0
-                                        text: windowsMenu.showingDesktopActions ? "Back" : "Actions"
-                                        Accessible.name: windowsMenu.showingDesktopActions ? "Back to windows" : "Application actions"
-                                        onClicked: windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
-                                        onActiveFocusChanged: Qt.callLater(shellWindow.recordSwitcherUi)
-                                        Keys.priority: Keys.BeforeItem
-                                        Keys.onPressed: event => {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                event.accepted = true
-                                                if (!event.isAutoRepeat)
-                                                    windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
-                                            } else event.accepted = windowsMenu.handleKey(event)
-                                        }
                                     }
                                     DockPreferenceButton {
                                         id: dockPinButton

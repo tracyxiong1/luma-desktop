@@ -52,7 +52,7 @@ def fixture(home, trash, volume=None):
     return report, raw, stale
 
 
-def exercise_dock_action(desk, home, profile, record, *, open_trash):
+def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edge=None):
     action_id, label = ('OpenTrash', 'Open Trash') if open_trash else ('NewWindow', 'New Window')
     operation, capability = ('open_files_trash', 'can_open_files_trash') if open_trash else (
         'new_files_window', 'can_open_files_window')
@@ -81,6 +81,21 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
         y = round((dock['y'] - offset['y'] + box['y'] + box['height']/2)*scale)
         return x, y
 
+    def dock_control(row):
+        return wait(lambda: next((control['geometry'] for control in shell()['switcher_ui']['dock_controls']
+                                  if control['key'] == row['key'] and control['in_view']), None),
+                    'the primary Dock control is in the presented strip')
+
+    def popup_point(action):
+        if not (box := action.get('popup_geometry')):
+            return dock_point(action['geometry'])
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        assert popup and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
+        assert 0 <= box['y'] < box['y'] + box['height'] <= popup['height']
+        scale = desk.state()['outputs'][0]['scale']
+        return (round((popup['x'] + box['x'] + box['width']/2)*scale),
+                round((popup['y'] + box['y'] + box['height']/2)*scale))
+
     def invoke_pinned(menu, opening):
         def current_action():
             current = menu()
@@ -91,7 +106,7 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
                              and item['in_view']), None)
 
         action = wait(current_action, f'the original Files popup offers {label}')
-        desk.send('mousemove', *dock_point(action['geometry']))
+        desk.send('mousemove', *popup_point(action))
         wait(lambda: (item := current_action()) and item['hovered'], 'the pointer reaches the original action')
         desk.send('mousedown', 1)
         try:
@@ -99,6 +114,69 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
                  f'the original menu captures the real {label} press')
         finally:
             desk.send('mouseup', 1)
+
+    def invoke_compact(receiver):
+        width, height = (320, 240) if compact_edge == 'bottom' else (400, 300)
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: shell()['state']['dock_position'] == compact_edge
+             and (shell()['state']['outputs'][0]['width'], shell()['state']['outputs'][0]['height']) == (width, height)
+             and (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height']) == (width, height),
+             f'the compact {compact_edge} Dock follows the new output size')
+
+        def dock_entry():
+            return next((row for row in shell()['switcher_ui']['dock_buttons']
+                         if row['application'] == receiver['application'] and row['geometry']['visible']), None)
+
+        entry = wait(dock_entry, 'the original Files Dock button is visible')
+        desk.send('mousemove', *dock_point(dock_control(entry)))
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == next(
+            row['id'] for row in desk.state()['windows'] if row['shell_panel'] == 'dock'),
+             'the pointer enters the presented Dock')
+        desk.send('click', 3)
+
+        def menu():
+            return next((row for row in shell()['switcher_ui']['window_menus']
+                         if row['application'] == receiver['application'] and row['visible']
+                         and row['opening'] and row['native_focused']), None)
+
+        opened = wait(menu, 'right click opens the actual Files window menu')
+        opening = opened['opening']
+
+        def actions():
+            current = menu()
+            if not current or current['opening'] != opening:
+                return None
+            names = {'new_files_window', 'open_files_trash'}
+            visible = {row['operation']: row for row in current['state_controls']
+                       if row['operation'] in names and row['window'] == str(receiver['id'])
+                       and row['geometry']['enabled'] and row['in_view']}
+            return visible if set(visible) == names else None
+
+        buttons = wait(actions, 'both Files commands are in view when the compact Dock menu opens')
+        popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'native popup geometry')
+        scale = desk.state()['outputs'][0]['scale']
+        for action in buttons.values():
+            x, y = popup_point(action)
+            assert popup['x'] <= x/scale < popup['x'] + popup['width']
+            assert popup['y'] <= y/scale < popup['y'] + popup['height']
+        desk.send('mousemove', *popup_point(buttons[operation]))
+        wait(lambda: (current := actions()) and current[operation]['hovered'], 'the fixed command receives the actual pointer')
+        desk.send('mousedown', 1)
+        try:
+            wait(lambda: shell()['window_actions']['pending'] == 1, 'the original popup captures the press')
+        finally:
+            desk.send('mouseup', 1)
+
+        def accepted():
+            last = shell()['window_actions']['last']
+            return (last and last['event'] == 'reply' and last['operation'] == operation
+                    and last['popup'] == opening.split(':')[0] and last['opening'] == opening.split(':')[-1]
+                    and last['window'] == str(receiver['id']) and last['status'] == 'accepted'
+                    and last['consumed'] and not last['replayed'] and menu() is None)
+
+        wait(accepted, 'the exact visible command reaches the running Files window')
+        record(f'{label} is reachable by pointer as soon as the compact {compact_edge} menu opens')
 
     def diagnostic_mtime(slot):
         path = desk.run / ('files-state.json' if slot == 1 else f'files-state-{slot}.json')
@@ -147,8 +225,11 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
     APP['choose_desktop'](desk, 'New Desktop')
     wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
     previous_view = diagnostic_mtime(2)
-    activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
-                         operation=operation, pointer=bool(desk.remote))
+    if compact_edge:
+        invoke_compact(receiver)
+    else:
+        activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
+                             operation=operation, pointer=bool(desk.remote))
     window = wait(lambda: opened_window(2, after=previous_view), f'{label} opens the requested view')
     assert_grouped(window, receiver)
     assert window['workspace'] == desk.state()['workspaces']['active'] == '2'
@@ -181,7 +262,7 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
     pinned = wait(lambda: next((row for row in shell()['switcher_ui']['dock_buttons']
                                if row['pin_id'] == FILES+'.desktop' and row['window_count'] == 0
                                and row['geometry']['visible']), None), 'the stopped Files pin is visible')
-    desk.send('mousemove', *dock_point(pinned['geometry']), 'click', 3)
+    desk.send('mousemove', *dock_point(dock_control(pinned)), 'click', 3)
 
     def pinned_menu():
         return next((row for row in shell()['switcher_ui']['window_menus'] if f"application:{row['dock_id']}" == pinned['key']
@@ -189,6 +270,11 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
 
     opened = wait(pinned_menu, 'the stopped Files pin opens its own native menu')
     assert not opened['items']
+    if compact_edge:
+        wait(lambda: (current := pinned_menu()) and {
+            row['action'] for row in current['desktop_actions']
+            if row['in_view'] and row['geometry']['enabled']
+        } == {'NewWindow', 'OpenTrash'}, 'both actions are visible on the stopped Files pin')
     previous_view = diagnostic_mtime(1)
     invoke_pinned(pinned_menu, opened['opening'])
     pinned_window = wait(lambda: opened_window(after=previous_view), f'the pinned action starts Files with {label}')
@@ -207,11 +293,13 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
     record(f'repeating {label} from a cold-launched Files instance keeps a single Dock group')
 
 
-def pin_files_for_dock_action(profile):
+def pin_files_for_dock_action(profile, compact_edge=None):
     SessionProfile(profile).close()
     config = profile/'config/luma'
     config.mkdir(mode=0o700, exist_ok=True)
     write_private_json(config/'dock-pins.json', dict(version=1, entries=[FILES+'.desktop']))
+    if compact_edge:
+        write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
@@ -1335,6 +1423,8 @@ def main():
     parser.add_argument('--delete-selection', action='store_true', help='verify permanent deletion of a confirmed selection')
     parser.add_argument('--dock-open-trash', action='store_true', help='open the populated Trash from the Files Dock action')
     parser.add_argument('--dock-new-window', action='store_true', help='open a new Home window from the Files Dock action')
+    parser.add_argument('--dock-compact-edge', choices=('bottom', 'left', 'right'),
+                        help='invoke the running Files Dock action directly by pointer on a compact output')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
@@ -1350,14 +1440,17 @@ def main():
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     dock_action = args.dock_open_trash or args.dock_new_window
+    if args.dock_compact_edge and not dock_action:
+        parser.error('--dock-compact-edge requires a Files Dock action')
     if dock_action:
-        pin_files_for_dock_action(profile)
+        pin_files_for_dock_action(profile, args.dock_compact_edge)
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
                   dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window,
+                  dock_compact_edge=args.dock_compact_edge,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
@@ -1394,7 +1487,8 @@ def main():
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
                 if dock_action:
-                    exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash)
+                    exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
+                                         compact_edge=args.dock_compact_edge)
                 else:
                     exercise(desk, home, profile/'data/Trash', record,
                              args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
