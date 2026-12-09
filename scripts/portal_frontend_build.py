@@ -1,4 +1,4 @@
-"""Build the pinned Debian portal executables without modifying the host."""
+"""Build the locked portal executables without modifying the host."""
 from errno import EEXIST, ENOTEMPTY
 import hashlib
 import json
@@ -12,6 +12,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT/'dependencies/portal/frontend-source.json'
+UPSTREAM_LOCK = LOCK.with_name('upstream-source.json')
 TARGETS = {
     'xdg-desktop-portal': 'src/xdg-desktop-portal',
     'xdg-document-portal': 'document-portal/xdg-document-portal',
@@ -30,28 +31,40 @@ def checked(path, checksum):
     return path
 
 
-def load():
-    lock = json.loads(LOCK.read_text())
-    if lock['schema'] != 'luma.portal-frontend-source.v2' or set(lock['binaries']) != set(TARGETS):
+def load(upstream=False):
+    path = UPSTREAM_LOCK if upstream else LOCK
+    lock = json.loads(path.read_text())
+    schema = 'luma.portal-upstream-source.v1' if upstream else 'luma.portal-frontend-source.v2'
+    if lock['schema'] != schema or set(lock['binaries']) != set(TARGETS):
         raise ValueError('Unsupported portal source lock')
-    patches = [checked(LOCK.parent/name, checksum) for name, checksum in lock['patches'].items()]
+    if upstream:
+        if 'patches' in lock:
+            raise ValueError('The upstream portal build uses the original release archive')
+        lock['sdk_packages'] = json.loads(LOCK.read_text())['sdk_packages']
+        return lock, []
+    patches = [checked(path.parent/name, checksum) for name, checksum in lock['patches'].items()]
     return lock, patches
 
 
-def location():
+def location(upstream=False):
+    if upstream:
+        sdk = json.loads(LOCK.read_text())['sdk_packages']
+        fingerprint = hashlib.sha256(UPSTREAM_LOCK.read_bytes() + json.dumps(sdk, sort_keys=True).encode())
+        return ROOT/'.local/portal-upstream-builds'/fingerprint.hexdigest()/'xdg-desktop-portal'
     return ROOT/'.local/portal-builds'/('source-'+digest(LOCK))/'xdg-desktop-portal'
 
 
-def verify():
-    lock, _ = load()
-    binary = location()
+def verify(upstream=False):
+    lock, _ = load(upstream)
+    binary = location(upstream)
     for name, checksum in lock['binaries'].items():
         path = binary.with_name(name)
         if not path.exists():
-            raise RuntimeError('Patched portal executables are missing. Run python3 scripts/portal_frontend.py.')
+            command = 'python3 scripts/portal_frontend.py' + (' --upstream' if upstream else '')
+            raise RuntimeError(f'Portal executables are missing. Run {command}.')
         checked(path, checksum)
         if path.stat().st_mode & 0o7777 != 0o555:
-            raise RuntimeError(f'Patched portal file mode mismatch: {path}')
+            raise RuntimeError(f'Portal file mode mismatch: {path}')
     return binary
 
 
@@ -75,14 +88,18 @@ def build(work, stock, sandbox, lock, patches):
     cache = ROOT/'.local/portal-source-archives'
     cache.mkdir(parents=True, exist_ok=True)
     source = work/lock['source_directory']
-    inputs = work/'source'
-    inputs.mkdir()
-    for item in lock['source_archives']:
-        shutil.copyfile(archive(cache, item), inputs/item['archive'])
-    subprocess.run(['dpkg-source', '--no-check', '-x', str(inputs/lock['dsc']), str(source)], check=True)
-    for patch in patches:
-        subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
-                       check=True, cwd=source)
+    upstream = 'upstream_archive' in lock
+    if upstream:
+        subprocess.run(['tar', '-xJf', str(archive(cache, lock['upstream_archive'])), '-C', str(work)], check=True)
+    else:
+        inputs = work/'source'
+        inputs.mkdir()
+        for item in lock['source_archives']:
+            shutil.copyfile(archive(cache, item), inputs/item['archive'])
+        subprocess.run(['dpkg-source', '--no-check', '-x', str(inputs/lock['dsc']), str(source)], check=True)
+        for patch in patches:
+            subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
+                           check=True, cwd=source)
 
     # The SDK sits below the source directory so Meson's temporary library
     # search path is relative to the build, independent of the checkout path.
@@ -111,11 +128,13 @@ def build(work, stock, sandbox, lock, patches):
                        SOURCE_DATE_EPOCH=str(lock['source_date_epoch']),
                        CFLAGS=f'-fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffile-prefix-map={work}=/usr/src/luma-portal',
                        LDFLAGS='-Wl,-z,relro,-z,now')
+    pipewire = [] if upstream else ['-Dpipewire=enabled']
+    documentation = ['-Dman-pages=disabled', '-Dpytest=disabled'] if upstream else []
     subprocess.run([str(tools/'meson'), 'setup', str(build_dir), str(source),
                     '--prefix', '/usr', '--libexecdir', 'libexec', '--buildtype', 'release',
                     '-Dflatpak-interfaces-dir='+str(sdk/'usr/share/dbus-1/interfaces'),
-                    '-Dsystemd=enabled', '-Dpipewire=enabled', '-Dgeoclue=enabled',
-                    '-Ddocbook-docs=disabled', '-Dlibportal=disabled'], env=environment, check=True)
+                    '-Dsystemd=enabled', *pipewire, '-Dgeoclue=enabled',
+                    '-Ddocbook-docs=disabled', '-Dlibportal=disabled', *documentation], env=environment, check=True)
     subprocess.run([str(tools/'ninja'), '-C', str(build_dir), '-j', '8', *TARGETS.values()],
                    env=environment, check=True)
     # Apply the same removal Meson uses for an installed executable.
@@ -135,11 +154,12 @@ for path in sys.argv[1:]:
     return binaries
 
 
-def prepare(stock, sandbox):
-    lock, patches = load()
-    target = location()
+def prepare(stock, sandbox, upstream=False):
+    lock, patches = load(upstream)
+    target = location(upstream)
     if target.exists():
-        return verify()
+        return verify(upstream)
+    target.parent.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='portal-build-', dir=ROOT/'.local') as temp:
         work = Path(temp)
         binaries = build(work, stock, sandbox, lock, patches)
@@ -154,4 +174,4 @@ def prepare(stock, sandbox):
         except OSError as error:
             if error.errno not in (EEXIST, ENOTEMPTY):
                 raise
-    return verify()
+    return verify(upstream)

@@ -66,14 +66,24 @@ def environment(base):
 
 
 def main():
-    from portal_frontend_build import prepare as build_frontend, verify as verify_frontend
+    from portal_frontend_build import load, prepare as build_frontend, verify as verify_frontend
     from portal_sandbox import prepare as prepare_sandbox
 
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--check',action='store_true');args=parser.parse_args()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--upstream', action='store_true', help='use the locked unmodified upstream release')
+    args = parser.parse_args()
     directory=verify()if args.check else prepare()
-    binary = verify_frontend() if args.check else build_frontend(directory, prepare_sandbox())
-    print(json.dumps(dict(directory=str(directory),version=lock()['version'],files=len(lock()['files']),
-                          lock_sha256=digest(LOCK),frontend=str(binary),frontend_sha256=digest(binary))))
+    binary = (verify_frontend(upstream=args.upstream) if args.check
+              else build_frontend(directory, prepare_sandbox(), upstream=args.upstream))
+    data = lock()
+    result = dict(directory=str(directory), version=data['version'], files=len(data['files']),
+                  lock_sha256=digest(LOCK), frontend=str(binary), frontend_sha256=digest(binary))
+    if args.upstream:
+        source, _ = load(upstream=True)
+        result.update(version=source['version'], runtime_version=data['version'],
+                      source_sha256=source['upstream_archive']['sha256'])
+    print(json.dumps(result))
 
 
 if __name__=='__main__':main()
