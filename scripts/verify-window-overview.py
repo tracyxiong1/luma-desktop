@@ -1009,14 +1009,34 @@ def exercise_dual(desk, backend, record):
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
              'the real release is processed')
 
+    def display_outline(name, destination=None):
+        def painted():
+            image = screenshot(name)
+            samples = {}
+            for row in outputs():
+                display = row['name']
+                x, y, width, height = (row[key] for key in ('x', 'y', 'width', 'height'))
+                points = [(x+1, y+height/2), (x+width-2, y+height/2),
+                          (x+width/2, y+1), (x+width/2, y+height-2)]
+                colors = [image.getpixel(host_point(display, sx, sy)) for sx, sy in points]
+                samples[display] = colors
+                outline = [green > 220 and blue > 160 and red < 115 for red, green, blue in colors]
+                if not all(pixel == (display == destination) for pixel in outline):
+                    return None
+            return samples
+        return wait(painted, f'only the eligible display shows the drop outline ({name})')
+
     def drop_on_display(model, identity, destination):
         output = next(row for row in outputs() if row['name'] == destination)
         before = slot(model, identity)
         focus = active()
         desktop = workspace()
         original = window(identity)
-        drag_to(model, identity, destination,
-                host_point(destination, output['x']+output['width']/2, output['y']+output['height']/2))
+        drag = drag_to(model, identity, destination,
+                       host_point(destination, output['x']+output['width']/2, output['y']+output['height']/2))
+        label = f'{model["scope"]}-display-drop-{destination}'
+        outline = display_outline(label, destination)
+        assert drag['display_target']
         assert slot(overview(), identity) == before and window(identity)['x'] == original['x']
         release()
         def moved():
@@ -1029,6 +1049,9 @@ def exercise_dual(desk, backend, record):
         assert workspace() == desktop and active() == focus and view['scope'] == model['scope']
         assert view['drag'] is None
         assert model['slots'].index(before) == view['slots'].index(slot(view, identity))
+        cleared = display_outline(f'{label}-released')
+        record('the target screen draws an outline only during an eligible display drop',
+               output=destination, scope=model['scope'], before=outline, after=cleared)
         return view
 
     def output_change(endpoint, **values):
@@ -1160,7 +1183,9 @@ def exercise_dual(desk, backend, record):
 
     view = open_scope('workspace')
     assert len(view['workspace_targets']) == 4
-    drag_to(view, first, right, point(target(view, right, 1)))
+    drag = drag_to(view, first, right, point(target(view, right, 1)))
+    assert not drag.get('display_target')
+    display_outline('active-workspace-chip')
     release()
     assert slot(overview(), first) == slot(view, first) and window(first)['workspace'] == '1'
     view = drop_on_display(view, first, right)
@@ -1174,6 +1199,14 @@ def exercise_dual(desk, backend, record):
     app_view = wait(overview, 'Dock overview opens for the application on both desktops and displays')
     placements = {row['window']: (row['output'], row['workspace']) for row in app_view['slots']}
     assert placements == {first: (left, 1), second: (right, 2)}, placements
+    left_output = outputs()[0]
+    drag = drag_to(app_view, second, left, host_point(left, left_output['x']+left_output['width']/2,
+                                                    left_output['y']+left_output['height']/2))
+    assert not drag.get('display_target')
+    ineligible = display_outline('minimized-background-window')
+    release()
+    assert slot(overview(), second)['output'] == right and window(second)['minimized']
+    record('a minimized background window does not arm or highlight a display drop', pixels=ineligible)
     app_view = drop_on_display(app_view, first, right)
     app_view = drop_on_display(app_view, first, left)
     assert slot(app_view, second)['output'] == right and window(second)['minimized']
@@ -1202,22 +1235,31 @@ def exercise_dual(desk, backend, record):
     assert len(view['workspace_targets']) == 4
 
     if desk.remote:
-        start_drag(view, second, left)
+        left_output = outputs()[0]
+        left_center = host_point(left, left_output['x']+left_output['width']/2,
+                                 left_output['y']+left_output['height']/2)
+        drag = drag_to(view, second, left, left_center)
+        assert drag['display_target']
+        before_rotation = display_outline('display-drop-before-rotation', left)
         output_change('/output/secondary/rotation', rotation=90)
         def rotated():
             model = overview()
             return model if model and model['drag'] is None and outputs()[1]['rotation'] == 90 else None
-        view = wait(rotated, 'right rotates and invalidates the held drop on the unchanged left')
-        desk.send('mousemove', *point(target(view, left)))
+        view = wait(rotated, 'right rotates and invalidates the held display drop on the unchanged left')
+        cleared = display_outline('display-drop-cancelled-by-rotation')
+        desk.send('mousemove', *left_center)
         release()
         assert workspace() == '1' and window(second)['workspace'] == '1' and overview() is not None
+        assert slot(overview(), second)['output'] == right
         upright = samples('right-rotated', [(slot(view, second), 2, second)])
         record('secondary rotation cancels the old gesture and preserves the correctly oriented live preview',
-               pixels=upright)
+               pixels=upright, before=before_rotation, after=cleared)
 
     view = overview()
     surviving = slot(view, second)
     ghost = start_drag(view, first, right)
+    assert not ghost.get('display_target')
+    display_outline('inactive-workspace-chip')
     assert window(first)['workspace'] == '1'
     tile_left, tile_right = target(view, left), target(view, right)
     def visible_on_destination():

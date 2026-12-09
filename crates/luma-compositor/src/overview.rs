@@ -173,6 +173,14 @@ pub(crate) struct Board {
     pub targets: Vec<WorkspaceTarget>,
     pub ghost_border: Id,
     pub ghost_backdrop: Id,
+    pub drop_outline: [Id; 4],
+}
+
+pub(crate) struct DragPreview {
+    pub slot: usize,
+    pub rect: Rectangle<i32, Logical>,
+    pub workspace: Option<WorkspaceDestination>,
+    pub display: bool,
 }
 
 struct WorkspaceStrip {
@@ -201,6 +209,7 @@ impl Board {
             targets: Vec::new(),
             ghost_border: Id::new(),
             ghost_backdrop: Id::new(),
+            drop_outline: std::array::from_fn(|_| Id::new()),
         };
         board.update_targets(workspaces, can_create);
         board
@@ -415,10 +424,9 @@ impl Scene {
         }
     }
 
-    pub(crate) fn drag_preview(
+    fn drag_preview(
         &self,
         board: &Board,
-        active_workspace: u64,
     ) -> Option<(usize, Rectangle<i32, Logical>, Option<WorkspaceDestination>)> {
         let slot = self.dragged_slot()?;
         let position = self.press.as_ref()?.hover?;
@@ -435,13 +443,10 @@ impl Scene {
             (position.x.round() as i32 + 14).clamp(area.loc.x, area.loc.x + area.size.w - width);
         let y =
             (position.y.round() as i32 + 16).clamp(grid.loc.y, grid.loc.y + grid.size.h - height);
-        let target = board
-            .workspace_at(position, true)
-            .filter(|target| *target != WorkspaceDestination::Existing(active_workspace));
         Some((
             slot,
             Rectangle::new((x, y).into(), (width, height).into()),
-            target,
+            board.workspace_at(position, true),
         ))
     }
 
@@ -964,6 +969,21 @@ impl Luma {
             .map(|card| card.window.clone())
     }
 
+    pub(crate) fn overview_drag_preview(&self, board: &Board) -> Option<DragPreview> {
+        let scene = self.overview.scene.as_ref()?;
+        let (slot, rect, workspace) = scene.drag_preview(board)?;
+        let card = scene.slots[slot].as_ref()?;
+        let display = workspace.is_none()
+            && self.can_move_window_to_display(&card.window, &board.output);
+        Some(DragPreview {
+            slot,
+            rect,
+            workspace: workspace
+                .filter(|target| *target != WorkspaceDestination::Existing(self.workspaces.active)),
+            display,
+        })
+    }
+
     pub(crate) fn overview_action_target(
         &self,
         revision: u64,
@@ -1443,14 +1463,16 @@ impl Luma {
                     WorkspaceDestination::Create => {}
                 }
             }
-            if let Some((slot, rect, target)) = scene.drag_preview(board, self.workspaces.active) {
-                let workspace = match target {
+            if let Some(preview) = self.overview_drag_preview(board) {
+                let rect = preview.rect;
+                let workspace = match preview.workspace {
                     Some(WorkspaceDestination::Existing(id)) => Some(id),
                     _ => None,
                 };
                 drag = Some(
-                    json!({"window":scene.slots[slot].as_ref().and_then(|card|self.window_ids.get(&card.window)),
-                    "target":workspace,"create_workspace":target == Some(WorkspaceDestination::Create),
+                    json!({"window":scene.slots[preview.slot].as_ref().and_then(|card|self.window_ids.get(&card.window)),
+                    "target":workspace,"create_workspace":preview.workspace == Some(WorkspaceDestination::Create),
+                    "display_target":preview.display,
                     "output":output,"x":rect.loc.x,"y":rect.loc.y,"width":rect.size.w,"height":rect.size.h}),
                 );
             }

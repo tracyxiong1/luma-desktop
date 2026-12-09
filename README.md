@@ -150,6 +150,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 在虚拟双屏会话中，两屏各自显示所属窗口。方向键可跨屏选窗，工作区编号可在任一屏点击或作为拖拽目标。[双屏总览验证](docs/verification/2026-11-19-m2-dual-output-overview.md)
 
+拖动缩略图时，可接收窗口的目标屏幕会亮起边框。拖到其他工作区的编号时，高亮会从屏幕边缘切换到该编号。放下窗口或因显示变化取消拖动后，提示随即消失。
+
 总览底部显示选中的窗口标题。Orca 可以读出标题、位置和最小化状态。按 Esc 返回原应用。[Orca 总览验证](docs/verification/2026-11-19-m2-overview-orca.md)
 
 总览底部的上一窗口、下一窗口、打开和关闭按钮支持鼠标点击及原生 AT-SPI Press。[AT-SPI 操作验证](docs/verification/2026-11-19-m2-overview-atspi-actions.md)

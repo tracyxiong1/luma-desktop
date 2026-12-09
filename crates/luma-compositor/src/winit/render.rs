@@ -886,13 +886,14 @@ fn overview_elements(
             (rect.size.w - 2 * pixels, rect.size.h - 2 * pixels).into(),
         )
     };
-    let drag = scene.drag_preview(board, state.workspaces.active);
-    if let Some((slot, rect, _)) = drag {
-        if let Some(card) = scene.slots[slot]
+    let drop_color = [0.38, 0.92, 0.72, 1.0];
+    let drag = state.overview_drag_preview(board);
+    if let Some(preview) = &drag {
+        if let Some(card) = scene.slots[preview.slot]
             .as_ref()
             .filter(|card| !window_scene.omits(&card.window))
         {
-            let rect = physical(rect);
+            let rect = physical(preview.rect);
             let inner = inset(rect, (3.0 * scale).round() as i32);
             append_thumbnail(state, renderer, &card.window, inner, clip, elements);
             fill(
@@ -901,7 +902,27 @@ fn overview_elements(
                 inner,
                 [0.10, 0.12, 0.16, 1.0],
             );
-            fill(elements, &board.ghost_border, rect, [0.45, 0.73, 1.0, 1.0]);
+            let color = if preview.display || preview.workspace.is_some() {
+                drop_color
+            } else {
+                [0.45, 0.73, 1.0, 1.0]
+            };
+            fill(elements, &board.ghost_border, rect, color);
+            if preview.display {
+                let edge = 3;
+                let width = logical.size.w;
+                let height = logical.size.h;
+                let sides = [
+                    ((0, 0), (width, edge)),
+                    ((0, height - edge), (width, edge)),
+                    ((0, edge), (edge, height - 2 * edge)),
+                    ((width - edge, edge), (edge, height - 2 * edge)),
+                ];
+                for (id, ((x, y), size)) in board.drop_outline.iter().zip(sides) {
+                    let side = Rectangle::new(logical.loc + Point::from((x, y)), size.into());
+                    fill(elements, id, physical(side), drop_color);
+                }
+            }
         }
     }
     use crate::overview::WorkspaceDestination;
@@ -911,11 +932,11 @@ fn overview_elements(
         }
         let logical_rect = board.workspace_rect(index);
         let pixels = physical(logical_rect);
-        let highlighted = drag.and_then(|(_, _, destination)| destination) == Some(target.destination)
+        let highlighted = drag.as_ref().and_then(|preview| preview.workspace) == Some(target.destination)
             || scene.keyboard_workspace.map(WorkspaceDestination::Existing) == Some(target.destination);
         let current = target.destination == WorkspaceDestination::Existing(state.workspaces.active);
         let (id, color) = if highlighted {
-            (&target.highlighted, [0.38, 0.92, 0.72, 1.0])
+            (&target.highlighted, drop_color)
         } else if current {
             (&target.active, [0.45, 0.73, 1.0, 1.0])
         } else {

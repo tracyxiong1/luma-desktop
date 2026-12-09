@@ -629,7 +629,7 @@ impl Luma {
             .then_some(destination)
     }
 
-    fn can_move_window_to_display(&self, window: &Window, destination: &Output) -> bool {
+    pub(crate) fn can_move_window_to_display(&self, window: &Window, destination: &Output) -> bool {
         if !self.can_tile(window)
             || self.is_trusted_portal_window(window)
             || self
