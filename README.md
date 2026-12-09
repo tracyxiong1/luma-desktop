@@ -613,6 +613,7 @@ ZIP 下载中断后，在原页面重新连接并打开“文件”。成员版�
 64 KiB / 2 MiB，过期或超限时断开。应用继续运行；核心确认终止边界后才开放下一连接。当前交接顺序与预算回归见
 [远程输入交接验证](docs/verification/2026-11-06-m1-remote-input-integration.md)，早期网络结果保留于[原始记录](docs/verification/2026-11-06-m0-network.md)。
 浏览器另外检查同一连接的往返与画面解码进度；失联后暂停操作并显示重新连接入口。
+新候选使用 Debian 原版 noVNC，首帧和显示尺寸的协调由 Luma 的传输层处理。[原版 noVNC 验收](docs/verification/2026-12-10-stock-novnc-0b8145a.md)
 静态桌面、单向/双向黑洞、导出器冻结和同页恢复已通过真实浏览器检查。
 x11vnc 自动速率探测导致的重连等待已修复；证据及未覆盖范围见
 [浏览器失联与恢复](docs/verification/2026-11-06-m1-remote-health.md)。
