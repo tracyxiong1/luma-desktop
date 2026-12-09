@@ -53,9 +53,12 @@ def main():
                                    'dependencies/smithay/0035-xwayland-recovery-inputs.patch',
                                    'scripts/verify-xwayland-restart.py')]
     if recover_ime:
-        sources.extend(product/p for p in ('scripts/launch-ime.py', 'scripts/restore-x11-ime.py',
-                                           'scripts/fcitx_classicui_runtime.py',
-                                           'dependencies/fcitx5/0001-finish-cairo-device-before-xcb-disconnect.patch'))
+        sources.extend(product/p for p in ('scripts/launch-ime.py', 'scripts/restore-x11-ime.py'))
+        if bundle and bundle.get('ime'):
+            sources.extend(product/p for p in ('scripts/stock_ime_runtime.py', 'dependencies/ime-stock-files.sha256'))
+        else:
+            sources.extend(product/p for p in ('scripts/fcitx_classicui_runtime.py',
+                                               'dependencies/fcitx5/0001-finish-cairo-device-before-xcb-disconnect.patch'))
     sources.extend(sorted((product/'crates/luma-compositor/src').rglob('*.rs')))
 
     def fingerprints():
@@ -172,12 +175,17 @@ def main():
                     note_text = 'before-X11-loss'
 
                     if recover_ime:
-                        classicui = runpy.run_path(str(product/'scripts/fcitx_classicui_runtime.py'))['load']()
-                        module = classicui/'libclassicui.so'
                         ime_pid = session['ime_pid']
-                        maps = Path('/proc', str(ime_pid), 'maps').read_text()
-                        assert any(line.endswith(str(module)) for line in maps.splitlines())
-                        result['classicui_sha256'] = hashlib.sha256(module.read_bytes()).hexdigest()
+                        if session.get('stock_ime'):
+                            from stock_ime_runtime import observe_daemon
+
+                            result['system_fcitx'] = observe_daemon(ime_pid)
+                        else:
+                            classicui = runpy.run_path(str(product/'scripts/fcitx_classicui_runtime.py'))['load']()
+                            module = classicui/'libclassicui.so'
+                            maps = Path('/proc', str(ime_pid), 'maps').read_text()
+                            assert any(line.endswith(str(module)) for line in maps.splitlines())
+                            result['classicui_sha256'] = hashlib.sha256(module.read_bytes()).hexdigest()
                         qt_ime = run/'qt-ime.json'
                         wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'native Fcitx keyboard grab')
                         desk.send('key', 'ctrl+space')

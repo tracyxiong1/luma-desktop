@@ -54,10 +54,6 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
         return SESSION['read'](run/'session.json')['ime_pid']
 
     def xim_owner(ime):
-        if session.get('stock_ime'):
-            from stock_ime_runtime import observe_daemon
-
-            result.setdefault('system_fcitx', []).append(dict(pid=ime, files=observe_daemon(ime)))
         values = Path(f'/proc/{ime}/environ').read_bytes().split(b'\0')
         assert os.fsencode('DISPLAY='+session['xwayland_display']) in values
         assert os.fsencode('XAUTHORITY='+session['xwayland_authority']) in values
@@ -67,6 +63,13 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
                                    capture_output=True, text=True, timeout=3)
             return reply.returncode == 0 and '@server=fcitx' in reply.stdout
         wait(registered, 'Fcitx XIM registration on the private XWayland root')
+
+    def record_fcitx_modules():
+        if session.get('stock_ime'):
+            from stock_ime_runtime import observe_daemon
+
+            pid = current_input_method()
+            result.setdefault('system_fcitx', []).append(dict(pid=pid, files=observe_daemon(pid)))
 
     def popup():
         return next((w for w in desk.state()['windows'] if w['visible'] and w['buffer']
@@ -147,6 +150,7 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
     else:
         candidate = xim_candidate('nihao')
     text('x11', '')
+    record_fcitx_modules()
     capture(session['display'], session['xauthority'], run/'xim-candidates.png', session['host_window'])
     desk.click(candidate, dict(x=10, y=36, width=30, height=14))
     text('x11', '你好')
@@ -204,6 +208,7 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
     focus('x11')
     desk.send('key', 'ctrl+space')
     xim_candidate('nihao')
+    record_fcitx_modules()
     desk.send('key', '1')
     text('x11', prefix+'你好')
     assert {name: window(name)['id'] for name in original} == original
