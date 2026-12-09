@@ -14,6 +14,7 @@ import signal
 import tempfile
 from uuid import uuid4
 
+from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
@@ -166,6 +167,61 @@ async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=
         bus.remove_message_handler(observe)
 
 
+async def verify_activation(desk, folder, reveal, verify_files, result, record):
+    probe = runpy.run_path(str(ROOT/'scripts/verify-launch-token.py'))
+    binary, protocols = probe['build_probe'](desk.run.parent/'activation-probe')
+    result['activation_protocols'] = protocols
+
+    def foreground():
+        return next((row['id'] for row in desk.state()['windows'] if row['active']), None)
+
+    def start(app_id):
+        install_fixture_entry(desk.run/'data', app_id+'.desktop', app_id,
+                              [binary, app_id, 'client-input'], visible=True)
+        window = desk.open_app(app_id, app_id)
+
+        def registered():
+            for launch in HELPERS['read'](desk.run/'application-service-state.json').get('launches', []):
+                if launch['pid'] == window['pid'] and launch['desktop_id'] == app_id+'.desktop':
+                    directory = desk.run/'applications'/launch['instance']
+                    if (directory/'ready').is_file():
+                        return directory
+        directory = wait(registered, 'the original Wayland activation source and its input seat are ready')
+        wait(lambda: foreground() == window['id'], 'the activation source is the foreground window')
+        return directory, window['id']
+
+    source, source_window = start('org.luma.PortalActivationSource')
+
+    def issue():
+        key = source/'key-down'
+        key.unlink(missing_ok=True)
+        desk.send('key', 'a')
+        wait(key.is_file, 'the foreground Wayland client receives a real input serial')
+        return probe['issue_probe_token'](source, int(key.read_text()))
+
+    async def check(name, focus, token=''):
+        path = folder/name
+        path.touch()
+        await reveal(path, activation_token=token)
+        verify_files(path, expected_focus=focus)
+
+    await check('background.txt', source_window)
+    token = issue()
+    await check('authorized.txt', 'Files', token)
+    record('a real input token travels through the original portal and focuses the Files window for the selected item')
+
+    wait(lambda: foreground() == source_window, 'the issuing window returns to foreground when Files closes')
+    await check('replayed.txt', source_window, token)
+    record('reusing the consumed token still opens the requested item without shifting keyboard focus')
+
+    stale = issue()
+    _, other = start('org.luma.PortalActivationOther')
+    await check('superseded.txt', other, stale)
+    record('a token issued before a newer user choice leaves that choice in the foreground')
+    trace = (desk.run/'application-authority.jsonl').read_text()
+    assert token not in trace and stale not in trace
+
+
 async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
     Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
@@ -173,7 +229,7 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
     await caller.init()
     runtime = Path(desk.session['runtime'])
 
-    async def reveal(path=None, *, held=None, code=0):
+    async def reveal(path=None, *, held=None, code=0, activation_token=''):
         if sandbox:
             command = dict(held_file=held) if held is not None else dict(path=str(path))
             seq = sandbox.a.send('open-directory', **command)
@@ -183,9 +239,12 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
         else:
             fd = held if held is not None else os.open(path, os.O_RDONLY | os.O_CLOEXEC)
             try:
+                options = {'handle_token': Variant('s', 'reveal_'+uuid4().hex)}
+                if activation_token:
+                    options['activation_token'] = Variant('s', activation_token)
                 reply = await bus.call(Message(destination=PORTAL['FRONTEND'], path=PORTAL['OBJECT'],
                     interface='org.freedesktop.portal.OpenURI', member='OpenDirectory',
-                    signature='sha{sv}', body=['', 0, {'handle_token': Variant('s', 'reveal_'+uuid4().hex)}],
+                    signature='sha{sv}', body=['', 0, options],
                     unix_fds=[fd]))
                 assert reply.message_type == Kind.METHOD_RETURN, reply.body
             finally:
@@ -213,7 +272,7 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
             os.close(fd)
         return runtime/'doc'/document/path.name, document
 
-    def verify_files(path, *, display_name=None, hidden=False):
+    def verify_files(path, *, display_name=None, hidden=False, expected_focus=None):
         def selected():
             state = HELPERS['read'](desk.run/'files-state.json')
             if state.get('path') != str(path.parent) or state.get('busy') or state.get('error'):
@@ -230,6 +289,10 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
         assert wait(lambda: any(app['desktop_id'] == 'org.luma.Files.desktop'
                                 and window['id'] in app['mapped_window_ids']
                                 for app in desk.state()['applications']), 'Files process is registered by the worker')
+        if expected_focus is not None:
+            expected = window['id'] if expected_focus == 'Files' else expected_focus
+            wait(lambda: any(row['id'] == expected and row['active'] for row in desk.state()['windows']),
+                 'the expected application owns keyboard focus')
         evidence = desk.run/('reveal-'+str(window['id'])+'.png')
         capture(desk.session['display'], desk.session['xauthority'], evidence, desk.session['host_window'])
         result['revealed'].append(dict(path=state['path'], selected=[state['rows'][i]['name']
@@ -253,6 +316,8 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
         first = folder/'z 研究.txt'
         (folder/'a different file.txt').write_text('unrelated\n')
         first.write_text('first original\n')
+        if result['activation']:
+            await verify_activation(desk, folder, reveal, verify_files, result, record)
         if sandbox:
             alias, _ = await grant(first)
         if lock_commands:
@@ -328,11 +393,15 @@ def main():
     parser.add_argument('--upstream-portal', action='store_true',
                         help='verify the unmodified frontend in a workspace session')
     parser.add_argument('--lockdown', action='store_true', help='exercise the session lock with the unmodified frontend')
+    parser.add_argument('--activation', action='store_true',
+                        help='verify focus from real Wayland input through the unmodified frontend')
     args = parser.parse_args()
     if args.installed_bundle and (args.upstream_portal or args.profile):
         parser.error('--upstream-portal and --profile require a workspace session')
     if args.lockdown and not args.upstream_portal:
         parser.error('--lockdown requires --upstream-portal')
+    if args.activation and (not args.upstream_portal or args.sandbox):
+        parser.error('--activation requires a native Wayland client in an upstream portal session')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
@@ -346,8 +415,12 @@ def main():
         'crates/luma-compositor/src/screenshot.rs', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
+    if args.activation:
+        files.extend(ROOT/name for name in ('scripts/verify-launch-token.py', 'tests/clients/launch_token_probe.c',
+                                           'crates/luma-compositor/src/xdg_activation.rs'))
     result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input,
-                  upstream_portal=args.upstream_portal, lockdown=args.lockdown, checks=[], revealed=[],
+                  upstream_portal=args.upstream_portal, lockdown=args.lockdown, activation=args.activation,
+                  checks=[], revealed=[],
                   sources={str(path.relative_to(ROOT)): sha(path) for path in files})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]

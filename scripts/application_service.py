@@ -31,7 +31,7 @@ from application_process import OwnedApplicationProcess
 from application_dbus import BusInvocation, BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
 from native_window_owners import NativeWindowOwners
 from portal_launch_lifetime import (
-    PortalRequestClosed, require_live_request, validate_launch_request, validate_reader,
+    PortalRequestClosed, require_live_request, reveal_activation_token, validate_launch_request, validate_reader,
 )
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
@@ -855,7 +855,8 @@ class ApplicationService(NativeWindowOwners):
             if (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(data) > MAX_PORTAL_MESSAGE
                     or self.worker_control is None or self.worker_failed):
                 raise EntryError('Portal application execution is unavailable')
-            request, desktop_id, intent, expected, deadline = json.loads(data)
+            request, desktop_id, intent, expected, deadline, *extra = json.loads(data)
+            activation_token = extra[0] if extra else ''
             if (not hex_id(request) or not isinstance(desktop_id, str) or not desktop_id.endswith('.desktop')
                     or not isinstance(expected, str) or (expected and not re.fullmatch(r'[a-f0-9]{64}', expected))
                     or type(deadline) is not int or not 0 < deadline-time.monotonic_ns() <= 5_000_000_000):
@@ -867,6 +868,9 @@ class ApplicationService(NativeWindowOwners):
             synchronous_reveal = validate_launch_request(readers[0])
             if synchronous_reveal != (len(readers) == 3):
                 raise EntryError('The file manager requires a compositor reveal lifetime')
+            if extra and (len(extra) != 1 or not synchronous_reveal or not activation_token
+                          or activation_token != reveal_activation_token(activation_token)):
+                raise EntryError('Invalid file manager activation token')
             for reader in readers[1:]:
                 validate_reader(reader)
             require_live_request(*readers)
@@ -894,7 +898,7 @@ class ApplicationService(NativeWindowOwners):
             slot = LaunchSlot(desktop_id, f'portal-{self.worker_generation}-{self.portal_sequence}',
                               entry.name, fingerprint, argv, cwd, entry.app_ids, spawned=True,
                               content=content, portal_sequence=self.portal_sequence, portal_deadline_ns=deadline)
-            self.spawn(slot, None, None, portal_readers=tuple(readers))
+            self.spawn(slot, None, None, portal_readers=tuple(readers), portal_activation_token=activation_token)
             if slot.process is not None:
                 self.slots[slot.instance] = slot
             if slot.status_fd is None:
@@ -1098,7 +1102,7 @@ class ApplicationService(NativeWindowOwners):
                 if self.peers.get(peer.socket.fileno()) is peer:
                     self.reply_commit(peer, request, result)
 
-    def spawn(self, slot, plan, claim, *, portal_readers=()):
+    def spawn(self, slot, plan, claim, *, portal_readers=(), portal_activation_token=''):
         go_read = go_write = status_read = status_write = None
         content_fd=None
         registered = False
@@ -1123,7 +1127,8 @@ class ApplicationService(NativeWindowOwners):
                 LUMA_IME_STATE_LOG=str(directory/'ime.json'))
             environment.pop('XDG_ACTIVATION_TOKEN', None)
             environment.pop('DESKTOP_STARTUP_ID', None)
-            if plan is not None and (token := claim.get('activation_token')):
+            token = claim.get('activation_token') if plan is not None else portal_activation_token
+            if token:
                 environment['XDG_ACTIVATION_TOKEN'] = token
             if plan is not None and (startup_id := claim.get('x11_startup_id')):
                 environment['DESKTOP_STARTUP_ID'] = startup_id

@@ -15,7 +15,7 @@ from dbus_next import Message, MessageType, Variant
 from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
 from desktop_catalog import normalize_uri, read_entry, resolve_entry_path, scan_catalog
 from mime_associations import Associations
-from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
+from portal_launch_lifetime import PortalRequestClosed, require_live_request, reveal_activation_token, validate_reader
 
 INTERFACE = 'org.freedesktop.impl.portal.AppChooser'
 LAUNCH = 'org.luma.impl.portal.OpenURI'
@@ -143,10 +143,10 @@ class OpenURI:
 
     async def handle(self, message):
         if message.interface == FILE_MANAGER:
-            uris, _startup_id = message.body
+            uris, startup_id = message.body
             if len(uris) != 1:
                 raise ValueError('A portal reveal must name exactly one file')
-            await self.show_item(message, uris[0])
+            await self.show_item(message, uris[0], reveal_activation_token(startup_id))
             return Message.new_method_return(message)
         if message.interface == LAUNCH:
             if message.member == SCHEME_HANDLERS:
@@ -203,7 +203,7 @@ class OpenURI:
                 return False
             return await self.dispatch_launch(FOLDER_HANDLER, content, '', reader)
 
-    async def show_item(self, message, uri):
+    async def show_item(self, message, uri, activation_token):
         if self.backend.stopping or self.lock.locked():
             raise ValueError('The portal application worker is busy')
         async with self.lock, self.backend.screenshot.reveal_lifetime() as lifetime:
@@ -218,7 +218,8 @@ class OpenURI:
                     content = await asyncio.to_thread(prepare_file_manager_reveal, uri, mount)
                     if not await self.backend.authorized(message):
                         raise ValueError('The portal frontend no longer owns the request')
-                if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend, reveal_lifetime=lifetime):
+                if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend,
+                                                  reveal_lifetime=lifetime, activation_token=activation_token):
                     raise ValueError('The file manager could not reveal the selected item')
 
     async def original_document(self, path, app_id):
@@ -250,11 +251,14 @@ class OpenURI:
             raise ValueError('The source path does not match the document grant')
         return original, relative
 
-    async def dispatch_launch(self, desktop_id, content, fingerprint, reader, *, reveal_lifetime=None):
+    async def dispatch_launch(self, desktop_id, content, fingerprint, reader, *,
+                              reveal_lifetime=None, activation_token=''):
         loop = asyncio.get_running_loop()
         request = secrets.token_hex(16)
-        packet = json.dumps([request, desktop_id, content.public(), fingerprint,
-                             time.monotonic_ns()+5_000_000_000]).encode()
+        payload = [request, desktop_id, content.public(), fingerprint, time.monotonic_ns()+5_000_000_000]
+        if activation_token:
+            payload.append(activation_token)
+        packet = json.dumps(payload).encode()
         readers = (reader, self.lifetime)
         if reveal_lifetime is not None:
             readers += (reveal_lifetime,)

@@ -79,6 +79,31 @@ def click_window(desk, window_id):
     wait(selected, f'a real click selects window {window_id} as a new choice')
 
 
+def send_probe_request(directory, command):
+    request = directory/'request'
+    done = directory/'done'
+    done.unlink(missing_ok=True)
+    staging = request.with_suffix('.next')
+    staging.touch(mode=0o600)
+    staging.write_text(command+'\n')
+    staging.replace(request)
+    try:
+        wait(done.is_file, 'the probe completed '+command.split()[0])
+    finally:
+        request.unlink(missing_ok=True)
+
+
+def issue_probe_token(directory, serial, source=0, mode='surface'):
+    token = directory/'token'
+    try:
+        send_probe_request(directory, f'issue {source} {serial} {mode}')
+        value = token.read_text()
+        assert len(value) == 32 and value.isalnum()
+        return value
+    finally:
+        token.unlink(missing_ok=True)
+
+
 def exercise(desk, binary, owners, record):
     run = desk.run
     base = run.parent
@@ -188,28 +213,8 @@ def exercise_client_input(desk, binary, owners, record, *, cross_workspace=False
         wait((directory/'ready').is_file, app+' bound the original Wayland seat')
         return directory, window['id']
 
-    def send(directory, command):
-        request = directory/'request'
-        done = directory/'done'
-        done.unlink(missing_ok=True)
-        staging = request.with_suffix('.next')
-        staging.touch(mode=0o600)
-        staging.write_text(command+'\n')
-        staging.replace(request)
-        try:
-            wait(done.is_file, 'the probe completed '+command.split()[0])
-        finally:
-            request.unlink(missing_ok=True)
-
-    def issue(directory, serial, source=0, mode='surface'):
-        token = directory/'token'
-        try:
-            send(directory, f'issue {source} {serial} {mode}')
-            value = token.read_text()
-            assert len(value) == 32 and value.isalnum()
-            return value
-        finally:
-            token.unlink(missing_ok=True)
+    send = send_probe_request
+    issue = issue_probe_token
 
     def active():
         return next((row['id'] for row in desk.state()['windows'] if row['active']), None)

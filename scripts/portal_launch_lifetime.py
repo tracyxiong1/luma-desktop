@@ -10,6 +10,14 @@ class PortalRequestClosed(ValueError):
     pass
 
 
+def reveal_activation_token(value):
+    # Keep an opaque Wayland token in the narrow FileManager1 handoff. The
+    # compositor decides whether its original input still permits activation.
+    if isinstance(value, str) and 1 <= len(value) <= 256 and all('!' <= char <= '~' for char in value):
+        return value
+    return ''
+
+
 def validate_reader(fd):
     if (not stat.S_ISFIFO(os.fstat(fd).st_mode)
             or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
