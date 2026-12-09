@@ -1489,12 +1489,13 @@ def main():
     session_root = ROOT
     flags = ['--with-x11' if xwayland else '--with-gtk']
     bundle = None
+    launch = helpers.launch
     if args.installed_bundle:
         from releasectl import Releases
 
         store, bundle_name = args.installed_bundle
         releases = Releases(Path(store))
-        session_root, bundle = releases.validate(bundle_name)
+        session_root, bundle, launch = helpers.installed_launch(store, bundle_name)
         flags += ['--profile', bundle['profile']]
         spec = importlib.util.spec_from_file_location('release_validation', ROOT/'scripts/verify-release-bundle.py')
         release_validation = importlib.util.module_from_spec(spec)
@@ -1614,9 +1615,8 @@ if sys.argv[0].endswith('/files/scan.py'):
         print(name, flush=True)
 
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            restore_apps=args.restored_tab_drop,
-                            extra_args=flags, extra_env=file_drag_env, session_root=session_root) as (_, session):
+        with launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                    restore_apps=args.restored_tab_drop, extra_args=flags, extra_env=file_drag_env) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
                 release_validation.verify_compositor(session, session_root, bundle)
