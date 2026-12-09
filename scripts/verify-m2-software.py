@@ -93,8 +93,8 @@ def main():
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
-        if 'chromium' not in manifest or 'remote' not in manifest:
-            parser.error('the bundle must include a locked Chromium runtime and remote support')
+        if 'remote' not in manifest:
+            parser.error('the bundle must include remote support')
         if args.report:
             report = args.report.absolute()
             report.mkdir(mode=0o700)

@@ -84,8 +84,8 @@ def main():
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
-        if complete and not {'chromium', 'remote'} <= manifest.keys():
-            parser.error('the complete software matrix requires the bundled Chromium and RFB runtime')
+        if complete and 'remote' not in manifest:
+            parser.error('the complete software matrix requires the bundled RFB runtime')
         if args.report:
             report = args.report.absolute()
             report.mkdir(mode=0o700)

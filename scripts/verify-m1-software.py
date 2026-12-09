@@ -15,7 +15,7 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def input_lane(mode, electron):
+def input_lane(mode, electron, paste_browser):
     remote = ('--remote-input',) if mode == 'rfb' else ()
     return [
         (f'{mode}-recovery', 'verify-recovery.py',
@@ -30,7 +30,7 @@ def input_lane(mode, electron):
         (f'{mode}-staged-layout', 'verify-staged-layout-recovery.py', remote),
         (f'{mode}-keyboard-settings', 'verify-keyboard-settings.py', ('--live', *remote)),
         (f'{mode}-browser-paste', 'verify-chromium-paste-menu.py',
-         ('--bundled-browser', '--sensitive-menu-control', '--require-sensitive-menu-preservation',
+         (*paste_browser, '--sensitive-menu-control', '--require-sensitive-menu-preservation',
           '--sensitive-menu-live-empty', '--sensitive-menu-boundaries', '--sensitive-menu-source-exit', *remote)),
     ]
 
@@ -46,11 +46,12 @@ def display_regressions():
     )
 
 
-def browser_lane(chromium, firefox, gesture_host):
+def browser_lane(chromium, firefox, gesture_host, *, bundled):
     dual = ('--profile', 'release', '--secondary-scale', '1.25', '--churn-cycles', '20',
             '--hotplug', '--hotplug-cycles', '6', '--keep-hotplug-lease')
+    launcher = (str(chromium), '--bundled-browser') if bundled else (str(chromium),)
     return [
-        ('browser-launcher', 'verify-chromium-launcher.py', (str(chromium), '--bundled-browser')),
+        ('browser-launcher', 'verify-chromium-launcher.py', launcher),
         ('rfb-ime-reconnect', 'verify-ime-focus.py', ('--profile', 'release', '--cycles', '32', '--reconnect-preedit')),
         ('chromium-dual-output', 'verify-remote-dual-output.py',
          (*dual, '--foreground-rotation', '--chromium-executable', str(chromium))),
@@ -86,6 +87,8 @@ def interaction_regressions(firefox, xwayland_drag):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--chromium-executable', type=Path, metavar='PATH',
+                        help='path to the system Chromium executable for a bundle without a browser')
     parser.add_argument('--electron-executable', type=Path, required=True)
     parser.add_argument('--firefox-executable', type=Path, required=True)
     parser.add_argument('--gesture-host', type=Path, required=True)
@@ -110,18 +113,28 @@ def main():
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
-        if 'chromium' not in manifest:
-            raise ValueError('The M1 software matrix requires a bundle with locked Chromium')
+        bundled = 'chromium' in manifest
+        if bundled:
+            chromium = product/'.local/chromium/chrome'
+            paste_browser = ('--bundled-browser',)
+        else:
+            if args.chromium_executable is None:
+                parser.error('a bundle without a browser requires --chromium-executable')
+            chromium = args.chromium_executable.resolve()
+            if not chromium.is_file() or not os.access(chromium, os.X_OK):
+                parser.error(f'system Chromium executable is unavailable: {chromium}')
+            with chromium.open('rb') as file:
+                inputs['chromium'] = dict(path=str(chromium), sha256=hashlib.file_digest(file, 'sha256').hexdigest())
+            paste_browser = ('--desktop-browser', 'chromium.desktop', str(chromium))
         if args.report:
             report = args.report.absolute()
             report.mkdir(mode=0o700)
         else:
             report = Path(tempfile.mkdtemp(prefix='m1-software-', dir=ROOT/'.local/verification'))
         print(report, flush=True)
-        chromium = product/'.local/chromium/chrome'
         bundle = ('--installed-bundle', str(releases.store), name)
-        lanes = (input_lane('native', electron), input_lane('rfb', electron),
-                 browser_lane(chromium, firefox, gesture_host))
+        lanes = (input_lane('native', electron, paste_browser), input_lane('rfb', electron, paste_browser),
+                 browser_lane(chromium, firefox, gesture_host, bundled=bundled))
         for lane, cases in zip(lanes, display_regressions(), strict=True):
             lane.extend(cases)
         if args.interaction_regressions:

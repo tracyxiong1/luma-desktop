@@ -23,14 +23,15 @@ LATENCY_LINKS = {'rtt20-50mbps': (20, 50_000_000), 'rtt80-5mbps': (80, 5_000_000
 def case_lanes(firefox, native_firefox, chromium, orca):
     dual = ('--secondary-scale', '1.25', '--churn-cycles', '20', '--hotplug', '--hotplug-cycles', '3',
             '--keep-hotplug-lease')
+    viewer = ('--bundled-viewer',) if chromium else ()
     display = (
-        ('chromium-display', 'verify-remote.py', ('--display', '--bundled-viewer', '--encoding-preferences-reload')),
+        ('chromium-display', 'verify-remote.py', ('--display', *viewer, '--encoding-preferences-reload')),
         ('firefox-display', 'verify-remote-firefox.py', (*firefox, '--encoding-preferences-reload')),
         ('chromium-dual-output', 'verify-remote-dual-output.py', (*dual, *chromium)),
         ('firefox-dual-output', 'verify-remote-dual-output.py', (*dual, *firefox)),
     )
     recovery = (
-        ('chromium-network', 'verify-remote.py', ('--network', '--bundled-viewer', '--renderer-task-stall')),
+        ('chromium-network', 'verify-remote.py', ('--network', *viewer, '--renderer-task-stall')),
         ('chromium-preedit-loss', 'verify-remote-connect-cancel.py', ('--preedit-loss',)),
         ('firefox-preedit-loss', 'verify-remote-connect-cancel.py', ('--preedit-loss', *firefox)),
         ('chromium-offline-resize', 'verify-remote-connect-cancel.py', ('--offline-resize',)),
@@ -94,7 +95,8 @@ def measure_links(report, bundle, firefox, manifest, loss=None):
               '--spacing-ms', '350', '650', '--background-load', '--host-timing', '--window-pixels-only',
               '--links', *LATENCY_LINKS, '--expect-framebuffer-updates', 'pull')
     measurements = []
-    for browser, options in (('chromium', ('--bundled-viewer',)), ('firefox', firefox)):
+    chromium = ('--bundled-viewer',) if 'chromium' in manifest else ()
+    for browser, options in (('chromium', chromium), ('firefox', firefox)):
         label = f'{browser}-latency'
         if loss is not None:
             label += f'-loss-{loss}'
@@ -181,9 +183,9 @@ def main():
     releases = Releases(Path(store))
     bundle = ('--installed-bundle', str(releases.store), name)
     with releases.use_bundle(name) as (_, product, manifest, _):
-        if not {'chromium', 'remote'} <= manifest.keys():
-            parser.error('the software matrix requires the bundled Chromium and RFB runtime')
-        chromium = ('--chromium-executable', str(product/CHROMIUM_RUNTIME/'chrome'))
+        if 'remote' not in manifest:
+            parser.error('the software matrix requires the bundled RFB runtime')
+        chromium = ('--chromium-executable', str(product/CHROMIUM_RUNTIME/'chrome')) if 'chromium' in manifest else ()
         lanes = [[case for case in lane if case[0] in selected]
                  for lane in case_lanes(firefox, native_firefox, chromium, orca)]
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
