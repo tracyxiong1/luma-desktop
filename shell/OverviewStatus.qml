@@ -227,6 +227,19 @@ Window {
                         : qsTr("Workspace limit reached")
                 }
                 OverviewButton {
+                    text: "−"
+                    operation: "close_workspace"
+                    workspaceId: status.model.active_workspace || ""
+                    visible: status.model.scope === "workspace"
+                    enabled: status.publishedRevision.length > 0 && !!status.model.can_close_workspace
+                    Accessible.name: qsTr("Close current workspace")
+                    Accessible.description: enabled ? qsTr("Moves its windows to the adjacent workspace.")
+                        : qsTr("At least one workspace must remain.")
+                    ToolTip.visible: hovered && enabled
+                    ToolTip.delay: 500
+                    ToolTip.text: qsTr("Close current workspace")
+                }
+                OverviewButton {
                     text: "×"
                     operation: "cancel"
                     enabled: status.publishedRevision.length > 0

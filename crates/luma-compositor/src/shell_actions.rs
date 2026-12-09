@@ -418,9 +418,15 @@ impl Request {
                     Some("switch_workspace") => {
                         OverviewAction::SwitchWorkspace(decimal(&action["workspace"])?)
                     }
+                    Some("close_workspace") => {
+                        OverviewAction::CloseWorkspace(decimal(&action["workspace"])?)
+                    }
                     _ => return Err("unsupported_overview_operation"),
                 };
-                if matches!(operation, OverviewAction::SwitchWorkspace(_)) {
+                if matches!(
+                    operation,
+                    OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_)
+                ) {
                     fields(action, &["type", "revision", "operation", "workspace"])?;
                 } else {
                     fields(action, &["type", "revision", "operation"])?;
@@ -1191,7 +1197,10 @@ impl Luma {
         }
         if let Action::Overview { operation, .. } = &request.action {
             if *operation != OverviewAction::Activate {
-                if matches!(operation, OverviewAction::SwitchWorkspace(_)) {
+                if matches!(
+                    operation,
+                    OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_)
+                ) {
                     self.note_focus_choice_without_receipt();
                 }
                 let state = if self.overview_panel_action(*operation) {

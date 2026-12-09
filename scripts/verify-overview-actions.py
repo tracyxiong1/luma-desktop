@@ -28,6 +28,7 @@ PREVIOUS = 'Previous overview window'
 ACTIVATE = 'Activate selected overview window'
 CLOSE = 'Close overview'
 CREATE = 'Create workspace'
+CLOSE_WORKSPACE = 'Close current workspace'
 
 
 def overview_button_point(desk, a11y, name):
@@ -57,6 +58,81 @@ def resize_primary(desk, width, height, *, output_count=1):
                 and configuration['configuration_id'] == configuration['presented_configuration_id'])
 
     wait(presented, 'the isolated host presents the requested canvas size')
+
+
+def exercise_close_workspace(desk, a11y, record):
+    state, send, run = desk.state, desk.send, desk.run
+    first, second = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
+
+    def overview():
+        return state().get('overview')
+
+    def close_control():
+        return a11y.find(CLOSE_WORKSPACE, 'push button')
+
+    def reply():
+        return helpers.read(run/'shell-state.json').get('preview_actions', {}).get('last') or {}
+
+    def window(identity):
+        return next(row for row in state()['windows'] if row['id'] == identity)
+
+    def workspace_ids():
+        return [row['id'] for row in state()['workspaces']['entries']]
+
+    send('key', 'Super_L+F10')
+    wait(lambda: (view := overview()) and view['scope'] == 'application', 'application overview opens')
+    wait(lambda: a11y.find(CLOSE, 'push button'), 'the application panel is available to accessibility')
+    assert close_control() is None
+    send('key', 'Escape', 'key', 'Super_L+F9')
+    wait(lambda: (view := overview()) and view['scope'] == 'workspace', 'workspace overview opens')
+    wait(lambda: (button := close_control()) and 'enabled' not in button['states'],
+         'the workspace overview shows its disabled close control')
+    assert workspace_ids() == ['1']
+    record('the workspace close control is scoped to workspace overview and disabled on the last desktop')
+
+    send('key', 'Insert')
+    wait(lambda: workspace_ids() == ['1', '2'], 'a second workspace is created')
+    send('key', 'Escape')
+    wait(lambda: overview() is None, 'overview exits before moving the two test windows')
+    for identity in (first, second):
+        activate_window_menu(desk.control, run, identity, send)
+        send('key', 'Super_L+Shift_L+Right')
+        wait(lambda: window(identity)['workspace'] == '2', 'window moves to Desktop 2')
+    activate_window_menu(desk.control, run, second, send, operation='minimize')
+    wait(lambda: window(second)['minimized'], 'the second window remains minimized on Desktop 2')
+    activate_window_menu(desk.control, run, first, send)
+    wait(lambda: state()['workspaces']['active'] == '2' and window(first)['active'],
+         'Desktop 2 owns keyboard focus before closing')
+    send('key', 'Super_L+F9')
+    original = wait(overview, 'overview opens on Desktop 2')
+    wait(lambda: (button := close_control()) and 'enabled' in button['states'], 'the close control is enabled')
+    send('mousemove', *overview_button_point(desk, a11y, CLOSE_WORKSPACE), 'mousedown', 1)
+    wait(lambda: helpers.read(run/'shell-state.json')['preview_actions']['pending'] == 1,
+         'the panel captures the close gesture')
+    send('key', 'Tab')
+    wait(lambda: overview()['revision'] != original['revision'], 'a new selection changes overview revision')
+    send('mouseup', 1)
+    wait(lambda: reply().get('reason') == 'overview_changed', 'release of the old close gesture is rejected')
+    assert workspace_ids() == ['1', '2'] and state()['workspaces']['active'] == '2'
+    assert all(window(identity)['workspace'] == '2' for identity in (first, second))
+    record('a stale overview close gesture leaves workspace membership and focus intact')
+
+    a11y.press(CLOSE_WORKSPACE, 'push button')
+    actor = 'input' if desk.remote else 'native_accessibility'
+    if desk.remote:
+        wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+             'remote sessions refuse native accessibility as a close actor')
+        assert workspace_ids() == ['1', '2']
+        send('mousemove', *overview_button_point(desk, a11y, CLOSE_WORKSPACE), 'click', 1)
+    wait(lambda: overview() is None and workspace_ids() == ['1'] and window(first)['active'],
+         'closing Desktop 2 returns keyboard focus to the original window on Desktop 1')
+    assert all(window(identity)['workspace'] == '1' for identity in (first, second))
+    assert window(second)['minimized'] and state()['workspaces']['active'] == '1'
+    receipt = wait(lambda: row if (row := reply()).get('actor') == actor
+                   and row.get('action_state') == 'applied' else None, 'core accepts the exact close gesture')
+    assert receipt['action']['workspace'] == '2' and receipt['action']['operation'] == 'close_workspace'
+    assert receipt['consumed'] and not receipt['replayed']
+    record('the overview close action merges the current desktop and preserves windows and focus', receipt=receipt)
 
 
 def exercise(desk, a11y, record, compact_application=False):
@@ -445,6 +521,7 @@ def main():
     compact = parser.add_mutually_exclusive_group()
     compact.add_argument('--compact-workspaces', action='store_true')
     compact.add_argument('--compact-application', action='store_true')
+    compact.add_argument('--workspace-close', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -456,6 +533,7 @@ def main():
                  'verify-session-profile.py', 'verify-shell-accessibility.py', 'validation_remote.py')],
                ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces,
+                  workspace_close=args.workspace_close,
                   compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -495,6 +573,8 @@ def main():
                     wait(lambda: a11y.request('locate'), 'native Qt AT-SPI registration')
                     if args.compact_workspaces:
                         exercise_compact(desk, a11y, limit, record)
+                    elif args.workspace_close:
+                        exercise_close_workspace(desk, a11y, record)
                     else:
                         exercise(desk, a11y, record, compact_application=args.compact_application)
                 finally:

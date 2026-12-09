@@ -527,6 +527,7 @@ pub(crate) enum OverviewAction {
     Cancel,
     CreateWorkspace,
     SwitchWorkspace(u64),
+    CloseWorkspace(u64),
 }
 
 impl Luma {
@@ -968,6 +969,14 @@ impl Luma {
             {
                 Err("workspace_unavailable")
             }
+            OverviewAction::CloseWorkspace(id)
+                if scene.scope != Scope::Workspace || id != self.workspaces.active =>
+            {
+                Err("workspace_unavailable")
+            }
+            OverviewAction::CloseWorkspace(_) if !self.workspaces.can_close() => {
+                Err("last_workspace")
+            }
             _ => Ok(None),
         }
     }
@@ -980,6 +989,7 @@ impl Luma {
             OverviewAction::Cancel => self.cancel_overview(),
             OverviewAction::CreateWorkspace => return self.create_overview_workspace().is_some(),
             OverviewAction::SwitchWorkspace(id) => return self.select_workspace(id),
+            OverviewAction::CloseWorkspace(id) => return self.close_workspace(id),
             OverviewAction::Activate => {
                 unreachable!("activation uses the common focus authority path")
             }
@@ -1334,6 +1344,7 @@ impl Luma {
             "revision": self.overview.revision.to_string(),
             "workspaces":workspace_ids, "active_workspace":self.workspaces.active.to_string(),
             "can_create_workspace":scene.scope == Scope::Workspace && self.workspaces.can_create(),
+            "can_close_workspace":scene.scope == Scope::Workspace && self.workspaces.can_close(),
             "workspace_columns":layout.columns, "workspace_page_size":layout.page_size,
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )

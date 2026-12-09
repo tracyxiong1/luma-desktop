@@ -153,6 +153,9 @@ impl Workspaces {
     pub(crate) fn ids(&self) -> &[u64] {
         &self.ids
     }
+    pub(crate) fn can_close(&self) -> bool {
+        self.ids.len() > 1 && self.revision != u64::MAX
+    }
     pub fn window(&self, id: u64) -> Option<u64> {
         self.members.get(&id).copied()
     }
@@ -246,7 +249,7 @@ impl Workspaces {
     }
     pub fn close(&mut self, id: u64) -> Option<u64> {
         let index = self.ids.iter().position(|x| *x == id)?;
-        if self.ids.len() == 1 || self.revision == u64::MAX {
+        if !self.can_close() {
             return None;
         }
         let successor = self.ids[if index == 0 { 1 } else { index - 1 }];

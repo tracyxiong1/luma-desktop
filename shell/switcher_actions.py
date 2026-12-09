@@ -127,7 +127,7 @@ def preview_operation(state, operation, mode, reverse):
     raise ActionError('unsupported_switcher_operation')
 
 def overview_operation(state, operation, revision, workspace=''):
-    if operation not in ('previous', 'next', 'activate', 'cancel', 'create_workspace', 'switch_workspace'):
+    if operation not in ('previous', 'next', 'activate', 'cancel', 'create_workspace', 'switch_workspace', 'close_workspace'):
         raise ActionError('unsupported_overview_operation')
     if not canonical_u64(revision) or state.get('revision') != revision:
         raise ActionError('overview_changed')
@@ -137,6 +137,11 @@ def overview_operation(state, operation, revision, workspace=''):
     if operation == 'switch_workspace':
         if (not canonical_u64(workspace) or workspace == state.get('active_workspace')
                 or workspace not in state.get('workspaces', ())):
+            raise ActionError('workspace_unavailable')
+        spec['workspace'] = workspace
+    if operation == 'close_workspace':
+        if (not state.get('can_close_workspace') or not canonical_u64(workspace)
+                or workspace != state.get('active_workspace')):
             raise ActionError('workspace_unavailable')
         spec['workspace'] = workspace
     return tuple(spec.items())
