@@ -456,6 +456,72 @@ def exercise(desk, fixture, result, record):
             previous['id'],previous['pid'],rect(previous),previous['fullscreen'],previous['buffer'])
         return current
 
+    if result['overview_transfer']:
+        send('create 1 -1 0')
+        neighbor = layout(1, False)['id']
+        identity = original['id']
+        activate_window_menu(desk.control, desk.run, identity, desk.send)
+        desk.send('key', 'Super_L+F9')
+
+        def overview():
+            return desk.control.request('metrics')['overview']
+
+        def card(view, window_id):
+            return next(row for row in view['slots'] if row['window'] == window_id)
+
+        def point(row):
+            offset = 0
+            for output in outputs:
+                if row['output'] == output['name']:
+                    return (offset + round((row['x'] - output['x'] + row['width']/2)*output['scale']),
+                            round((row['y'] - output['y'] + row['height']/2)*output['scale']))
+                offset += output['physical_width']
+            raise AssertionError(row)
+
+        view = wait(overview, 'the workspace overview opens on both outputs')
+        unchanged = card(view, neighbor)
+        assert unchanged['output'] == left['name']
+        slots_after_move = None
+        for source, destination in ((left, right), (right, left)):
+            previous = layout(0, False)
+            before = card(view, identity)
+            assert before['output'] == source['name']
+            desk.send('mousemove', *point(before), 'mousedown', 1)
+            try:
+                wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+                     'the card receives a real held press')
+                send('hold 0')
+                send('fullscreen_on 0 '+destination['name'])
+                pinned(previous)
+                send('ack_latest 0')
+                moved = layout(0, True)
+                assert moved['id'] == identity and rect(moved) == rect(destination)
+                assert card(overview(), identity) == before and card(overview(), neighbor) == unchanged
+                desk.send('mousemove', *point(unchanged))
+            finally:
+                desk.send('mouseup', 1)
+            view = wait(lambda: model if (model := overview())
+                        and card(model, identity)['output'] == destination['name'] else None,
+                        'the original overview card follows the committed fullscreen to its destination')
+            assert card(view, neighbor) == unchanged
+            if slots_after_move is None:
+                slots_after_move = len(view['slots'])
+            else:
+                assert len(view['slots']) == slots_after_move
+            after = card(view, identity)
+            wait(lambda: capture(desk.session['display'], desk.session['xauthority'],
+                                 desk.run/f'overview-on-{destination["name"]}.png',
+                                 desk.session['host_window']).getpixel(point(after)) == (32,64,96),
+                 'the original buffer is visible on its new overview card')
+            send('unfullscreen 0')
+            assert layout(0, False)['id'] == identity
+            result.setdefault('overview_transfers', []).append({'before':before, 'after':after, 'neighbor':unchanged})
+            record(f'overview keeps a held card fixed and follows the same window to {destination["name"]} on release')
+        desk.send('key', 'Return')
+        wait(lambda: overview() is None and layout(0, False)['active'],
+             'the last selection still activates the original window')
+        return
+
     if right['scale'] != 1:
         expected = round(right['scale']*120)
 
@@ -916,6 +982,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--secondary-scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
     mode.add_argument('--single-output', action='store_true')
+    mode.add_argument('--overview-transfer', action='store_true',
+                      help='move a live overview card between mixed-scale outputs with a held pointer')
     mode.add_argument('--resize-hotplug', choices=('reconnect', 'disconnect'),
                       help='change the connectors before a released resize buffer is committed')
     mode.add_argument('--resize-canvas', choices=('primary', 'secondary'),
@@ -924,13 +992,15 @@ def main():
     args = parser.parse_args()
     if args.resize_hotplug or args.resize_canvas:
         args.secondary_scale = 1.25
+    if args.overview_transfer:
+        args.secondary_scale = 1.5
     base = Path(tempfile.mkdtemp(prefix='fullscreen-output-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     result = dict(passed=False, remote_input=args.remote_input, secondary_scale=args.secondary_scale,
                   single_output=args.single_output, resize_hotplug=args.resize_hotplug,
-                  resize_canvas=args.resize_canvas, checks=[])
+                  resize_canvas=args.resize_canvas, overview_transfer=args.overview_transfer, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -946,6 +1016,7 @@ def main():
             name: hashlib.sha256((product/name).read_bytes()).hexdigest()
             for name in ('crates/luma-compositor/src/window_layout.rs','crates/luma-compositor/src/handlers/xdg_shell.rs',
                          'crates/luma-compositor/src/handlers/scaling.rs','crates/luma-compositor/src/focus.rs',
+                         'crates/luma-compositor/src/overview.rs',
                          'crates/luma-compositor/src/grabs/resize_grab.rs',
                          'crates/luma-compositor/src/winit.rs',
                          'crates/luma-compositor/src/winit/virtual_secondary.rs')

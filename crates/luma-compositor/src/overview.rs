@@ -730,8 +730,9 @@ impl Luma {
             scene.press = None;
         }
         // Reflow only between gestures. A release must hit the same layout
-        // that received the press, even when a new window maps during it.
+        // that received the press, even if a window maps or changes display.
         if refresh_membership && scene.press.is_none() && self.overview.buttons.is_empty() {
+            changed |= self.sync_overview_card_outputs(&mut scene);
             changed |= self.add_overview_windows(&mut scene);
         }
         if scene.slots.get(scene.selected).is_none_or(Option::is_none) {
@@ -752,6 +753,39 @@ impl Luma {
         if changed {
             self.overview_changed();
         }
+    }
+
+    fn sync_overview_card_outputs(&self, scene: &mut Scene) -> bool {
+        if scene.boards.len() < 2 {
+            return false;
+        }
+        let mut transfers = Vec::new();
+        for (source, board) in scene.boards.iter().enumerate() {
+            for (position, &slot) in board.slots.iter().enumerate() {
+                let Some(card) = scene.slots[slot].as_ref() else {
+                    continue;
+                };
+                let destination = self.overview_output_index(&scene.boards, &card.window);
+                if destination != source {
+                    transfers.push((source, position, slot, destination));
+                }
+            }
+        }
+        let changed = !transfers.is_empty();
+        for (source, position, slot, destination) in transfers {
+            let slots = &mut scene.boards[destination].slots;
+            let vacancy = if let Some(empty) = slots.iter().position(|&slot| scene.slots[slot].is_none()) {
+                std::mem::replace(&mut slots[empty], slot)
+            } else {
+                let vacancy = scene.slots.len();
+                slots.push(slot);
+                scene.slots.push(None);
+                vacancy
+            };
+            // Keep the source grid's shape and the transferred card's ID.
+            scene.boards[source].slots[position] = vacancy;
+        }
+        changed
     }
 
     fn add_overview_windows(&self, scene: &mut Scene) -> bool {
