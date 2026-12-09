@@ -1003,6 +1003,14 @@ read -r luma_video_address
 /usr/bin/python3 scripts/releasectl.py launch --bundle desktop-share -- --with-screen-cast
 ```
 
+需要在独立安装版使用原版 Portal 1.22.1 时，先准备该版本的锁定运行时，再用同一个版本号装配候选包。启动时传入 `--with-portal`，由包清单选择前端。真实 Flatpak 文档会话可使用 `--with-flatpak-document-portal` 启用对应的私有运行路径。[原版 Portal 封存验证](docs/verification/2026-12-10-stock-portal-1.22.1.md#封存包与独立安装)
+
+```bash
+/usr/bin/python3 scripts/portal_frontend.py --upstream-version 1.22.1
+/usr/bin/python3 scripts/releasectl.py stage desktop-portal --upstream-portal-version 1.22.1
+/usr/bin/python3 scripts/releasectl.py launch --bundle desktop-portal -- --with-portal
+```
+
 本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)
 
 导出完成校验后才发布归档文件名。支持匿名临时文件的目录在导出进程被强制终止时会自动回收半成品。[中断导出验证](docs/verification/2026-11-20-m3-release-archives.md#中断归档导出)
