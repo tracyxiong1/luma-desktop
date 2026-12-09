@@ -978,6 +978,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
 
+验证原版 x11vnc 时，可用 `stage <名称> --with-remote --with-stock-capture`。封存包使用 Debian x11vnc 采集画面，由 Luma 合成器交付租约内的键鼠输入。安装后仍通过 `launch -- --with-remote` 启动。工作区可在 `scripts/bootstrap-remote.sh` 完成后使用 `scripts/run-session.sh --with-remote --remote-stock-capture`。[原版 x11vnc 安装版验证](docs/verification/2026-12-10-stock-vnc-candidate-2161671.md)
+
 需要在版本包中使用实时画面时，先运行 `scripts/bootstrap-webrtc.sh` 准备锁定的 Debian 12 amd64 媒体依赖，再同时指定 `--with-remote --with-remote-video` 打包。启动时将 `--remote-video-address` 设为运行桌面的主机所拥有的私有 IPv4 地址。媒体进程从选中的版本包加载 GStreamer，插件缓存存入本次会话目录。普通浏览器会话继续使用 `--with-remote` 启动。[实时画面版本包验证](docs/verification/2026-11-23-m0-webrtc-release.md)
 
 ```bash
