@@ -56,7 +56,7 @@ def case_lanes(firefox, native_firefox, chromium, orca):
         ('firefox-audio', 'verify-remote-audio.py', (*orca, *firefox, '--graphics-fault')),
         ('chromium-microphone', 'verify-remote-microphone.py', (
             '--shape-desktop', '--shared-link', '--bits-per-second', '2000000', '--expect-bandwidth')),
-        ('firefox-microphone', 'verify-remote-microphone.py', (*native_firefox, '--native-tab-visibility')),
+        ('firefox-microphone', 'verify-remote-microphone.py', native_firefox),
     )
     return display, recovery, clipboard, files, sound
 
@@ -126,8 +126,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--firefox-executable', type=Path, help='Playwright-compatible Firefox binary')
-    parser.add_argument('--firefox-native-executable', type=Path,
-                        help='Playwright-compatible Firefox with focus emulation disabled for native tab switching')
+    firefox_visibility = parser.add_mutually_exclusive_group()
+    firefox_visibility.add_argument('--firefox-native-executable', type=Path,
+                                    help='Playwright-compatible Firefox with native tab visibility')
+    firefox_visibility.add_argument('--system-firefox-executable', type=Path,
+                                    help='use the system Firefox and WebDriver BiDi for native tab switching')
     parser.add_argument('--orca-runtime', type=Path, help='isolated Orca runtime for Firefox audio playback')
     parser.add_argument('--report', type=Path, help='new directory for the summary, logs and latency samples')
     latency_choices = ('latency', 'packet-loss')
@@ -141,8 +144,11 @@ def main():
     if (losses or any(name.startswith('firefox-') for name in selected - {'firefox-microphone'})) \
             and not args.firefox_executable:
         parser.error('Firefox checks require --firefox-executable')
-    if 'firefox-microphone' in selected and not args.firefox_native_executable:
-        parser.error('native Firefox tab switching requires --firefox-native-executable')
+    if 'firefox-microphone' in selected:
+        if not (args.firefox_native_executable or args.system_firefox_executable):
+            parser.error('native tab switching requires a system or Playwright-compatible Firefox executable')
+        if args.system_firefox_executable and not args.firefox_executable:
+            parser.error('--system-firefox-executable also requires --firefox-executable for the microphone suite')
     if 'firefox-audio' in selected and not args.orca_runtime:
         parser.error('Firefox audio requires --orca-runtime')
 
@@ -161,7 +167,12 @@ def main():
         return ('--firefox-executable', str(binary))
 
     firefox = firefox_options(args.firefox_executable, 'firefox')
-    native_firefox = firefox_options(args.firefox_native_executable, 'firefox_native')
+    if args.system_firefox_executable:
+        _, binary = firefox_options(args.system_firefox_executable, 'firefox_system')
+        native_firefox = (*firefox, '--system-firefox-executable', binary)
+    else:
+        native_firefox = (*firefox_options(args.firefox_native_executable, 'firefox_native'),
+                          '--native-tab-visibility')
     orca = ()
     if args.orca_runtime:
         runtime = args.orca_runtime.resolve()

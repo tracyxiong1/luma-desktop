@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import runpy
 import select
 import shlex
@@ -84,6 +85,69 @@ def record_level(audio, log, audible, *, device='@DEFAULT_SOURCE@'):
                     return level
                 raw.clear()
         raise AssertionError(f'Expected {device} to be {"audible" if audible else "silent"}')
+
+
+def exercise_system_firefox(root, browser, binary, url, destination, control, log, record):
+    directory = root/'system-firefox'
+    profile = directory/'profile'
+    profile.mkdir(mode=0o700, parents=True)
+    (profile/'user.js').write_text(
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+        'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
+        'user_pref("browser.aboutwelcome.enabled", false);\n'
+        'user_pref("media.navigator.permission.disabled", true);\n'
+    )
+    connection = directory/'connect.html'
+    connection.write_text('<script>location.replace('+json.dumps(url)+')</script>')
+    connection.chmod(0o600)
+    environment = dict(browser.env, HOME=str(directory), XDG_CONFIG_HOME=str(directory/'config'),
+                       XDG_CACHE_HOME=str(directory/'cache'))
+    environment.pop('DBUS_SESSION_BUS_ADDRESS', None)
+    environment.pop('SESSION_MANAGER', None)
+
+    def owner():
+        state = control.request('remote_input_status')['remote_input']
+        return state['browser_lease'] if state['phase'] == 'active' else None
+
+    argv = [binary, '--no-remote', '--new-instance', '--profile', str(profile),
+            '--remote-debugging-port', '0', '--width', '1440', '--height', '1040', connection.as_uri()]
+    try:
+        with (directory/'firefox.log').open('wb') as output, AUDIO['owned_process'](
+            argv, env=environment, stdout=output, stderr=output, start_new_session=True
+        ) as firefox:
+            def window():
+                names = subprocess.run(
+                    ['xdotool', 'search', '--all', '--onlyvisible', '--pid', str(firefox.pid), '--name', '^Luma Desktop'],
+                    env=environment, text=True, capture_output=True, timeout=4,
+                )
+                return next(iter(names.stdout.splitlines()), None)
+
+            def address():
+                match = re.search(r'WebDriver BiDi listening on (ws://127\.0\.0\.1:\d+)',
+                                  (directory/'firefox.log').read_text(errors='replace'))
+                return match.group(1) if match else None
+
+            window_id = wait(window, 'the system Firefox viewer window')
+            endpoint = wait(address, 'the private Firefox WebDriver endpoint')
+            lease = wait(owner, 'system Firefox holds an authenticated desktop lease')
+            probe = ROOT/'scripts/verify-native-firefox-background.mjs'
+            sample = subprocess.run(['node', str(probe), endpoint, window_id, 'microphone'],
+                                    env=dict(environment, **destination.client_environment()),
+                                    capture_output=True, text=True, timeout=32)
+            (directory/'microphone-bidi.log').write_text(sample.stdout+sample.stderr)
+            assert sample.returncode == 0, sample.stderr
+            assert owner() == lease
+            peak = record_level(destination, log, True)
+            subprocess.run(['xdotool', 'key', 'space'], env=environment, check=True, timeout=5)
+            wait(lambda: not any(entry['properties'].get('application.name') == 'Luma Remote Microphone'
+                                 for entry in AUDIO['audio_call'](destination, 'list', 'sink-inputs')),
+                 'system Firefox stops the restarted microphone explicitly')
+            silent = record_level(destination, log, False)
+            record('system Firefox stops the microphone when hidden and requires an explicit restart on the same lease',
+                   binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest(),
+                   same_lease=True, microphone_peak=peak, silent_level=silent, states=json.loads(sample.stdout))
+    finally:
+        connection.unlink(missing_ok=True)
 
 
 def exercise(root, desk, browser, source, destination, commands, log, record, firefox, native_tab_visibility):
@@ -432,8 +496,11 @@ def main():
                          help='launch and verify an installed sealed bundle')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--firefox-executable', type=Path)
-    parser.add_argument('--native-tab-visibility', action='store_true',
-                        help='also check tab switching with a Firefox fixture that exposes native visibility')
+    visibility = parser.add_mutually_exclusive_group()
+    visibility.add_argument('--native-tab-visibility', action='store_true',
+                            help='also check tab switching with a Firefox fixture that exposes native visibility')
+    visibility.add_argument('--system-firefox-executable', type=Path,
+                            help='also check tab switching in the system Firefox using WebDriver BiDi')
     parser.add_argument('--one-way-delay-ms', type=int, default=0)
     parser.add_argument('--bits-per-second', type=int)
     parser.add_argument('--shape-desktop', action='store_true', help='apply the same impairment to desktop traffic')
@@ -448,6 +515,8 @@ def main():
     args = parser.parse_args()
     if args.native_tab_visibility and not args.firefox_executable:
         parser.error('--native-tab-visibility requires --firefox-executable')
+    if args.system_firefox_executable:
+        args.system_firefox_executable = args.system_firefox_executable.resolve(strict=True)
     if args.one_way_delay_ms < 0 or (args.bits_per_second is not None and args.bits_per_second <= 0):
         parser.error('link delay must be nonnegative and the bit rate must be positive')
     if args.shared_link and (not args.shape_desktop or args.bits_per_second is None):
@@ -692,6 +761,11 @@ def main():
                     else:
                         exercise(root, desk, browser, source, destination, commands, log, record, firefox,
                                  args.native_tab_visibility)
+                        if args.system_firefox_executable:
+                            browser.browser.close()
+                            exercise_system_firefox(root, browser, args.system_firefox_executable,
+                                                   link or (run/'remote-url').read_text().strip(),
+                                                   destination, control, log, record)
             finally:
                 if desk is not None:
                     result['browser_connection_events'] = list(desk.connection_events)
