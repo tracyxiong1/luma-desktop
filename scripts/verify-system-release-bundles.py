@@ -111,10 +111,9 @@ def main():
         package = packages['screencast']
         deps = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package['archive'], 'Depends'], text=True)
         dependencies = deps.strip().split(', ')
-        assert {'libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)', 'libsystemd0',
+        assert {'libglib2.0-0 (>= 2.70.0)', 'libsystemd0',
                 'libxkbcommon-x11-0', 'liblzo2-2', 'libsasl2-2', 'x11-xserver-utils'} <= set(dependencies)
         assert len(dependencies) == len(set(dependencies))
-        record('the ScreenCast package declares its host ABI dependencies', depends=dependencies)
 
         dpkg('--install', packages['launcher-final']['archive'], package['archive'])
         assert installed('launcher-final') and installed('screencast')
@@ -122,6 +121,9 @@ def main():
         assert sha(library/'launcher/releasectl.py') == sha(ROOT/'scripts/releasectl.py')
         ref, path, manifest = release('screencast')
         assert manifest['screencast']
+        libc = 'libc6 (>= 2.36)' if 'portal' in manifest else 'libc6 (>= 2.34)'
+        assert libc in dependencies
+        record('the ScreenCast package declares its host ABI dependencies', depends=dependencies)
         assert cli('activate', ref)['active'] == ref
         result['bundle'] = manifest
         record('dpkg installs the launcher and the sealed package and the user activates the system version')
