@@ -112,9 +112,10 @@ def main():
         if sys.argv[1:] == ['--validate-folder']:
             content = ContentIntent.parse(request)
             if not content.folder or content.terminal_folder:
-                raise EntryError('Files can open one local folder')
+                raise EntryError('Files can open local folders')
             content.validate_files()
-            print(json.dumps(dict(path=normalize_uri(content.uris[0])[1]), ensure_ascii=True), flush=True)
+            paths = [normalize_uri(uri)[1] for uri in content.uris]
+            print(json.dumps(dict(path=paths[0], paths=paths), ensure_ascii=True), flush=True)
             return
         if isinstance(request,dict) and set(request)=={'dock_drop'}:
             print(json.dumps(resolve_dock_drop(request['dock_drop']), ensure_ascii=True), flush=True)

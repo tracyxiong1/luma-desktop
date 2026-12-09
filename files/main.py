@@ -269,7 +269,7 @@ class Browser(QAbstractListModel):
     EntryRole = int(Qt.UserRole) + 1
 
     def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
-                 favorites=None, initial_tab=None):
+                 favorites=None, initial_tab=None, extra_folders=()):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
@@ -284,8 +284,9 @@ class Browser(QAbstractListModel):
             tabs, self._active = saved
             self._tabs = [Tab.from_state(identity, state) for identity, state in enumerate(tabs, 1)]
         else:
-            self._active = 0
-            self._tabs = [Tab(1, [self.initial])]
+            folders = [self.initial, *(os.path.abspath(os.path.expanduser(path)) for path in extra_folders)]
+            self._tabs = [Tab(identity, [path]) for identity, path in enumerate(folders, 1)]
+            self._active = len(self._tabs) - 1
             if reveal is not None:
                 self.current.hidden = reveal[0].startswith('.')
                 self.current.saved_selection = SelectionState((reveal,), reveal, reveal)
@@ -1763,21 +1764,29 @@ class Browser(QAbstractListModel):
         self.open_tab(self.current.path)
 
     def open_tab(self, path):
-        if self._closing: return False
-        if len(self._tabs) >= MAX_TABS:
+        return self.open_tabs([path])
+
+    def open_tabs(self, paths):
+        if self._closing or not paths:
+            return False
+        if len(self._tabs) + len(paths) > MAX_TABS:
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return False
-        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]))
+        tabs = [Tab(identity, [path]) for identity, path in enumerate(paths, self._next_id)]
+        self.insert_tabs(len(self._tabs), tabs)
         return True
 
     def insert_tab(self, index, tab):
+        self.insert_tabs(index, [tab])
+
+    def insert_tabs(self, index, tabs):
         self.cancel()
         self.beginResetModel()
-        tab.loading = True
-        self._tabs.insert(index, tab)
-        self._next_id += 1
-        self._active = index
+        tabs[-1].loading = True
+        self._tabs[index:index] = tabs
+        self._next_id += len(tabs)
+        self._active = index + len(tabs) - 1
         self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
@@ -2062,9 +2071,9 @@ class FilesWindows(QObject):
                 browser.tasks.receive_journal(journal)
 
     def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False,
-             before_show=None):
+             before_show=None, extra_folders=()):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
-                          reveal=reveal, favorites=self.favorites, initial_tab=initial_tab)
+                          reveal=reveal, favorites=self.favorites, initial_tab=initial_tab, extra_folders=extra_folders)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         engine.addImageProvider('file-thumbnails', ThumbnailImages(self.thumbnails))
@@ -2278,17 +2287,19 @@ def main():
     startup_view = parser.add_mutually_exclusive_group()
     startup_view.add_argument('--trash', action='store_true')
     startup_view.add_argument('--new-window', action='store_true', help='open a fresh Files window in Home')
-    parser.add_argument('folder', nargs='?')
+    parser.add_argument('folders', nargs='*')
     args = parser.parse_args()
-    if args.directory is not None and args.folder is not None:
-        parser.error('Choose one folder')
-    directory = args.directory if args.directory is not None else args.folder
-    if (args.trash or args.new_window) and (directory is not None or args.reveal_selection is not None):
-        parser.error('Choose Trash, a new Home window, or a folder')
+    if args.directory is not None and args.folders:
+        parser.error('Use either --directory or positional folders')
+    folders = [args.directory] if args.directory is not None else args.folders
+    if len(folders) > MAX_TABS:
+        parser.error(f'Choose at most {MAX_TABS} folders')
+    if (args.trash or args.new_window) and (folders or args.reveal_selection is not None):
+        parser.error('Choose Trash, a new Home window, or folders')
     reveal = None
     if args.reveal_selection is not None:
-        if directory is None:
-            parser.error('Revealing a file requires a folder')
+        if len(folders) != 1:
+            parser.error('Revealing a file requires exactly one folder')
         try:
             reveal = read_selected_entry(json.loads(args.reveal_selection))
         except (ValueError, UnicodeError):
@@ -2303,14 +2314,15 @@ def main():
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
     state_home = os.environ.get('XDG_STATE_HOME')
-    if not (args.trash or args.new_window) and directory is None and mode in ('save', 'restore') and state_home:
+    if not (args.trash or args.new_window or folders) and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
-    initial = directory if directory is not None else str(Path.home())
+    initial = folders[0] if folders else str(Path.home())
     windows = FilesWindows(appearance, outputs, tab_session)
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
         for slot in slots:
-            if not windows.open(initial, slot, starting=True, reveal=reveal, start_in_trash=args.trash):
+            if not windows.open(initial, slot, starting=True, reveal=reveal, start_in_trash=args.trash,
+                                extra_folders=folders[1:]):
                 return 1
         return app.exec()
     finally:

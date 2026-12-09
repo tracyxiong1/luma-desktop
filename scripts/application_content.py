@@ -16,6 +16,7 @@ from desktop_catalog import EntryError,normalize_uri
 FIELDS=('dev','ino','mode','size','mtime','ctime')
 FOLDER_HANDLER = 'org.luma.Files.desktop'
 TERMINAL_HANDLER = 'org.luma.Terminal.desktop'
+MAX_FILES_TABS = 16
 
 
 class ContentValidationError(EntryError):
@@ -95,7 +96,10 @@ class ContentIntent:
         folder = version != 1
         sources=value['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
-        if folder and len(sources)!=1:raise EntryError('Choose one folder to open')
+        if folder and len(sources) != 1 and not (version == 2 and capability):
+            raise EntryError('Choose one folder to open')
+        if folder and len(sources) > MAX_FILES_TABS:
+            raise EntryError(f'Drop at most {MAX_FILES_TABS} folders at once')
         frozen = tuple(ContentSource.parse(item, directory=folder) for item in sources)
         reveal = grant = None
         if has_reveal:
@@ -116,7 +120,8 @@ class ContentIntent:
 
     @property
     def folder(self):
-        return len(self.sources) == 1 and self.sources[0].target is not None and stat.S_ISDIR(self.sources[0].target[2])
+        return bool(self.sources) and all(source.target is not None and stat.S_ISDIR(source.target[2])
+                                          for source in self.sources)
 
     def public(self):
         value = dict(version=2 if self.folder else 1, sources=[source.public() for source in self.sources])

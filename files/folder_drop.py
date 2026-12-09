@@ -91,13 +91,14 @@ class FolderDrop(QObject):
         def finish(success):
             if self.workers.get(key) is worker:
                 del self.workers[key]
-                path = None
+                paths = None
                 if success:
                     try:
-                        path = json.loads(bytes(worker.readAllStandardOutput())).get('path')
+                        paths = json.loads(bytes(worker.readAllStandardOutput())).get('paths')
                     except (ValueError, AttributeError):
                         pass
-                opened = isinstance(path, str) and browser.open_tab(path)
+                opened = (isinstance(paths, list) and bool(paths) and all(isinstance(path, str) for path in paths)
+                          and browser.open_tabs(paths))
                 self.library.files_folder_finished(target, request, int(opened))
             worker.deleteLater()
 

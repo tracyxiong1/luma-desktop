@@ -36,7 +36,8 @@ NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
-             card_file_feedback=False, unsupported_targets=False, capability_change=False, position='bottom'):
+             card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
+             position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -825,12 +826,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
 
     previous = drag([home/'Folders/Open me'], FOLDER_HANDLER)
     desk.send('mouseup', 1)
-    def opened_folder():
+    def opened_folder(previous_action=None):
         state = desk.state()
         assert not any(window['shell_panel'] == 'content_dialog' and window['visible']
                        for window in state['windows'])
         status = state.get('dock_folder_drop') or {}
-        if status.get('status') == 'opened':
+        if status.get('status') == 'opened' and status.get('action_id') != previous_action:
             return status
     assert wait(opened_folder, 'original Files window acknowledges the physical Dock drop')['window'] == files_id
     check_source(previous, True)
@@ -854,15 +855,73 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     assert launches() == original_count+1
     record('dropping an unsupported file into the existing Files target reports the type without opening a tab')
 
+    if multiple_folders:
+        folders = [home/'Folders/Open me', home/'Folders/Open too']
+        activate_source()
+        desk.send('key', 'ctrl+shift+Tab')
+        application.expect_tabs(run, [home/'Folders', home/'Pictures'], 0)
+        if x11_payload is None:
+            desk.send('key', 'ctrl+a')
+            wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source folders selected')
+        previous_action = desk.state()['dock_folder_drop']['action_id']
+        previous = drag(folders, FOLDER_HANDLER)
+        desk.send('mouseup', 1)
+        receipt = wait(lambda: opened_folder(previous_action), 'Files acknowledges both dropped folders')
+        assert receipt['window'] == files_id
+        check_source(previous, True)
+        application.expect_tabs(run, [home/'Folders', home/'Pictures', *folders], 3)
+        application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+        assert {w['id'] for w in application.windows(control, application.FILES)} == {files_id, sibling['id']}
+        assert launches() == original_count+1
+        wait(lambda: not review().get('request'), 'both folders open without a confirmation')
+        record('a single drop opens both folders in the original Files window and preserves both existing tab lists')
 
-def check_folder_identity(home, record):
+        if x11_payload is not None and pinned:
+            from application_content import MAX_FILES_TABS
+
+            too_many = [home/'Capacity'/str(number) for number in range(MAX_FILES_TABS-3)]
+            for path in too_many:
+                path.mkdir(parents=True)
+            previous = drag(too_many, FOLDER_HANDLER)
+            desk.send('mouseup', 1)
+            window, value = visible_review(FOLDER_HANDLER, False)
+            check_source(previous, True)
+            assert 'could not open the selection' in value['message']
+            application.expect_tabs(run, [home/'Folders', home/'Pictures', *folders], 3)
+            application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+            assert launches() == original_count+1
+            close_review(window, value)
+            record('an oversized drop leaves the original window unchanged when there are too few free tab slots')
+
+            for window_id in (sibling['id'], files_id):
+                window_menu(window_id, operation='close')
+                wait(lambda: all(w['id'] != window_id for w in application.windows(control, application.FILES)),
+                     'the original Files window closes')
+            window_menu(x11_id)
+            previous = drag(folders, FOLDER_HANDLER)
+            desk.send('mouseup', 1)
+            window, value = visible_review(FOLDER_HANDLER, True)
+            check_source(previous, True)
+            assert value['files'].splitlines() == list(map(str, folders))
+            assert launches() == original_count+1
+            desk.click(window, value['ui']['open'])
+            def new_window():
+                opened = application.windows(control, application.FILES)
+                return opened[0] if len(opened) == 1 else None
+            fresh = wait(new_window, 'the reviewed batch launches one Files window')
+            assert fresh['id'] not in (files_id, sibling['id']) and launches() == original_count+2
+            application.expect_tabs(run, folders, 1)
+            record('the pinned Files entry with no window opens both reviewed folders in one new window')
+
+
+def check_folder_identity(home, record, product, *, multiple_folders):
     from application_content import FIELDS, current_identity
 
     folder = home/'Replaceable folder'
     folder.mkdir()
     identity = dict(zip(FIELDS, current_identity(folder.stat())))
     intent = dict(version=2, sources=[dict(uri=folder.as_uri(), identity=identity, target_identity=identity)])
-    command = [sys.executable, str(ROOT/'scripts/content_open_worker.py'), '--validate-folder']
+    command = [sys.executable, str(product/'scripts/content_open_worker.py'), '--validate-folder']
 
     def validate():
         result = subprocess.run(command, input=json.dumps(intent)+'\n', capture_output=True,
@@ -875,6 +934,19 @@ def check_folder_identity(home, record):
     result = validate()
     assert result['status'] == 'error' and 'changed' in result['message']
     record('the receiving Files worker rejects a replacement directory with the same path')
+    if multiple_folders:
+        stable = home/'Stable folder'
+        stable.mkdir()
+        def source(path):
+            identity = dict(zip(FIELDS, current_identity(path.stat())))
+            return dict(uri=path.as_uri(), identity=identity, target_identity=identity)
+        intent.update(sources=[source(stable), source(folder)], dock_drop_capability='a'*64)
+        assert validate()['paths'] == [str(stable), str(folder)]
+        folder.rename(home/'Removed folder')
+        folder.mkdir()
+        result = validate()
+        assert result['status'] == 'error' and 'changed' in result['message'] and 'paths' not in result
+        record('a stale directory in the batch prevents even the unchanged directory from being handed to Files')
 
 
 def main():
@@ -892,6 +964,7 @@ def main():
                         help='check rejection for apps without declared file types or file arguments')
     parser.add_argument('--capability-change', action='store_true',
                         help='change MIME declarations during a drag and again during review')
+    parser.add_argument('--multiple-folders', action='store_true', help='offer several folders in one Dock drag')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -935,6 +1008,8 @@ def main():
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
     (home/'Incoming/02-file.txt').write_text('Dropped text two')
     (home/'Folders/Open me').mkdir(parents=True)
+    if args.multiple_folders:
+        (home/'Folders/Open too').mkdir()
     (home/'Pictures').mkdir()
     Image.new('RGB',(16,16),'blue').save(home/'Pictures/example.png')
     paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
@@ -949,6 +1024,7 @@ def main():
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
                   unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
+                  multiple_folders=args.multiple_folders,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -967,7 +1043,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        check_folder_identity(home, record)
+        check_folder_identity(home, record, product, multiple_folders=args.multiple_folders)
         flags = ['--profile', args.profile]
         if x11_payload is not None:
             flags.append('--with-x11')
@@ -988,7 +1064,7 @@ def main():
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
-                             position=args.dock_position)
+                             multiple_folders=args.multiple_folders, position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

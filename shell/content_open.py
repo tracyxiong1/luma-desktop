@@ -415,7 +415,7 @@ class ContentOpen(QObject):
                     self.cancel()
                     return
                 if state.get('status') in ('unavailable', 'rejected'):
-                    self.refuse_folder_drop('Files could not open this folder in the original window.')
+                    self.refuse_folder_drop('Files could not open the selection in the original window.')
         if not self.item_origin and self.dock_drop is None and not any(row['desktop_id']=='org.luma.Files.desktop'and row.get('pid')==self.peer_pid for row in self.desktop._directory.launches):self.cancel();return
         if self.dock_drop is not None and self.rows and not self.accepted_instance and not self.dock_target_is_current():
             self.desktop.cancel_launches(lambda owner:bool(owner.content),'content_request_changed')

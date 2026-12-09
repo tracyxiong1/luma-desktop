@@ -10,10 +10,10 @@ import uuid
 from PySide6.QtCore import QObject, Signal
 
 from application_content import FIELDS, file_identity
+from application_content import MAX_FILES_TABS as MAX_TABS
 from profile_record import read_private_json, write_private_json
 
 
-MAX_TABS = 16
 MAX_WINDOWS = 8
 MAX_PATH_BYTES = 4096
 MAX_HISTORY_ENTRIES = 512

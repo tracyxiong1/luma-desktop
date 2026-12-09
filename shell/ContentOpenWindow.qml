@@ -108,7 +108,7 @@ Window {
             visible: !root.shortLayout && !root.controller.dockAppName
             text: root.controller.terminalFolder ? qsTr("Open a new Terminal window in this folder.")
                 : root.controller.revealingItem ? "Open the containing folder and select this item."
-                : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."
+                : root.controller.folder ? "Open the selection in Files." : "Choose an application for these files."
             wrapMode: Text.WordWrap
             color: theme.tokens.colors.text
         }
@@ -124,7 +124,7 @@ Window {
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
                 selectByMouse: true
-                Accessible.name: root.controller.revealingItem ? "Selected item" : root.controller.folder ? "Selected folder" : "Selected files"
+                Accessible.name: root.controller.revealingItem ? "Selected item" : root.controller.folder ? "Selected folders" : "Selected files"
             }
         }
         ListView {

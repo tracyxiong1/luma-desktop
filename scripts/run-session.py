@@ -1239,7 +1239,7 @@ def launch_generation(parser, args, core_recovery=None):
             if key in qt_base_environment
         ], 'LUMA_SHELL_INPUT_RECEIPTS=1', str(ROOT / '.local/venv/bin/python'), str(ROOT / 'files/main.py')]
         install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Files.desktop', 'Files',
-            files_command, visible=True, app_ids=['org.luma.Files'], file_argument=True, mime_types=['inode/directory'],
+            files_command, visible=True, app_ids=['org.luma.Files'], file_arguments=True, mime_types=['inode/directory'],
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png',
             desktop_actions=[
                 ('NewWindow', 'New Window', [*files_command, '--new-window']),
