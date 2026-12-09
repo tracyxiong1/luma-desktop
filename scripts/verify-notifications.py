@@ -1181,34 +1181,72 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     clear_app = 'Clear Fixture A history'
     send('mousemove', *point('Quiet source A latest', 'label'), 'click', 4, 'click', 4, 'click', 4)
 
-    def visible_group_button(name=clear_app):
-        button = a11y.find(name, 'push button')
-        quiet = a11y.find('Do Not Disturb', 'check box')
-        if button and quiet and button['rect'][1] >= quiet['rect'][1] + quiet['rect'][3]:
-            return point(name, 'push button')
+    def aim_group_button(name):
+        opening = open_center()
+        assert opening
+        path = None
+        aimed = None
+        aimed_since = 0
+        moves = 0
 
-    target = wait(visible_group_button, 'the group clear button is scrolled below the fixed header')
-    send('mousemove', *target)
-    wait(lambda: point(clear_app, 'push button') == target, 'the app history button stays under the pointer')
+        def settled_target():
+            nonlocal path, aimed, aimed_since, moves
+            assert open_center() == opening, 'The original notification center has closed'
+            showing = {(node['name'], node['role']): node for node in a11y.snapshot()
+                       if not node.get('error') and {'showing', 'visible'} <= set(node['states'])}
+            button = showing.get((name, 'push button'))
+            quiet = showing.get(('Do Not Disturb', 'check box'))
+            if not button or not quiet:
+                aimed = None
+                return None
+            x, y, width, height = button['rect']
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            if (not popup or y < quiet['rect'][1] + quiet['rect'][3]
+                    or y + height > popup['y'] + popup['height']
+                    or x < popup['x'] or x + width > popup['x'] + popup['width']):
+                aimed = None
+                return None
+            if path is None:
+                path = button['path']
+            assert button['path'] == path, 'The original notification group button changed'
+            scale = state()['outputs'][0]['scale']
+            target = round((x + width/2)*scale), round((y + height/2)*scale)
+            if target != aimed:
+                # Wheel scrolling can continue after the row first enters view.
+                # Move without pressing until the original button has settled.
+                send('mousemove', *target)
+                aimed, aimed_since = target, time.monotonic()
+                moves += 1
+                return None
+            if time.monotonic() - aimed_since >= .15:
+                return target
+
+        target = wait(settled_target, f'{name} settles under the pointer in the original notification center')
+        return target, moves
+
+    target, clear_pointer_moves = aim_group_button(clear_app)
     send('mousedown', 1)
     try:
-        wait(lambda: captured_press(a11y, clear_app), 'the app history button holds the original pointer intent')
-    except AssertionError as error:
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center-clear-press.png',
-                desk.session['host_window'])
-        raise AssertionError((target, a11y.find(clear_app, 'push button'), center())) from error
-    while_held = await notify('A record closed during the held clear', app='Fixture A')
-    await close(while_held)
-    await event(('NotificationClosed', while_held, 3))
-    a11y.node('A record closed during the held clear', 'label')
-    a11y.node(clear_app, 'push button', focused=True)
-    send('mouseup', 1)
+        try:
+            wait(lambda: captured_press(a11y, clear_app), 'the app history button holds the original pointer intent')
+        except AssertionError as error:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center-clear-press.png',
+                    desk.session['host_window'])
+            raise AssertionError((target, a11y.find(clear_app, 'push button'), center())) from error
+        while_held = await notify('A record closed during the held clear', app='Fixture A')
+        await close(while_held)
+        await event(('NotificationClosed', while_held, 3))
+        a11y.node('A record closed during the held clear', 'label')
+        a11y.node(clear_app, 'push button', focused=True)
+    finally:
+        send('mouseup', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'the original group press is released')
     await asyncio.sleep(.10)
     a11y.node('Quiet source A', 'label')
     a11y.node('A record closed during the held clear', 'label')
     a11y.node('Quiet source B', 'label')
-    record('a new closed record invalidates the held app history action and keeps the group button focused')
+    record('a new closed record invalidates the held app history action and keeps the group button focused',
+           pointer_moves=clear_pointer_moves)
 
     leave_center()
     open_mouse()
@@ -1239,9 +1277,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node(dismiss_app, 'push button')
     send('key', 'Home')
     send('mousemove', *point('Second live alert', 'label'), 'click', 4, 'click', 4, 'click', 4)
-    target = wait(lambda: visible_group_button(dismiss_app), 'the live group action is visible beneath the header')
-    send('mousemove', *target)
-    wait(lambda: point(dismiss_app, 'push button') == target, 'the original group action is under the pointer')
+    _, dismiss_pointer_moves = aim_group_button(dismiss_app)
     send('mousedown', 1)
     try:
         wait(lambda: captured_press(a11y, dismiss_app), 'the live group action records the original press')
@@ -1254,11 +1290,11 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     for title in ('First live alert', 'Second live alert', 'Arrived during grouped dismissal'):
         a11y.node(title, 'label')
     assert all(('NotificationClosed', identity, 2) not in signals for identity in (first, second, third))
-    record('an arrival invalidates a held group dismissal without removing any original or new alert')
+    record('an arrival invalidates a held group dismissal without removing any original or new alert',
+           pointer_moves=dismiss_pointer_moves)
 
-    target = wait(lambda: visible_group_button(f'Collapse {app} notifications'),
-                  'the group can be collapsed without leaving its own header')
-    send('mousemove', *target, 'click', 1)
+    aim_group_button(f'Collapse {app} notifications')
+    send('click', 1)
     a11y.node(f'Expand {app} notifications', 'push button', focused=True)
     if desk.remote:
         a11y.press(dismiss_app, 'push button')
