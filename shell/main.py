@@ -33,6 +33,7 @@ from actions import ActionError, DockActions, U64_MAX, identity_string, canonica
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, PROVIDER, icon_url
 from application_content import FOLDER_HANDLER
+from dock_trash import DockTrash
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
@@ -738,6 +739,7 @@ class Desktop(QObject):
         QGuiApplication.instance().aboutToQuit.connect(self._gtk_menu.shutdown)
         self._directory = ApplicationDirectory(self.token, self)
         self._content_open = ContentOpen(self)
+        self._dock_trash = DockTrash(self)
         self._file_search.changed.connect(self._directory.search_changed)
         self._file_search.scopeReduced.connect(self.file_search_scope_reduced)
         QGuiApplication.instance().aboutToQuit.connect(self._file_search.close)
@@ -759,6 +761,10 @@ class Desktop(QObject):
 
     @Property(QObject, constant=True)
     def contentOpen(self):return self._content_open
+
+    @Property(QObject, constant=True)
+    def dockTrash(self):
+        return self._dock_trash
 
     @Property(QObject, constant=True)
     def gtkMenu(self):
@@ -1319,6 +1325,8 @@ class Desktop(QObject):
                     self._clipboard_history.reply(message)
                 elif command in ('dock_folder_reserve', 'dock_folder_deliver'):
                     self._content_open.folder_core_reply(command, message)
+                elif command == 'dock_trash_accept':
+                    self._dock_trash.reply(message)
                 elif command in ('preview_action','workspace_action','system_action'):
                     try:
                         if command == 'system_action':
@@ -1464,7 +1472,8 @@ class Desktop(QObject):
                 launch_actions=self._launch_actions.snapshot(),
                 popup_authority=self._popups.snapshot(), top_panel=self._top_panel_ui,
                 control_services_initialized=self._control_services is not None,
-                content_open=self._content_open.snapshot(), desktop_items_ui=self._desktop_items_ui,
+                content_open=self._content_open.snapshot(), dock_trash=self._dock_trash.snapshot(),
+                desktop_items_ui=self._desktop_items_ui,
                 desktop_calendar_ui=self._desktop_calendar_ui)
             temporary.write_text(json.dumps(diagnostic))
             temporary.replace(destination)

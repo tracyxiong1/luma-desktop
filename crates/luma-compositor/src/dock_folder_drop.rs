@@ -279,7 +279,10 @@ impl Luma {
             .as_str()
             .filter(|value| crate::placement_protocol::valid_identity(value))
             .ok_or("invalid_folder_drop_action")?;
-        if request["command"] == "dock_folder_reserve" {
+        if matches!(
+            request["command"].as_str(),
+            Some("dock_folder_reserve" | "dock_trash_accept")
+        ) {
             let (released_origin, age) = self
                 .dock_folder_drop
                 .release
@@ -287,6 +290,9 @@ impl Luma {
                 .ok_or("drop_release_unavailable")?;
             if released_origin != origin || age.elapsed() >= RELEASE_TTL {
                 return Err("drop_release_unavailable");
+            }
+            if request["command"] == "dock_trash_accept" {
+                return Ok(());
             }
             let application = decimal(&request["application"])?;
             let window_id = self

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from urllib.parse import unquote
 
 from PIL import Image, ImageChops
 
@@ -32,12 +33,13 @@ application, helpers = documents.recovery, documents.helpers
 THUMBNAIL_APP = 'org.luma.DockThumbnailProbe'
 NO_FILE_MIME = 'org.luma.DockNoFileMime.desktop'
 NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
+TRASH = 'trash'
 
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
-             position='bottom'):
+             trash_drop=False, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -101,7 +103,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         keys = {f"minimized:{w['id']}" for w in previews}
         wait(lambda: keys <= {item['key'] for item in shell()['switcher_ui']['dock_controls']},
              'two separate minimized entries follow the final application')
-    reader = desk.open_app('Document Reader', documents.APP, desktop_id=documents.DESKTOP)
+    reader = None if trash_drop else desk.open_app('Document Reader', documents.APP, desktop_id=documents.DESKTOP)
     if auto_hide:
         reveal_dock()
     source = desk.open_app('Files', application.FILES)
@@ -163,12 +165,16 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 round((window['y']-offset['y']+box['y']+box['height']/2)*scale))
 
     def drop_box(row):
-        if pinned and row['desktop_id'] == documents.DESKTOP:
+        if pinned and row.get('desktop_id') == documents.DESKTOP:
             return row['pin_grip']
         return row['geometry']
 
     def dock_button(desktop_id, *, active=False):
         ui = shell().get('switcher_ui', {})
+        if desktop_id == TRASH:
+            if active and not ui.get('trash_drop_active'):
+                return None
+            return next((row for row in ui.get('dock_controls', ()) if row['key'] == TRASH and row['in_view']), None)
         area = ui.get('dock_area', {})
         for row in ui.get('dock_buttons', []):
             if row['desktop_id'] != desktop_id or not row['geometry']['visible']:
@@ -181,6 +187,9 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 return row
 
     def reveal_drop_target(dock, desktop_id):
+        if desktop_id == TRASH:
+            return wait(lambda: dock_button(TRASH), 'the dedicated Trash tile is visible')
+
         def current():
             ui = shell()['switcher_ui']
             row = next((row for row in ui['dock_buttons'] if row['desktop_id'] == desktop_id), None)
@@ -427,6 +436,80 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     folder = home/'Incoming'
     first = folder/'01-文档.txt'
     second = folder/'02-file.txt'
+    if trash_drop:
+        directory = folder/'03-folder'
+        link = folder/'04-link'
+        original = home/'Outside.txt'
+        original.write_text('Link target stays in its original location')
+        directory.mkdir()
+        (directory/'Contents.txt').write_text('Nested payload')
+        link.symlink_to(original)
+        paths = [first, second, directory, link]
+        inodes = {path: path.lstat().st_ino for path in paths}
+        if x11_payload is None:
+            navigate(folder)
+            desk.send('key', 'ctrl+a')
+            wait(lambda: len(application.files_state(run)['selected_rows']) == len(paths), 'all four local items are selected')
+        else:
+            activate_source()
+            desk.send('key', 'ctrl+q')
+            wait(lambda: not application.windows(control, application.FILES), 'Files is stopped before the XDND offer')
+            window_menu(x11_id)
+
+        reply = control.request('dock_trash_accept', action_id='f'*32)
+        assert reply['status'] == 'rejected' and reply['reason'] == 'shell_not_registered'
+        record('an ordinary control peer cannot consume a Dock Trash drop')
+
+        previous = drag(paths, TRASH)
+        desk.send('key', 'Escape', 'mouseup', 1)
+        wait(lambda: not dock_button(TRASH, active=True), 'Escape retires the Trash target')
+        check_source(previous, False)
+        assert all(os.path.lexists(path) for path in paths) and not shell()['dock_trash'].get('state')
+        record('Escape leaves every source in place and never starts a Trash task')
+
+        if desk.remote and x11_payload is not None:
+            previous = drag(paths, TRASH)
+            desk.remote.close(control)
+            wait(lambda: not dock_button(TRASH, active=True), 'retiring the remote input lease clears the Trash target')
+            check_source(previous, False)
+            assert all(os.path.lexists(path) for path in paths) and not shell()['dock_trash'].get('state')
+            reconnect_pointer()
+            record('retiring an authenticated held drag leaves the files and queue alone')
+
+        count = launches()
+        previous = drag(paths, TRASH)
+        desk.send('mouseup', 1)
+        check_source(previous, True)
+        result = wait(lambda: (value := shell()['dock_trash']).get('state') == 'completed' and value,
+                      'the actual Dock drop completes a Files Trash batch')
+        assert result['moved'] == result['total'] == len(paths) and launches() == count
+        if x11_payload is not None:
+            assert not application.windows(control, application.FILES)
+        assert all(not os.path.lexists(path) for path in paths) and original.is_file()
+        trash = base/'profile/data/Trash'
+        moved = {}
+        for info in (trash/'info').glob('*.trashinfo'):
+            original_path = next(unquote(line[5:]) for line in info.read_text().splitlines() if line.startswith('Path='))
+            moved[Path(original_path)] = trash/'files'/info.stem
+        assert set(moved) == set(paths)
+        assert {path: moved[path].lstat().st_ino for path in paths} == inodes
+        assert moved[link].is_symlink() and (moved[directory]/'Contents.txt').read_text() == 'Nested payload'
+        record('the real drop moves the mixed selection to Trash with original paths, inodes and link target preserved')
+
+        files = activate_source() if x11_payload is None else desk.open_app('Files', application.FILES)
+        desk.control_click('files-state.json', application.FILES, 'queueButton')
+        undo = wait(lambda: next((row['geometry'] for row in application.files_state(run)['ui']['batchButtons']
+                                  if row['name'] == 'undo-batch-'+result['batch']), None),
+                    'Files Queue offers Undo completed for the Dock batch')
+        desk.click(files, undo)
+        wait(lambda: all(os.path.lexists(path) for path in paths) and any(
+            row['id'] == result['batch'] and row['state'] == 'undone' for row in application.files_state(run)['batches']),
+            'the actual Files Undo returns the whole batch')
+        assert {path: path.lstat().st_ino for path in paths} == inodes and not list((trash/'info').iterdir())
+        assert link.is_symlink() and original.read_text() == 'Link target stays in its original location'
+        record('Undo completed restores the entire Dock batch to its original paths and retires Trash metadata')
+        return
+
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source files selected')
@@ -982,6 +1065,7 @@ def main():
     parser.add_argument('--capability-change', action='store_true',
                         help='change MIME declarations during a drag and again during review')
     parser.add_argument('--multiple-folders', action='store_true', help='offer several folders in one Dock drag')
+    parser.add_argument('--trash-drop', action='store_true', help='move local files to Trash from the dedicated Dock tile and undo the batch')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -1032,6 +1116,7 @@ def main():
     paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
+             'shell/dock_trash.py', 'files/file_queue.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
@@ -1041,7 +1126,7 @@ def main():
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
                   unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
-                  multiple_folders=args.multiple_folders,
+                  multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -1081,7 +1166,7 @@ def main():
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
-                             multiple_folders=args.multiple_folders, position=args.dock_position)
+                             multiple_folders=args.multiple_folders, trash_drop=args.trash_drop, position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

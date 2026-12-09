@@ -590,7 +590,7 @@ ApplicationWindow {
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_magnification: theme.dockMagnification,
             dock_separate_minimized: theme.dockSeparateMinimized,
-            dock_controls: controls,
+            dock_controls: controls, trash_drop_active: trashDrop.containsDrag,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
@@ -4440,8 +4440,10 @@ ApplicationWindow {
                 Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
                 padding: 0
                 Accessible.name: qsTr("Trash")
-                ToolTip.text: Accessible.name
-                ToolTip.visible: hovered && enabled
+                Accessible.description: desktop.dockTrash.message || qsTr("Drop files here to move them to Trash")
+                ToolTip.text: desktop.dockTrash.message || Accessible.name
+                ToolTip.visible: enabled && !trashDrop.containsDrag
+                    && (hovered || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
                 ToolTip.delay: 500
                 readonly property string windowTarget: desktop.dockTrashTarget
                 readonly property string launchTarget: "org.luma.Files.desktop"
@@ -4470,6 +4472,34 @@ ApplicationWindow {
                         Rectangle { x: parent.width * 0.14; y: parent.height * 0.42; width: parent.width * 0.72;
                             height: parent.height * 0.58; radius: 2; color: "transparent"; border.width: 1.5; border.color: parent.ink }
                     }
+                }
+                DropArea {
+                    id: trashDrop
+                    anchors.fill: parent
+                    enabled: trashButton.visible && trashButton.enabled
+                    onEntered: drag => {
+                        if (!desktop.dockTrash.busy && shellWindow.offersDockFiles(drag)) drag.accept(Qt.CopyAction)
+                        else drag.accepted = false
+                    }
+                    onDropped: drop => {
+                        const binding = "application/x-luma-desktop-file-copy+json"
+                        const desktopCopy = drop.formats.indexOf(binding) >= 0
+                        if (shellWindow.offersDockFiles(drop) && desktop.dockTrash.drop(
+                                drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
+                                desktopCopy ? drop.getDataAsArrayBuffer(binding) : new ArrayBuffer(0)))
+                            drop.accept(Qt.CopyAction)
+                        else drop.accepted = false
+                    }
+                    onContainsDragChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: trashDrop.containsDrag
+                    color: "transparent"
+                    border.width: 2
+                    border.color: theme.tokens.colors.focus
+                    radius: theme.tokens.radius.small
+                    Accessible.ignored: true
                 }
                 onPressed: {
                     cancelAction()

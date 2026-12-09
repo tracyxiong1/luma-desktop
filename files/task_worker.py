@@ -1366,6 +1366,35 @@ def queue_snapshot(directory, page=None):
         return file_queue.history_view(directory, idle=True, page=page)
 
 
+def prepare_dock_trash(request, channel, directory):
+    import file_queue
+    from trash_entries import trash_roots
+
+    items = request['items']
+    if not isinstance(items, list) or not 1 <= len(items) <= 64:
+        raise ValueError('Select between 1 and 64 items to move to Trash.')
+    protected = [directory.resolve(), *(root.resolve() for root, _, _ in trash_roots())]
+    selected = {}
+    for item in items:
+        channel.poll()
+        path = Path(absolute_item(item['source']))
+        if path in selected or any(path.is_relative_to(root) or root.is_relative_to(path) for root in protected):
+            raise ValueError('This drop contains a duplicate item or a protected folder.')
+        current = identity(path)
+        if item.get('source_identity', current) != current:
+            raise ValueError('A dropped item changed. Select it again.')
+        selected[path] = dict(source=str(path), source_identity=current)
+    if any(parent in selected for path in selected for parent in path.parents):
+        raise ValueError('Drop either a folder or its contents at one time.')
+    # The process that reserves dispatch also runs the batch. An interrupted
+    # worker leaves a recoverable queue entry without holding the next slot.
+    owner = os.getpid()
+    batch_id = request['id']
+    file_queue.enqueue(dict(id=batch_id, parent_pid=owner, schedule=True, file_operation='trash',
+                            items=list(selected.values())), channel, directory)
+    return dict(operation='run_batch', target_id=batch_id, parent_pid=owner, sample_progress=True)
+
+
 def main():
     channel=Channel();request=None
     while request is None:
@@ -1417,6 +1446,8 @@ def main():
         return 0
     lock=(directory/'.lock').open('a');locked=False
     try:
+        if request['operation'] == 'dock_trash':
+            request = prepare_dock_trash(request, channel, directory)
         if request['operation'] == 'run_batch':
             import file_queue
             locked = file_queue.wait_for_dispatch(request, channel, directory, lock)
