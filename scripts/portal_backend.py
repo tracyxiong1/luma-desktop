@@ -88,8 +88,10 @@ def request_data(message):
 
 
 class Backend:
-    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None):
+    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None,
+                 *, with_document_portal=False):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
+        self.with_document_portal = with_document_portal
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
@@ -137,6 +139,18 @@ class Backend:
             interface=DOCUMENTS, member=member, signature='s', body=[value]))
         if reply.message_type == MessageType.METHOD_RETURN and reply.signature == reply_signature:
             return reply.body
+        return None
+
+    async def document_owner(self):
+        try:
+            async with asyncio.timeout(1):
+                reply = await self.bus.call(Message(destination='org.freedesktop.DBus',
+                    path='/org/freedesktop/DBus', interface='org.freedesktop.DBus',
+                    member='GetNameOwner', signature='s', body=[DOCUMENTS]))
+        except (OSError, TimeoutError):
+            return None
+        if reply.message_type == MessageType.METHOD_RETURN and reply.signature == 's':
+            return reply.body[0]
         return None
 
     async def scoped_chooser_hints(self, app_id, hints):
@@ -329,6 +343,8 @@ class Backend:
             if handle in self.active:raise ValueError('The request handle is already active')
             value=dict(sender=message.sender,cancelled=False);self.active[handle]=value;self.record()
             try:
+                needs_document_export = self.with_document_portal and bool(request['app_id'])
+                document_owner = await self.document_owner() if needs_document_export else None
                 if request['app_id']:
                     # A frontend may translate path hints before handing them
                     # over. Require an independent grant for their host path.
@@ -365,6 +381,15 @@ class Backend:
                 await process.wait()
                 result=dict(response=1,results={})if value['cancelled']else json.loads(data)
                 if process.returncode and not value['cancelled']:raise ValueError('The chooser stopped before returning a result')
+                if result['response'] == 0 and needs_document_export:
+                    # The frontend exports the selection after the backend
+                    # returns. An unavailable or replaced store cannot complete
+                    # a grant for this request's original document view.
+                    same_owner = document_owner and await self.document_owner() == document_owner
+                    if value['cancelled']:
+                        result = dict(response=1, results={})
+                    elif not same_owner:
+                        result = dict(response=2, results={})
                 values=result['results'];reply={}
                 for key,signature in [('uris','as'),('choices','a(ss)'),('current_filter','(sa(us))'),('writable','b')]:
                     if key in values:reply[key]=Variant(signature,values[key])
@@ -497,14 +522,16 @@ class Backend:
         return False
 
 
-async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir):
+async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir,
+                *, with_document_portal=False):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
     if screenshot:
         await screenshot.register_backend(lifetime)
     bus=await MessageBus(negotiate_unix_fd=True).connect()
-    backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir)
+    backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir,
+                    with_document_portal=with_document_portal)
     bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
@@ -541,6 +568,7 @@ def main():
     parser.add_argument('--screenshot-fd', type=int)
     parser.add_argument('--open-uri-fd', type=int)
     parser.add_argument('--frontend-executable', type=Path)
+    parser.add_argument('--document-portal', action='store_true', help='require the original document store for scoped selections')
     parser.add_argument('--screen-text', action='store_true')
     parser.add_argument('--screencast-fd', type=int)
     parser.add_argument('--screencast-dir', type=Path)
@@ -559,7 +587,8 @@ def main():
     reader, writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
-                          args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir))
+                          args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir,
+                          with_document_portal=args.document_portal))
     finally:
         os.close(writer)
         os.close(reader)
