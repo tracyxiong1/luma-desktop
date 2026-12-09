@@ -18,7 +18,7 @@ import tempfile
 from unittest.mock import patch
 
 from release_archive import pack, unpack
-from releasectl import copy_sealed_chromium_file, fingerprint, remove_worktree
+from releasectl import copy_sealed_chromium_file, fingerprint, remove_worktree, reuse_sealed_runtime
 from validation import wait
 
 
@@ -83,6 +83,33 @@ def verify_shared_chromium_files(base):
     restored.mkdir()
     unpack(archive, sha(archive), restored)
     assert fingerprint(restored) == expected and not (restored/'chrome').samefile(target/'chrome')
+
+
+def verify_matching_runtime_files(base):
+    source, target = base/'runtime-source', base/'runtime-target'
+    for bundle in (source, target):
+        local = bundle/'.local'
+        local.mkdir(parents=True)
+        for name in ('matching', 'changed', 'mode', 'fallback'):
+            (local/name).write_bytes(b'abc')
+        (local/'alias').symlink_to('matching')
+    original, runtime = source/'.local', target/'.local'
+    (runtime/'changed').write_bytes(b'xyz')
+    (runtime/'mode').chmod(0o755)
+    expected = fingerprint(target, seal=True)
+    old_payload = fingerprint(source, seal=True)
+    runtime.chmod(0o755)
+    with patch('releasectl.os.link', side_effect=OSError(errno.EXDEV, 'different device')):
+        reuse_sealed_runtime(target, source)
+    assert not (runtime/'fallback').samefile(original/'fallback')
+    reuse_sealed_runtime(target, source)
+    assert (runtime/'matching').samefile(original/'matching')
+    assert (runtime/'alias').is_symlink() and (runtime/'alias').readlink() == Path('matching')
+    for name in ('changed', 'mode'):
+        assert not (runtime/name).samefile(original/name)
+    assert fingerprint(target, seal=True) == expected and fingerprint(source) == old_payload
+    remove_worktree(source)
+    assert fingerprint(target) == expected
 
 
 def verify_install_recovery(archive):
@@ -289,6 +316,8 @@ def main():
     try:
         verify_shared_chromium_files(base)
         record('readonly runtime files share storage, survive source removal and unpack as independent files')
+        verify_matching_runtime_files(base)
+        record('runtime sharing requires equal sealed modes and contents and leaves symlinks intact')
         prior = command(source, 'status')
         blank = command(target, 'status')
         packages = {}

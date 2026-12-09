@@ -51,6 +51,7 @@ INSTALL_LEASE = b'luma.release-install.v1\n'
 REMOVE_PREFIX = '.retired-release-'
 REMOVE_LEASE = b'luma.release-remove.v1\n'
 CANDIDATE_NAME = re.compile(r'candidate-([0-9a-f]{7,54})')
+LINK_UNAVAILABLE = (errno.EXDEV, errno.EMLINK, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES, errno.EROFS)
 
 
 def stage_identity(info):
@@ -680,9 +681,49 @@ def copy_sealed_chromium_file(source, destination):
             os.link(source, destination, follow_symlinks=False)
             return destination
         except OSError as error:
-            if error.errno not in (errno.EXDEV, errno.EMLINK, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES):
+            if error.errno not in LINK_UNAVAILABLE:
                 raise
     return shutil.copy2(source, destination, follow_symlinks=False)
+
+
+def reuse_sealed_runtime(candidate, source):
+    runtime = candidate/'.local'
+    previous = source/'.local'
+    if runtime.is_symlink() or previous.is_symlink():
+        return
+    reference = {}
+    for path in previous.rglob('*'):
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o222:
+            reference[path.relative_to(previous)] = (path, info)
+
+    # Build has finished. Only substitute byte-identical files just before
+    # sealing, so all bootstrap steps still receive their private inputs.
+    with tempfile.TemporaryDirectory(dir=candidate) as scratch:
+        replacement = Path(scratch)/'link'
+        for path in runtime.rglob('*'):
+            match = reference.get(path.relative_to(runtime))
+            if match is None:
+                continue
+            original, original_info = match
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_dev != original_info.st_dev
+                    or info.st_ino == original_info.st_ino or info.st_size != original_info.st_size
+                    or info.st_uid != original_info.st_uid or info.st_gid != original_info.st_gid
+                    or (info.st_mode & ~0o222) != original_info.st_mode):
+                continue
+            with path.open('rb') as current, original.open('rb') as previous_file:
+                current_sha = hashlib.file_digest(current, 'sha256').digest()
+                if current_sha != hashlib.file_digest(previous_file, 'sha256').digest():
+                    continue
+            try:
+                os.link(original, replacement, follow_symlinks=False)
+                replacement.replace(path)
+            except OSError as error:
+                if error.errno not in LINK_UNAVAILABLE:
+                    raise
+            finally:
+                replacement.unlink(missing_ok=True)
 
 
 class Releases:
@@ -789,7 +830,6 @@ class Releases:
                     shutil.copytree(runtime_source, runtime, symlinks=True, copy_function=copy_sealed_chromium_file)
                     if fingerprint(runtime, seal=True) != chromium['payload']:
                         raise ValueError(f'Chromium contents copied from {chromium_from} differ from the runtime lock')
-                    reader.close()
                 elif chromium_build is not None:
                     prepare_chromium(candidate, chromium_build, chromium, work)
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
@@ -798,6 +838,8 @@ class Releases:
                     remote['video'] = prepare_video(candidate, work)
                 screencast = prepare_screencast(candidate, work) if with_screen_cast else None
                 build(candidate, profile, work)
+                if runtime_source is not None:
+                    reuse_sealed_runtime(candidate, directory)
                 payload = fingerprint(candidate, seal=True)
                 manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
                 if gtk3 is not None:
