@@ -341,7 +341,7 @@ def pin_files_for_dock_action(profile, compact_edge=None):
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
-def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None):
+def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False):
     trash = profile/'data/Trash'
     fixture(home, trash)
     trashed = trash/'files/first'
@@ -353,8 +353,11 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None):
         wait(lambda: desk.state()['dock_position'] == compact_edge and desk.state()['outputs'][0]['width'] == width,
              'the compact Dock follows the smaller output')
 
+    def shell():
+        return HELPERS.read(desk.run/'shell-state.json')
+
     def switcher():
-        return HELPERS.read(desk.run/'shell-state.json')['switcher_ui']
+        return shell()['switcher_ui']
 
     def tile():
         return next((row for row in switcher()['dock_controls'] if row['key'] == 'trash' and row['in_view']), None)
@@ -376,8 +379,27 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None):
                 raise AssertionError('the dedicated Trash tile is unreachable from the end of the Dock')
             desk.send('key', 'space')
         else:
-            dock = next(window for window in desk.state()['windows'] if window['shell_panel'] == 'dock')
-            desk.click(dock, button['geometry'])
+            def presented_button():
+                dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+                if not (current := tile()):
+                    return None
+                box = current['geometry']
+                offset = dock['geometry_offset']
+                x, y = box['x'] - offset['x'], box['y'] - offset['y']
+                if 0 <= x < x + box['width'] <= dock['width'] and 0 <= y < y + box['height'] <= dock['height']:
+                    scale = desk.state()['outputs'][0]['scale']
+                    return (dock['id'], round((dock['x'] + x + box['width']/2)*scale),
+                            round((dock['y'] + y + box['height']/2)*scale))
+
+            dock, x, y = wait(presented_button, 'the actual Trash button fits inside the Dock')
+            desk.send('mousemove', x, y)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == dock, 'the pointer reaches the real Dock')
+            desk.send('mousedown', 1)
+            try:
+                wait(lambda: shell()['launch_actions']['presses'] == 1 or shell()['dock_actions']['pending'] == 1,
+                     'the dedicated Trash button captures the physical press')
+            finally:
+                desk.send('mouseup', 1)
 
     assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
     invoke()
@@ -388,26 +410,41 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None):
 
     original = wait(lambda: showing_trash(desk.state()), 'the dedicated control starts Files in Trash')
     assert original['workspace'] == '1'
-    assert (view := APP['files_state'](desk.run)['ui'])['trashVisible'] and view['rootActive']
+
+    def trash_ui():
+        return (HELPERS.read(desk.run/f"files-state-{original['pid']}.json") or {}).get('ui', {})
+
+    wait(lambda: (view := trash_ui()).get('trashVisible') and view.get('rootActive')
+         and not view.get('trashLoading', True) and view.get('trashTotal', 0) >= 66,
+         'the original Files window has painted the populated Trash view')
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'dock-trash-tile.png',
+                desk.session['host_window'])
     record('the independent Trash tile starts Files with the Trash view open while Files is unpinned')
 
     desk.send('key', 'ctrl+f')
-    wait(lambda: APP['files_state'](desk.run)['ui']['trashFilter'].get('focused'), 'the Trash filter is ready')
+    wait(lambda: trash_ui().get('trashFilter', {}).get('focused'), 'the Trash filter is ready')
     desk.send('type', '--clearmodifiers', '--', 'report')
-    wait(lambda: APP['files_state'](desk.run)['ui']['trashAppliedFilter'] == 'report', 'the search is applied')
+    wait(lambda: trash_ui().get('trashAppliedFilter') == 'report', 'the search is applied')
 
     APP['choose_desktop'](desk, 'New Desktop')
     wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
+    desk.request_app(FILES+'.desktop')
+    other = wait(lambda: next((row for row in desk.state()['windows'] if row['app_id'] == FILES
+                               and row['pid'] != original['pid'] and row['active'] and row['can_open_files_trash']), None),
+                 'another Files instance is active on the second desktop')
+    assert other['workspace'] == '2' and not other['showing_trash']
     before = desk.state()['launch_intents']['total_accepted']
     invoke()
     reused = wait(lambda: showing_trash(desk.state()), 'the dedicated tile focuses the original Trash window')
     assert reused['id'] == original['id'] and reused['workspace'] == '1'
     state = desk.state()
     assert state['workspaces']['active'] == '1' and state['launch_intents']['total_accepted'] == before
-    assert sum(row['app_id'] == FILES and row['mapped'] for row in state['windows']) == 1
-    assert APP['files_state'](desk.run)['ui']['trashAppliedFilter'] == 'report'
+    assert {row['id'] for row in state['windows'] if row['app_id'] == FILES and row['mapped']} == {original['id'], other['id']}
+    wait(lambda: (view := trash_ui()).get('trashAppliedFilter') == 'report' and view.get('rootActive'),
+         'the original active Trash window retains its filter')
     assert trashed.read_bytes() == previous_contents
-    record('the Trash tile returns to the original workspace and preserves the existing search without launching')
+    record('the Trash tile favors the original searched window over the other active Files instance without launching')
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
@@ -1582,6 +1619,8 @@ def main():
 
     try:
         diagnostics = {}
+        if args.dock_trash_tile:
+            diagnostics['LUMA_FILES_STATE_PER_PROCESS'] = '1'
         if args.browse_restore:
             diagnostics['LUMA_CHOOSER_STATE_LOG'] = str(run/'restore-folder-chooser.json')
         if args.orca_runtime:
@@ -1601,7 +1640,8 @@ def main():
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
                 if args.dock_trash_tile:
-                    exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge)
+                    exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge,
+                                             screenshot=args.screenshot)
                 elif dock_action:
                     exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
                                          compact_edge=args.dock_compact_edge)

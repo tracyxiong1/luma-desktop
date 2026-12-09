@@ -298,6 +298,8 @@ class Browser(QAbstractListModel):
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if tools and destination:
             path = Path(destination)
+            if os.environ.get('LUMA_FILES_STATE_PER_PROCESS') == '1':
+                path = path.with_stem(f'{path.stem}-{os.getpid()}')
             self._diagnostic_path = (path if window_slot == 1 else
                                      path.with_stem(f'{path.stem}-{window_slot}'))
         self.current.loading = True
