@@ -75,7 +75,19 @@ def exercise_pinches(page, touch, metrics, packets, record):
             # A pinch may borrow Control only when the keyboard is not holding it.
             held = metrics()['keyboard_pressed_count']
             assert control_events(frames) == ([] if control else [True, False]), dict(frames=frames, held=held)
-            assert held == int(bool(control)), frames
+            if not control:
+                # Browser frame notifications precede delivery on the remote seat.
+                # Observing a later Shift press proves the earlier Control release ran.
+                page.keyboard.down('Shift')
+                try:
+                    wait(lambda: metrics()['keyboard_modifiers']['shift'], 'the seat receives the post-pinch Shift press')
+                    after = metrics()
+                    assert after['keyboard_pressed_count'] == 1 and not after['keyboard_ctrl'], after
+                finally:
+                    page.keyboard.up('Shift')
+                wait(lambda: metrics()['keyboard_pressed_count'] == 0, 'the seat receives the post-pinch Shift release')
+            else:
+                assert held == 1, frames
             step = len(packets)
             touch.send('touchMove', *contacts(103))
             page.evaluate('document.visibilityState')
