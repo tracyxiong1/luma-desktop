@@ -2,6 +2,7 @@
 """Exercise browsing and restoring Trash through real Files input."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,10 @@ from urllib.parse import quote_from_bytes
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
 from validation import wait
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 
@@ -46,6 +50,113 @@ def fixture(home, trash, volume=None):
         add(f'older-{number:02d}', destination/f'Older {number:02d}.txt', '2026-12-01T08:00:00', b'older item')
     (trash/'files'/'Unpaired.bin').write_bytes(b'recoverable emergency data')
     return report, raw, stale
+
+
+def exercise_dock_open_trash(desk, home, profile, record):
+    trash = profile/'data/Trash'
+    original, _, _ = fixture(home, trash)
+    tabs_path = profile/'state/files-tabs.json'
+    original_window = desk.open_app('Files', FILES)
+    desk.send('key', 'ctrl+t')
+    APP['navigate'](desk, original.parent)
+    APP['expect_tabs'](desk.run, [home, original.parent], 1)
+    tabs = wait(lambda: tabs_path.read_bytes() if tabs_path.is_file()
+                and os.fsencode(original.parent) in tabs_path.read_bytes() else None,
+                'the original two tabs are saved before opening Trash')
+    item = trash/'files/first'
+    metadata = trash/'info/first.trashinfo'
+    original_trash = item.read_bytes(), metadata.read_bytes()
+
+    def shell():
+        return HELPERS.read(desk.run/'shell-state.json')
+
+    def dock_point(box):
+        dock = next(window for window in desk.state()['windows'] if window['shell_panel'] == 'dock')
+        scale = desk.state()['outputs'][0]['scale']
+        offset = dock['geometry_offset']
+        x = round((dock['x'] - offset['x'] + box['x'] + box['width']/2)*scale)
+        y = round((dock['y'] - offset['y'] + box['y'] + box['height']/2)*scale)
+        return x, y
+
+    def invoke(menu, opening, *, pointer):
+        def trash_action():
+            current = menu()
+            if current and current['opening'] == opening:
+                return next((item for item in current['desktop_actions']
+                             if item['action'] == 'OpenTrash' and item['name'] == 'Open Trash'
+                             and item['geometry']['visible'] and item['geometry']['enabled']), None)
+
+        action = wait(trash_action, 'the original Files popup offers Open Trash')
+        if pointer:
+            desk.send('mousemove', *dock_point(action['geometry']))
+            wait(lambda: (item := trash_action()) and item['hovered'], 'the pointer reaches the original action')
+            press, release = ('mousedown', 1), ('mouseup', 1)
+        else:
+            assert action['focused']
+            press, release = ('keydown', 'Return'), ('keyup', 'Return')
+        desk.send(*press)
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1,
+                 'the original menu captures the real Open Trash press')
+        finally:
+            desk.send(*release)
+
+    def opened_trash():
+        window = next((row for row in desk.state()['windows'] if row['app_id'] == FILES
+                       and row['id'] != original_window['id'] and row['visible'] and row['active']), None)
+        view = APP['files_state'](desk.run).get('ui', {})
+        if (window and view.get('rootActive') and view.get('trashVisible')
+                and view.get('trashTotal', 0) >= 66 and not view.get('trashLoading')):
+            return window
+
+    menu, opened, _ = open_window_menu(desk.control, desk.run, original_window['id'], desk.send)
+    assert opened['desktop_action_toggle']['visible']
+    desk.send('key', 'Down')
+    wait(lambda: menu()['desktop_action_toggle']['focused'], 'Actions receives the Dock menu focus')
+    desk.send('key', 'Return')
+    invoke(menu, opened['opening'], pointer=bool(desk.remote))
+    window = wait(opened_trash, 'the accepted Dock action opens the actual populated Trash view')
+    assert window['pid'] != original_window['pid'] and menu() is None
+    assert tabs_path.read_bytes() == tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
+    record('the authenticated Dock action opens the populated Trash view without changing its contents or the original saved tabs')
+
+    desk.send('key', 'Escape')
+    wait(lambda: not APP['files_state'](desk.run)['ui']['trashVisible'], 'Escape closes the Trash view')
+    desk.send('key', 'ctrl+q')
+    wait(lambda: all(row['id'] != window['id'] for row in desk.state()['windows']), 'only the action window closes')
+    activate_window_menu(desk.control, desk.run, original_window['id'], desk.send)
+    APP['expect_tabs'](desk.run, [home, original.parent], 1)
+    assert tabs_path.read_bytes() == tabs
+    record('the original Files window keeps its original tabs and active folder after closing the Trash window')
+
+    desk.send('key', 'ctrl+q')
+    wait(lambda: all(row['app_id'] != FILES for row in desk.state()['windows']), 'Files has no open window')
+    wait(lambda: any(row['pid'] == original_window['pid'] and row['exit_code'] == 0
+                     for row in HELPERS.read(desk.run/'application-service-state.json').get('launches', ())),
+         'the original Files process has finished saving its closed-window state')
+    closed_tabs = tabs_path.read_bytes()
+    pinned = wait(lambda: next((row for row in shell()['switcher_ui']['dock_buttons']
+                               if row['pin_id'] == FILES+'.desktop' and row['window_count'] == 0
+                               and row['geometry']['visible']), None), 'the stopped Files pin is visible')
+    desk.send('mousemove', *dock_point(pinned['geometry']), 'click', 3)
+
+    def pinned_menu():
+        return next((row for row in shell()['switcher_ui']['window_menus'] if row['application'] == pinned['application']
+                     and row['opening'] and row['visible'] and row['native_focused']), None)
+
+    opened = wait(pinned_menu, 'the stopped Files pin opens its own native menu')
+    assert not opened['items']
+    invoke(pinned_menu, opened['opening'], pointer=True)
+    wait(opened_trash, 'the pinned action starts Files in its populated Trash view')
+    assert tabs_path.read_bytes() == closed_tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
+    record('a stopped pinned Files entry opens Trash directly without replacing the saved normal session')
+
+
+def pin_files_for_dock_trash(profile):
+    SessionProfile(profile).close()
+    config = profile/'config/luma'
+    config.mkdir(mode=0o700, exist_ok=True)
+    write_private_json(config/'dock-pins.json', dict(version=1, entries=[FILES+'.desktop']))
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
@@ -1167,27 +1278,39 @@ def main():
     parser.add_argument('--resize-actions', action='store_true', help='verify repeated pointer invocation from Actions as the output shrinks')
     parser.add_argument('--name-filter', action='store_true', help='verify filtering Trash names before pagination')
     parser.add_argument('--delete-selection', action='store_true', help='verify permanent deletion of a confirmed selection')
+    parser.add_argument('--dock-open-trash', action='store_true', help='open the populated Trash from the Files Dock action')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     args = parser.parse_args()
     if args.purge and (args.undo_restore or args.cross_volume is not None):
         parser.error('--purge uses a separate Trash fixture')
     if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
-            args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection)) > 1:
+            args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection,
+            args.dock_open_trash)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
     base = Path(tempfile.mkdtemp(prefix='files-trash-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
+    if args.dock_open_trash:
+        pin_files_for_dock_trash(profile)
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
+                  dock_open_trash=args.dock_open_trash,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
+    if args.dock_open_trash:
+        result['source_sha256'] = {
+            str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
+                         ROOT/'scripts/run-session.py', ROOT/'scripts/validation_dock.py',
+                         ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml')
+        }
 
     def record(name):
         result['checks'].append(name)
@@ -1203,6 +1326,7 @@ def main():
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
                 product/'target'/bundle['profile']/'luma-compositor')
+            result['running_core_sha256'] = session['compositor_build']['sha256']
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
             speech = None
@@ -1212,10 +1336,13 @@ def main():
                     from validation_orca import OrcaSpeech
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
-                exercise(desk, home, profile/'data/Trash', record,
-                         args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
-                         args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
-                         args.resize_actions, args.name_filter, args.delete_selection, menu_clicks=menu_clicks)
+                if args.dock_open_trash:
+                    exercise_dock_open_trash(desk, home, profile, record)
+                else:
+                    exercise(desk, home, profile/'data/Trash', record,
+                             args.screenshot, args.undo_restore, args.cross_volume, args.purge, args.empty,
+                             args.restore_to, args.browse_restore, args.batch_restore, args.keyboard, speech,
+                             args.resize_actions, args.name_filter, args.delete_selection, menu_clicks=menu_clicks)
             except Exception:
                 # Detaching the remote seat can close popups and clear focus in the diagnostics file.
                 result['menu_clicks_before_failure'] = menu_clicks

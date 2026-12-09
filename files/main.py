@@ -2061,7 +2061,7 @@ class FilesWindows(QObject):
             if slot != source:
                 browser.tasks.receive_journal(journal)
 
-    def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None):
+    def open(self, initial, slot, *, starting=False, reveal=None, initial_tab=None, start_in_trash=False):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
                           reveal=reveal, favorites=self.favorites, initial_tab=initial_tab)
         engine = QQmlApplicationEngine()
@@ -2078,6 +2078,8 @@ class FilesWindows(QObject):
         context.setContextProperty('fileOpener', browser.opener)
         context.setContextProperty('fileWindows', self)
         context.setContextProperty('fileThumbnails', self.thumbnails)
+        if start_in_trash:
+            engine.setInitialProperties({'startInTrash': True})
         engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Files.qml'))))
         if not engine.rootObjects():
             shiboken6.delete(engine)
@@ -2263,11 +2265,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
     parser.add_argument('--reveal-selection')
+    parser.add_argument('--trash', action='store_true')
     parser.add_argument('folder', nargs='?')
     args = parser.parse_args()
     if args.directory is not None and args.folder is not None:
         parser.error('Choose one folder')
     directory = args.directory if args.directory is not None else args.folder
+    if args.trash and (directory is not None or args.reveal_selection is not None):
+        parser.error('Choose Trash or a folder')
     reveal = None
     if args.reveal_selection is not None:
         if directory is None:
@@ -2286,14 +2291,14 @@ def main():
     tab_session = None
     mode = os.environ.get('LUMA_MANAGED_FILES_TABS')
     state_home = os.environ.get('XDG_STATE_HOME')
-    if directory is None and mode in ('save', 'restore') and state_home:
+    if not args.trash and directory is None and mode in ('save', 'restore') and state_home:
         tab_session = TabSession(Path(state_home)/'files-tabs.json', restore=mode == 'restore')
     initial = directory if directory is not None else str(Path.home())
     windows = FilesWindows(appearance, outputs, tab_session)
     slots = tuple(tab_session.windows) if tab_session and tab_session.windows else (1,)
     try:
         for slot in slots:
-            if not windows.open(initial, slot, starting=True, reveal=reveal):
+            if not windows.open(initial, slot, starting=True, reveal=reveal, start_in_trash=args.trash):
                 return 1
         return app.exec()
     finally:
