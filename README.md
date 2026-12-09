@@ -118,7 +118,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可直接按 `Super+F9` 找回它。点击实时缩略图，或用 Tab 和方向键选窗。Home 和 End 跳到 Tab 顺序中首个或末个可用窗口，按 Enter 打开，按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
-保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。正在按住或拖动一张卡片时，新卡片会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md)
+保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
