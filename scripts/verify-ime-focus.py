@@ -33,12 +33,13 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--stock-capture', action='store_true', help='use original Debian capture in checkout runs')
     parser.add_argument('--stock-ime', action='store_true', help='use original Debian Fcitx in checkout runs')
+    parser.add_argument('--ime-backports', action='store_true', help='use the original Debian Backports Fcitx in checkout runs')
     parser.add_argument('--reconnect-preedit', action='store_true',
                         help='alternate Disconnect and page reload with an uncommitted Fcitx candidate')
     args = parser.parse_args()
     if not 1 <= args.cycles <= 100:
         parser.error('cycles must be in 1..100')
-    if args.installed_bundle and (args.stock_capture or args.stock_ime):
+    if args.installed_bundle and (args.stock_capture or args.stock_ime or args.ime_backports):
         parser.error('installed bundles select their own capture and input method runtimes')
     run = ROOT / '.local/verification' / f"ime-focus-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     env = dict(os.environ)
@@ -72,6 +73,8 @@ def main():
         flags.append('--remote-stock-capture')
     if args.stock_ime:
         flags.append('--stock-ime')
+    if args.ime_backports:
+        flags.append('--ime-backports')
     process = subprocess.Popen([*command, *flags],
                                cwd=product, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
@@ -85,7 +88,9 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'IME focus diagnostic session', 40)
         session = json.loads((run / 'session.json').read_text())
-        assert bool(session.get('stock_ime')) == bool(args.stock_ime or (bundle and bundle.get('ime')))
+        ime_runtime = bundle.get('ime', {}).get('runtime') if bundle else None
+        assert bool(session.get('stock_ime')) == bool(args.stock_ime or args.ime_backports or ime_runtime)
+        assert bool(session.get('ime_backports_root')) == (args.ime_backports or ime_runtime == 'backports')
         result['qt_runtime'] = session['qt_build']
         executable = Path('/proc', str(session['compositor_pid']), 'exe')
         with executable.open('rb') as binary:
@@ -256,7 +261,7 @@ def main():
             if session.get('stock_ime'):
                 from stock_ime_runtime import observe_daemon
 
-                result['system_fcitx'] = observe_daemon(session['ime_pid'])
+                result['system_fcitx'] = observe_daemon(session['ime_pid'], Path(session.get('ime_backports_root') or '/'))
             browser.close()
             browser = None
         if bundle:

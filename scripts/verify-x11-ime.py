@@ -69,7 +69,8 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
             from stock_ime_runtime import observe_daemon
 
             pid = current_input_method()
-            result.setdefault('system_fcitx', []).append(dict(pid=pid, files=observe_daemon(pid)))
+            runtime = Path(session.get('ime_backports_root') or '/')
+            result.setdefault('system_fcitx', []).append(dict(pid=pid, files=observe_daemon(pid, runtime)))
 
     def popup():
         return next((w for w in desk.state()['windows'] if w['visible'] and w['buffer']
@@ -275,6 +276,7 @@ def main():
                 core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
                 assert core == product/'target'/manifest['profile']/'luma-compositor'
                 assert bool(session.get('stock_ime')) == bool(manifest.get('ime'))
+                assert bool(session.get('ime_backports_root')) == (manifest.get('ime', {}).get('runtime') == 'backports')
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 desk = SESSION['Desktop'](run, session, control, seat)

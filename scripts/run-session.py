@@ -324,6 +324,7 @@ def session_options():
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
     parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
+    parser.add_argument("--ime-backports", action="store_true", help="use the locked Debian Backports Fcitx with --with-ime")
     reader_options = parser.add_mutually_exclusive_group()
     reader_options.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
                                 help="start Orca and its speech service from the supplied runtime")
@@ -433,6 +434,10 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    if args.ime_backports:
+        if not args.with_ime:
+            parser.error('--ime-backports requires --with-ime')
+        args.stock_ime = True
     if args.stock_ime and not args.with_ime:
         parser.error('--stock-ime requires --with-ime')
     if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
@@ -576,6 +581,7 @@ def launch_generation(parser, args, core_recovery=None):
                           else ExporterBuild(args.remote_exporter_build or default_exporter_build()))
     ime_versions = {}
     stock_gtk4 = None
+    ime_backports_root = None
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
         installed = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n', *expected], text=True)
@@ -583,10 +589,13 @@ def launch_generation(parser, args, core_recovery=None):
         if ime_versions != expected:
             raise RuntimeError('Host Fcitx/Pinyin packages differ from dependencies/ime-host-packages.tsv')
         if args.stock_ime:
-            from stock_ime_runtime import gtk4_path, verify_host
+            from stock_ime_runtime import BACKPORTS, gtk4_path, verify_backports, verify_host
 
             try:
                 verify_host(x11=args.with_x11_ime)
+                if args.ime_backports:
+                    ime_backports_root = ROOT / BACKPORTS
+                    verify_backports(ime_backports_root)
                 if args.with_x11_ime:
                     stock_gtk4 = gtk4_path()
             except (OSError, ValueError) as error:
@@ -1138,6 +1147,8 @@ def launch_generation(parser, args, core_recovery=None):
             ime_command = ['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui']
             if args.stock_ime:
                 ime_command.append('--stock')
+            if ime_backports_root:
+                ime_command.append('--backports')
             if args.with_x11_ime:
                 ime_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
                 ime_command.append('--xwayland-xim')
@@ -1713,6 +1724,7 @@ def launch_generation(parser, args, core_recovery=None):
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
                     "stock_ime": args.stock_ime,
+                    "ime_backports_root": str(ime_backports_root) if ime_backports_root else None,
                     "screen_reader": reader_state,
                     **portal_state(),
                     "remote": remote_metadata, "remote_restarts": 0,

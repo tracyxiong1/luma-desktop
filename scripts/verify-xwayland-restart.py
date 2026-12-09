@@ -56,6 +56,9 @@ def main():
         sources.extend(product/p for p in ('scripts/launch-ime.py', 'scripts/restore-x11-ime.py'))
         if bundle and bundle.get('ime'):
             sources.extend(product/p for p in ('scripts/stock_ime_runtime.py', 'dependencies/ime-stock-files.sha256'))
+            if bundle['ime']['runtime'] == 'backports':
+                sources.extend(product/p for p in ('dependencies/ime-backports-packages.sha256',
+                                                    'dependencies/ime-backports-runtime.sha256'))
         else:
             sources.extend(product/p for p in ('scripts/fcitx_classicui_runtime.py',
                                                'dependencies/fcitx5/0001-finish-cairo-device-before-xcb-disconnect.patch'))
@@ -179,7 +182,8 @@ def main():
                         if session.get('stock_ime'):
                             from stock_ime_runtime import observe_daemon
 
-                            result['system_fcitx'] = observe_daemon(ime_pid)
+                            runtime = Path(session.get('ime_backports_root') or '/')
+                            result['system_fcitx'] = observe_daemon(ime_pid, runtime)
                         else:
                             classicui = runpy.run_path(str(product/'scripts/fcitx_classicui_runtime.py'))['load']()
                             module = classicui/'libclassicui.so'

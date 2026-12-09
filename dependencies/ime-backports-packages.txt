@@ -1,0 +1,7 @@
+fcitx5=5.1.12-2~bpo12+1
+fcitx5-data=5.1.12-2~bpo12+1
+fcitx5-modules=5.1.12-2~bpo12+1
+libfcitx5config6=5.1.12-2~bpo12+1
+libfcitx5core7=5.1.12-2~bpo12+1
+libfcitx5utils2=5.1.12-2~bpo12+1
+libxcb-imdkit1=1.0.9-1~bpo12+1

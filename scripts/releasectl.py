@@ -448,6 +448,18 @@ def prepare_stock_terminal(candidate, work):
     return dict(package_lock_sha256=hashlib.sha256((candidate/TERMINAL_PACKAGES).read_bytes()).hexdigest())
 
 
+def prepare_ime_backports(candidate, work):
+    cache = ROOT/'.local/fcitx-backports-debs'
+    cache.mkdir(parents=True, exist_ok=True)
+    link = candidate/'.local/fcitx-backports-debs'
+    link.symlink_to(cache, target_is_directory=True)
+    try:
+        work.run(['bash', 'scripts/bootstrap-fcitx-backports.sh'], cwd=candidate,
+                 env=bundle_environment(), check=True, stdout=sys.stderr)
+    finally:
+        link.unlink()
+
+
 def relocate_remote_audio(remote):
     # The private daemon and its clients use session-specific configuration.
     # Keep the ALSA file inside the bundle and leave host service wiring out.
@@ -723,11 +735,14 @@ class Releases:
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False,
-              with_stock_ime=False, work=None):
+              with_stock_ime=False, with_ime_backports=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
             raise ValueError('--with-stock-capture requires --with-remote with the Debian capture runtime')
+        if with_stock_ime and with_ime_backports:
+            raise ValueError('Select one Debian Fcitx runtime')
+        ime_runtime = 'backports' if with_ime_backports else 'system' if with_stock_ime else None
         exporter = None
         if remote_exporter_build is not None:
             if not with_remote:
@@ -749,7 +764,7 @@ class Releases:
                     or (remote.get('capture') == 'stock') != with_stock_capture
                     or ('screencast' in manifest) != with_screen_cast
                     or ('terminal' in manifest) != with_stock_terminal
-                    or ('ime' in manifest) != with_stock_ime
+                    or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
@@ -772,10 +787,14 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
-                if with_stock_ime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
+                if ime_runtime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
                     raise ValueError('This revision does not support the original Debian Fcitx runtime')
-                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=with_stock_ime)
-                ime = stock_ime_metadata(candidate) if with_stock_ime else None
+                if with_ime_backports and not (candidate/'scripts/bootstrap-fcitx-backports.sh').is_file():
+                    raise ValueError('This revision does not support Debian Backports Fcitx')
+                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=bool(ime_runtime))
+                if with_ime_backports:
+                    prepare_ime_backports(candidate, work)
+                ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
                 terminal = prepare_stock_terminal(candidate, work) if with_stock_terminal else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = (prepare_remote(candidate, work, exporter, stock_capture=with_stock_capture)
@@ -865,7 +884,9 @@ class Releases:
                     }):
                 raise ValueError(f'Invalid bundled Debian Foot runtime: {name}')
         if 'ime' in manifest:
-            if (manifest['ime'] != stock_ime_metadata(directory)
+            ime = manifest['ime']
+            if (not isinstance(ime, dict) or ime.get('runtime') not in ('system', 'backports')
+                    or ime != stock_ime_metadata(directory, runtime=ime['runtime'])
                     or any(os.path.lexists(directory/'.local'/module) for module in ('fcitx-classicui', 'fcitx-gtk4'))):
                 raise ValueError(f'Invalid bundled Debian Fcitx runtime: {name}')
         return manifest
@@ -1230,8 +1251,13 @@ class Releases:
             raise ValueError('Stage this version with --with-screen-cast before enabling screen sharing')
         if '--stock-ime' in arguments and 'ime' not in manifest:
             raise ValueError('Stage this version with --with-stock-ime before selecting the Debian IME runtime')
+        backports = manifest.get('ime', {}).get('runtime') == 'backports'
+        if '--ime-backports' in arguments and not backports:
+            raise ValueError('Stage this version with --with-ime-backports before selecting Debian Backports Fcitx')
         if 'ime' in manifest and '--with-ime' in arguments and '--stock-ime' not in arguments:
             arguments = [*arguments, '--stock-ime']
+        if backports and '--with-ime' in arguments and '--ime-backports' not in arguments:
+            arguments = [*arguments, '--ime-backports']
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
@@ -1270,8 +1296,11 @@ def main():
                        help='stage Debian capture with Luma input instead of the legacy exporter')
     stage.add_argument('--with-stock-terminal', action='store_true',
                        help='stage the Debian Foot runtime')
-    stage.add_argument('--with-stock-ime', action='store_true',
-                       help='stage the original Debian Fcitx runtime for the checked host packages')
+    ime = stage.add_mutually_exclusive_group()
+    ime.add_argument('--with-stock-ime', action='store_true',
+                     help='use the original Debian Fcitx runtime supplied by the checked host packages')
+    ime.add_argument('--with-ime-backports', action='store_true',
+                     help='include the original Debian Backports Fcitx runtime')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
@@ -1319,7 +1348,8 @@ def main():
                                         remote_exporter_build=args.remote_exporter_build,
                                         with_stock_capture=args.with_stock_capture,
                                         with_stock_terminal=args.with_stock_terminal,
-                                        with_stock_ime=args.with_stock_ime, work=work)
+                                        with_stock_ime=args.with_stock_ime,
+                                        with_ime_backports=args.with_ime_backports, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():

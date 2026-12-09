@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Authenticate this PID, then preserve it and the control connection across exec."""
 import os
+from pathlib import Path
 import sys
 from control_client import ControlClient
 from fcitx_classicui_runtime import load as load_fcitx_modules
@@ -9,16 +10,28 @@ options = sys.argv[1:]
 stock = '--stock' in options
 if stock:
     options.remove('--stock')
+backports = '--backports' in options
+if backports:
+    options.remove('--backports')
+    stock = True
 xim = '--xwayland-xim' in options
 if xim:
     options.remove('--xwayland-xim')
     if not os.environ.get('DISPLAY') or not os.environ.get('XAUTHORITY'):
         raise RuntimeError('XIM requires the private XWayland display and authority')
     options.append('--enable=xcb,xim')
+binary = Path('/usr/bin/fcitx5')
 if stock:
-    from stock_ime_runtime import HOST_ADDONS
+    from stock_ime_runtime import BACKPORTS, HOST_ADDONS, LIB, ROOT
 
     os.environ['FCITX_ADDON_DIRS'] = str(HOST_ADDONS)
+    if backports:
+        runtime = ROOT / BACKPORTS
+        library = runtime / LIB
+        binary = runtime / 'usr/bin/fcitx5'
+        os.environ['LD_LIBRARY_PATH'] = str(library)
+        os.environ['FCITX_ADDON_DIRS'] = f'{library / "fcitx5"}:{HOST_ADDONS}'
+        os.environ['FCITX_DATA_DIRS'] = f'{runtime / "usr/share/fcitx5"}:/usr/share/fcitx5'
 elif modules := load_fcitx_modules(required=xim):
     os.environ['FCITX_ADDON_DIRS'] = f'{modules}:/usr/lib/x86_64-linux-gnu/fcitx5'
 client = ControlClient(os.environ['XDG_RUNTIME_DIR'])
@@ -28,4 +41,4 @@ if client.request('register_input_method')['status'] != 'accepted':
 os.set_inheritable(client.socket.fileno(), True)
 os.environ.pop('LUMA_CONTROL_TOKEN', None)
 disabled = 'notificationitem,notifications' if xim else 'xcb,xim,notificationitem,notifications'
-os.execv('/usr/bin/fcitx5', ['fcitx5', '-D', '--disable='+disabled, *options])
+os.execv(binary, ['fcitx5', '-D', '--disable='+disabled, *options])

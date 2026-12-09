@@ -279,6 +279,7 @@ def main():
     parser.add_argument('--toolkit', choices=('3.0', '4.0'), default='3.0')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--stock-ime', action='store_true', help='use the original Debian Fcitx frontends')
+    parser.add_argument('--ime-backports', action='store_true', help='use the original Debian Backports Fcitx')
     parser.add_argument('--stock-capture', action='store_true', help='use the original Debian VNC capture')
     parser.add_argument('--check-reconnect-composition', action='store_true',
                         help='require a new RFB lease to discard uncommitted XWayland text')
@@ -311,6 +312,8 @@ def main():
     flags = ('--with-x11', '--with-ime', '--with-x11-ime', '--profile', args.profile)
     if args.stock_ime:
         flags += ('--stock-ime',)
+    if args.ime_backports:
+        flags += ('--ime-backports',)
     if args.stock_capture:
         flags += ('--remote-stock-capture',)
     try:
