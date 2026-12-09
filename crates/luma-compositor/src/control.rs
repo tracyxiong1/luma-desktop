@@ -1854,7 +1854,6 @@ impl Luma {
     }
 
     fn update_control_model(&mut self, previous: &mut Value) -> bool {
-        self.refresh_overview();
         // Reuse the fields at each list position. A reordered or replaced
         // window updates the same fields, including its identity.
         let mut old_windows = match previous.get_mut("windows").map(Value::take) {
@@ -2002,6 +2001,7 @@ impl Luma {
             .collect();
         windows_changed |= old_windows.len() != 0;
         self.applications.refresh(&windows);
+        self.refresh_overview_after_applications();
         self.prune_grouped_work();
         for window in &mut windows {
             let application = json!(window["id"]

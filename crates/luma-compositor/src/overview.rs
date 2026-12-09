@@ -74,6 +74,19 @@ pub(crate) struct Card {
     pub(crate) workspace_label: Id,
 }
 
+impl Card {
+    fn new(window: Window) -> Self {
+        Self {
+            window,
+            border: Id::new(),
+            selected_border: Id::new(),
+            backdrop: Id::new(),
+            workspace_badge: Id::new(),
+            workspace_label: Id::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PressTarget {
     Background,
@@ -286,6 +299,7 @@ pub(crate) struct Scene {
     pub(super) shortcut_prefix: Option<KeyEvent>,
     workspace_ids: Vec<u64>,
     scope: Scope,
+    application: Option<u64>,
     press: Option<Press>,
 }
 
@@ -503,6 +517,14 @@ impl Luma {
             && (self.window_has_buffer(window) || self.retained_dock_thumbnail(window).is_some())
     }
 
+    fn overview_root_ids(&self, scope: Scope, application: Option<u64>) -> impl Iterator<Item = &u64> {
+        self.applications
+            .model
+            .iter()
+            .filter(move |app| scope == Scope::Workspace || Some(app.id) == application)
+            .flat_map(|app| &app.root_window_ids)
+    }
+
     pub(crate) fn start_overview(&mut self, scope: Scope, time: u32) -> bool {
         if self.dock_keyboard_active() {
             let Some(target) = self.focused_dock_return() else {
@@ -583,11 +605,7 @@ impl Luma {
         }
         let recent = self.applications.recent_windows();
         let mut roots: Vec<_> = self
-            .applications
-            .model
-            .iter()
-            .filter(|app| scope == Scope::Workspace || Some(app.id) == active_app)
-            .flat_map(|app| &app.root_window_ids)
+            .overview_root_ids(scope, active_app)
             .filter_map(|id| {
                 let (window, _) = self.window_ids.iter().find(|(_, current)| *current == id)?;
                 self.overview_window_available(window, scope)
@@ -647,21 +665,13 @@ impl Luma {
             boards,
             slots: roots
                 .into_iter()
-                .map(|(_, window)| {
-                    Some(Card {
-                        window,
-                        border: Id::new(),
-                        selected_border: Id::new(),
-                        backdrop: Id::new(),
-                        workspace_badge: Id::new(),
-                        workspace_label: Id::new(),
-                    })
-                })
+                .map(|(_, window)| Some(Card::new(window)))
                 .collect(),
             selected,
             shortcut_prefix: None,
             workspace_ids,
             scope,
+            application: active_app,
             press: None,
         });
         self.layout_shell();
@@ -691,6 +701,14 @@ impl Luma {
     }
 
     pub(crate) fn refresh_overview(&mut self) {
+        self.refresh_overview_scene(false);
+    }
+
+    pub(crate) fn refresh_overview_after_applications(&mut self) {
+        self.refresh_overview_scene(true);
+    }
+
+    fn refresh_overview_scene(&mut self, refresh_membership: bool) {
         let Some(mut scene) = self.overview.scene.take() else {
             return;
         };
@@ -711,6 +729,11 @@ impl Luma {
         ) {
             scene.press = None;
         }
+        // Reflow only between gestures. A release must hit the same layout
+        // that received the press, even when a new window maps during it.
+        if refresh_membership && scene.press.is_none() && self.overview.buttons.is_empty() {
+            changed |= self.add_overview_windows(&mut scene);
+        }
         if scene.slots.get(scene.selected).is_none_or(Option::is_none) {
             let slot = scene
                 .slots
@@ -729,6 +752,38 @@ impl Luma {
         if changed {
             self.overview_changed();
         }
+    }
+
+    fn add_overview_windows(&self, scene: &mut Scene) -> bool {
+        let shown: HashSet<_> = scene
+            .slots
+            .iter()
+            .flatten()
+            .filter_map(|card| self.window_ids.get(&card.window))
+            .collect();
+        let mut additions: Vec<_> = self
+            .overview_root_ids(scene.scope, scene.application)
+            .filter(|id| !shown.contains(id))
+            .filter_map(|id| {
+                let (window, _) = self.window_ids.iter().find(|(_, current)| *current == id)?;
+                self.overview_window_available(window, scene.scope)
+                    .then_some((*id, window.clone()))
+            })
+            .collect();
+        additions.sort_unstable_by_key(|(id, _)| *id);
+        let changed = !additions.is_empty();
+        for (_, window) in additions {
+            let output = self.overview_output_index(&scene.boards, &window);
+            let board = &mut scene.boards[output];
+            let card = Some(Card::new(window));
+            if let Some(slot) = board.slots.iter().find(|&&slot| scene.slots[slot].is_none()) {
+                scene.slots[*slot] = card;
+            } else {
+                board.slots.push(scene.slots.len());
+                scene.slots.push(card);
+            }
+        }
+        changed
     }
 
     fn overview_changed(&mut self) {

@@ -207,6 +207,34 @@ def exercise(desk, backend, record):
     assert model['slots'][model['selected_slot']]['window'] == second
     pixels = pixel_check('dock-application-overview',
                          [('first', slot(model, first), 0), ('second', slot(model, second), 1)])
+
+    desk.send('mousemove', *point(slot(model, first)), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+         'the existing Dock overview card receives the press')
+    held = overview()
+    command('open-root', 0)
+    new_window = wait(lambda: next((row for row in desk.state()['windows']
+                                    if row['title'] == 'Thumbnail probe 2' and row['mapped']
+                                    and row['application'] == probes[0]['application']
+                                    and (row.get('buffer') or {}).get('width')), None),
+                      'the launched application registers and paints its new window')
+    assert overview()['slots'] == model['slots']
+    desk.send('mousemove', *point(slot(model, second)), 'mouseup', 1)
+    updated = wait(lambda: view if (view := overview()) and
+                   any(row['window'] == new_window['id'] for row in view['slots']) else None,
+                   'the live overview adds the new window after the pointer gesture ends')
+    assert {row['window'] for row in updated['slots']} == {first, second, new_window['id']}
+    assert updated['slots'][updated['selected_slot']]['window'] == held['slots'][held['selected_slot']]['window']
+    new_pixels = pixel_check('dock-application-overview-new-window',
+                             [('new', slot(updated, new_window['id']), 2)])
+    command('close', 2)
+    wait(lambda: (view := overview()) and view['slots'][-1]['window'] is None,
+         'closing the added window withdraws its card')
+    assert slot(overview(), first) == slot(updated, first)
+    assert slot(overview(), second) == slot(updated, second)
+    record('a new application window joins the current Dock overview after the held gesture ends',
+           pixels=new_pixels, before=model['slots'], after=updated['slots'])
+
     desk.send('key', 'Escape')
     wait(lambda: overview() is None and active() == note and helpers.read(run/'qt-ime.json').get('focused'),
          'canceling the Dock application overview restores the original Notes focus')
@@ -214,6 +242,21 @@ def exercise(desk, backend, record):
     record('the Dock opens the background application overview and Escape preserves the original editor', pixels=pixels)
 
     model = open_overview('workspace')
+    original_ids = {row['window'] for row in model['slots']}
+    command('open-root', 0)
+
+    def new_workspace_card():
+        view = overview()
+        return next((row for row in view['slots'] if row['window'] not in original_ids), None) if view else None
+
+    added = wait(new_workspace_card, 'a new window joins workspace overview without reopening it')
+    assert window(added['window'])['title'] == 'Thumbnail probe 2'
+    new_pixels = pixel_check('workspace-overview-new-window', [('new', added, 2)])
+    command('close', 3)
+    wait(lambda: not any(row['window'] == added['window'] for row in overview()['slots']),
+         'the new window leaves the workspace overview when it closes')
+    record('workspace overview updates its live windows without closing or disturbing the source editor',
+           pixels=new_pixels)
     model = reopen_during_status_withdrawal()
     record('status withdrawal retires its pointer receipts and preserves the new physical shortcut')
     assert {row['window'] for row in model['slots']} == desktop_windows | {first, second}, model

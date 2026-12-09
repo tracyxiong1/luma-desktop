@@ -74,6 +74,10 @@ def update():
         window.show()
     elif command['operation'] == 'maximize':
         window.showMaximized()
+    elif command['operation'] == 'open-root':
+        new_window = Tile(2)
+        windows.append(new_window)
+        new_window.show()
     elif command['operation'] == 'open-child':
         child = Tile(2, window)
         child.setWindowTitle('Overview modal child')
