@@ -27,6 +27,16 @@ OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总
 
 `frontend-source.json` 锁定同版本的 Debian 源码、编译 SDK、Luma 补丁和三个成品摘要。本地构建使用 Debian 12 amd64 工具链。前端、Document Portal 和 Permission Store 发布到 `.local/portal-builds/source-<lock-sha256>/`。启动时核对三个文件的摘要和权限。[授权持久化验证](../../docs/verification/2026-11-20-m1-screenshot-portal.md#文档授权的持久化)
 
+`modern-source.json` 锁定原版 Portal 1.22.1、GLib 2.86.5、附加 Debian SDK 和 42 个运行文件。Debian 12 amd64 工作区可显式启用该版本。源码和软件包经摘要校验后编译，启动时复核运行文件摘要和权限。Portal 通过相对 ELF 搜索路径加载专用库。图标和声音校验由原版 Bubblewrap 运行，Luma 只添加只读运行库挂载。[常规入口复验](../../docs/verification/2026-12-10-stock-portal-1.22.1.md#工作区常规启动)
+
+```bash
+python3 scripts/portal_frontend.py --upstream-version 1.22.1
+python3 scripts/portal_frontend.py --upstream-version 1.22.1 --check
+scripts/run-session.sh --upstream-portal-version 1.22.1
+```
+
+启用原版 Document Portal 时在会话命令增加 `--with-document-portal`。原版 1.18.4 的对照命令为 `python3 scripts/portal_frontend.py --upstream` 和 `scripts/run-session.sh --with-upstream-portal`。
+
 `sandbox.json` 为真实沙箱验证另锁定 bubblewrap `0.8.0-2+deb12u1` 和 xdg-dbus-proxy `0.1.4-3+deb12u1` 两个包与 18 个文件，发布只读 `.local/portal-sandboxes/<lock-sha256>`。sysctl 文件只作为包内容保留，不安装或应用。验证不使用宿主 PATH 中同名工具，不安装 Flatpak。
 
 精确归档仍需 APT 源提供；摘要校验不等于最新性或完整安全验收。程序还使用宿主 GLib/GIO、libc、libcap 等库，当前部署不构成完整密封运行时。
