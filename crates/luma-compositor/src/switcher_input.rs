@@ -23,6 +23,7 @@ const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 const OVERVIEW_CLOSE_KEY: u32 = 25; // W
 const OVERVIEW_CLOSE_WORKSPACE_KEY: u32 = 119; // Delete
+const OVERVIEW_MOVE_DISPLAY_KEY: u32 = 111; // Up
 const EMERGENCY_EXIT_KEY: u32 = 115; // Physical End, excluding KP_End.
 const LEFT_ALT: u32 = 64; // Right Alt can be AltGr.
 
@@ -493,26 +494,29 @@ impl Luma {
                 }
                 let workspace_arrow = logo_down && matches!(event.code.raw(), 113 | 114);
                 let close_window = logo_down && event.code.raw() == OVERVIEW_CLOSE_KEY;
-                if (workspace_arrow || close_window) && !reverse {
+                let move_display = logo_down && reverse && event.code.raw() == OVERVIEW_MOVE_DISPLAY_KEY;
+                if ((workspace_arrow || close_window) && !reverse) || move_display {
                     let origin = self.capture_shell_input_origin();
-                    // Closing a window requires a fresh Super press after opening overview.
+                    // Window commands require a fresh Super press after opening overview.
                     let owns_logo = (workspace_arrow && self.system_keys.gesture)
                         || prefix.is_some_and(|prefix| {
                             self.system_keys.physical.contains(&prefix.code)
                                 && self.shell_input.fresh_key_press(prefix, origin)
                         });
                     if owns_logo
-                        && (!close_window || !self.system_keys.gesture)
+                        && (workspace_arrow || !self.system_keys.gesture)
                         && self
                             .system_keys
                             .physical
                             .iter()
-                            .all(|key| logo(*key) || *key == event.code)
+                            .all(|key| logo(*key) || *key == event.code || (move_display && shift(*key)))
                         && self.switcher_pointer_ready()
                         && self.shell_input.fresh_key_press(event, origin)
                     {
                         if close_window {
                             self.close_overview_selection(event);
+                        } else if move_display {
+                            self.move_overview_selection_to_other_display(event);
                         } else {
                             self.select_overview_neighbor(event);
                         }

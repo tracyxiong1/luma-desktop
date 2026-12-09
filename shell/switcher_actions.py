@@ -128,7 +128,7 @@ def preview_operation(state, operation, mode, reverse):
 
 def overview_operation(state, operation, revision, target=''):
     if operation not in ('previous', 'next', 'activate', 'cancel', 'create_workspace',
-                         'switch_workspace', 'close_workspace', 'close_window'):
+                         'switch_workspace', 'close_workspace', 'close_window', 'move_to_other_display'):
         raise ActionError('unsupported_overview_operation')
     if not canonical_u64(revision) or state.get('revision') != revision:
         raise ActionError('overview_changed')
@@ -149,6 +149,12 @@ def overview_operation(state, operation, revision, target=''):
         selected = state.get('selection') or {}
         if not canonical_u64(target) or selected.get('window') != target or not selected.get('can_close'):
             raise ActionError('close_unavailable')
+        spec['window'] = target
+    if operation == 'move_to_other_display':
+        selected = state.get('selection') or {}
+        if (state.get('keyboard_workspace') or not canonical_u64(target)
+                or selected.get('window') != target or not selected.get('can_move_to_other_display')):
+            raise ActionError('display_move_unavailable')
         spec['window'] = target
     return tuple(spec.items())
 

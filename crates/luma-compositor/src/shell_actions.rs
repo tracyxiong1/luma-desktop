@@ -416,6 +416,9 @@ impl Request {
                     Some("close_window") => {
                         OverviewAction::CloseWindow(decimal(&action["window"])?)
                     }
+                    Some("move_to_other_display") => {
+                        OverviewAction::MoveToOtherDisplay(decimal(&action["window"])?)
+                    }
                     Some("cancel") => OverviewAction::Cancel,
                     Some("create_workspace") => OverviewAction::CreateWorkspace,
                     Some("switch_workspace") => {
@@ -430,7 +433,7 @@ impl Request {
                     OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_) => {
                         fields(action, &["type", "revision", "operation", "workspace"])?;
                     }
-                    OverviewAction::CloseWindow(_) => {
+                    OverviewAction::CloseWindow(_) | OverviewAction::MoveToOtherDisplay(_) => {
                         fields(action, &["type", "revision", "operation", "window"])?;
                     }
                     _ => fields(action, &["type", "revision", "operation"])?,
@@ -1203,7 +1206,9 @@ impl Luma {
             if !matches!(operation, OverviewAction::Activate | OverviewAction::CloseWindow(_)) {
                 if matches!(
                     operation,
-                    OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_)
+                    OverviewAction::SwitchWorkspace(_)
+                        | OverviewAction::CloseWorkspace(_)
+                        | OverviewAction::MoveToOtherDisplay(_)
                 ) {
                     self.note_focus_choice_without_receipt();
                 }

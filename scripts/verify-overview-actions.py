@@ -27,6 +27,7 @@ NEXT = 'Next overview window'
 PREVIOUS = 'Previous overview window'
 ACTIVATE = 'Activate selected overview window'
 CLOSE_WINDOW = 'Close selected window'
+MOVE_DISPLAY = 'Move selected window to another display'
 CLOSE = 'Close overview'
 CREATE = 'Create workspace'
 CLOSE_WORKSPACE = 'Close current workspace'
@@ -641,6 +642,142 @@ def exercise(desk, a11y, record, compact_application=False):
     exercise_workspaces()
 
 
+def exercise_display_move(desk, a11y, backend, record):
+    state, send = desk.state, desk.send
+    shortcut = 'Super_L+Shift_L+Up'
+    resize_primary(desk, 1280, 720, output_count=2)
+    first, second = (row['id'] for row in overview_helpers.launch_probe(desk, backend))
+    activate_window_menu(desk.control, desk.run, first, send)
+
+    def overview():
+        return state().get('overview')
+
+    def selected(identity):
+        view = overview()
+        return view if view and (view['selection'] or {}).get('window') == str(identity) else None
+
+    def window(identity):
+        return next(row for row in state()['windows'] if row['id'] == identity)
+
+    def locations():
+        metrics = desk.control.request('metrics')['overview']
+        return {row['window']: row['output'] for row in metrics['slots'] if row['window'] is not None}
+
+    def reply():
+        return helpers.read(desk.run/'shell-state.json').get('preview_actions', {}).get('last') or {}
+
+    def button(enabled=True):
+        node = a11y.find(MOVE_DISPLAY, 'push button')
+        return node if node and ('enabled' in node['states']) == enabled else None
+
+    def stable():
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+             'the physical chord releases')
+
+    def moved(identity, destination):
+        output = state()['outputs'][destination-1]
+        view = wait(lambda: row if (row := selected(identity)) and row['selection']['display'] == destination
+                    and locations().get(identity) == output['name'] else None,
+                    'the selected original window commits to the other display')
+        assert output['x'] <= window(identity)['x'] < output['x']+output['width']
+        assert view['active_workspace'] == window(identity)['workspace'] == '1' and window(first)['active']
+        return view
+
+    send('keydown', 'Super_L', 'key', 'F9')
+    initial = wait(lambda: selected(first), 'the original focused window is selected in workspace overview')
+    wait(button, 'the dual-output move button is accessible')
+    original = locations()
+    send('keydown', 'Shift_L', 'key', 'Up', 'keyup', 'Shift_L', 'keyup', 'Super_L')
+    stable()
+    assert overview()['revision'] == initial['revision'] and locations() == original
+    send('key', 'Control_L+' + shortcut)
+    stable()
+    assert overview()['revision'] == initial['revision'] and locations() == original
+    send('key', shortcut)
+    assert moved(first, 2)['scope'] == 'workspace' and locations()[second] == original[second]
+    record('a fresh exact shortcut moves only the selected window while overview keeps focus')
+
+    wait(button, 'the selected window can return to its original display')
+    send('mousemove', *overview_button_point(desk, a11y, MOVE_DISPLAY), 'mousedown', 1)
+    wait(lambda: helpers.read(desk.run/'shell-state.json')['preview_actions']['pending'] == 1,
+         'the panel captures the original move press')
+    send('key', 'Tab')
+    wait(lambda: selected(second), 'the overview selection changes while the move press is held')
+    send('mouseup', 1)
+    wait(lambda: reply().get('reason') == 'overview_changed', 'the stale move press is rejected')
+    assert locations()[first] != original[first] and locations()[second] == original[second]
+    assert window(first)['active']
+    record('a held move button cannot transfer a different window after a selection change')
+
+    send('key', 'Tab')
+    wait(lambda: selected(first), 'the original window is selected again')
+    wait(button, 'the move button follows the current selection')
+    a11y.press(MOVE_DISPLAY, 'push button')
+    actor = 'input' if desk.remote else 'native_accessibility'
+    if desk.remote:
+        wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+             'the RFB path uses the authenticated pointer for the action')
+        assert locations()[first] != original[first]
+        send('mousemove', 4, 96)
+        send('mousemove', *overview_button_point(desk, a11y, MOVE_DISPLAY), 'mousedown', 1)
+        wait(lambda: helpers.read(desk.run/'shell-state.json')['preview_actions']['pending'] == 1,
+             'the authenticated pointer captures a new move press')
+        send('mouseup', 1)
+    moved(first, 1)
+    receipt = wait(lambda: row if (row := reply()).get('actor') == actor
+                   and row.get('action_state') == 'applied' else None, 'the move receipt is applied')
+    assert receipt['action']['operation'] == 'move_to_other_display' and receipt['action']['window'] == str(first)
+    record('the native accessible action or authenticated pointer transfers the exact original window', receipt=receipt)
+
+    send('key', 'Insert')
+    wait(lambda: overview()['can_close_workspace'], 'the second desktop adds the remaining compact controls')
+    resize_primary(desk, 640, 240, output_count=2)
+    wait(button, 'the move button still appears on the compact primary display')
+
+    def compact():
+        names = {PREVIOUS, NEXT, ACTIVATE, CLOSE_WINDOW, MOVE_DISPLAY, CREATE, CLOSE_WORKSPACE, CHOOSE_CLOSE, CLOSE}
+        nodes = a11y.snapshot()
+        frame = next((node for node in nodes if node.get('name') == 'Luma Overview' and node.get('role') == 'frame'), None)
+        controls = {node['name']: node['rect'] for node in nodes if node.get('role') == 'push button'
+                    and node.get('name') in names and 'showing' in node['states']}
+        if not frame or frame['rect'][2] != 288 or controls.keys() != names:
+            return None
+        x, y, width, height = frame['rect']
+        boxes = sorted(controls.values())
+        fitted = all(x <= bx < bx+bw <= x+width and y <= by < by+bh <= y+height for bx, by, bw, bh in boxes)
+        separate = all(left[0]+left[2] <= right[0] for left, right in zip(boxes, boxes[1:]))
+        return boxes if fitted and separate else None
+
+    boxes = wait(compact, 'the nine overview controls fit inside the 320×240 primary display')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'overview-compact-display-move.png',
+            window=desk.session['host_window'])
+    record('every workspace overview control fits within a 320×240 primary display', controls=boxes)
+
+    resize_primary(desk, 1280, 720, output_count=2)
+    send('key', 'Escape', 'key', 'Super_L+F10')
+    wait(lambda: (view := selected(first)) and view['scope'] == 'application', 'application overview selects the original window')
+    send('key', shortcut)
+    assert moved(first, 2)['scope'] == 'application'
+    record('application overview also moves the selected window while remaining open')
+
+    send('key', 'Escape')
+    wait(lambda: overview() is None, 'application overview closes for setup')
+    activate_window_menu(desk.control, desk.run, second, send, operation='minimize')
+    wait(lambda: window(second)['minimized'], 'the other window is minimized')
+    send('key', 'Super_L+F10')
+    wait(lambda: selected(first), 'the application overview opens on the visible window')
+    send('key', 'Tab')
+    wait(lambda: selected(second), 'the minimized window is selected')
+    wait(lambda: button(False), 'the move control is disabled for the minimized window')
+    before = locations()
+    send('key', shortcut)
+    stable()
+    assert locations() == before and window(second)['minimized'] and selected(second)
+    record('a minimized selection is neither moved nor restored by the shortcut')
+    send('key', 'Escape')
+    wait(lambda: overview() is None and window(first)['active'], 'the original focus remains active after Escape')
+
+
 def exercise_compact(desk, a11y, limit, record):
     resize_primary(desk, 640, 480, output_count=2)
     _, moved = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
@@ -899,9 +1036,13 @@ def main():
     compact.add_argument('--background-workspace-close', action='store_true')
     compact.add_argument('--keyboard-workspace-close', action='store_true')
     compact.add_argument('--close-window', action='store_true')
+    compact.add_argument('--display-move', action='store_true')
+    parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.xwayland and not args.display_move:
+        parser.error('--xwayland requires --display-move')
     base = ROOT/'.local/verification'/f'overview-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -914,6 +1055,7 @@ def main():
                   background_workspace_close=args.background_workspace_close,
                   keyboard_workspace_close=args.keyboard_workspace_close,
                   close_window=args.close_window,
+                  display_move=args.display_move, window_backend='x11' if args.xwayland else 'wayland',
                   compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -930,6 +1072,10 @@ def main():
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         flags = ('--profile', bundle['profile'] if bundle else args.profile)
+        if args.display_move:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5')
+        if args.xwayland:
+            flags += ('--with-x11',)
         if args.compact_workspaces:
             limit = 16
             journal = profile/'state/workspaces.json'
@@ -938,7 +1084,7 @@ def main():
             journal.chmod(0o600)
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         with launch(run, home, profile, remote=args.remote_input, extra_args=flags,
-                    demo=not args.compact_workspaces,
+                    demo=not (args.compact_workspaces or args.display_move),
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             if bundle:
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
@@ -951,7 +1097,9 @@ def main():
                 a11y = Accessibility(session, run)
                 try:
                     wait(lambda: a11y.request('locate'), 'native Qt AT-SPI registration')
-                    if args.compact_workspaces:
+                    if args.display_move:
+                        exercise_display_move(desk, a11y, result['window_backend'], record)
+                    elif args.compact_workspaces:
                         exercise_compact(desk, a11y, limit, record)
                     elif args.workspace_close:
                         exercise_close_workspace(desk, a11y, record)

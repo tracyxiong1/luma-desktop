@@ -277,6 +277,20 @@ Window {
                     ToolTip.text: Accessible.name
                 }
                 OverviewButton {
+                    text: status.separateCaption ? "↗" : qsTr("Move")
+                    operation: "move_to_other_display"
+                    targetId: status.selection ? status.selection.window || "" : ""
+                    Layout.preferredWidth: status.compactWorkspaceControls ? 26 : status.separateCaption ? 34 : 54
+                    visible: status.model.displays > 1
+                    enabled: status.publishedRevision.length > 0 && !status.keyboardWorkspace
+                        && !!status.selection && !!status.selection.can_move_to_other_display
+                    Accessible.name: qsTr("Move selected window to another display")
+                    Accessible.description: qsTr("Super+Shift+Up")
+                    ToolTip.visible: hovered && enabled
+                    ToolTip.delay: 500
+                    ToolTip.text: Accessible.name
+                }
+                OverviewButton {
                     text: "+"
                     operation: "create_workspace"
                     visible: status.model.scope === "workspace"

@@ -656,7 +656,7 @@ impl Luma {
             .is_none_or(|tile| size_refusal(window, self.tile_rect(window, tile, area).size).is_none())
     }
 
-    fn move_to_other_display(&mut self, window: &Window) -> bool {
+    pub(crate) fn move_to_other_display(&mut self, window: &Window) -> bool {
         let Some(destination) = self.other_display(window).cloned() else {
             return false;
         };

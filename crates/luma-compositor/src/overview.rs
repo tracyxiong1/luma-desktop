@@ -559,6 +559,7 @@ pub(crate) enum OverviewAction {
     Next,
     Activate,
     CloseWindow(u64),
+    MoveToOtherDisplay(u64),
     Cancel,
     CreateWorkspace,
     SwitchWorkspace(u64),
@@ -1013,6 +1014,11 @@ impl Luma {
                         .then_some(Some(window))
                         .ok_or("close_unavailable")
                 }),
+            OverviewAction::MoveToOtherDisplay(id) => self
+                .overview_display_move_window()
+                .filter(|window| self.window_ids.get(window) == Some(&id))
+                .map(Some)
+                .ok_or("display_move_unavailable"),
             OverviewAction::Previous | OverviewAction::Next if count < 2 => {
                 Err("target_unavailable")
             }
@@ -1060,12 +1066,38 @@ impl Luma {
                 return true;
             }
             OverviewAction::CloseWorkspace(id) => return self.close_workspace(id),
+            OverviewAction::MoveToOtherDisplay(id) => {
+                let Some(window) = self
+                    .overview_display_move_window()
+                    .filter(|window| self.window_ids.get(window) == Some(&id))
+                else {
+                    return false;
+                };
+                return self.move_to_other_display(&window);
+            }
             OverviewAction::Activate | OverviewAction::CloseWindow(_) => {
                 unreachable!("activation uses the common focus authority path")
             }
         }
         self.refresh_modal_pointer();
         true
+    }
+
+    fn overview_display_move_window(&self) -> Option<Window> {
+        let scene = self.overview.scene.as_ref()?;
+        if scene.press.is_some() || scene.keyboard_workspace.is_some() {
+            return None;
+        }
+        self.overview_window(scene.selected)
+            .filter(|window| self.other_display(window).is_some())
+    }
+
+    pub(crate) fn move_overview_selection_to_other_display(&mut self, event: KeyEvent) {
+        if let Some(window) = self.overview_display_move_window() {
+            if self.move_to_other_display(&window) {
+                self.note_input_focus_choice(event.gesture);
+            }
+        }
     }
 
     fn create_overview_workspace(&mut self) -> Option<u64> {
@@ -1525,7 +1557,8 @@ impl Luma {
                     + 1;
                 let mut summary = json!({"name": name.chars().take(160).collect::<String>(),
                 "minimized":window["minimized"] == true, "position":position,"display":display,
-                "window":identity.to_string(), "can_close":window["can_close"] == true});
+                "window":identity.to_string(), "can_close":window["can_close"] == true,
+                "can_move_to_other_display":window["can_move_to_other_display"] == true});
                 if scene.is_application() && self.workspaces.ids().len() > 1 {
                     summary["workspace"] = window["workspace"].clone();
                 }
