@@ -386,14 +386,28 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                 box = current['geometry']
                 offset = dock['geometry_offset']
                 x, y = box['x'] - offset['x'], box['y'] - offset['y']
-                if 0 <= x < x + box['width'] <= dock['width'] and 0 <= y < y + box['height'] <= dock['height']:
+                trailing_gap = (dock['height'] - y - box['height'] if compact_edge in ('left', 'right')
+                                else dock['width'] - x - box['width'])
+                if (0 <= x < x + box['width'] <= dock['width'] and 0 <= y < y + box['height'] <= dock['height']
+                        and 0 <= trailing_gap <= 24):
                     scale = desk.state()['outputs'][0]['scale']
                     return (dock['id'], round((dock['x'] + x + box['width']/2)*scale),
                             round((dock['y'] + y + box['height']/2)*scale))
 
-            dock, x, y = wait(presented_button, 'the actual Trash button fits inside the Dock')
-            desk.send('mousemove', x, y)
-            wait(lambda: desk.control.request('metrics')['pointer_window'] == dock, 'the pointer reaches the real Dock')
+            aimed = None
+
+            def aim():
+                nonlocal aimed
+                if not (point := presented_button()):
+                    return False
+                dock, x, y = point
+                if point == aimed and desk.control.request('metrics')['pointer_window'] == dock:
+                    return True
+                desk.send('mousemove', x, y)
+                aimed = point
+                return False
+
+            wait(aim, 'the pointer reaches the Trash button at the trailing edge of the presented Dock')
             desk.send('mousedown', 1)
             try:
                 wait(lambda: shell()['launch_actions']['presses'] == 1 or shell()['dock_actions']['pending'] == 1,
