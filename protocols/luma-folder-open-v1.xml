@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_folder_open_v1">
-  <interface name="luma_folder_open_v1" version="4">
+  <interface name="luma_folder_open_v1" version="5">
     <description summary="open folders and windows in Files">
       Bind a receiver to a surface on the owning connection. Only a managed
       Files window selected by an authorized Dock action receives an open event.
@@ -11,7 +11,7 @@
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
   </interface>
-  <interface name="luma_folder_target_v1" version="4">
+  <interface name="luma_folder_target_v1" version="5">
     <request name="destroy" type="destructor"/>
     <request name="finished">
       <arg name="request" type="string"/>
@@ -41,5 +41,14 @@
       <arg name="content" type="fd"/>
       <arg name="size" type="uint"/>
     </event>
+    <request name="reuse_trash_window" since="5">
+      <description summary="show the Files window already displaying Trash">
+        Reply to open_trash using an existing registered Files surface on the
+        same connection. The compositor consumes the original action and
+        activates that surface on its existing workspace.
+      </description>
+      <arg name="request" type="string"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
   </interface>
 </protocol>

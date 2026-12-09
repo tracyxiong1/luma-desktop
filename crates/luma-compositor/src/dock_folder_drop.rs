@@ -62,6 +62,7 @@ pub(crate) struct FolderDrop {
 struct PendingFilesWindow {
     target: LumaFolderTargetV1,
     instance: u64,
+    view: FilesWindowView,
     first_id: u64,
     workspace: u64,
     authority: ActivationAuthority,
@@ -89,7 +90,7 @@ struct PendingDrop {
 type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaFolderOpenV1, _>(4, ());
+    display.create_global::<Luma, LumaFolderOpenV1, _>(5, ());
 }
 
 impl Luma {
@@ -175,6 +176,7 @@ impl Luma {
         self.dock_folder_drop.new_window = Some(PendingFilesWindow {
             target,
             instance,
+            view,
             first_id: self.next_window_id,
             workspace: self.workspaces.active,
             authority,
@@ -215,6 +217,40 @@ impl Luma {
             return None;
         }
         Some(pending.authority)
+    }
+
+    fn reuse_trash_window(
+        &mut self,
+        target: &LumaFolderTargetV1,
+        request: &str,
+        surface: &WlSurface,
+    ) {
+        self.cancel_expired_files_window();
+        let Some(pending) = self.dock_folder_drop.new_window.as_ref().filter(|pending| {
+            pending.authority.action_id == request
+                && &pending.target == target
+                && pending.view == FilesWindowView::Trash
+                && pending.surface.is_none()
+        }) else {
+            return;
+        };
+        let window = self
+            .window_ids
+            .iter()
+            .find(|(window, id)| {
+                **id < pending.first_id && window.wl_surface().as_deref() == Some(surface)
+            })
+            .map(|(window, _)| window)
+            .filter(|window| {
+                self.launch_window_instance(window) == Some(pending.instance)
+                    && self.new_files_window_target(window).is_some()
+            })
+            .cloned();
+        let pending = self.dock_folder_drop.new_window.take().unwrap();
+        let result = window.map_or(ActionState::Failed, |window| {
+            self.activate_with_authority(&window, Some(pending.authority.clone()))
+        });
+        self.finish_shell_action(&pending.authority, result);
     }
 
     pub(crate) fn dock_folder_command(
@@ -430,6 +466,9 @@ impl Dispatch<LumaFolderTargetV1, ()> for Luma {
                         state.finish_shell_action(&pending.authority, ActionState::Failed);
                     }
                 }
+            }
+            TargetRequest::ReuseTrashWindow { request, surface } => {
+                state.reuse_trash_window(target, &request, &surface);
             }
             _ => {}
         }

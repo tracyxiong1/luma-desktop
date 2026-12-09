@@ -2224,6 +2224,15 @@ class FilesWindows(QObject):
                                          destination.window_slot: destination.tab_state()})
 
     def open_dock_window(self, source, target, request, *, start_in_trash=False):
+        if start_in_trash:
+            windows = [source, *(browser for browser, _ in self.opened.values() if browser is not source)]
+            for browser in windows:
+                if (not browser._closing and browser.window_slot not in self.closing
+                        and browser.window.property('showingTrash')):
+                    surface = browser.window.winId()
+                    if surface and self.folder_drop.library.files_folder_reuse_trash(target, request, surface):
+                        return
+                    break
         created = self.folder_drop.library.files_window_created
         slot = self.open_new_window(source, str(Path.home()), start_in_trash=start_in_trash,
                                     before_show=lambda window: created(target, request, window.winId()))

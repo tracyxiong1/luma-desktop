@@ -246,6 +246,37 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash, compact_edg
     assert (item.read_bytes(), metadata.read_bytes()) == original_trash
     record(f'{label} opens the requested view in the current workspace under the existing Files Dock group')
 
+    if open_trash:
+        desk.send('key', 'ctrl+f')
+        wait(lambda: APP['files_state'](desk.run, 2)['ui']['trashFilter'].get('focused'), 'the original Trash filter gains focus')
+        desk.send('type', '--clearmodifiers', '--', 'report')
+        wait(lambda: APP['files_state'](desk.run, 2)['ui']['trashAppliedFilter'] == 'report',
+             'the existing Trash window has a search to retain')
+        original_windows = {original_window['id'], window['id']}
+        original_geometry = tuple(window[key] for key in ('x', 'y', 'width', 'height'))
+        original_launches = desk.state()['launch_intents']['total_accepted']
+        saved_with_trash = tabs_path.read_bytes()
+        activate_window_menu(desk.control, desk.run, original_window['id'], desk.send)
+        wait(lambda: desk.state()['workspaces']['active'] == '1', 'the original Files window switches to its workspace')
+        activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
+                             operation=operation, pointer=bool(desk.remote))
+
+        def reused_trash():
+            active = desk.state()
+            windows = {row['id']: row for row in active['windows'] if row['app_id'] == FILES and row['mapped']}
+            assert set(windows) == original_windows, 'repeated Open Trash must preserve the two original Files windows'
+            actual = windows[window['id']]
+            return actual if actual['active'] and active['workspaces']['active'] == '2' else None
+
+        reused = wait(reused_trash, 'opening Trash returns to the exact existing window on its own workspace')
+        assert reused['workspace'] == '2'
+        assert tuple(reused[key] for key in ('x', 'y', 'width', 'height')) == original_geometry
+        assert desk.state()['launch_intents']['total_accepted'] == original_launches
+        assert APP['files_state'](desk.run, 2)['ui']['trashAppliedFilter'] == 'report'
+        assert tabs_path.read_bytes() == saved_with_trash
+        assert (item.read_bytes(), metadata.read_bytes()) == original_trash
+        record('Open Trash refocuses the same searched window on its original workspace without creating another')
+
     dismiss_trash(2)
     desk.send('key', 'ctrl+w')
     wait(lambda: all(row['id'] != window['id'] for row in desk.state()['windows']), 'only the action window closes')

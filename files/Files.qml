@@ -19,6 +19,7 @@ ApplicationWindow {
     readonly property bool shortBrowser: height < 262
     readonly property bool compactWidth: width < (fileWindows.iconView ? 620 : 540) || shortBrowser
     property bool startInTrash: false
+    readonly property bool showingTrash: trashBrowser.visible
     property QtObject popupForAddress: null
     property bool nameFilterOpen: browser.nameFilter.length > 0
     readonly property string browsingStatus: browser.addressPending ? qsTr("Finding path…")

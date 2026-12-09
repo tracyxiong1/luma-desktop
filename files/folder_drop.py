@@ -32,6 +32,7 @@ class FolderDrop(QObject):
                 ('connect', Pointer, (Pointer,)),
                 ('target', Pointer, (Pointer, Pointer, ctypes.c_uint32, FolderCallback)),
                 ('finished', None, (Pointer, ctypes.c_char_p, ctypes.c_uint32)),
+                ('reuse_trash', ctypes.c_int, (Pointer, ctypes.c_char_p, Pointer)),
                 ('release', None, (Pointer,)),
                 ('disconnect', None, (Pointer,)),
             ):

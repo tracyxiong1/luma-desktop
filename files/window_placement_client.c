@@ -213,6 +213,16 @@ void files_window_created(struct folder_receiver *receiver, const char *request,
     luma_folder_target_v1_window_created(receiver->target, request, surface);
 }
 
+int files_folder_reuse_trash(struct folder_receiver *receiver, const char *request,
+                             struct wl_surface *surface)
+{
+    if (luma_folder_target_v1_get_version(receiver->target)
+        < LUMA_FOLDER_TARGET_V1_REUSE_TRASH_WINDOW_SINCE_VERSION)
+        return 0;
+    luma_folder_target_v1_reuse_trash_window(receiver->target, request, surface);
+    return 1;
+}
+
 void files_folder_release(struct folder_receiver *receiver)
 {
     luma_folder_target_v1_destroy(receiver->target);
