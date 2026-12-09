@@ -27,7 +27,8 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 """
 
 
-def exercise(desk, home, product, foot, record, *, files_folder=False, selected_folder=False):
+def exercise(desk, home, product, foot, record, *, files_folder=False, selected_folder=False,
+             ime_cursor_stress=False):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
 
@@ -99,6 +100,27 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     send('key', 'ctrl+space')
     capture(desk.session['display'], desk.session['xauthority'], run/'terminal.png', desk.session['host_window'])
     record('Fcitx composes and commits UTF-8 text into the real terminal PTY')
+
+    if ime_cursor_stress:
+        enter(r"(while [ ! -e cursor-done ]; do printf '\033[2;1H'; sleep .02; "
+              r"printf '\033[3;1H'; sleep .02; done) & cat > ime-moving.txt; "
+              "touch cursor-done; wait")
+        moving = home/'ime-moving.txt'
+        wait(moving.exists, 'the PTY reads input while the terminal cursor changes')
+        send('key', 'ctrl+space')
+        for cycle in range(1, 9):
+            send('type', '--clearmodifiers', '--', 'nihao')
+            wait(lambda: (current := active()) and current['input_popups'],
+                 'Fcitx displays the candidate with a moving terminal cursor')
+            send('key', 'space')
+            wait(lambda: (current := active()) and not current['input_popups'],
+                 'Fcitx finishes the active terminal candidate')
+            send('key', 'Return')
+            wait(lambda: moving.read_text() == '你好\n' * cycle,
+                 f'cursor motion preserves terminal IME commit {cycle}')
+        send('key', 'ctrl+d', 'ctrl+space')
+        wait((home/'cursor-done').exists, 'the cursor-motion helper exits with the real reader')
+        record('the moving terminal cursor preserves eight consecutive Fcitx commits', rounds=8)
 
     activate_window_menu(desk.control, run, window['id'], send, operation='maximize')
     wait(lambda: any(w['id'] == window['id'] and w['maximized'] for w in desk.state()['windows']),
@@ -344,6 +366,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--files-folder', action='store_true', help='Exercise the Files folder actions too')
     parser.add_argument('--selected-folder', action='store_true', help='Also exercise the Files folder row and AT-SPI')
+    parser.add_argument('--ime-cursor-stress', action='store_true',
+                        help='verify consecutive Fcitx commits while the PTY moves the terminal cursor')
     args = parser.parse_args()
     files_folder = args.files_folder or args.selected_folder
     product, launcher = ROOT, None
@@ -408,7 +432,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product, foot, record,
-                                       files_folder=files_folder, selected_folder=args.selected_folder)
+                                       files_folder=files_folder, selected_folder=args.selected_folder,
+                                       ime_cursor_stress=args.ime_cursor_stress)
                 finally:
                     if remote:
                         remote.close(control)
