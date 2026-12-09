@@ -96,6 +96,8 @@ def main():
                         help='also verify Dock overflow, browser pointer and keyboard input, and Files drops')
     parser.add_argument('--xwayland-drag-regressions', action='store_true',
                         help='assert the X11 drag icon input shape and verify drops onto the Dock after reconnect')
+    parser.add_argument('--case', action='append', metavar='NAME',
+                        help='run a named check from the enabled matrix; repeat to select multiple checks')
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
     args = parser.parse_args()
     if args.xwayland_drag_regressions and not args.interaction_regressions:
@@ -126,13 +128,6 @@ def main():
             with chromium.open('rb') as file:
                 inputs['chromium'] = dict(path=str(chromium), sha256=hashlib.file_digest(file, 'sha256').hexdigest())
             paste_browser = ('--desktop-browser', 'chromium.desktop', str(chromium))
-        if args.report:
-            report = args.report.absolute()
-            report.mkdir(mode=0o700)
-        else:
-            report = Path(tempfile.mkdtemp(prefix='m1-software-', dir=ROOT/'.local/verification'))
-        print(report, flush=True)
-        bundle = ('--installed-bundle', str(releases.store), name)
         lanes = (input_lane('native', electron, paste_browser), input_lane('rfb', electron, paste_browser),
                  browser_lane(chromium, firefox, gesture_host, bundled=bundled))
         for lane, cases in zip(lanes, display_regressions(), strict=True):
@@ -140,8 +135,22 @@ def main():
         if args.interaction_regressions:
             for lane, cases in zip(lanes, interaction_regressions(firefox, args.xwayland_drag_regressions), strict=True):
                 lane.extend(cases)
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
+        names = {case[0] for lane in lanes for case in lane}
+        selected = set(args.case) if args.case else names
+        if unknown := sorted(selected - names):
+            parser.error('checks are unavailable in the enabled matrix: ' + ', '.join(unknown))
+        complete_matrix = selected == names
+        selected_lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
+        selected_lanes = [lane for lane in selected_lanes if lane]
+        if args.report:
+            report = args.report.absolute()
+            report.mkdir(mode=0o700)
+        else:
+            report = Path(tempfile.mkdtemp(prefix='m1-software-', dir=ROOT/'.local/verification'))
+        print(report, flush=True)
+        bundle = ('--installed-bundle', str(releases.store), name)
+        with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
+            jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
             cases = [result for job in jobs for result in job.result()]
         seal_error = None
         try:
@@ -150,7 +159,8 @@ def main():
             sealed = False
             seal_error = str(error)
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
-    result = dict(passed=passed, scope='M1 software matrix', bundle=manifest, inputs=inputs, cases=cases,
+    scope = 'M1 software matrix' if complete_matrix else 'M1 selected software checks'
+    result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix, bundle=manifest, inputs=inputs, cases=cases,
                   sealed_after_run=sealed,
                   interaction_regressions=args.interaction_regressions,
                   xwayland_drag_regressions=args.xwayland_drag_regressions)
