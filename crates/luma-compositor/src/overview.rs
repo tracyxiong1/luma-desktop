@@ -24,7 +24,9 @@ const STATUS_CAPTION_ROW_EXTRA: i32 = 16;
 const SHORT_OUTPUT_HEIGHT: i32 = 320;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
 const KEY_HOME: u32 = 110;
+const KEY_PAGE_UP: u32 = 112;
 const KEY_END: u32 = 115;
+const KEY_PAGE_DOWN: u32 = 117;
 const KEY_INSERT: u32 = 118;
 const WORKSPACE_STRIP_TOP: i32 = 12;
 const WORKSPACE_STRIP_BOTTOM: i32 = 5;
@@ -350,6 +352,7 @@ pub(crate) struct Scene {
     pub boards: Vec<Board>,
     pub slots: Vec<Option<Card>>,
     pub selected: usize,
+    pub keyboard_workspace: Option<u64>,
     pub(super) shortcut_prefix: Option<KeyEvent>,
     workspace_ids: Vec<u64>,
     can_create_workspace: bool,
@@ -384,6 +387,27 @@ impl Scene {
                 .position(|index| *index == slot)
                 .map(|local| board.rect(local))
         })
+    }
+
+    fn navigate_workspaces(&mut self, code: u32, active: u64) -> bool {
+        let ids = &self.workspace_ids;
+        let Some(current) = self
+            .keyboard_workspace
+            .and_then(|id| ids.iter().position(|entry| *entry == id))
+            .or_else(|| ids.iter().position(|id| *id == active))
+        else {
+            return false;
+        };
+        let next = match code {
+            KEY_HOME => 0,
+            KEY_END => ids.len() - 1,
+            KEY_PAGE_UP | 113 => current.saturating_sub(1),
+            KEY_PAGE_DOWN | 114 => (current + 1).min(ids.len() - 1),
+            _ => return false,
+        };
+        let changed = self.keyboard_workspace != Some(ids[next]);
+        self.keyboard_workspace = Some(ids[next]);
+        changed
     }
 
     pub(crate) fn dragged_slot(&self) -> Option<usize> {
@@ -733,6 +757,7 @@ impl Luma {
                 .map(|(_, window)| Some(Card::new(window)))
                 .collect(),
             selected,
+            keyboard_workspace: None,
             shortcut_prefix: None,
             workspace_ids,
             can_create_workspace,
@@ -1061,9 +1086,10 @@ impl Luma {
             .as_mut()
             .filter(|scene| !scene.slots.is_empty())
         {
+            let left_workspace_selection = scene.keyboard_workspace.take().is_some();
             let previous = scene.selected;
             scene.step(code, backwards);
-            if scene.selected != previous {
+            if left_workspace_selection || scene.selected != previous {
                 self.overview_changed();
             }
         }
@@ -1191,6 +1217,37 @@ impl Luma {
         if scene.press.is_some() && code != 9 {
             return;
         }
+        if scene.scope == Scope::Workspace && !logo && !shift {
+            if let Some(workspace) = scene.keyboard_workspace {
+                match code {
+                    9 | 23 => {
+                        scene.keyboard_workspace = None;
+                        self.overview_changed();
+                        return;
+                    }
+                    36 | 104 => {
+                        if self.workspaces.contains(workspace) {
+                            self.cancel_overview();
+                            self.select_workspace(workspace);
+                        } else {
+                            scene.keyboard_workspace = None;
+                            self.overview_changed();
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            let page = matches!(code, KEY_PAGE_UP | KEY_PAGE_DOWN);
+            let workspace_navigation = scene.keyboard_workspace.is_some()
+                && matches!(code, KEY_HOME | KEY_END | 113 | 114);
+            if page || workspace_navigation {
+                if scene.navigate_workspaces(code, self.workspaces.active) {
+                    self.overview_changed();
+                }
+                return;
+            }
+        }
         let selected = scene.selected;
         match code {
             113 | 114 if logo && shift && !scene.workspace_ids.is_empty() => {
@@ -1266,6 +1323,7 @@ impl Luma {
             if scene.press.is_some() {
                 return true;
             }
+            let left_workspace_selection = scene.keyboard_workspace.take().is_some();
             scene.press = Some(Press {
                 target: match target {
                     Some(WorkspaceDestination::Existing(id)) => PressTarget::Workspace(id),
@@ -1275,6 +1333,9 @@ impl Luma {
                 hover: Some(position),
                 moved: false,
             });
+            if left_workspace_selection {
+                self.overview_changed();
+            }
         } else if let Some(press) = scene.press.take() {
             let delta = position - press.start;
             let moved = press.moved || delta.x.hypot(delta.y) >= DRAG_DISTANCE;
@@ -1416,6 +1477,7 @@ impl Luma {
             "can_close_workspace":scene.scope == Scope::Workspace && self.workspaces.can_close(),
             "workspace_columns":layout.columns, "workspace_page_size":layout.page_size,
             "caption_row":layout.caption_row,
+            "keyboard_workspace":scene.keyboard_workspace.map(|id| id.to_string()),
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
     }

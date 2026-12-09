@@ -911,9 +911,10 @@ fn overview_elements(
         }
         let logical_rect = board.workspace_rect(index);
         let pixels = physical(logical_rect);
-        let hovered = drag.and_then(|(_, _, destination)| destination) == Some(target.destination);
+        let highlighted = drag.and_then(|(_, _, destination)| destination) == Some(target.destination)
+            || scene.keyboard_workspace.map(WorkspaceDestination::Existing) == Some(target.destination);
         let current = target.destination == WorkspaceDestination::Existing(state.workspaces.active);
-        let (id, color) = if hovered {
+        let (id, color) = if highlighted {
             (&target.highlighted, [0.38, 0.92, 0.72, 1.0])
         } else if current {
             (&target.active, [0.45, 0.73, 1.0, 1.0])

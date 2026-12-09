@@ -214,6 +214,9 @@ def exercise_close_background_workspace(desk, a11y, record):
     assert workspace_ids() == ['1', '2', '3', '4'] and window(moved)['workspace'] == '2'
     record('a workspace list change discards a pending close when its button changes operation')
 
+    send('key', 'Page_Down')
+    wait(lambda: (view := overview()) and view.get('keyboard_workspace') == '2',
+         'keyboard navigation selects the exact background workspace before it retires')
     operate(CHOOSE_CLOSE)
     wait(lambda: a11y.find(target, 'push button'), 'the exact background desktop can be chosen again')
     actor = 'input' if desk.remote else 'native_accessibility'
@@ -241,6 +244,14 @@ def exercise_close_background_workspace(desk, a11y, record):
     assert receipt['consumed'] and not receipt['replayed']
     record('closing a background desktop migrates its original window and keeps the source overview and focus',
            receipt=receipt, compact_panel=frame)
+
+    wait(lambda: any('Desktop 2 unavailable' in node.get('name', '') for node in a11y.snapshot()),
+         'the selected workspace is announced as unavailable after it closes')
+    send('key', 'Return')
+    wait(lambda: (view := overview()) and view.get('keyboard_workspace') is None,
+         'confirmation of a removed workspace returns keyboard navigation to the windows')
+    assert state()['workspaces']['active'] == '1' and window(first)['active']
+    record('confirming a removed keyboard workspace preserves the original overview and focus')
 
 
 def exercise_close_window(desk, a11y, record):
@@ -658,6 +669,24 @@ def exercise_compact(desk, a11y, limit, record):
     initial = wait(lambda: page(0), 'the short overview shows the first page of workspace controls')
     assert initial['panel'][3] == 96 and previous_page not in initial['enabled']
     short_caption = wait(compact_caption, 'the title remains above the controls in paged overview')
+    def keyboard_workspace(index):
+        return (desk.state().get('overview') or {}).get('keyboard_workspace') == str(index)
+
+    focused = next(row['id'] for row in desk.state()['windows'] if row['active'])
+    desk.send('key', 'Page_Down')
+    wait(lambda: keyboard_workspace(2), 'Page Down selects another workspace without changing focus')
+    desk.send('key', 'End')
+    wait(lambda: keyboard_workspace(limit) and page(2), 'End selects the last workspace and reveals its page')
+    wait(lambda: any(f'Desktop {limit}' in node.get('name', '') and 'Window overview' in node.get('name', '')
+                     for node in a11y.snapshot()), 'the overview announces the selected desktop')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'keyboard-workspace-page.png',
+            desk.session['host_window'])
+    assert desk.state()['workspaces']['active'] == '1'
+    desk.send('key', 'Escape')
+    wait(lambda: (view := desk.state().get('overview')) and not view.get('keyboard_workspace') and page(0),
+         'the first Escape clears workspace selection and returns to the current desktop page')
+    assert next(row['id'] for row in desk.state()['windows'] if row['active']) == focused
+    record('keyboard navigation reaches the final workspace page and Escape preserves the source focus')
     if desk.remote:
         a11y.press(next_page, 'push button')
         assert page(0), 'unavailable native AT does not navigate the remote panel'
@@ -739,10 +768,12 @@ def exercise_compact(desk, a11y, limit, record):
     record('the compact drop grid wraps, displays both digits and accepts a real drop on workspace 16',
            targets=targets, drag=drag, card=card, digits=digits, screenshot=screenshot)
     wait(lambda: page(2), 'moving a window preserves the current workspace page')
-    press(last)
+    desk.send('key', 'Page_Down', 'key', 'End')
+    wait(lambda: keyboard_workspace(limit), 'keyboard navigation selects the original window’s destination')
+    desk.send('key', 'Return')
     wait(lambda: not desk.state().get('overview') and desk.state()['workspaces']['active'] == str(limit)
          and any(row['id'] == moved and row['visible'] for row in desk.state()['windows']),
-         'the last page activates desktop 16 with the original window visible')
+         'keyboard confirmation activates desktop 16 with the original window visible')
     desk.send('key', 'Super_L+F9')
     reopened = wait(lambda: page(2, active=limit), 'reopening lands on the current desktop page')
     record('the short panel pages through workspaces and reopens on the active workspace page',

@@ -27,9 +27,14 @@ Window {
         ? qsTr("Display %1").arg(selection.display) : ""
     readonly property string workspaceText: selection && selection.workspace
         ? qsTr("Desktop %1").arg(selection.workspace) : ""
+    readonly property string keyboardWorkspace: model.keyboard_workspace || ""
+    readonly property bool keyboardWorkspaceAvailable: workspaceIds.includes(keyboardWorkspace)
+    readonly property string keyboardWorkspaceName: !keyboardWorkspace ? "" : keyboardWorkspaceAvailable
+        ? qsTr("Desktop %1").arg(keyboardWorkspace) : qsTr("Desktop %1 unavailable").arg(keyboardWorkspace)
     readonly property string details: selection ? [positionText, workspaceText, displayText,
                      selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(" · ") : ""
-    readonly property string announcement: [scopeName, windowName, positionText, workspaceText, displayText,
+    readonly property string announcement: keyboardWorkspace ? [scopeName, keyboardWorkspaceName].join(". ")
+        : [scopeName, windowName, positionText, workspaceText, displayText,
                     selection && selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(". ")
     property bool presented: false
     property bool captionVisible: false
@@ -49,10 +54,11 @@ Window {
         : workspaceIds
 
     function resetWorkspacePage() {
-        const active = workspaceIds.indexOf(model.active_workspace)
-        workspacePage = workspacePageSize && active >= 0 ? Math.floor(active / workspacePageSize) : 0
+        const index = workspaceIds.indexOf(keyboardWorkspaceAvailable ? keyboardWorkspace : model.active_workspace)
+        workspacePage = workspacePageSize && index >= 0 ? Math.floor(index / workspacePageSize) : 0
     }
     onWorkspacePageSizeChanged: resetWorkspacePage()
+    onKeyboardWorkspaceChanged: resetWorkspacePage()
 
     function publishNotification() {
         if (!visible || !presented) return
@@ -66,7 +72,7 @@ Window {
             return
         }
         standardAnnouncement = direct
-        publishedName = windowName
+        publishedName = keyboardWorkspaceName || windowName
         publishedAnnouncement = announcement
         captionVisible = true
         if (direct) caption.Accessible.announce(publishedAnnouncement, Accessible.Polite)
@@ -197,7 +203,8 @@ Window {
                     elide: Text.ElideRight
                     Accessible.name: status.publishedAnnouncement
                     Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-                    Accessible.description: status.selection && status.selection.can_close
+                    Accessible.description: status.keyboardWorkspaceAvailable ? qsTr("Press Enter to switch to this desktop.")
+                        : !status.keyboardWorkspace && status.selection && status.selection.can_close
                         ? qsTr("Press Super+W to close the selected window.") : ""
                     Accessible.focusable: false
                 }
