@@ -1217,12 +1217,19 @@ impl Luma {
         if scene.press.is_some() && code != 9 {
             return;
         }
-        if scene.scope == Scope::Workspace && !logo && !shift {
+        if scene.scope == Scope::Workspace && !logo {
             if let Some(workspace) = scene.keyboard_workspace {
                 match code {
-                    9 | 23 => {
+                    9 | 23 if !shift => {
                         scene.keyboard_workspace = None;
                         self.overview_changed();
+                        return;
+                    }
+                    36 | 104 if shift => {
+                        let slot = scene.selected;
+                        scene.keyboard_workspace = None;
+                        self.overview_changed();
+                        self.move_overview_window(slot, WorkspaceDestination::Existing(workspace));
                         return;
                     }
                     36 | 104 => {
@@ -1241,7 +1248,7 @@ impl Luma {
             let page = matches!(code, KEY_PAGE_UP | KEY_PAGE_DOWN);
             let workspace_navigation = scene.keyboard_workspace.is_some()
                 && matches!(code, KEY_HOME | KEY_END | 113 | 114);
-            if page || workspace_navigation {
+            if !shift && (page || workspace_navigation) {
                 if scene.navigate_workspaces(code, self.workspaces.active) {
                     self.overview_changed();
                 }

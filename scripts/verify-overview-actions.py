@@ -253,6 +253,20 @@ def exercise_close_background_workspace(desk, a11y, record):
     assert state()['workspaces']['active'] == '1' and window(first)['active']
     record('confirming a removed keyboard workspace preserves the original overview and focus')
 
+    send('key', 'Page_Down')
+    wait(lambda: (view := overview()) and view.get('keyboard_workspace') == '3',
+         'keyboard navigation selects the next surviving background desktop')
+    operate(CHOOSE_CLOSE)
+    wait(lambda: a11y.find('Close workspace 3', 'push button'), 'another exact close target is available')
+    operate('Close workspace 3')
+    wait(lambda: workspace_ids() == ['1', '4'], 'Desktop 3 has closed before the move confirmation')
+    send('key', 'Shift_L+Return')
+    wait(lambda: (view := overview()) and view.get('keyboard_workspace') is None,
+         'Shift+Enter drops the unavailable move target')
+    assert state()['workspaces']['active'] == '1' and window(first)['active']
+    assert window(first)['workspace'] == window(moved)['workspace'] == '1'
+    record('moving to a removed keyboard workspace leaves both original windows on their desktop')
+
 
 def exercise_close_window(desk, a11y, record):
     state, send, run = desk.state, desk.send, desk.run
@@ -778,6 +792,48 @@ def exercise_compact(desk, a11y, limit, record):
     reopened = wait(lambda: page(2, active=limit), 'reopening lands on the current desktop page')
     record('the short panel pages through workspaces and reopens on the active workspace page',
            first=initial, last=final_page, reopened=reopened, caption=short_caption)
+
+    def exact_selection():
+        scene = overview() or {}
+        slot = scene.get('selected_slot')
+        return slot is not None and scene['slots'][slot]['window'] == moved
+
+    try:
+        wait(exact_selection, 'the original window is selected on Desktop 16')
+    except AssertionError as error:
+        state = desk.state()
+        error.add_note(str(dict(scene=overview(), overview=state.get('overview'),
+                                moved=next(row for row in state['windows'] if row['id'] == moved))))
+        raise
+    def choose_first_workspace():
+        desk.send('key', 'Page_Up')
+        wait(lambda: keyboard_workspace(limit - 1), 'Page Up selects the previous workspace from Desktop 16')
+        desk.send('key', 'Home')
+        wait(lambda: keyboard_workspace(1) and page(0, active=limit), 'Home selects Desktop 1 and reveals its page')
+
+    try:
+        choose_first_workspace()
+    except AssertionError as error:
+        error.add_note(str(dict(scene=overview(), overview=desk.state().get('overview'),
+                                keys=desk.control.request('metrics').get('system_keys'))))
+        raise
+    desk.send('keydown', 'Shift_L', 'keydown', 'Return')
+    try:
+        wait(lambda: any(row['id'] == moved and row['workspace'] == '1' and not row['visible']
+                         for row in desk.state()['windows']), 'Shift+Enter moves the original window to Desktop 1')
+    finally:
+        desk.send('keyup', 'Return', 'keyup', 'Shift_L')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'the move chord releases without an extra action')
+    view = desk.state()['overview']
+    assert view['keyboard_workspace'] is None and view['selection'] is None
+    assert desk.state()['workspaces']['active'] == str(limit)
+    choose_first_workspace()
+    desk.send('key', 'Return')
+    wait(lambda: not desk.state().get('overview') and desk.state()['workspaces']['active'] == '1'
+         and any(row['id'] == moved and row['visible'] for row in desk.state()['windows']),
+         'the exact moved window is visible on Desktop 1 after following it')
+    record('Shift+Enter moves the original window to a distant workspace without leaving the source desktop')
 
 
 def main():

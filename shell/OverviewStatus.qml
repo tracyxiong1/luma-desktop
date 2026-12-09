@@ -203,7 +203,10 @@ Window {
                     elide: Text.ElideRight
                     Accessible.name: status.publishedAnnouncement
                     Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-                    Accessible.description: status.keyboardWorkspaceAvailable ? qsTr("Press Enter to switch to this desktop.")
+                    Accessible.description: status.keyboardWorkspaceAvailable
+                        ? (status.selection && status.keyboardWorkspace !== status.model.active_workspace
+                            ? qsTr("Press Enter to switch desktops, or Shift+Enter to move the selected window there.")
+                            : qsTr("Press Enter to switch to this desktop."))
                         : !status.keyboardWorkspace && status.selection && status.selection.can_close
                         ? qsTr("Press Super+W to close the selected window.") : ""
                     Accessible.focusable: false
