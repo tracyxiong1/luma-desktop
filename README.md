@@ -128,6 +128,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 在工作区或应用总览中选中窗口，再单独按 `Super+W`，可退出总览并向该窗口请求关闭。最小化窗口会恢复到前台，以便处理应用自己的关闭确认。[键盘关闭窗口](docs/verification/2026-12-09-overview-keyboard-close-40f5fb8.md)
 
+也可通过总览状态栏的关闭按钮请求关闭所选窗口。窄屏上该按钮显示为「×」，「Esc」则退出总览。原生辅助技术可操作「关闭所选窗口」。[鼠标与辅助技术关闭窗口](docs/verification/2026-12-09-overview-close-control-b029adc.md)
+
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
 按 `Super+F12` 可进入应用分组模式。当前组的窗口留在桌面上，主屏右侧以实时缩略图显示同一工作区的其他组。点击缩略图切组，再按一次快捷键恢复普通窗口布局。[应用分组验证](docs/verification/2026-11-20-m5-grouped-work.md)
