@@ -89,8 +89,6 @@ def main():
                         help='run the document checks through the prepared original Flatpak test installation')
     args=parser.parse_args()
     if args.flatpak_fixture:
-        if args.installed_bundle:
-            parser.error('--flatpak-fixture requires a workspace session')
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
         args.document_portal = True
     if args.selection_speech:
@@ -152,6 +150,8 @@ def main():
             store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
             product, bundle = releases.validate(bundle_name)
+            if args.flatpak_fixture and 'portal' not in bundle:
+                raise ValueError('The real Flatpak bundle check requires a sealed upstream Portal runtime')
             for script in ('scripts/run-session.py', 'scripts/run-session.sh', 'scripts/portal_backend.py'):
                 source_paths[script] = product / script
             result['bundle_commit'] = bundle['commit']
@@ -183,7 +183,12 @@ def main():
             if launcher.poll()is not None:raise RuntimeError(launcher.communicate())
             return (desktop/'session.json').exists()
         wait(ready,'private portal session',40);session=read(desktop/'session.json');result['core']=session['compositor_build'];result['qt']=session['qt_build']
-        result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+        if bundle:
+            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            proof['verify_compositor'](session, product, bundle)
+            result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+        else:
+            result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
         if args.upstream_portal:
             from portal_frontend_build import verify as verify_frontend
             assert result['frontend_sha256'] == sha(verify_frontend(upstream=True))
