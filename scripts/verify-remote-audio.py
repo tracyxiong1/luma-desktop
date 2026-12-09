@@ -513,6 +513,8 @@ def speech_correlation(reference, browser):
 def freeze_exporter(desk, source, descriptor, record):
     pid = descriptor['pid']
     stat_path = Path('/proc', str(pid), 'stat')
+    stock_capture = '-viewonly' in descriptor['argv']
+    paused_phase = 'fenced' if stock_capture else 'draining'
 
     def stat():
         return stat_path.read_text().rsplit(') ', 1)[1].split()
@@ -531,10 +533,14 @@ def freeze_exporter(desk, source, descriptor, record):
             assert status['audio_pressed'] == 'false', status
             desk.stopped()
             wait(lambda: not remote_capture(source), 'graphics loss releases the audio monitor')
-            wait(lambda: desk.owner()['phase'] == 'draining', 'the old exporter lease waits for its terminal')
+            owner = wait(lambda: (state if (state := desk.owner())['phase'] == paused_phase else None),
+                         f'the old lease reaches {paused_phase} while capture is paused')
+            if stock_capture:
+                assert owner['terminal_count'] == owner['expected_terminal'], owner
             assert desk.post(lease=lease) == (409, {'error': 'stale_connection'})
-            record('graphics loss stops actual audio capture and leaves the old lease draining',
-                   milliseconds=round((time.monotonic() - started) * 1000), browser=status)
+            record('graphics loss stops actual audio capture and retires the old lease',
+                   milliseconds=round((time.monotonic() - started) * 1000), browser=status,
+                   input_phase_while_capture_paused=paused_phase)
         finally:
             signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
