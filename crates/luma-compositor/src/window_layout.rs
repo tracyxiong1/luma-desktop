@@ -616,14 +616,6 @@ impl Luma {
     }
 
     pub(crate) fn other_display(&self, window: &Window) -> Option<&Output> {
-        if !self.can_tile(window)
-            || self.is_trusted_portal_window(window)
-            || self.window_parents.iter().any(|(child, parent)| {
-                parent == window && self.space.element_location(child).is_some()
-            })
-        {
-            return None;
-        }
         let source = self.window_output(window)?;
         let mut outputs = self.space.outputs();
         let first = outputs.next()?;
@@ -633,29 +625,50 @@ impl Luma {
             outputs.find(|output| *output == source)?;
             outputs.next().unwrap_or(first)
         };
+        self.can_move_window_to_display(window, destination)
+            .then_some(destination)
+    }
+
+    fn can_move_window_to_display(&self, window: &Window, destination: &Output) -> bool {
+        if !self.can_tile(window)
+            || self.is_trusted_portal_window(window)
+            || self
+                .window_output(window)
+                .is_none_or(|source| source == destination)
+            || self.window_parents.iter().any(|(child, parent)| {
+                parent == window && self.space.element_location(child).is_some()
+            })
+        {
+            return false;
+        }
         let layout = self.window_layouts.get(window);
         if layout.is_some_and(|layout| layout.is_pending() || layout.drag_restore.is_some()) {
-            return None;
+            return false;
         }
-        let area = self.output_work_area(destination)?;
+        let Some(area) = self.output_work_area(destination) else {
+            return false;
+        };
         // In fullscreen the tile is only a restore target. Check its size
         // when leaving fullscreen on the destination.
-        if let Some(tile) = layout
+        layout
             .filter(|layout| !layout.fullscreen)
             .and_then(|layout| layout.tile)
-        {
-            size_refusal(window, self.tile_rect(window, tile, area).size)
-                .is_none()
-                .then_some(destination)
-        } else {
-            Some(destination)
-        }
+            .is_none_or(|tile| size_refusal(window, self.tile_rect(window, tile, area).size).is_none())
     }
 
     fn move_to_other_display(&mut self, window: &Window) -> bool {
         let Some(destination) = self.other_display(window).cloned() else {
             return false;
         };
+        self.transfer_window_to_display(window, destination)
+    }
+
+    pub(crate) fn move_window_to_display(&mut self, window: &Window, destination: Output) -> bool {
+        self.can_move_window_to_display(window, &destination)
+            && self.transfer_window_to_display(window, destination)
+    }
+
+    fn transfer_window_to_display(&mut self, window: &Window, destination: Output) -> bool {
         let Some(current) = self.retained_geometry(window) else {
             return false;
         };

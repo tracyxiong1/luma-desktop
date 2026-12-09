@@ -404,7 +404,10 @@ impl Scene {
         let press = self.press.as_ref()?;
         match press.target {
             PressTarget::Card(slot)
-                if press.moved && (!self.workspace_ids.is_empty() || self.can_create_workspace) =>
+                if press.moved
+                    && (self.boards.len() > 1
+                        || !self.workspace_ids.is_empty()
+                        || self.can_create_workspace) =>
             {
                 Some(slot)
             }
@@ -1348,6 +1351,9 @@ impl Luma {
         let board = scene.board_at(position);
         let dragging = state == ButtonState::Released && scene.dragged_slot().is_some();
         let target = board.and_then(|board| board.workspace_at(position, dragging));
+        let output = board
+            .filter(|_| dragging && target.is_none())
+            .map(|board| board.output.clone());
         let hit = board.and_then(|board| scene.card_at(board, position));
         if state == ButtonState::Pressed {
             if scene.press.is_some() {
@@ -1376,6 +1382,10 @@ impl Luma {
                     }) {
                         self.note_host_pointer_focus_choice();
                         self.move_overview_window(slot, workspace);
+                    } else if let Some((window, output)) = self.overview_window(slot).zip(output) {
+                        if self.move_window_to_display(&window, output) {
+                            self.note_host_pointer_focus_choice();
+                        }
                     }
                 }
                 PressTarget::Card(slot) if hit == Some(slot) => {

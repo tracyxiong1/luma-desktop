@@ -991,19 +991,45 @@ def exercise_dual(desk, backend, record):
             return values if all(values) else None
         return wait(matching, f'presented window pixels for {name}')
 
-    def start_drag(model, identity, destination_output):
+    def drag_to(model, identity, destination_output, destination_point, workspace_target=None):
         desk.send('mousemove', *point(slot(model, identity)), 'mousedown', 1)
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
              'compositor has the real drag press')
-        desk.send('mousemove', *point(target(model, destination_output)))
+        desk.send('mousemove', *destination_point)
         return wait(lambda: drag if (view := overview()) and (drag := view['drag'])
                     and drag['window'] == identity and drag['output'] == destination_output
-                    and drag['target'] == 2 else None, 'cross-output drag acquires the exact destination')
+                    and drag['target'] == workspace_target and not drag['create_workspace'] else None,
+                    'drag ghost acquires the exact destination')
+
+    def start_drag(model, identity, destination_output):
+        return drag_to(model, identity, destination_output, point(target(model, destination_output)), 2)
 
     def release():
         desk.send('mouseup', 1)
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
              'the real release is processed')
+
+    def drop_on_display(model, identity, destination):
+        output = next(row for row in outputs() if row['name'] == destination)
+        before = slot(model, identity)
+        focus = active()
+        desktop = workspace()
+        original = window(identity)
+        drag_to(model, identity, destination,
+                host_point(destination, output['x']+output['width']/2, output['y']+output['height']/2))
+        assert slot(overview(), identity) == before and window(identity)['x'] == original['x']
+        release()
+        def moved():
+            view = overview()
+            return view if view and slot(view, identity)['output'] == destination else None
+        view = wait(moved, 'dropping onto the other display moves the original window and card')
+        current = window(identity)
+        assert output['x'] <= current['x'] < output['x']+output['width'], current
+        assert current['workspace'] == original['workspace'] and current['minimized'] == original['minimized']
+        assert workspace() == desktop and active() == focus and view['scope'] == model['scope']
+        assert view['drag'] is None
+        assert model['slots'].index(before) == view['slots'].index(slot(view, identity))
+        return view
 
     def output_change(endpoint, **values):
         desk.remote.sequence += 1
@@ -1131,10 +1157,28 @@ def exercise_dual(desk, backend, record):
          'the secondary window remains minimized on Desktop 2')
     activate_window_menu(desk.control, run, first, desk.send)
     wait(lambda: workspace() == '1' and active() == first, 'the primary window has source focus')
+
+    view = open_scope('workspace')
+    assert len(view['workspace_targets']) == 4
+    drag_to(view, first, right, point(target(view, right, 1)))
+    release()
+    assert slot(overview(), first) == slot(view, first) and window(first)['workspace'] == '1'
+    view = drop_on_display(view, first, right)
+    drop_on_display(view, first, left)
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None and active() == first, 'the original overview returns to its active window')
+    record('workspace overview distinguishes a display drop from the active workspace chip',
+           window=first, outputs=[right, left], workspace=window(first)['workspace'])
+
     activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
     app_view = wait(overview, 'Dock overview opens for the application on both desktops and displays')
     placements = {row['window']: (row['output'], row['workspace']) for row in app_view['slots']}
     assert placements == {first: (left, 1), second: (right, 2)}, placements
+    app_view = drop_on_display(app_view, first, right)
+    app_view = drop_on_display(app_view, first, left)
+    assert slot(app_view, second)['output'] == right and window(second)['minimized']
+    record('application overview moves the original window between displays and stays open',
+           window=first, outputs=[right, left], workspace=window(first)['workspace'])
     hovered = []
     for identity, display, destination in ((first, 1, '1'), (second, 2, '2')):
         desk.send('mousemove', *point(slot(app_view, identity)))

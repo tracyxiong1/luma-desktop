@@ -120,7 +120,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 总览会保留并压暗各屏幕的桌面壁纸。两屏可以沿用各自的壁纸与缩放方式，从全屏应用打开总览时也一样。[总览壁纸验证](docs/verification/2026-12-09-overview-wallpaper-842f186.md)
 
-保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
+保持工作区总览或应用总览打开时，新窗口会加入当前视图。当前工作区中正在显示的窗口，可以通过拖动缩略图移到另一块屏幕，并保留原工作区。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 
 在 `Super+F9` 工作区总览中，点击底部「＋」或按 `Insert` 可创建空工作区。选中窗口后按 `Shift+Insert`，可新建工作区并移入所选窗口。这两项操作均留在原工作区。拖动缩略图时也可在顶部「＋」目标上松手，或按 Esc 撤销拖放。[新建空工作区](docs/verification/2026-12-09-overview-create-workspace-8fc2e14.md) · [拖放移入窗口](docs/verification/2026-12-09-overview-drop-create-workspace-3195b8f.md) · [键盘移入窗口](docs/verification/2026-12-09-overview-keyboard-create-workspace-47ac975.md)
 
