@@ -559,7 +559,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 启动独立桌面时，可加 `--with-orca-runtime /path/to/runtime` 启用 Orca。该参数接受已准备的运行时目录，默认关闭。使用 `--session-profile` 时，Orca 偏好随会话配置保存。本地可通过 `--audio-socket` 指定 PulseAudio 兼容服务。没有配置或检测到 PulseAudio 服务时，使用默认 ALSA 设备。远程会话可合用 `--with-remote --with-remote-audio`，连接后通过「播放声音」听取播报。[远程读屏声音验证](docs/verification/2026-11-21-m4-remote-orca.md)
 
-使用 `--orca-runtime /path/to/runtime` 可在启动时登记运行时，读屏初始关闭。打开 **System Settings → Accessibility**，或按 Ctrl+F 搜索 **Screen Reader**。在复选框上按空格可开关当前会话的读屏。这两个启动选项支持私有 X11 显示后端。对于摘要完全匹配的 Debian Orca 43.1 和 48.1，会话自动在私有临时目录准备兼容模块，退出时一并回收。原版 Orca 的同用户实例限制仍适用。[准备与验证](dependencies/orca/README.md)
+使用 `--orca-runtime /path/to/runtime` 可在启动时登记运行时，读屏初始关闭。打开 **System Settings → Accessibility**，或按 Ctrl+F 搜索 **Screen Reader**。在复选框上按空格可开关当前会话的读屏。这两个启动选项都在私有 X11 显示后端直接加载指定的运行时。可使用 Debian 原版解包目录，遵循 Orca 的同用户单实例限制。[准备与验证](dependencies/orca/README.md)
 
 麦克风回传默认关闭。启动时合用 `--with-remote --with-remote-microphone`，连接后点击「开启麦克风」并允许浏览器访问。远端应用默认从 `Luma_Remote_Microphone` 录音。关闭麦克风、切到其他标签页、锁屏或断开都会结束共享。切回原标签页时，工具栏会提示麦克风已关闭。需要继续共享时可再次点击「开启麦克风」。可以同时启用桌面声音播放，两个方向各自开关。[麦克风回传验证](docs/verification/2026-11-20-m4-remote-audio.md#浏览器麦克风回传)
 

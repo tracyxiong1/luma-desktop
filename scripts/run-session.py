@@ -325,9 +325,9 @@ def session_options():
     parser.add_argument("--with-ime", action="store_true")
     reader_options = parser.add_mutually_exclusive_group()
     reader_options.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
-                                help="start Orca and its speech service from a prepared runtime")
+                                help="start Orca and its speech service from the supplied runtime")
     reader_options.add_argument("--orca-runtime", type=Path, metavar="DIR",
-                                help="offer a prepared Orca runtime in System Settings")
+                                help="offer the supplied Orca runtime in System Settings")
     parser.add_argument("--with-x11-ime", action="store_true",
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
@@ -813,14 +813,6 @@ def launch_generation(parser, args, core_recovery=None):
     signal.signal(signal.SIGRTMIN + 3, request_locker_retry)
     try:
         check_stop()
-        if reader_runtime:
-            from orca_compat import prepare_if_stock
-            try:
-                compatible = prepare_if_stock(reader_runtime.root, runtime / 'orca-compat')
-                if compatible != reader_runtime.root:
-                    reader_runtime = OrcaRuntime(compatible)
-            except (OSError, ValueError) as error:
-                print(f'Orca compatibility preparation failed; using the supplied runtime: {error}', file=sys.stderr)
         if args.with_remote_files:
             remote_files = FileTransfer(run / 'remote-files')
             remote_files.prepare()
