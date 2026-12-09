@@ -1,6 +1,7 @@
 """Finish standard AppChooser requests and forward confirmed launches to the worker."""
 import asyncio
 from configparser import Error as ConfigError
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,11 @@ REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY+'h'
 SCHEME_HANDLERS = 'GetSchemeHandlers'
 MANAGED_SCHEMES = ('http', 'https', 'mailto')
 DOCUMENTS = 'org.freedesktop.portal.Documents'
+FILE_MANAGER = 'org.freedesktop.FileManager1'
+FILE_MANAGER_PATH = '/org/freedesktop/FileManager1'
+FILE_MANAGER_XML = f'''<node><interface name="{FILE_MANAGER}">
+<method name="ShowItems"><arg name="URIs" type="as" direction="in"/>
+<arg name="StartupId" type="s" direction="in"/></method></interface></node>'''
 XML = f'''<interface name="{INTERFACE}">
 <method name="ChooseApplication"><arg type="o" direction="in"/><arg type="s" direction="in"/>
 <arg type="s" direction="in"/><arg type="as" direction="in"/><arg type="a{{sv}}" direction="in"/>
@@ -65,7 +71,7 @@ def portal_content(uri, identity=None):
     return ContentIntent.parse(dict(version=1, sources=[item]))
 
 
-def prepare_reveal(proof, source, document=None):
+def prepare_reveal(proof, source, document=None, *, desktop_reveal=False):
     # The original scoped FUSE path remains an independent gate on the
     # launch, even when the native browser displays the original location.
     proof.validate_files()
@@ -86,7 +92,21 @@ def prepare_reveal(proof, source, document=None):
     identity = current_identity(folder.lstat())
     directory = ContentSource(folder.as_uri(), identity, identity)
     return ContentIntent.parse(ContentIntent((directory,), revealed,
-                                             original if document is not None else None).public())
+        original if document is not None else None, desktop_reveal=desktop_reveal).public())
+
+
+def prepare_file_manager_reveal(uri, document_mount):
+    canonical, local = normalize_uri(uri)
+    if local is None or local == '/' or any(part in ('.', '..') for part in local.split('/')):
+        raise ValueError('The file manager requires an absolute local item')
+    source = Path(local)
+    # The stock portal resolves a document export before invoking ShowItems.
+    # This call carries no sandbox app identity to resolve a scoped URI here.
+    if source.is_relative_to(document_mount) or source.resolve(strict=True).is_relative_to(document_mount):
+        raise ValueError('The portal did not resolve the document export')
+    identity = current_identity(source.lstat())
+    proof = ContentIntent((ContentSource(canonical, identity, identity),))
+    return prepare_reveal(proof, source, desktop_reveal=stat.S_ISDIR(identity[2]))
 
 
 class OpenURI:
@@ -122,6 +142,12 @@ class OpenURI:
         self.approved = {key: grant for key, grant in self.approved.items() if key[0] != sender}
 
     async def handle(self, message):
+        if message.interface == FILE_MANAGER:
+            uris, _startup_id = message.body
+            if len(uris) != 1:
+                raise ValueError('A portal reveal must name exactly one file')
+            await self.show_item(message, uris[0])
+            return Message.new_method_return(message)
         if message.interface == LAUNCH:
             if message.member == SCHEME_HANDLERS:
                 result = await asyncio.to_thread(scheme_handlers, message.body[0], self.backend.environment)
@@ -176,6 +202,24 @@ class OpenURI:
             except (OSError, ValueError, RuntimeError):
                 return False
             return await self.dispatch_launch(FOLDER_HANDLER, content, '', reader)
+
+    async def show_item(self, message, uri):
+        if self.backend.stopping or self.lock.locked():
+            raise ValueError('The portal application worker is busy')
+        with ExitStack() as descriptors:
+            async with self.lock:
+                async with asyncio.timeout(2):
+                    pid = await self.backend.caller_pid(message.sender)
+                    if pid is None:
+                        raise ValueError('The portal frontend has disconnected')
+                    frontend = os.pidfd_open(pid)
+                    descriptors.callback(os.close, frontend)
+                    mount = Path(self.backend.environment['XDG_RUNTIME_DIR'])/'doc'
+                    content = await asyncio.to_thread(prepare_file_manager_reveal, uri, mount)
+                    if not await self.backend.authorized(message):
+                        raise ValueError('The portal frontend no longer owns the request')
+                if not await self.dispatch_launch(FOLDER_HANDLER, content, '', frontend):
+                    raise ValueError('The file manager could not reveal the selected item')
 
     async def original_document(self, path, app_id):
         mount = Path(self.backend.environment['XDG_RUNTIME_DIR'])/'doc'

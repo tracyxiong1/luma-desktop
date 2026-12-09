@@ -89,9 +89,10 @@ def request_data(message):
 
 class Backend:
     def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None,
-                 *, with_document_portal=False):
+                 *, with_document_portal=False, with_file_manager=False):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.with_document_portal = with_document_portal
+        self.with_file_manager = with_file_manager
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
@@ -330,7 +331,8 @@ class Backend:
             if message.interface == portal_screenshot.INTERFACE:
                 await self.capture_screenshot(message)
                 return
-            if self.open_uri and message.interface in (portal_open_uri.INTERFACE, portal_open_uri.LAUNCH):
+            if self.open_uri and message.interface in (portal_open_uri.INTERFACE, portal_open_uri.LAUNCH,
+                                                        portal_open_uri.FILE_MANAGER):
                 self.bus.send(await self.open_uri.handle(message))
                 return
             if message.interface == portal_screenshot.ACCESS_INTERFACE:
@@ -435,6 +437,16 @@ class Backend:
             self.bus.send(Message.new_error(message, 'org.freedesktop.DBus.Error.InvalidArgs',
                                             'This method does not accept file descriptors.'))
             return True
+        if self.with_file_manager and message.path == portal_open_uri.FILE_MANAGER_PATH:
+            if (message.interface == portal_open_uri.FILE_MANAGER and message.member == 'ShowItems'
+                    and message.signature == 'ass'):
+                self.spawn(self.request(message))
+                return True
+            if (message.interface == 'org.freedesktop.DBus.Introspectable' and message.member == 'Introspect'
+                    and message.signature == ''):
+                self.bus.send(Message.new_method_return(message, 's', [portal_open_uri.FILE_MANAGER_XML]))
+                return True
+            return False
         if message.path.startswith(OBJECT+'/request/'):
             if message.interface=='org.freedesktop.DBus.Properties'and message.member=='GetAll'and message.signature=='s':
                 self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{}]));return True
@@ -523,7 +535,7 @@ class Backend:
 
 
 async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir,
-                *, with_document_portal=False):
+                *, with_document_portal=False, with_file_manager=False):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
@@ -531,10 +543,14 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
         await screenshot.register_backend(lifetime)
     bus=await MessageBus(negotiate_unix_fd=True).connect()
     backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir,
-                    with_document_portal=with_document_portal)
+                    with_document_portal=with_document_portal, with_file_manager=with_file_manager)
     bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
+    if with_file_manager:
+        reply = await bus.request_name(portal_open_uri.FILE_MANAGER, NameFlag.DO_NOT_QUEUE)
+        if reply != RequestNameReply.PRIMARY_OWNER:
+            raise RuntimeError('Another file manager already owns the private session bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
     screen_text = None
     if screen_text_enabled:
@@ -569,6 +585,8 @@ def main():
     parser.add_argument('--open-uri-fd', type=int)
     parser.add_argument('--frontend-executable', type=Path)
     parser.add_argument('--document-portal', action='store_true', help='require the original document store for scoped selections')
+    parser.add_argument('--with-file-manager', action='store_true',
+                        help='serve the original portal frontend through FileManager1')
     parser.add_argument('--screen-text', action='store_true')
     parser.add_argument('--screencast-fd', type=int)
     parser.add_argument('--screencast-dir', type=Path)
@@ -577,6 +595,8 @@ def main():
         parser.error('--open-uri-fd and --frontend-executable must be supplied together')
     if args.open_uri_fd is not None and args.screenshot_fd is None:
         parser.error('OpenURI requires the compositor portal channel')
+    if args.with_file_manager and args.open_uri_fd is None:
+        parser.error('FileManager1 requires the application worker channel')
     if args.screen_text and args.screenshot_fd is None:
         parser.error('Screen Text requires the compositor portal channel')
     if (args.screencast_fd is None) != (args.screencast_dir is None) or (
@@ -588,7 +608,7 @@ def main():
     try:
         asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
                           args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir,
-                          with_document_portal=args.document_portal))
+                          with_document_portal=args.document_portal, with_file_manager=args.with_file_manager))
     finally:
         os.close(writer)
         os.close(reader)

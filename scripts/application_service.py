@@ -30,7 +30,9 @@ from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
 from application_dbus import BusInvocation, BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
 from native_window_owners import NativeWindowOwners
-from portal_launch_lifetime import PortalRequestClosed, require_live_request, validate_reader
+from portal_launch_lifetime import (
+    PortalRequestClosed, require_live_request, validate_launch_request, validate_reader,
+)
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
 from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
@@ -862,11 +864,13 @@ class ApplicationService(NativeWindowOwners):
                 raise EntryError('A portal launch is still executing')
             if len(readers) != 2:
                 raise EntryError('Portal launch requires request and backend lifetime descriptors')
-            for reader in readers:
-                validate_reader(reader)
+            synchronous_reveal = validate_launch_request(readers[0])
+            validate_reader(readers[1])
             require_live_request(*readers)
             content = ContentIntent.parse(intent)
-            if content.desktop_reveal or len(content.sources) != 1 or (content.folder and content.reveal is None):
+            if (len(content.sources) != 1 or (content.folder and content.reveal is None)
+                    or (content.desktop_reveal and not synchronous_reveal)
+                    or (synchronous_reveal and (desktop_id != FOLDER_HANDLER or content.reveal is None))):
                 raise EntryError('Invalid portal launch content')
             self.refresh()
             entry = self.plan_entry(desktop_id, content)

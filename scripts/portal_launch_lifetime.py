@@ -2,6 +2,7 @@
 import fcntl
 import os
 import select
+import signal
 import stat
 
 
@@ -13,6 +14,18 @@ def validate_reader(fd):
     if (not stat.S_ISFIFO(os.fstat(fd).st_mode)
             or fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY):
         raise ValueError('Invalid portal request lifetime descriptor')
+
+
+def validate_launch_request(fd):
+    """Return whether the call came through a synchronous pidfd lifetime."""
+    try:
+        validate_reader(fd)
+    except ValueError:
+        # The standard file manager interface has a synchronous caller and
+        # no request pipe. Its supervised frontend's pidfd covers that call.
+        signal.pidfd_send_signal(fd, 0)
+        return True
+    return False
 
 
 def require_live_request(*readers):

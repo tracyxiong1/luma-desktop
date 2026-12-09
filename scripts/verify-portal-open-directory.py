@@ -23,6 +23,8 @@ PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
 HELPERS = PORTAL['HELPERS']
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 DOC_PATH = '/org/freedesktop/portal/documents'
+FILE_MANAGER = 'org.freedesktop.FileManager1'
+FILE_MANAGER_PATH = '/org/freedesktop/FileManager1'
 
 
 def sha(path):
@@ -116,6 +118,10 @@ async def exercise(desk, home, sandbox, result, record):
         first = folder/'z 研究.txt'
         (folder/'a different file.txt').write_text('unrelated\n')
         first.write_text('first original\n')
+        if result['upstream_portal']:
+            await caller.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'ShowItems', 'ass',
+                              [[first.as_uri()], ''], error='org.freedesktop.DBus.Error.AccessDenied')
+            record('an ordinary caller cannot use the original portal file manager handoff')
         if sandbox:
             alias, _ = await grant(first)
             assert not sandbox.access(sandbox.a, 'digest', str(first))['allowed']
@@ -160,8 +166,15 @@ async def exercise(desk, home, sandbox, result, record):
                 await reveal(held=fd, code=2)
             finally:
                 os.close(fd)
-            await reveal(folder, code=2)
-            record('a deleted source and an actual directory descriptor both fail without opening Files')
+            assert not desk.window('org.luma.Files')
+            if result['upstream_portal']:
+                record('a deleted source is rejected before Files launches')
+                await reveal(folder)
+                verify_files(folder)
+                record('a directory descriptor highlights the directory in its actual parent without a fallback app')
+            else:
+                await reveal(folder, code=2)
+                record('a deleted source and an actual directory descriptor both fail without opening Files')
         assert not desk.window('org.luma.Files')
     finally:
         bus.disconnect()
@@ -171,8 +184,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--upstream-portal', action='store_true',
+                        help='verify the unmodified frontend in a workspace session')
     args = parser.parse_args()
+    if args.installed_bundle and (args.upstream_portal or args.profile):
+        parser.error('--upstream-portal and --profile require a workspace session')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
@@ -184,7 +202,8 @@ def main():
         'scripts/document_portal_probe.py', 'scripts/run-session.py', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
-    result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input, checks=[], revealed=[],
+    result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input,
+                  upstream_portal=args.upstream_portal, checks=[], revealed=[],
                   sources={str(path.relative_to(ROOT)): sha(path) for path in files})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
@@ -200,14 +219,21 @@ def main():
             product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = bundle
-        with launch(run, home, None, demo=False, remote=args.remote_input,
-                    extra_args=['--with-document-portal' if args.sandbox else '--with-portal']) as (_, session):
+        flags = ['--with-document-portal' if args.sandbox else '--with-portal']
+        if args.profile:
+            flags.extend(('--profile', args.profile))
+        if args.upstream_portal:
+            flags.append('--with-upstream-portal')
+        with launch(run, home, None, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
             result['core'] = session['compositor_build']
             if bundle:
                 proof['verify_compositor'](session, product, bundle)
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
             else:
-                result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+                from portal_frontend_build import verify as verify_frontend
+                frontend = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
+                assert frontend == verify_frontend(upstream=args.upstream_portal).resolve(strict=True)
+                result['frontend_sha256'] = sha(frontend)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:

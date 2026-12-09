@@ -1433,6 +1433,7 @@ def launch_generation(parser, args, core_recovery=None):
                  '--screenshot-fd', str(screenshot_fd), '--open-uri-fd', str(launch_fd),
                  '--frontend-executable', str(frontend_binary), *(['--screen-text'] if args.with_screen_text else []),
                  *(['--document-portal'] if args.with_document_portal else []),
+                 *(['--with-file-manager'] if args.with_upstream_portal else []),
                  *cast_arguments],
                 qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=backend_fds)
             wait_until(portal_backend.ready, children)
