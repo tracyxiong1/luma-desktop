@@ -692,6 +692,8 @@ def main():
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--stock-capture', action='store_true',
+                        help='measure the checkout with the stock Debian x11vnc capture runtime')
     browsers = parser.add_mutually_exclusive_group()
     browsers.add_argument('--bundled-viewer', action='store_true',
                           help='open the viewer in the Chromium shipped with the installed bundle')
@@ -751,6 +753,8 @@ def main():
         parser.error('--input-output secondary requires --mixed-dpi-dual-output')
     if args.bundled_viewer and not args.installed_bundle:
         parser.error('--bundled-viewer requires --installed-bundle')
+    if args.stock_capture and args.installed_bundle:
+        parser.error('installed bundles select their own capture runtime')
     loss_namespace = isolate_tcp_packet_loss() if args.tcp_loss_percent is not None else None
     firefox = args.firefox_executable
     if firefox is not None:
@@ -843,6 +847,8 @@ def main():
                 result['calibration'].append(dict(link=name, **calibrate(rate, delay)))
         print('relay calibration passed', flush=True)
         flags = ['--with-demo', '--with-gtk', '--with-chromium', '--with-x11'] if args.background_load else []
+        if args.stock_capture:
+            flags.append('--remote-stock-capture')
         if args.mixed_dpi_dual_output:
             flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', str(SECONDARY_SCALE)))
         process = subprocess.Popen([*launcher, '--with-remote', '--output-dir', str(run), *flags], cwd=product_root,
@@ -865,11 +871,15 @@ def main():
         stock_capture = '-viewonly' in exporter['argv']
         if manifest:
             assert stock_capture == (manifest['remote'].get('capture') == 'stock')
+            assert exporter['binary_sha256'] == manifest['remote']['exporter_sha256']
+        if args.stock_capture:
+            assert stock_capture, 'the checkout did not start the stock capture runtime'
+        if manifest or args.stock_capture:
             exporter_path = '.local/remote/usr/bin/x11vnc' if stock_capture else '.local/remote-exporter/bin/x11vnc'
             exporter_exe = Path('/proc', str(exporter['pid']), 'exe')
             assert exporter_exe.resolve(strict=True) == product_root/exporter_path
             with exporter_exe.open('rb') as executable:
-                assert hashlib.file_digest(executable, 'sha256').hexdigest() == manifest['remote']['exporter_sha256']
+                assert hashlib.file_digest(executable, 'sha256').hexdigest() == exporter['binary_sha256']
         timing_path = run / 'fixture-timing.json'
         fixture_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
