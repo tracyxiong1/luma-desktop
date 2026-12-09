@@ -1041,7 +1041,7 @@ Files 将文件操作集中在同一排。宽窗口可直接使用 **New Folder�
 
 点击 Dock 末端的 **Trash** 图标可打开废纸篓。键盘可按 **Super+F6** 进入 Dock，用 **Tab** 到达 **Trash** 后按 **Space**。如果已有 Files 窗口正在显示废纸篓，就切回该窗口所在的工作区并保留搜索。首次打开时，窗口出现在当前工作区。Files 应用的 Dock 菜单也提供 **Open Trash**。[独立废纸篓入口验收](docs/verification/2026-12-09-dock-trash-tile-33617b2.md)
 
-把本地文件、文件夹或符号链接拖到 **Trash**，松手后即移入废纸篓。按 **Escape** 可取消尚未松手的拖放。要恢复整批项目，在 Files 的 **Queue** 里对该批次选择 **Undo completed**。[Dock 拖到废纸篓验收](docs/verification/2026-12-09-dock-trash-drop-f6ddee4.md)
+把本地文件、文件夹或符号链接拖到 **Trash**，松手后即移入废纸篓。按 **Escape** 可取消尚未松手的拖放。操作完成后，点通知里的 **Undo** 可恢复该批次。通知消失后，可在 Files 的 **Queue** 中对该批次选择 **Undo completed**。[Dock 废纸篓通知验收](docs/verification/2026-12-09-dock-trash-notice-bfc7808.md)
 
 文件列表的右键菜单支持方向键、**Home** 和 **End**。窗口高度不足时可以滚动菜单，缩小窗口也会让当前键盘焦点项保持可见。
 

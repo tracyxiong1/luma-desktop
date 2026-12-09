@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drop real Wayland or XWayland file drags onto the Dock."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import json
@@ -39,7 +40,7 @@ TRASH = 'trash'
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
-             trash_drop=False, position='bottom'):
+             trash_drop=False, a11y=None, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -516,14 +517,92 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert moved[link].is_symlink() and (moved[directory]/'Contents.txt').read_text() == 'Nested payload'
         record('the real drop moves the mixed selection to Trash with original paths, inodes and link target preserved')
 
+        undo_target, undo_paths = result['batch'], paths
+        if a11y is not None:
+            def notification_action(title, label):
+                a11y.node(title, 'label')
+                frame = a11y.node('Luma Notification', 'frame')
+                action = a11y.node(label, 'push button')
+                banner = wait(lambda: next((w for w in desk.state()['windows']
+                                           if w.get('shell_panel') == 'notification' and w['visible']), None),
+                              'the actual Trash banner is visible')
+                assert not banner['active']
+                x, y, width, height = action['rect']
+                fx, fy, *_ = frame['rect']
+                scale = desk.state()['outputs'][0]['scale']
+                desk.send('mousemove', round((banner['x']+x-fx+width/2)*scale),
+                          round((banner['y']+y-fy+height/2)*scale), 'click', 1)
+
+            def dismiss_notification(title):
+                notification_action(title, 'Dismiss notification')
+                wait(lambda: not a11y.find(title, 'label'), 'the actual notification closes')
+
+            if x11_payload is None:
+                later = folder/'Later.txt'
+                later.write_text('A distinct second drop')
+                inodes[later] = later.lstat().st_ino
+                desk.send('key', 'ctrl+r')
+                drag([later], TRASH)
+                desk.send('mouseup', 1)
+                second_drop = wait(lambda: (value := shell()['dock_trash']).get('state') == 'completed'
+                                   and value['batch'] != result['batch'] and value,
+                                   'the newer Dock drop settles while the original banner is shown')
+                assert second_drop['moved'] == 1 and not later.exists()
+                notification_action('Items moved to Trash', 'Undo')
+                wait(lambda: (value := shell()['dock_trash']).get('state') == 'undone'
+                     and value['batch'] == result['batch'], 'the original notification undoes the original batch')
+                assert all(os.path.lexists(path) for path in paths) and not later.exists()
+                assert len(list((trash/'info').iterdir())) == 1
+                assert any(w['id'] == files_id and w['active'] for w in desk.state()['windows'])
+                record('the first real Undo button restores only its batch after a newer drop and preserves focus',
+                       restored=result['batch'], remaining=second_drop['batch'])
+                dismiss_notification('Item moved to Trash')
+                undo_target, undo_paths = second_drop['batch'], [later]
+                paths.append(later)
+            else:
+                link.write_text('An unrelated file at the original path')
+                notification_action('Items moved to Trash', 'Undo')
+                wait(lambda: (value := shell()['dock_trash']).get('state') == 'undo_incomplete'
+                     and value['batch'] == result['batch'], 'notification Undo reports the collision')
+                a11y.node('Trash undo incomplete', 'label')
+                assert link.read_text() == 'An unrelated file at the original path' and not link.is_symlink()
+                assert all(not os.path.lexists(path) for path in paths[:-1])
+                assert all(os.path.lexists(path) for path in moved.values())
+                assert not application.windows(control, application.FILES) and launches() == count
+                assert any(w['id'] == x11_id and w['active'] for w in desk.state()['windows'])
+                link.unlink()
+                record('RFB notification Undo reports an occupied path, preserves both items and leaves Files closed',
+                       batch=result['batch'])
+                dismiss_notification('Trash undo incomplete')
+                later = folder/'Later.txt'
+                later.write_text('A separate XWayland drop')
+                inode = later.lstat().st_ino
+                previous = drag([later], TRASH)
+                desk.send('mouseup', 1)
+                check_source(previous, True)
+                second_drop = wait(lambda: (value := shell()['dock_trash']).get('state') == 'completed' and value,
+                                   'a new XWayland drag completes after the collision')
+                assert second_drop['batch'] != result['batch'] and not later.exists()
+                notification_action('Item moved to Trash', 'Undo')
+                wait(lambda: (value := shell()['dock_trash']).get('state') == 'undone'
+                     and value['batch'] == second_drop['batch'], 'RFB notification Undo restores the new XWayland drop')
+                assert later.lstat().st_ino == inode and all(os.path.lexists(path) for path in moved.values())
+                assert not application.windows(control, application.FILES) and launches() == count
+                record('RFB Undo restores the new XWayland drop with Files still closed and the older batch in Trash',
+                       restored=second_drop['batch'], remaining=result['batch'])
+            dismiss_notification('Items restored from Trash')
+
         files = activate_source() if x11_payload is None else desk.open_app('Files', application.FILES)
+        files = wait(lambda: next((window for window in desk.state()['windows']
+                                   if window['id'] == files['id'] and window['active']), None),
+                     'Files has focus before opening Queue')
         desk.control_click('files-state.json', application.FILES, 'queueButton')
-        undo = wait(lambda: next((row['geometry'] for row in application.files_state(run)['ui']['batchButtons']
-                                  if row['name'] == 'undo-batch-'+result['batch']), None),
+        undo = wait(lambda: next((row['geometry'] for row in application.files_state(run).get('ui', {}).get('batchButtons', ())
+                                  if row['name'] == 'undo-batch-'+undo_target), None),
                     'Files Queue offers Undo completed for the Dock batch')
         desk.click(files, undo)
-        wait(lambda: all(os.path.lexists(path) for path in paths) and any(
-            row['id'] == result['batch'] and row['state'] == 'undone' for row in application.files_state(run)['batches']),
+        wait(lambda: all(os.path.lexists(path) for path in undo_paths) and any(
+            row['id'] == undo_target and row['state'] == 'undone' for row in application.files_state(run)['batches']),
             'the actual Files Undo returns the whole batch')
         assert {path: path.lstat().st_ino for path in paths} == inodes and not list((trash/'info').iterdir())
         assert link.is_symlink() and original.read_text() == 'Link target stays in its original location'
@@ -1086,6 +1165,7 @@ def main():
                         help='change MIME declarations during a drag and again during review')
     parser.add_argument('--multiple-folders', action='store_true', help='offer several folders in one Dock drag')
     parser.add_argument('--trash-drop', action='store_true', help='move local files to Trash from the dedicated Dock tile and undo the batch')
+    parser.add_argument('--trash-notification-undo', action='store_true', help='use a real Trash notification action after the drop')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -1094,6 +1174,8 @@ def main():
         parser.error('--minimized-tail requires --scroll-overflow')
     if args.card_file_feedback and not args.minimized_tail:
         parser.error('--card-file-feedback requires --minimized-tail')
+    if args.trash_notification_undo and not args.trash_drop:
+        parser.error('--trash-notification-undo requires --trash-drop')
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1136,7 +1218,8 @@ def main():
     paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
-             'shell/dock_trash.py', 'files/file_queue.py',
+             'shell/dock_trash.py', 'files/file_queue.py', 'shell/NotificationBanner.qml', 'shell/notifications.py',
+             'scripts/notification_service.py', 'scripts/verify-shell-accessibility.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
@@ -1147,6 +1230,7 @@ def main():
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
                   unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                   multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
+                  trash_notification_undo=args.trash_notification_undo,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -1167,26 +1251,37 @@ def main():
     try:
         check_folder_identity(home, record, product, multiple_folders=args.multiple_folders)
         flags = ['--profile', args.profile]
+        env = {}
         if x11_payload is not None:
             flags.append('--with-x11')
+            env['LUMA_GTK_FILE_DRAG_PATH'] = str(x11_payload)
+        if args.trash_notification_undo:
+            env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=flags, launcher=launcher, session_root=product,
-                            extra_env={'LUMA_GTK_FILE_DRAG_PATH': str(x11_payload)} if x11_payload is not None else None,
-                            ) as (_, session):
+                            extra_env=env) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             if args.installed_bundle:
                 core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
                 assert core.is_relative_to(product), core
-            with ControlClient(session['runtime']) as control:
+            with ControlClient(session['runtime']) as control, ExitStack() as resources:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
+                    a11y = None
+                    if args.trash_notification_undo:
+                        spec = importlib.util.spec_from_file_location('trash_accessibility', ROOT/'scripts/verify-shell-accessibility.py')
+                        accessibility = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(accessibility)
+                        a11y = accessibility.Accessibility(session, run)
+                        resources.callback(a11y.close)
                     exercise(base, home, desk, record, x11_payload, pinned=args.pinned,
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
-                             multiple_folders=args.multiple_folders, trash_drop=args.trash_drop, position=args.dock_position)
+                             multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
+                             a11y=a11y, position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
