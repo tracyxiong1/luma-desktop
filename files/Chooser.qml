@@ -12,6 +12,8 @@ ApplicationWindow {
     minimumWidth: outputs.workArea.width ? 320 : 540
     minimumHeight: outputs.workArea.height ? 200 : 320
     readonly property bool compact: width < 540 || height < 300
+    property bool nameFilterOpen: browser.nameFilter.length > 0
+    readonly property bool compactFilter: compact && nameFilterOpen
     readonly property bool hasOptions: filters.count > 0 || choiceRepeater.count > 0
     title: chooser.title + " — File Chooser"
     color: "transparent"
@@ -27,12 +29,48 @@ ApplicationWindow {
         let area = outputs.workArea;
         if (area.width && area.height) { width = Math.min(width, area.width); height = Math.min(height, area.height); }
     }
+    function openNameFilter() {
+        nameJump.clear()
+        nameFilterOpen = true
+        nameFilterInput.forceActiveFocus(Qt.ShortcutFocusReason)
+        nameFilterInput.selectAll()
+    }
+    function closeNameFilter() {
+        nameFilterOpen = false
+        browser.setNameFilter("")
+        listing.forceActiveFocus(Qt.ShortcutFocusReason)
+    }
     Component.onCompleted: listing.forceActiveFocus()
     Connections { target: outputs; function onChanged() { if (root.visible) root.fit(); } }
+    Connections {
+        target: browser
+        function onPathChanged() {
+            const filterFocused = nameFilterInput.activeFocus
+            root.nameFilterOpen = browser.nameFilter.length > 0
+            if (filterFocused && !root.nameFilterOpen) listing.forceActiveFocus(Qt.ShortcutFocusReason)
+        }
+    }
     onCompactChanged: if (!compact) { placesMenu.close(); optionsPopup.close(); }
     onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
-    Shortcut { sequence: "Escape"; enabled: !root.modalOpen; onActivated: chooser.cancel() }
-    Shortcut { sequence: "Ctrl+L"; enabled: !root.modalOpen; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
+    Shortcut {
+        sequence: "Escape"
+        enabled: !root.modalOpen
+        onActivated: root.nameFilterOpen ? root.closeNameFilter() : chooser.cancel()
+    }
+    Shortcut {
+        sequence: "Ctrl+F"
+        enabled: filterButton.enabled
+        onActivated: root.openNameFilter()
+    }
+    Shortcut {
+        sequence: "Ctrl+L"
+        enabled: !root.modalOpen
+        onActivated: {
+            if (root.compact && root.nameFilterOpen) root.closeNameFilter()
+            address.forceActiveFocus()
+            address.selectAll()
+        }
+    }
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
     Shortcut { sequence: "Alt+Left"; enabled: back.enabled; onActivated: back.click() }
     Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
@@ -367,18 +405,43 @@ ApplicationWindow {
             ToolButton {
                 id: back
                 text: "‹"; Accessible.name: "Back"
+                visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canBack
                 onClicked: { browser.back(); listing.forceActiveFocus(); }
             }
             ToolButton {
                 id: forward
                 text: "›"; Accessible.name: "Forward"
+                visible: !root.compactFilter
                 enabled: !root.modalOpen && !chooser.busy && browser.canForward
                 onClicked: { browser.forward(); listing.forceActiveFocus(); }
             }
-            ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
-            FolderAddress { id: address; Layout.fillWidth: true; Layout.minimumWidth: 0; fileBrowser: browser; onSubmitted: listing.forceActiveFocus() }
-            ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            ToolButton { id: up; visible: !root.compactFilter; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            Item {
+                id: addressSlot
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: root.compactFilter ? nameFilterInput.implicitHeight : address.implicitHeight
+                FolderAddress {
+                    id: address
+                    anchors.fill: parent
+                    visible: !root.compactFilter
+                    fileBrowser: browser
+                    onSubmitted: listing.forceActiveFocus()
+                }
+            }
+            ToolButton { id: refresh; visible: !root.compactFilter; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            ToolButton {
+                id: filterButton
+                text: root.nameFilterOpen ? (root.compact ? "×" : qsTr("Clear Filter"))
+                                          : (root.compact ? "⌕" : qsTr("Filter"))
+                Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
+                enabled: !root.modalOpen && !chooser.busy && !browser.busy
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: Accessible.name
+                onClicked: root.nameFilterOpen ? root.closeNameFilter() : root.openNameFilter()
+            }
             ToolButton {
                 id: placesButton
                 visible: root.compact
@@ -407,6 +470,25 @@ ApplicationWindow {
                 visible: root.compact && root.hasOptions
                 text: qsTr("Options…")
                 onClicked: optionsPopup.open()
+            }
+        }
+        Item {
+            id: nameFilterRow
+            visible: root.nameFilterOpen && !root.compact
+            Layout.fillWidth: true
+            Layout.preferredHeight: nameFilterInput.implicitHeight
+            TextField {
+                id: nameFilterInput
+                parent: root.compact ? addressSlot : nameFilterRow
+                anchors.fill: parent
+                visible: root.nameFilterOpen
+                placeholderText: qsTr("Filter folder names")
+                Accessible.name: placeholderText
+                maximumLength: 256
+                selectByMouse: true
+                text: browser.nameFilter
+                onTextEdited: browser.setNameFilter(text)
+                onAccepted: if (listing.count) listing.forceActiveFocus(Qt.TabFocusReason)
             }
         }
         RowLayout {
@@ -520,6 +602,13 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {}
                 }
                 BusyIndicator { anchors.centerIn: parent; running: browser.busy }
+                Label {
+                    id: noNameMatches
+                    anchors.centerIn: parent
+                    visible: root.nameFilterOpen && browser.nameFilter.length > 0 && !browser.busy && !listing.count
+                    text: qsTr("No matching names")
+                    color: theme.tokens.colors.muted
+                }
             }
         }
         RowLayout {
@@ -633,6 +722,7 @@ ApplicationWindow {
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 back:box(back),forward:box(forward),places:box(placesButton),placesOpen:placesMenu.opened,options:box(optionsButton),optionsOpen:optionsPopup.opened,filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
+                nameFilterButton:box(filterButton),nameFilterInput:box(nameFilterInput),nameFilterText:browser.nameFilter,noNameMatches:noNameMatches.visible,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
                 reviewDetails:box(reviewDetails),reviewDetailsOffset:reviewDetails.contentItem.contentY - reviewDetails.topY,reviewDetailsRange:reviewDetails.bottomY - reviewDetails.topY,
                 newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});

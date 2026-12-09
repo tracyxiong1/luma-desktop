@@ -71,6 +71,7 @@ def main():
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
+    parser.add_argument('--name-filter', action='store_true', help='verify live name filtering and its compact layout')
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
@@ -196,8 +197,9 @@ def main():
                         return None
                     output=state()['outputs'][0]
                     scale=output['scale']
-                    x=round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale)
-                    y=round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale)
+                    display = w.get('presentation') or dict(x=w['x'], y=w['y'], scale=1)
+                    x = round((display['x'] + display['scale']*(box['x']+box['width']/2-w['geometry_offset']['x']))*scale)
+                    y = round((display['y'] + display['scale']*(box['y']+box['height']/2-w['geometry_offset']['y']))*scale)
                     if 0<=x<output['width']*scale and 0<=y<output['height']*scale:
                         return box,w,value,x,y
                     return None
@@ -252,6 +254,117 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            if args.name_filter:
+                directory = home/'Name filtering'
+                directory.mkdir()
+                for filename in ('01-exclude.txt', '02-other.txt', 'Other report.txt', 'other.png'):
+                    (directory/filename).write_text(filename)
+                matches = ['02-other.txt', 'Other report.txt']
+                nested = directory/'Nested'
+                nested.mkdir()
+                (nested/'Inside.txt').write_text('nested witness')
+                hint = list(os.fsencode(directory)+b'\0')
+                text_filter = ['Text files', [[0, '*.txt']]]
+                image_filter = ['Images', [[0, '*.png']]]
+                original_output = state()['outputs'][0]
+
+                def filter_output(width, height, scale):
+                    configure = remote.configure_output if remote else (
+                        lambda w, h, s: control.request('configure_output', width=w, height=h, scale=s))
+                    reply = configure(width, height, scale)
+                    assert reply['status'] == 'accepted', reply
+                    wait(lambda: (output := state()['outputs'][0])['configuration_id'] == reply['configuration_id']
+                         and not output['pending_configuration_id'], 'the name filter output is presented')
+
+                def filter_names(query, names, *, pointer=False):
+                    if pointer:
+                        click('nameFilterButton')
+                    else:
+                        if not ui()['ui']['active']:
+                            click('address')
+                            wait(lambda: ui()['ui']['active'], 'the private chooser has keyboard focus')
+                        ev('key', 'ctrl+f')
+                    wait(lambda: ui()['ui'].get('nameFilterInput', {}).get('focused'), 'name filter receives input focus')
+                    ev('type', '--clearmodifiers', query)
+                    wait(lambda: ui()['ui'].get('nameFilterText') == query
+                         and [row['name'] for row in ui()['rows']] == names, 'chooser shows the exact name matches')
+
+                filter_output(820, 620, 1)
+                request(current_folder=hint, multiple=True, filters=[text_filter, image_filter])
+                settled(directory)
+                choose('01-exclude.txt')
+                ev('key', 'ctrl+a')
+                wait(lambda: len([row for row in ui()['rows'] if row['selected']]) == 3, 'three allowed files are selected')
+                filter_names('oThEr', matches)
+                assert all(row['selected'] for row in ui()['rows'])
+                ev('key', 'Return')
+                wait(lambda: ui()['ui']['listingFocused'], 'Enter moves focus to the filtered list')
+                assert 'response' not in read(current['client_state'])
+                ev('key', 'Return')
+                value = response(0)
+                assert value['uris'] == [(directory/name).as_uri() for name in matches] and value['current_filter'] == text_filter
+                record('the name filter preserves visible multi-selection and composes with the caller file type filter')
+
+                request('SaveFile', current_folder=hint, current_name='draft.txt', filters=[text_filter, image_filter])
+                settled(directory)
+                filter_names('other', matches)
+                original_window = window()['id']
+                subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), '320', '240'],
+                               env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                               check=True, timeout=5)
+                wait(lambda: (output := state()['outputs'][0])['physical_width'] == 320
+                     and output['physical_height'] == 240, 'the private window host presents 320 by 240')
+
+                def compact_filter_view():
+                    w, view = window(), ui()['ui']
+                    if (not w or w['layout_pending'] or w['id'] != original_window or w['width'] != 320
+                            or (view['width'], view['height']) != (w['width'], w['height'])):
+                        return None
+                    fields = {key: view.get(key, {}) for key in ('nameFilterInput', 'nameFilterButton', 'listing',
+                                                                'options', 'filename', 'cancel', 'accept')}
+                    if (view.get('nameFilterText') == 'other' and fields['nameFilterInput'].get('focused')
+                            and fields['nameFilterInput']['width'] >= 120
+                            and all(box.get('enabled') and 0 <= box['x'] < box['x']+box['width'] <= w['width']
+                                    and 0 <= box['y'] < box['y']+box['height'] <= w['height'] for box in fields.values())):
+                        return dict(window={key:w[key] for key in ('id','width','height')},
+                                    presentation=w.get('presentation'), controls=fields)
+
+                result['name_filter_compact'] = wait(compact_filter_view, 'the same filter and save controls fit the 320 logical pixel output')
+                ev('key', 'Escape')
+                wait(lambda: ui()['ui']['listingFocused'] and ui()['ui']['address']['enabled']
+                     and not ui()['ui']['nameFilterInput']['enabled'], 'Escape clears the filter and returns to the list')
+                assert ui()['file_name'] == 'draft.txt' and 'response' not in read(current['client_state'])
+                filter_names('not found', [], pointer=True)
+                wait(lambda: ui()['ui']['noNameMatches'], 'filter has a visible empty state')
+                ev('key', 'Return')
+                assert 'response' not in read(current['client_state']) and ui()['ui']['nameFilterInput']['focused']
+                ev('key', 'ctrl+l')
+                wait(lambda: ui()['ui']['addressFocused'] and not ui()['ui']['nameFilterText'], 'Ctrl+L restores compact address entry')
+                assert ui()['file_name'] == 'draft.txt'
+                click('accept')
+                assert response(0)['uris'] == [(directory/'draft.txt').as_uri()] and not (directory/'draft.txt').exists()
+                record('the 320 by 240 save chooser retains filter focus and the original draft during live resize')
+                record('an empty filter does not submit, and compact Escape and Ctrl+L return to browsing')
+
+                request(current_folder=hint)
+                settled(directory)
+                filter_names('nEsTeD', ['Nested'])
+                ev('key', 'Return')
+                wait(lambda: ui()['ui']['listingFocused'], 'the folder match receives list focus')
+                ev('key', 'Home', 'Return')
+                view = settled(nested)
+                assert view['rows'][0]['name'] == 'Inside.txt' and not view['ui']['nameFilterText']
+                ev('key', 'alt+Left')
+                view = settled(directory)
+                assert view['ui']['nameFilterText'] == 'nEsTeD' and [row['name'] for row in view['rows']] == ['Nested']
+                click('nameFilterButton')
+                wait(lambda: len(ui()['rows']) == 5 and ui()['ui']['listingFocused'], 'Clear restores the current folder listing')
+                ev('key', 'Escape')
+                response(1)
+                record('opening a folder starts unfiltered and Back restores the earlier directory query')
+
+                filter_output(original_output['width'], original_output['height'], original_output['scale'])
 
             if args.compact:
                 def primary_output():
