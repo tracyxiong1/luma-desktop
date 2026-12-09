@@ -149,18 +149,30 @@ class FileTasks(QObject):
         batch = self._batch_details
         if (batch and not self.closing and self._details_request is None
                 and 0 <= page < batch['pages'] and page != batch['page']):
-            self.request_batch_page(batch['id'], page, review_only=batch.get('review_only', False))
+            self.request_batch_page(batch['id'], page, review_only=batch['review_only'], path_query=batch['path_query'])
+
+    @Slot(str)
+    def searchBatchPaths(self, query):
+        batch = self._batch_details
+        query = query.strip()
+        if self.closing or not batch or self._details_request is not None or query == batch['path_query']:
+            return
+
+        def opened():
+            self._details_all_page = 0
+
+        self.request_batch_page(batch['id'], 0, review_only=batch['review_only'], path_query=query, on_opened=opened)
 
     @Slot()
     def toggleBatchReviewFilter(self):
         batch = self._batch_details
         if self.closing or not batch or self._details_request is not None:
             return
-        if batch.get('review_only', False):
-            self.request_batch_page(batch['id'], self._details_all_page)
+        if batch['review_only']:
+            self.request_batch_page(batch['id'], self._details_all_page, path_query=batch['path_query'])
         else:
             self._details_all_page = batch['page']
-            self.request_batch_page(batch['id'], 0, review_only=True)
+            self.request_batch_page(batch['id'], 0, review_only=True, path_query=batch['path_query'])
 
     @Slot(str)
     def showBatchRetry(self, item_id):
@@ -170,8 +182,8 @@ class FileTasks(QObject):
         retry = next((row['retry_batch'] for row in batch.get('items', []) if row['id'] == item_id), '')
         if not retry:
             return
-        context = dict(retry=retry, batch=batch['id'], review_only=batch.get('review_only', False),
-                       all_page=self._details_all_page)
+        context = dict(retry=retry, batch=batch['id'], review_only=batch['review_only'],
+                       all_page=self._details_all_page, path_query=batch['path_query'])
 
         def opened():
             self._retry_return = context
@@ -186,18 +198,18 @@ class FileTasks(QObject):
             return
         context = self._retry_return
         if context and context['retry'] == batch['id'] and context['batch'] == origin['batch']:
-            review_only, all_page = context['review_only'], context['all_page']
+            review_only, all_page, path_query = context['review_only'], context['all_page'], context['path_query']
         else:
-            review_only, all_page = False, origin['page']
+            review_only, all_page, path_query = False, origin['page'], ''
 
         def opened():
-            self._details_all_page = all_page
+            self._details_all_page = all_page if self._batch_details['path_query'] == path_query else origin['page']
             self._retry_return = None
 
-        self.request_batch_page(origin['batch'], origin['page'], review_only=review_only, reveal_item=batch['retry_of'],
-                                on_opened=opened)
+        self.request_batch_page(origin['batch'], origin['page'], review_only=review_only, path_query=path_query,
+                                reveal_item=batch['retry_of'], on_opened=opened)
 
-    def request_batch_page(self, batch_id, page, *, review_only=False, reveal_item='', on_opened=None):
+    def request_batch_page(self, batch_id, page, *, review_only=False, path_query='', reveal_item='', on_opened=None):
         self.cancel_result_lookup()
         request_id = str(uuid.uuid4())
         self._details_request = request_id
@@ -212,7 +224,7 @@ class FileTasks(QObject):
                         self.batchDetailFocusRequested.emit(batch_id, reveal_item)
 
         request = dict(operation='batch_details', id=request_id, target_id=batch_id, page=page,
-                       review_only=review_only)
+                       review_only=review_only, path_query=path_query)
         if reveal_item:
             request['reveal_item'] = reveal_item
         self.sidecar(request, returned)
@@ -1049,7 +1061,8 @@ class FileTasks(QObject):
             return
         batch_id = self._batch_details['id']
         page = self._batch_details['page']
-        review_only = self._batch_details.get('review_only', False)
+        review_only = self._batch_details['review_only']
+        path_query = self._batch_details['path_query']
 
         def admitted(accepted):
             if self.closing or self._batch_details.get('id') != batch_id:
@@ -1057,7 +1070,7 @@ class FileTasks(QObject):
             if accepted:
                 self.dismissBatch()
             else:
-                self.request_batch_page(batch_id, page, review_only=review_only)
+                self.request_batch_page(batch_id, page, review_only=review_only, path_query=path_query)
 
         self.admit_batch(dict(operation='retry_batch_item', target_id=item_id), admitted)
 

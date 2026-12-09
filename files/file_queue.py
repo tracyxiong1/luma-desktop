@@ -8,13 +8,16 @@ from pathlib import Path
 import sqlite3
 import stat
 import time
+from unicodedata import normalize
 import uuid
 
 import task_worker as w
 from file_names import copy_path
+from scan import display
 
 RECENT_SETTLED_LIMIT = 100
 DETAILS_PAGE_SIZE = 64
+DETAILS_QUERY_LIMIT = 256
 REVIEW_STATES = ('failed', 'needs_attention')
 BATCH_PROGRESS_INTERVAL = .1
 SAMPLED_BATCH_MIN_ITEMS = 64
@@ -801,11 +804,46 @@ def undo_batch(request, channel, directory):
         channel.emit(event='batch', batch=summary(db, batch_id))
 
 
+def published_result(receipt):
+    if (receipt.get('state') == 'completed'
+            and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
+            and (path := receipt.get('destination')) and (identity := receipt.get('output_identity'))):
+        return dict(path=path, identity=identity)
+
+
+def search_detail_rows(rows, query, review_only, reveal_item, channel, directory):
+    needle = normalize('NFC', query.casefold())
+
+    def matches(path):
+        return needle in normalize('NFC', display(path).casefold())
+
+    found = []
+    for row in rows:
+        channel.poll()
+        child = json.loads(row['request'])
+        if matches(child.get('source', '')) or matches(child.get('destination', '')):
+            found.append(row)
+        elif not review_only and row['state'] in ('running', 'needs_attention', 'completed'):
+            result = published_result(item_receipt(directory, row['id']))
+            if result and matches(result['path']):
+                found.append(row)
+    if reveal_item and not any(row['id'] == reveal_item for row in found):
+        return rows, ''
+    return found, query
+
+
 def details(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     review_only = request.get('review_only', False)
     if type(review_only) is not bool:
         raise ValueError('The batch details filter is invalid.')
+    path_query = request.get('path_query', '')
+    if not isinstance(path_query, str) or len(path_query) > DETAILS_QUERY_LIMIT:
+        raise ValueError('The batch path search is invalid.')
+    path_query = path_query.strip()
+    page = request.get('page')
+    if ('page' in request and (type(page) is not int or page < 0)) or (path_query and page is None):
+        raise ValueError('This batch details page does not exist.')
     reveal_item = valid_id(request['reveal_item']) if 'reveal_item' in request else None
     with connect(directory) as db:
         query = ('SELECT items.*, retries.batch AS retry_batch FROM items '
@@ -829,10 +867,9 @@ def details(request,channel,directory):
                 parameters += REVIEW_STATES
             query += ' ORDER BY position'
             matches = sum(value['counts'].get(state, 0) for state in REVIEW_STATES) if review_only else value['total']
-            if 'page' in request:
-                page = request['page']
+            if page is not None and not path_query:
                 pages = max(1, (matches + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
-                if type(page) is not int or page < 0 or (focused is None and not review_only and page >= pages):
+                if focused is None and not review_only and page >= pages:
                     raise ValueError('This batch details page does not exist.')
                 if focused is not None:
                     count = 'SELECT count(*) FROM items WHERE batch=? AND position<?'
@@ -842,12 +879,22 @@ def details(request,channel,directory):
                         args += REVIEW_STATES
                     page = db.execute(count, args).fetchone()[0] // DETAILS_PAGE_SIZE
                 page = min(page, pages - 1)
-                value.update(page=page, pages=pages, review_only=review_only, matches=matches)
+                value.update(page=page, pages=pages, review_only=review_only, matches=matches, path_query='')
                 query += ' LIMIT ? OFFSET ?'
                 parameters += (DETAILS_PAGE_SIZE, page * DETAILS_PAGE_SIZE)
             rows = db.execute(query, parameters).fetchall()
         finally:
             db.rollback()
+        if path_query:
+            rows, path_query = search_detail_rows(rows, path_query, review_only, reveal_item if focused else None,
+                                                   channel, directory)
+            matches = len(rows)
+            pages = max(1, (matches + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
+            if focused is not None:
+                page = next(index for index, row in enumerate(rows) if row['id'] == reveal_item) // DETAILS_PAGE_SIZE
+            page = min(page, pages - 1)
+            value.update(page=page, pages=pages, review_only=review_only, matches=matches, path_query=path_query)
+            rows = rows[page * DETAILS_PAGE_SIZE:(page + 1) * DETAILS_PAGE_SIZE]
         items=[]
         for row in rows:
             channel.poll();child=json.loads(row['request']);state=row['state']
@@ -856,11 +903,9 @@ def details(request,channel,directory):
             if not review_only and actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):
                 state=actual
             destination = child.get('destination', '')
-            result = None
-            if (not review_only and actual == 'completed' and receipt.get('operation') in ('copy', 'move', 'rename', 'mkdir', 'restore_trash')
-                    and (path := receipt.get('destination')) and (identity := receipt.get('output_identity'))):
-                destination = path
-                result = dict(path=path, identity=identity)
+            result = None if review_only else published_result(receipt)
+            if result:
+                destination = result['path']
             items.append(dict(id=row['id'],position=row['position'],source=child.get('source',''),destination=destination,
                 state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
                 result=result, can_recover=state=='needs_attention'

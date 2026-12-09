@@ -139,6 +139,16 @@ def exercise(desk, home, data, record, screenshot):
     assert (target/'Report.txt').read_text() == 'The existing destination'
     navigate(source)
     open_details(copied)
+    click(wait(lambda: ui()['batchDetailsOpened'] and (options := ui()['batchResultFilter'])
+               and options['ready'] and options['search'], 'the path search opens for the completed copy'))
+    wait(lambda: (options := ui()['batchResultFilter']) and options['editing'] and options['input']['focused'],
+         'the completed copy search is ready for typing')
+    desk.send('type', '--clearmodifiers', '--', result.name)
+    key('Return')
+    wait(lambda: (options := ui()['batchResultFilter']) and options['ready']
+         and options['pathQuery'] == result.name and options['matches'] == 1,
+         'the actual Keep both name matches even though it differs from the requested path')
+    record('search finds the actual Keep both destination in the completed batch')
     show_result(result, screenshot)
     APP['expect_tabs'](desk.run, [target], 0)
     wait(lambda: selected(state()) == [result.name] and ui()['listingFocused'], 'the kept-both result is selected')

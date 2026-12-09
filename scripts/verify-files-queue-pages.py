@@ -564,9 +564,10 @@ def exercise_short_dialogs(desk, batch_id, record, result, *, review_database=No
         navigation = view['batchDetailsNavigation']
         return (view['batchDetailsScroll']['focused'], view['batchDetailsClose']['focused'],
                 bool(view.get('batchResultFilter', {}).get('button', {}).get('focused')),
+                bool(view.get('batchResultFilter', {}).get('search', {}).get('focused')),
                 *(navigation[key]['focused'] for key in ('first', 'previous', 'next', 'last')))
 
-    for _ in range(6):
+    for _ in range(7):
         before = focus()
         if before[0]:
             break
@@ -590,7 +591,7 @@ def exercise_short_dialogs(desk, batch_id, record, result, *, review_database=No
         def filtered(active, count, matches):
             ui = STATE(desk.run)['ui']
             options = ui.get('batchResultFilter') or {}
-            if (options.get('ready') and options['reviewOnly'] == active and options['matches'] == matches
+            if (options.get('ready') and not options['editing'] and options['reviewOnly'] == active and options['matches'] == matches
                     and inside(options['button'], ui['batchDetailsFrame'])
                     and inside(ui['batchDetailsClose'], ui['batchDetailsFrame']) and ui['batchDetailsCount'] == count):
                 if not count or (options['viewport']['height'] >= 20 and inside(options['viewport'], ui['batchDetailsFrame'])):
@@ -614,6 +615,54 @@ def exercise_short_dialogs(desk, batch_id, record, result, *, review_database=No
         tiny = wait(lambda: details_page(1, fitted=True) and filtered(False, PAGE, ITEMS),
                     'All items restores the original unfiltered page')
         assert tiny['batchDetailsNavigation']['firstPosition'] == PAGE
+
+        def edit_search():
+            desk.click(desk.window(FILES), tiny['batchResultFilter']['search'])
+
+            def editor():
+                ui = STATE(desk.run)['ui']
+                options = ui.get('batchResultFilter') or {}
+                if (options.get('editing') and options['input']['focused']
+                        and all(inside(options[name], ui['batchDetailsFrame']) for name in ('input', 'search'))):
+                    return options
+
+            return wait(editor, 'the path field and Apply fit in short Details and typing is focused')
+
+        edit_search()
+        desk.send('type', '--clearmodifiers', '--', 'ITEM-39')
+        desk.send('key', 'Return')
+        tiny = wait(lambda: filtered(False, PAGE, 100), 'search finds 100 paths across the entire 4096-item batch')
+        nav = tiny['batchDetailsNavigation']
+        assert tiny['batchResultFilter']['pathQuery'] == 'ITEM-39'
+        assert (nav['page'], nav['pages'], nav['firstPosition'], nav['lastPosition']) == (0, 2, 3900, 3963)
+        desk.click(desk.window(FILES), nav['next'])
+        tiny = wait(lambda: filtered(False, 36, 100), 'Next keeps the path query on the second search page')
+        nav = tiny['batchDetailsNavigation']
+        assert (nav['page'], nav['firstPosition'], nav['lastPosition']) == (1, 3964, 3999)
+        desk.click(desk.window(FILES), tiny['batchResultFilter']['button'])
+        tiny = wait(lambda: filtered(True, 1, 1), 'Needs review intersects the current path search')
+        assert tiny['batchDetailsNavigation']['firstPosition'] == REVIEW_POSITIONS[-1]
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'short-batch-path-search.png',
+                desk.session['host_window'])
+        record('case-insensitive path search pages across the entire batch and intersects Needs review at 320×240')
+
+        edit_search()
+        desk.send('type', '--clearmodifiers', '--', 'no-matching-path')
+        desk.send('key', 'Escape')
+        tiny = wait(lambda: filtered(True, 1, 1),
+                    'Escape cancels editing and leaves the current search results open')
+        assert tiny['batchResultFilter']['pathQuery'] == 'ITEM-39'
+        editor = edit_search()
+        desk.send('type', '--clearmodifiers', '--', 'no-matching-path')
+        desk.click(desk.window(FILES), editor['search'])
+        tiny = wait(lambda: filtered(True, 0, 0), 'an unmatched search leaves a usable Details dialog open')
+        assert tiny['batchResultFilter']['pathQuery'] == 'no-matching-path'
+        edit_search()
+        desk.send('key', 'BackSpace', 'Return')
+        tiny = wait(lambda: filtered(True, PAGE, PAGE+1), 'clearing the search preserves Needs review')
+        desk.click(desk.window(FILES), tiny['batchResultFilter']['button'])
+        tiny = wait(lambda: filtered(False, PAGE, ITEMS), 'All items displays the full batch after clearing search')
+        record('cancel, no matches and clearing the query keep the short batch dialog usable')
         with sqlite3.connect(review_database) as db:
             db.execute("UPDATE items SET state='recovered' WHERE batch=? AND state IN ('failed','needs_attention')", (batch_id,))
         desk.click(desk.window(FILES), tiny['batchResultFilter']['button'])
@@ -714,6 +763,15 @@ def main():
                 assert (located['review_only'], located['page']) == (review_only, page)
                 assert any(item['id'] == linked['retry_of'] for item in located['items'])
             record('the worker resolves a persisted retry to the current original item page in both views')
+            for query, expected in (('ItEm-39', 'ItEm-39'), ('item-00', '')):
+                with REOPEN['request'](dict(os.environ, HOME=str(home), **profile.environment()),
+                                      'batch_details', target_id=batch_id, page=0, review_only=True,
+                                      path_query=query, reveal_item=linked['retry_of']) as worker:
+                    data = json.loads(worker.stdout.readline())['batch']
+                    assert worker.wait(timeout=5) == 0
+                assert data['path_query'] == expected and data['review_only']
+                assert any(item['id'] == linked['retry_of'] for item in data['items'])
+            record('the worker preserves a matching search when returning to the original item and clears an excluding search')
         run = base/'session'
         flags = ('--profile', 'release')
         extra_env = {}

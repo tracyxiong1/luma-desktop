@@ -3861,24 +3861,80 @@ ApplicationWindow {
         readonly property int currentPage: fileTasks.batchDetails.page || 0
         readonly property int pageCount: fileTasks.batchDetails.pages || 1
         readonly property bool reviewOnly: !!fileTasks.batchDetails.review_only
+        readonly property string pathQuery: fileTasks.batchDetails.path_query || ""
+        property bool editingPathQuery: false
+        function closePathSearch(apply) {
+            if (apply) fileTasks.searchBatchPaths(batchPathInput.text)
+            editingPathQuery = false
+            batchPathSearch.forceActiveFocus(Qt.OtherFocusReason)
+        }
         onDetailsBatchChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onCurrentPageChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
         onReviewOnlyChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
+        onPathQueryChanged: Qt.callLater(batchDetailsViewport.view.positionViewAtBeginning)
+        onClosed: editingPathQuery = false
         onRejected: fileTasks.dismissBatch()
         footer: DialogButtonBox {
             Button {
                 id: resultsFilter
-                text: batchDetailsDialog.reviewOnly
-                    ? qsTr("All items (%1 to review)").arg(fileTasks.batchDetails.matches) : qsTr("Needs review")
+                text: {
+                    if (batchDetailsDialog.editingPathQuery) return qsTr("Cancel")
+                    if (!batchDetailsDialog.reviewOnly) return qsTr("Needs review")
+                    return batchDetailsDialog.shortPanel ? qsTr("All items")
+                        : qsTr("All items (%1 to review)").arg(fileTasks.batchDetails.matches)
+                }
                 enabled: !!fileTasks.batchDetails.id && !fileTasks.batchDetailsLoading
                 DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
-                onClicked: fileTasks.toggleBatchReviewFilter()
+                onClicked: {
+                    if (batchDetailsDialog.editingPathQuery) batchDetailsDialog.closePathSearch(false)
+                    else fileTasks.toggleBatchReviewFilter()
+                }
+            }
+            Button {
+                id: batchPathSearch
+                text: batchDetailsDialog.editingPathQuery ? qsTr("Apply")
+                    : batchDetailsDialog.pathQuery ? qsTr("Edit search") : qsTr("Search…")
+                Accessible.description: batchDetailsDialog.pathQuery
+                enabled: !!fileTasks.batchDetails.id && !fileTasks.batchDetailsLoading
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    if (batchDetailsDialog.editingPathQuery) {
+                        batchDetailsDialog.closePathSearch(true)
+                    } else {
+                        batchPathInput.text = batchDetailsDialog.pathQuery
+                        batchDetailsDialog.editingPathQuery = true
+                        batchPathInput.forceActiveFocus(Qt.OtherFocusReason)
+                        batchPathInput.selectAll()
+                    }
+                }
             }
         }
         contentItem: ColumnLayout {
+            RowLayout {
+                Layout.fillWidth: true
+                visible: batchDetailsDialog.editingPathQuery
+                TextField {
+                    id: batchPathInput
+                    Layout.fillWidth: true
+                    maximumLength: 256
+                    selectByMouse: true
+                    placeholderText: qsTr("Source or destination path")
+                    Accessible.name: placeholderText
+                    onAccepted: batchDetailsDialog.closePathSearch(true)
+                    Keys.onEscapePressed: batchDetailsDialog.closePathSearch(false)
+                }
+                Button {
+                    text: qsTr("Clear")
+                    enabled: batchPathInput.length > 0
+                    onClicked: {
+                        batchPathInput.clear()
+                        batchPathInput.forceActiveFocus(Qt.OtherFocusReason)
+                    }
+                }
+            }
             Label {
                 Layout.fillWidth: true
-                visible: text.length > 0
+                visible: !batchDetailsDialog.editingPathQuery && text.length > 0
                 text: fileTasks.batchResultPending ? qsTr("Locating result…") : fileTasks.batchResultError
                 wrapMode: Text.WordWrap
                 Accessible.role: fileTasks.batchResultError ? Accessible.AlertMessage : Accessible.StaticText
@@ -3886,15 +3942,16 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                visible: batchDetailsDialog.reviewOnly && !fileTasks.batchDetails.matches
-                text: qsTr("No items need review")
+                visible: !batchDetailsDialog.editingPathQuery && (batchDetailsDialog.pathQuery || batchDetailsDialog.reviewOnly)
+                    && !fileTasks.batchDetails.matches
+                text: batchDetailsDialog.pathQuery ? qsTr("No matching paths") : qsTr("No items need review")
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
             }
             Button {
                 id: retryOriginButton
                 parent: batchDetailsDialog.shortPanel ? batchDetailsDialog.shortPager : batchDetailsDialog.contentItem
-                visible: !!fileTasks.batchDetails.retry_origin
+                visible: !batchDetailsDialog.editingPathQuery && !!fileTasks.batchDetails.retry_origin
                 enabled: !fileTasks.batchDetailsLoading
                 text: qsTr("Original batch")
                 onClicked: fileTasks.showRetryOrigin()
@@ -3904,7 +3961,7 @@ ApplicationWindow {
                 parent: batchDetailsDialog.shortPanel ? batchDetailsDialog.shortPager : batchDetailsDialog.contentItem
                 Layout.alignment: Qt.AlignHCenter
                 Layout.fillWidth: root.compactWidth && !batchDetailsDialog.shortPanel
-                visible: batchDetailsDialog.pageCount > 1
+                visible: !batchDetailsDialog.editingPathQuery && batchDetailsDialog.pageCount > 1
                 PageButton {
                     id: detailsFirst
                     label: "First"
@@ -3944,9 +4001,10 @@ ApplicationWindow {
                 id: batchDetailsViewport
                 objectName: "batch-item-results"
                 accessibleLabel: qsTr("Batch item results")
-                visible: !batchDetailsDialog.reviewOnly || !!fileTasks.batchDetails.matches
+                visible: !batchDetailsDialog.editingPathQuery && !!fileTasks.batchDetails.matches
                 readingContext: batchDetailsDialog.visible && fileTasks.batchDetails.id
-                    ? fileTasks.batchDetails.id + ":" + batchDetailsDialog.reviewOnly + ":" + batchDetailsDialog.currentPage : ""
+                    ? JSON.stringify([fileTasks.batchDetails.id, batchDetailsDialog.reviewOnly,
+                        batchDetailsDialog.currentPage, batchDetailsDialog.pathQuery]) : ""
                 model: fileTasks.batchDetails.items || []
                 delegate: ColumnLayout {
                     required property var modelData
@@ -6632,7 +6690,9 @@ ApplicationWindow {
             batchResultFilter: batchDetailsDialog.visible ? {
                 button: box(resultsFilter), reviewOnly: batchDetailsDialog.reviewOnly,
                 matches: fileTasks.batchDetails.matches || 0, ready: !fileTasks.batchDetailsLoading,
-                viewport: batchDetailsViewport.visible ? box(batchDetailsViewport.view) : ({})
+                viewport: batchDetailsViewport.visible ? box(batchDetailsViewport.view) : ({}),
+                pathQuery: batchDetailsDialog.pathQuery, search: box(batchPathSearch),
+                editing: batchDetailsDialog.editingPathQuery, input: box(batchPathInput)
             } : null,
             queueFrame: queueDialog.visible ? box(queueDialog.background) : ({}),
             queueClose: queueDialog.visible ? box(queueDialog.standardButton(Dialog.Close)) : ({}),
