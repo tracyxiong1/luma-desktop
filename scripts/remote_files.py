@@ -284,16 +284,9 @@ class FileTransfer:
         needle = fold_outbox_name(query.strip())
         available = []
         folders = []
-        retained = []
+        retained = {}
         truncated = False
         with self.directories('Outbox') as (directory,), os.scandir(directory) as entries:
-            for name in tracked:
-                try:
-                    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                except OSError:
-                    continue
-                if row := outbox_entry(name, info):
-                    retained.append(row)
             for index, entry in enumerate(entries):
                 if index >= MAX_LIST_SCAN:
                     truncated = True
@@ -310,11 +303,22 @@ class FileTransfer:
                         truncated = True
                         break
                     (available if 'bytes' in row else folders).append(row)
+                    if name in tracked:
+                        retained[name] = row
+            # Validate selections outside the current results too. A visible
+            # selection uses the very same file identity as its result row.
+            for name in tracked.keys() - retained.keys():
+                try:
+                    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                except OSError:
+                    continue
+                if row := outbox_entry(name, info):
+                    retained[name] = row
         available.sort(key=lambda row: row['name'].casefold())
         folders.sort(key=lambda row: row['name'].casefold())
         result = dict(files=available, directories=folders, truncated=truncated)
         if tracked:
-            result['tracked'] = retained
+            result['tracked'] = [retained[name] for name in tracked if name in retained]
         return result
 
     @staticmethod
