@@ -263,7 +263,7 @@ def read_clipboard_with_keyboard(page, expected):
     expect(copy).to_be_focused()
 
 
-def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
+def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None, resize_during_download=False):
     payload = b'keyboard focus\x00\xff'
     fixture = 'keyboard-focus.bin'
     incoming, outgoing = inbox / fixture, outbox / fixture
@@ -280,32 +280,66 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
     outgoing.write_bytes(payload)
     page.evaluate("""() => {
       const realFetch = window.fetch;
-      const test = {restore() {
-        test.release?.();
+      const test = {pending: null, restore() {
+        const pending = test.pending;
+        test.pending = null;
+        pending?.release?.();
         window.fetch = realFetch;
         delete window.fileFocusProbe;
       }};
       window.fileFocusProbe = test;
-      window.fetch = async (path, init) => {
-        const holdReply = path === test.path;
-        if (holdReply) test.path = null;
-        const response = await realFetch(path, init);
-        if (holdReply) await new Promise(resolve => { test.release = resolve; });
+      window.fetch = async (path, options) => {
+        const pending = test.pending;
+        if (pending?.path !== path || pending.released) return realFetch(path, options);
+        pending.requests++;
+        const signal = options.signal;
+        let response;
+        try {
+          response = await realFetch(path, options);
+          signal.throwIfAborted();
+          if (!response.ok || pending !== test.pending) return response;
+          await new Promise((resolve, reject) => {
+            const finish = () => {
+              signal.removeEventListener('abort', abort);
+              pending.release = null;
+            };
+            const abort = () => {
+              finish();
+              reject(signal.reason);
+            };
+            pending.release = () => {
+              finish();
+              pending.released = true;
+              resolve();
+            };
+            signal.addEventListener('abort', abort, {once: true});
+          });
+        } catch (error) {
+          if (signal.aborted) pending.aborts++;
+          throw error;
+        }
         return response;
       };
     }""")
 
+    def held_response():
+        page.wait_for_function('() => Boolean(window.fileFocusProbe.pending?.release)')
+
     def hold(action, path):
-        page.evaluate('path => Object.assign(window.fileFocusProbe, {path, release: null})', path)
+        page.evaluate('path => { window.fileFocusProbe.pending = {path, requests: 0, aborts: 0}; }', path)
+        expect(action).to_be_enabled()
         action.press('Enter')
-        page.wait_for_function('() => Boolean(window.fileFocusProbe.release)')
+        held_response()
         expect(action).to_be_disabled()
         # Let the browser process the native blur while the real reply is still on hold.
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
 
     def release():
-        page.evaluate('() => window.fileFocusProbe.release()')
+        page.evaluate('() => window.fileFocusProbe.pending.release()')
 
+    viewport = page.viewport_size if resize_during_download else None
+    assert not resize_during_download or viewport
+    requests = None
     try:
         hold(refresh, '/files/list')
         release()
@@ -313,6 +347,13 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
         expect(refresh).to_be_focused()
 
         hold(download, '/files/download')
+        if viewport:
+            page.set_viewport_size({'width': viewport['width'] - 128, 'height': viewport['height'] - 64})
+            page.wait_for_function('''() => {
+                const pending = window.fileFocusProbe.pending;
+                return pending.aborts > 0 && Boolean(pending.release);
+            }''')
+            expect(download).to_be_disabled()
         if download_dir is None:
             with page.expect_download(timeout=12000) as pending:
                 release()
@@ -324,6 +365,12 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
             wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'browser saves the focused download')
             saved.unlink()
         expect(download).to_be_focused()
+        if viewport:
+            requests = page.evaluate('''() => {
+                const {requests, aborts} = window.fileFocusProbe.pending;
+                return {requests, aborts};
+            }''')
+            assert requests['requests'] >= requests['aborts'] + 1 and requests['aborts'] >= 1, requests
 
         hold(refresh, '/files/list')
         close.focus()
@@ -341,8 +388,11 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
         expect(opener).to_be_focused()
     finally:
         page.evaluate('() => window.fileFocusProbe.restore()')
+        if viewport:
+            page.set_viewport_size(viewport)
         outgoing.unlink(missing_ok=True)
         incoming.unlink(missing_ok=True)
+    return requests
 
 
 def scroll_toolbar_with_wheel(page):

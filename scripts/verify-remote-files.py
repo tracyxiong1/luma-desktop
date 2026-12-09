@@ -1512,7 +1512,7 @@ def enabled_session(root, playwright, record, profile, *, launch=LAUNCH, product
             browser.close()
 
 
-def download_resume_session(root, playwright, record, profile, firefox, *, launch):
+def browser_files_session(root, playwright, record, profile, firefox, *, launch, keyboard_focus=False):
     run, home, browser_home = root/'session', root/'home', root/'browser-home'
     downloads = browser_home/'Downloads'
     home.mkdir()
@@ -1525,10 +1525,19 @@ def download_resume_session(root, playwright, record, profile, firefox, *, launc
             desk = Viewer(run, session, control, browser.page)
             browser.focus()
             inbox, outbox, staging = (run/'remote-files'/name for name in ('Inbox', 'Outbox', '.staging'))
-            exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, download_event=bool(firefox))
-            exercise_resumable_download(desk, outbox, downloads, record, download_event=bool(firefox))
-            exercise_resumable_archive(desk, outbox, downloads, record, download_event=bool(firefox))
-            exercise_folder_download(desk, outbox, downloads, record, download_event=bool(firefox))
+            if keyboard_focus:
+                lease = desk.leases[-1]
+                requests = file_transfer_keyboard_focus(browser.page, inbox, outbox,
+                    download_dir=None if firefox else downloads, resize_during_download=True)
+                assert desk.leases == [lease] and desk.owner()['browser_lease'] == lease
+                (run/'focus-download-requests.json').write_text(json.dumps(requests, indent=2)+'\n')
+                record('a real resize aborts the held download reply and the new reply saves the file with keyboard focus on the same lease')
+                record('refresh and upload restore the original action after a real reply and preserve a later focus choice')
+            else:
+                exercise_paused_transfers(desk, inbox, outbox, staging, downloads, record, download_event=bool(firefox))
+                exercise_resumable_download(desk, outbox, downloads, record, download_event=bool(firefox))
+                exercise_resumable_archive(desk, outbox, downloads, record, download_event=bool(firefox))
+                exercise_folder_download(desk, outbox, downloads, record, download_event=bool(firefox))
             assert not desk.errors, desk.errors
             return session['compositor_build']['sha256']
         finally:
@@ -1540,11 +1549,13 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
-    parser.add_argument('--resume-downloads', action='store_true', help='run the pause and download resume scenarios')
-    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for download resume')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--resume-downloads', action='store_true', help='run the pause and download resume scenarios')
+    scope.add_argument('--keyboard-focus', action='store_true', help='verify the file actions across a real display resize')
+    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for a focused scenario')
     args = parser.parse_args()
-    if args.firefox_executable and not args.resume_downloads:
-        parser.error('--firefox-executable requires --resume-downloads')
+    if args.firefox_executable and not (args.resume_downloads or args.keyboard_focus):
+        parser.error('--firefox-executable requires --resume-downloads or --keyboard-focus')
     if args.report_dir:
         base = args.report_dir.resolve()
         base.mkdir(mode=0o700, parents=True)
@@ -1569,9 +1580,10 @@ def main():
 
     try:
         with sync_playwright() as playwright:
-            if args.resume_downloads:
-                result['running_core_sha256'] = download_resume_session(
-                    base, playwright, record, profile, args.firefox_executable, launch=launch)
+            if args.resume_downloads or args.keyboard_focus:
+                result['running_core_sha256'] = browser_files_session(
+                    base, playwright, record, profile, args.firefox_executable, launch=launch,
+                    keyboard_focus=args.keyboard_focus)
             else:
                 default_session(base/'default',playwright,record,profile,launch=launch)
                 result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,profile,
