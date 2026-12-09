@@ -1482,7 +1482,7 @@ def launch_generation(parser, args, core_recovery=None):
             if current != exporter_identity:
                 raise SourceFailure('source_identity_mismatch', 'Exporter identity changed; refusing gateway restart')
             remote_generation += 1
-            gateway = launch(['/usr/bin/python3', 'remote/gateway.py', '--run', str(run),
+            gateway = launch(['/usr/bin/python3', '-B', 'remote/gateway.py', '--run', str(run),
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
