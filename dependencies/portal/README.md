@@ -37,6 +37,8 @@ scripts/run-session.sh --upstream-portal-version 1.22.1
 
 启用原版 Document Portal 时在会话命令增加 `--with-document-portal`。原版 1.18.4 的对照命令为 `python3 scripts/portal_frontend.py --upstream` 和 `scripts/run-session.sh --with-upstream-portal`。
 
+真实 Flatpak 会话可使用 `scripts/run-session.sh --upstream-portal-version 1.22.1 --with-flatpak-document-portal`。该入口在每次会话的私有挂载命名空间内建立标准运行路径，文档 URI 从该路径发出。会话控制仍通过 `session.json` 中的独立 `runtime` 目录访问，应用运行路径记录在 `xdg_runtime_dir`。Flatpak 应用从 Luma 会话内启动。[标准路径与实际应用复验](../../docs/verification/2026-12-10-stock-portal-1.22.1.md#常规会话中的-flatpak-文档授权)
+
 `sandbox.json` 为真实沙箱验证另锁定 bubblewrap `0.8.0-2+deb12u1` 和 xdg-dbus-proxy `0.1.4-3+deb12u1` 两个包与 18 个文件，发布只读 `.local/portal-sandboxes/<lock-sha256>`。sysctl 文件只作为包内容保留，不安装或应用。验证不使用宿主 PATH 中同名工具，不安装 Flatpak。
 
 精确归档仍需 APT 源提供；摘要校验不等于最新性或完整安全验收。程序还使用宿主 GLib/GIO、libc、libcap 等库，当前部署不构成完整密封运行时。
