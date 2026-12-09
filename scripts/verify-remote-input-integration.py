@@ -681,7 +681,14 @@ def main():
         immutable_files[str(build_dir / 'build.json')] = digest(build_dir / 'build.json')
         immutable_files[str(build_dir / build['binary']['path'])] = build['binary']['sha256']
         immutable_files.update({str(build_dir / path): expected for path, expected in build['built_sources'].items()})
-        immutable_files.update(build['linked_libraries'])
+        original_root = Path(build['output'])
+        for name, expected in build['linked_libraries'].items():
+            path = Path(name)
+            if path.is_relative_to(original_root):
+                path = (build_dir/path.relative_to(original_root)).resolve(strict=True)
+                if not path.is_relative_to(build_dir):
+                    raise ValueError('Exporter library escapes the selected build')
+            immutable_files[str(path)] = expected
         immutable_files[str(compositor)] = args.expected_compositor_sha256
         qt_environment, qt_build = prepare_qt(os.environ, 'luma')
         immutable_files[qt_build['receipt_library']] = qt_build['library_sha256']
