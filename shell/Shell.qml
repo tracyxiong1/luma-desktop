@@ -4440,8 +4440,11 @@ ApplicationWindow {
                 Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
                 padding: 0
                 Accessible.name: qsTr("Trash")
-                Accessible.description: desktop.dockTrash.message || qsTr("Drop files here to move them to Trash")
-                ToolTip.text: desktop.dockTrash.message || Accessible.name
+                readonly property bool hasItems: desktop.dockTrash.contents === "full"
+                readonly property string contentsLabel: hasItems ? qsTr("Trash contains items")
+                    : desktop.dockTrash.contents === "empty" ? qsTr("Trash is empty") : ""
+                Accessible.description: desktop.dockTrash.message || contentsLabel || qsTr("Drop files here to move them to Trash")
+                ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
                 ToolTip.visible: enabled && !trashDrop.containsDrag
                     && (hovered || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
                 ToolTip.delay: 500
@@ -4462,6 +4465,7 @@ ApplicationWindow {
                 }
                 contentItem: Item {
                     Item {
+                        id: trashGlyph
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(18)
                         height: shellWindow.dockMetric(21)
@@ -4471,6 +4475,14 @@ ApplicationWindow {
                         Rectangle { y: parent.height * 0.22; width: parent.width; height: 2; radius: 1; color: parent.ink }
                         Rectangle { x: parent.width * 0.14; y: parent.height * 0.42; width: parent.width * 0.72;
                             height: parent.height * 0.58; radius: 2; color: "transparent"; border.width: 1.5; border.color: parent.ink }
+                        Column {
+                            visible: trashButton.hasItems
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: parent.height * 0.57
+                            spacing: 2
+                            Rectangle { width: 7; height: 2; radius: 1; color: trashGlyph.ink }
+                            Rectangle { width: 5; height: 2; radius: 1; color: trashGlyph.ink }
+                        }
                     }
                 }
                 DropArea {

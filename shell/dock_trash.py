@@ -14,10 +14,12 @@ from file_clipboard_formats import bind_desktop_item
 
 
 WORKER = Path(__file__).resolve().parents[1]/'files/task_worker.py'
+MONITOR = WORKER.with_name('trash_monitor.py')
 
 
 class DockTrash(QObject):
     changed = Signal()
+    contentsChanged = Signal()
 
     def __init__(self, desktop):
         super().__init__(desktop)
@@ -28,13 +30,52 @@ class DockTrash(QObject):
         self.stopping = False
         self.last = {}
         self._message = ''
+        self._contents = 'unknown'
         self.deadline = QTimer(self, singleShot=True, interval=5000)
         self.deadline.timeout.connect(self.cancel_pending)
         self.notice = QTimer(self, singleShot=True, interval=5000)
         self.notice.timeout.connect(lambda: self.publish(''))
         self.changed.connect(desktop.record_state)
+        self.contentsChanged.connect(desktop.record_state)
         desktop.notifications.trashUndo.connect(self.request_undo)
         QCoreApplication.instance().aboutToQuit.connect(self.shutdown)
+        self.monitor = QProcess(self)
+        self.monitor.setProgram(sys.executable)
+        self.monitor.setArguments([str(MONITOR)])
+        self.monitor.readyReadStandardOutput.connect(self.read_contents)
+        self.monitor.finished.connect(self.monitor_finished)
+        self.monitor.errorOccurred.connect(self.monitor_error)
+        self.monitor_retry = QTimer(self, singleShot=True, interval=2000)
+        self.monitor_retry.timeout.connect(self.monitor.start)
+        self.monitor_deadline = QTimer(self, singleShot=True, interval=15000)
+        self.monitor_deadline.timeout.connect(lambda: self.set_contents('unknown'))
+        self.monitor_retry.start(0)
+
+    @Property(str, notify=contentsChanged)
+    def contents(self):
+        return self._contents
+
+    def set_contents(self, state):
+        if state != self._contents:
+            self._contents = state
+            self.contentsChanged.emit()
+
+    def read_contents(self):
+        while self.monitor.canReadLine():
+            state = bytes(self.monitor.readLine()).rstrip()
+            if state in (b'empty', b'full', b'unknown'):
+                self.monitor_deadline.start()
+                self.set_contents(state.decode('ascii'))
+
+    def monitor_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.monitor_finished()
+
+    def monitor_finished(self, *_):
+        self.monitor_deadline.stop()
+        self.set_contents('unknown')
+        if not self.stopping:
+            self.monitor_retry.start(2000)
 
     @Property(str, notify=changed)
     def message(self):
@@ -184,9 +225,17 @@ class DockTrash(QObject):
 
     def shutdown(self):
         self.stopping = True
+        self.monitor_retry.stop()
+        self.monitor_deadline.stop()
+        if self.monitor.state() != QProcess.NotRunning:
+            self.monitor.closeWriteChannel()
+            if not self.monitor.waitForFinished(500):
+                self.monitor.kill()
+                self.monitor.waitForFinished(500)
         if self.worker:
             self.worker.terminate()
             self.worker.waitForFinished(1000)
 
     def snapshot(self):
-        return dict(busy=self.busy, message=self.message, **self.last)
+        return dict(busy=self.busy, message=self.message, contents=self.contents, monitor_pid=self.monitor.processId(),
+                    **self.last)
