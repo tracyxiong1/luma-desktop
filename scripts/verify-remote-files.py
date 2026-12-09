@@ -1523,7 +1523,7 @@ def exercise_outbox_search(desk, outbox, downloads, record, firefox):
     code, initial = desk.post('/files/list')
     assert code==200 and initial['truncated']
     displayed = [row['name'] for row in initial['files']]
-    first, replaced = displayed[:2]
+    first, replaced, unselected = displayed[:3]
     wanted = next(name for name in names if name not in displayed)
     term = unicodedata.normalize('NFC', wanted.upper())
 
@@ -1533,9 +1533,14 @@ def exercise_outbox_search(desk, outbox, downloads, record, firefox):
     refresh = panel.locator('#files-refresh')
     archive = panel.locator('#files-archive')
     list_rows = panel.locator('#files-outbox li')
+    selection = panel.locator('#files-selection')
+    summary = selection.locator('summary')
 
     def choice(name):
         return panel.get_by_role('checkbox', name=f'选择 {name}', exact=True)
+
+    def remove_choice(name):
+        return selection.get_by_role('button', name=f'取消选择 {name}', exact=True)
 
     def search(text):
         field.fill(text)
@@ -1548,20 +1553,41 @@ def exercise_outbox_search(desk, outbox, downloads, record, firefox):
     expect(choice(first)).to_be_enabled()
     choice(first).check()
     choice(replaced).check()
+    choice(unselected).check()
     expect(panel.get_by_role('button', name=wanted, exact=True)).to_have_count(0)
     search(term)
     expect(field).to_be_focused()
     expect(list_rows).to_have_count(1)
-    expect(archive).to_have_text('下载 ZIP（2）')
-    choice(wanted).check()
     expect(archive).to_have_text('下载 ZIP（3）')
+    choice(wanted).check()
+    expect(archive).to_have_text('下载 ZIP（4）')
     record('search finds a file beyond the initial Outbox listing using a case-folded canonical query')
+
+    viewport = page.viewport_size
+    page.set_viewport_size({'width': 220, 'height': 125})
+    expect(summary).to_have_text('已选 4 项')
+    summary.press('Enter')
+    expect(selection).to_have_js_property('open', True)
+    expect(remove_choice(first)).to_be_enabled()
+    expect(choice(unselected)).to_have_count(0)
+    remove_choice(unselected).scroll_into_view_if_needed()
+    expect(remove_choice(unselected)).to_be_in_viewport()
+    remove_choice(unselected).press('Enter')
+    expect(remove_choice(unselected)).to_have_count(0)
+    expect(remove_choice(wanted)).to_be_focused()
+    expect(summary).to_have_text('已选 3 项')
+    expect(archive).to_have_text('下载 ZIP（3）')
+    assert panel.locator('.dialog-body').evaluate('body => body.scrollWidth === body.clientWidth')
+    page.set_viewport_size(viewport)
+    record('the selection review removes a file hidden by search without losing keyboard focus at 220×125')
 
     (outbox/replaced).unlink()
     (outbox/replaced).write_text('replacement file')
     refresh.click()
     expect(archive).to_have_text('下载 ZIP（2）')
     expect(desk.status).to_contain_text('已取消选择 1 项')
+    expect(remove_choice(replaced)).to_have_count(0)
+    expect(summary).to_have_text('已选 2 项')
     expect(choice(wanted)).to_be_checked()
     path = downloads/'Luma Outbox.zip'
     if firefox:
@@ -1584,10 +1610,10 @@ def exercise_outbox_search(desk, outbox, downloads, record, firefox):
     panel.locator('#files-search-clear').click()
     expect(field).to_have_value('')
     expect(choice(first)).to_be_checked()
+    expect(choice(unselected)).not_to_be_checked()
     expect(archive).to_have_text('下载 ZIP（2）')
     record('folders appear in search, links stay hidden, and clearing restores the original list and selection')
 
-    viewport = page.viewport_size
     page.set_viewport_size({'width': 220, 'height': 125})
     panel.locator('#files-search-submit').scroll_into_view_if_needed()
     assert panel.locator('.dialog-body').evaluate('body => body.scrollWidth === body.clientWidth')
@@ -1596,6 +1622,15 @@ def exercise_outbox_search(desk, outbox, downloads, record, firefox):
     expect(list_rows).to_have_count(1)
     page.set_viewport_size(viewport)
     record('the search field and submit action fit a 220×125 browser viewport and remain usable with the keyboard')
+
+    remove_choice(first).press('Enter')
+    expect(remove_choice(wanted)).to_be_focused()
+    remove_choice(wanted).press('Enter')
+    expect(summary).to_have_text('已选 0 项')
+    expect(summary).to_be_focused()
+    expect(choice(wanted)).not_to_be_checked()
+    expect(archive).to_be_disabled()
+    record('removing the final item from the selection review disables ZIP and returns focus to the summary')
     desk.close_panel()
 
 

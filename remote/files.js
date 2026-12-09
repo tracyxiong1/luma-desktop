@@ -53,6 +53,9 @@ export class RemoteFiles {
     this.searchInput = document.querySelector('#files-search-input');
     this.searchSubmit = document.querySelector('#files-search-submit');
     this.searchClear = document.querySelector('#files-search-clear');
+    this.selectionReview = document.querySelector('#files-selection');
+    this.selectionSummary = this.selectionReview.querySelector('summary');
+    this.selectionList = this.selectionReview.querySelector('ul');
     this.list = document.querySelector('#files-outbox');
     this.results = document.querySelector('#files-results');
     this.status = document.querySelector('#files-status');
@@ -149,6 +152,7 @@ export class RemoteFiles {
       this.searchInput.focus();
       void this.load('');
     });
+    this.selectionReview.addEventListener('toggle', () => this.renderSelectionSummary());
     this.render();
   }
 
@@ -196,6 +200,8 @@ export class RemoteFiles {
     this.status.textContent = '';
     this.transferProgress.hidden = true;
     this.list.replaceChildren();
+    this.selectionReview.open = false;
+    this.selectionList.replaceChildren();
     this.results.replaceChildren();
     this.resultRows.clear();
     this.selected.clear();
@@ -241,8 +247,11 @@ export class RemoteFiles {
     this.searchInput.disabled = this.searchSubmit.disabled = this.searchClear.disabled = !enabled || busy;
     this.archive.disabled = !enabled || busy || selected.length < 2 || Boolean(downloadError);
     this.archive.textContent = selected.length > 1 ? `下载 ZIP（${selected.length}）` : '下载 ZIP';
+    this.renderSelectionSummary();
+    for (const button of this.selectionList.querySelectorAll('button')) button.disabled = !enabled || busy;
     for (const button of this.list.querySelectorAll('button')) button.disabled = !enabled || busy;
     for (const choice of this.list.querySelectorAll('input')) {
+      choice.checked = this.selected.has(choice.dataset.name);
       choice.disabled = !enabled || busy || (!choice.checked && this.selected.size >= this.capability.max_items);
     }
     this.limit.textContent = this.capability ?
@@ -579,6 +588,46 @@ export class RemoteFiles {
     item.textContent = `${file.name} · ${result}`;
   }
 
+  renderSelectionSummary() {
+    const text = `已选 ${this.selected.size} 项`;
+    if (this.selectionSummary.textContent !== text) this.selectionSummary.textContent = text;
+    this.selectionReview.hidden = !this.selected.size && !this.selectionReview.open;
+  }
+
+  setSelected(file, checked) {
+    if (this.partial?.archive) {
+      this.partial = null;
+      this.status.textContent = '';
+    }
+    if (checked) this.selected.set(file.name, file);
+    else this.selected.delete(file.name);
+    this.renderSelectedFiles();
+    this.render();
+  }
+
+  renderSelectedFiles() {
+    const rows = Array.from(this.selected.values(), (file, index) => {
+      const item = document.createElement('li');
+      const name = document.createElement('span');
+      name.textContent = file.name;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '取消选择';
+      remove.setAttribute('aria-label', `取消选择 ${file.name}`);
+      remove.addEventListener('click', () => {
+        const restoreFocus = document.activeElement === remove;
+        this.setSelected(file, false);
+        if (restoreFocus) {
+          const buttons = this.selectionList.querySelectorAll('button');
+          (buttons[Math.min(index, buttons.length - 1)] ?? this.selectionSummary).focus();
+        }
+      });
+      item.append(name, remove);
+      return item;
+    });
+    this.selectionList.replaceChildren(...rows);
+  }
+
   async load(query = this.query) {
     await this.perform('正在读取远端发件箱…', async ({json, current}) => {
       const previousSelection = this.partial?.archive ?? Array.from(this.selected.values());
@@ -611,17 +660,9 @@ export class RemoteFiles {
         const item = document.createElement('li');
         const choice = document.createElement('input');
         choice.type = 'checkbox';
-        choice.checked = this.selected.has(file.name);
+        choice.dataset.name = file.name;
         choice.setAttribute('aria-label', `选择 ${file.name}`);
-        choice.addEventListener('change', () => {
-          if (this.partial?.archive) {
-            this.partial = null;
-            this.status.textContent = '';
-          }
-          if (choice.checked) this.selected.set(file.name, file);
-          else this.selected.delete(file.name);
-          this.render();
-        });
+        choice.addEventListener('change', () => this.setSelected(file, choice.checked));
         const button = document.createElement('button');
         button.textContent = file.name;
         button.title = `下载 ${file.name}`;
@@ -644,6 +685,7 @@ export class RemoteFiles {
         return item;
       });
       this.list.replaceChildren(...folderRows, ...fileRows);
+      this.renderSelectedFiles();
       const listing = truncated ? '仅显示部分文件，请缩小搜索范围或整理远端发件箱。' :
         files.length || directories.length ? '' : query ? '没有匹配的文件或文件夹。' : '远端发件箱没有可下载的文件。';
       const selectionNotice = removed ? `已取消选择 ${removed} 项（文件已变更或不再可用）。` : '';

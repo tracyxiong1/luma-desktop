@@ -123,6 +123,11 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .files-search { display: flex; gap: 4px; margin-top: 6px; }
 .files-search input { min-width: 0; flex: 1; }
 .files-search button { flex: none; }
+#files-selection { margin-block: 8px; }
+#files-selection summary { cursor: pointer; }
+#files-selection ul { max-height: 26vh; overflow: auto; list-style: none; margin: 4px 0; padding: 0; }
+#files-selection li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
+#files-selection li button { flex: none; }
 #files-limit, .files-feedback, #files-outbox span { color: #526079; font-size: 13px; }
 #files-outbox { max-height: 26vh; overflow: auto; margin: 8px 0; padding: 0; list-style: none; }
 #files-outbox li { padding: 4px 0; justify-content: space-between; }
@@ -164,7 +169,7 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
   #local-text { max-height: 35dvh; padding: 4px 6px; }
   #local-text-count { font-size: 12px; line-height: 1.2; }
   .local-text-actions { margin-top: 4px; }
-  #files-outbox { max-height: none; overflow: visible; }
+  #files-outbox, #files-selection ul { max-height: none; overflow: visible; }
   #files-panel .dialog-heading { gap: 4px; }
   #files-title { font-size: 15px; }
   .files-dialog-actions { gap: 4px; }
