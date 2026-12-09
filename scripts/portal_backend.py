@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import stat
 import sys
 
 from portal_runtime import verify
@@ -52,6 +53,24 @@ def document_path(raw):
     path = Path(os.fsdecode(raw[:-1]))
     if path.anchor == '/' and '..' not in path.parts:
         return path
+    return None
+
+
+def descendant_hint(original, scoped_root, relative, key):
+    """Resolve an existing member of an actual application directory view."""
+    is_expected = stat.S_ISDIR if key == 'current_folder' else stat.S_ISREG
+    try:
+        if not stat.S_ISDIR(scoped_root.lstat().st_mode):
+            return None
+        scoped = scoped_root/relative
+        if not is_expected(scoped.lstat().st_mode):
+            return None
+        directory = original.resolve(strict=True)
+        target = directory/relative
+        if target.resolve(strict=True) == target and is_expected(target.lstat().st_mode):
+            return os.fspath(target)
+    except (OSError, RuntimeError):
+        pass
     return None
 
 
@@ -138,8 +157,8 @@ class Backend:
             member='GetConnectionUnixProcessID', signature='s', body=[sender]))
         return reply.body[0] if reply.message_type == MessageType.METHOD_RETURN else None
 
-    async def document_call(self, member, value, reply_signature):
-        reply = await self.bus.call(Message(destination=DOCUMENTS, path='/org/freedesktop/portal/documents',
+    async def document_call(self, owner, member, value, reply_signature):
+        reply = await self.bus.call(Message(destination=owner, path='/org/freedesktop/portal/documents',
             interface=DOCUMENTS, member=member, signature='s', body=[value]))
         if reply.message_type == MessageType.METHOD_RETURN and reply.signature == reply_signature:
             return reply.body
@@ -157,33 +176,45 @@ class Backend:
             return reply.body[0]
         return None
 
-    async def scoped_chooser_hints(self, app_id, hints):
-        if not PATH_COMPONENT.fullmatch(app_id):
+    async def scoped_chooser_hints(self, owner, app_id, hints):
+        if not owner or not PATH_COMPONENT.fullmatch(app_id):
             return {}
         mount = Path(self.environment['XDG_RUNTIME_DIR']) / 'doc'
+        pending = {key: path for key, hint in hints.items()
+                   if (path := document_path(os.fsencode(hint)+b'\0')) is not None}
+        if not pending:
+            return {}
         allowed = {}
         try:
             async with asyncio.timeout(1):
-                listed = await self.document_call('List', app_id, 'a{say}')
+                listed = await self.document_call(owner, 'List', app_id, 'a{say}')
                 if listed is None:
                     return {}
                 for doc_id, raw in listed[0].items():
                     original = document_path(raw)
                     if not original or not PATH_COMPONENT.fullmatch(doc_id):
                         continue
-                    paths = (original, mount/doc_id/original.name,
-                             mount/'by-app'/app_id/doc_id/original.name)
-                    matches = [key for key, hint in hints.items() if Path(hint) in paths and key not in allowed]
+                    scoped_root = mount/'by-app'/app_id/doc_id/original.name
+                    roots = (original, mount/doc_id/original.name, scoped_root)
+                    matches = {key: hint.relative_to(root) for key, hint in pending.items()
+                               for root in roots if hint.is_relative_to(root)}
                     if not matches:
                         continue
-                    info = await self.document_call('Info', doc_id, 'aya{sas}')
-                    if info is not None and info[0] == raw and 'read' in info[1].get(app_id, ()):
-                        allowed.update((key, os.fspath(original)) for key in matches)
-                    if len(allowed) == len(hints):
+                    info = await self.document_call(owner, 'Info', doc_id, 'aya{sas}')
+                    if info is None or info[0] != raw or 'read' not in info[1].get(app_id, ()):
+                        continue
+                    for key, relative in matches.items():
+                        selected = os.fspath(original)
+                        if relative.parts:
+                            selected = await asyncio.to_thread(descendant_hint, original, scoped_root, relative, key)
+                        if selected is not None:
+                            allowed[key] = selected
+                            pending.pop(key)
+                    if not pending:
                         break
         except (OSError, TimeoutError):
             pass
-        return allowed
+        return allowed if allowed and await self.document_owner() == owner else {}
 
     async def attach_x11_file_chooser(self, handle, parent, peer, chooser_pid):
         # The authenticated frontend builds this component itself from the bus
@@ -355,7 +386,7 @@ class Backend:
                     # over. Require an independent grant for their host path.
                     hints = {key: request.pop(key) for key in ('current_folder', 'current_file') if key in request}
                     if hints:
-                        request.update(await self.scoped_chooser_hints(request['app_id'], hints))
+                        request.update(await self.scoped_chooser_hints(document_owner, request['app_id'], hints))
                         encoded = encode_request(request)
                 if value['cancelled']:
                     self.bus.send(Message.new_method_return(message, 'ua{sv}', [1, {}]))
