@@ -107,10 +107,11 @@ Window {
 
     component OverviewButton: Button {
         required property string operation
-        property string workspaceId: ""
+        property string targetId: ""
         property string handle: ""
         focusPolicy: Qt.NoFocus
-        Layout.preferredWidth: operation === "activate" ? 54 : status.compactWorkspaceControls ? 28 : 34
+        Layout.preferredWidth: operation === "activate" ? (status.compactWorkspaceControls ? 44 : 54)
+            : status.compactWorkspaceControls ? 26 : 34
         Layout.preferredHeight: 34
         function cancelPress() {
             if (handle.length) status.bridge.cancelSwitcherPreview(handle)
@@ -118,7 +119,7 @@ Window {
         }
         onPressed: {
             cancelPress()
-            handle = status.bridge.beginOverviewAction(operation, status.publishedRevision, workspaceId,
+            handle = status.bridge.beginOverviewAction(operation, status.publishedRevision, targetId,
                                                        status.bridge.captureInput())
         }
         onClicked: {
@@ -131,7 +132,7 @@ Window {
         onEnabledChanged: if (!enabled) cancelPress()
         onVisibleChanged: if (!visible) cancelPress()
         Component.onDestruction: cancelPress()
-        Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision, workspaceId)
+        Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision, targetId)
     }
 
     component WorkspacePageButton: Button {
@@ -225,6 +226,17 @@ Window {
                     Accessible.name: qsTr("Activate selected overview window")
                 }
                 OverviewButton {
+                    text: status.width <= 300 ? "×" : qsTr("Close")
+                    operation: "close_window"
+                    targetId: status.selection ? status.selection.window || "" : ""
+                    Layout.preferredWidth: status.compactWorkspaceControls ? 26 : status.width <= 300 ? 34 : 50
+                    enabled: status.publishedRevision.length > 0 && !!status.selection && !!status.selection.can_close
+                    Accessible.name: qsTr("Close selected window")
+                    ToolTip.visible: hovered && enabled
+                    ToolTip.delay: 500
+                    ToolTip.text: Accessible.name
+                }
+                OverviewButton {
                     text: "+"
                     operation: "create_workspace"
                     visible: status.model.scope === "workspace"
@@ -237,7 +249,7 @@ Window {
                 OverviewButton {
                     text: "−"
                     operation: "close_workspace"
-                    workspaceId: status.model.active_workspace || ""
+                    targetId: status.model.active_workspace || ""
                     visible: status.model.scope === "workspace"
                     enabled: status.publishedRevision.length > 0 && !!status.model.can_close_workspace
                     Accessible.name: qsTr("Close current workspace")
@@ -268,8 +280,11 @@ Window {
                     }
                 }
                 OverviewButton {
-                    text: "×"
+                    text: qsTr("Esc")
                     operation: "cancel"
+                    leftPadding: theme.tokens.space.xxs
+                    rightPadding: theme.tokens.space.xxs
+                    font.pixelSize: theme.tokens.font.caption
                     enabled: status.publishedRevision.length > 0
                     Accessible.name: qsTr("Close overview")
                 }
@@ -292,7 +307,7 @@ Window {
                         model: status.displayedWorkspaces
                         delegate: OverviewButton {
                             required property string modelData
-                            workspaceId: modelData
+                            targetId: modelData
                             operation: status.choosingWorkspaceToClose ? "close_workspace" : "switch_workspace"
                             text: status.choosingWorkspaceToClose ? "×" + modelData : modelData
                             clip: true
@@ -303,11 +318,11 @@ Window {
                             Layout.preferredHeight: 28
                             Layout.minimumWidth: 28
                             Layout.maximumWidth: 28
-                            readonly property bool current: status.model.active_workspace === workspaceId
+                            readonly property bool current: status.model.active_workspace === targetId
                             enabled: status.publishedRevision.length > 0 && (status.choosingWorkspaceToClose || !current)
-                            Accessible.name: status.choosingWorkspaceToClose ? qsTr("Close workspace %1").arg(workspaceId)
-                                : current ? qsTr("Current workspace %1").arg(workspaceId)
-                                                     : qsTr("Switch to workspace %1").arg(workspaceId)
+                            Accessible.name: status.choosingWorkspaceToClose ? qsTr("Close workspace %1").arg(targetId)
+                                : current ? qsTr("Current workspace %1").arg(targetId)
+                                                     : qsTr("Switch to workspace %1").arg(targetId)
                         }
                     }
                 }

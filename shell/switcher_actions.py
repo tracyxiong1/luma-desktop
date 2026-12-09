@@ -126,8 +126,9 @@ def preview_operation(state, operation, mode, reverse):
         return tuple(dict(type='cancel_switcher', generation=generation).items())
     raise ActionError('unsupported_switcher_operation')
 
-def overview_operation(state, operation, revision, workspace=''):
-    if operation not in ('previous', 'next', 'activate', 'cancel', 'create_workspace', 'switch_workspace', 'close_workspace'):
+def overview_operation(state, operation, revision, target=''):
+    if operation not in ('previous', 'next', 'activate', 'cancel', 'create_workspace',
+                         'switch_workspace', 'close_workspace', 'close_window'):
         raise ActionError('unsupported_overview_operation')
     if not canonical_u64(revision) or state.get('revision') != revision:
         raise ActionError('overview_changed')
@@ -135,15 +136,20 @@ def overview_operation(state, operation, revision, workspace=''):
     if operation == 'create_workspace' and not state.get('can_create_workspace'):
         raise ActionError('workspace_unavailable')
     if operation == 'switch_workspace':
-        if (not canonical_u64(workspace) or workspace == state.get('active_workspace')
-                or workspace not in state.get('workspaces', ())):
+        if (not canonical_u64(target) or target == state.get('active_workspace')
+                or target not in state.get('workspaces', ())):
             raise ActionError('workspace_unavailable')
-        spec['workspace'] = workspace
+        spec['workspace'] = target
     if operation == 'close_workspace':
-        if (not state.get('can_close_workspace') or not canonical_u64(workspace)
-                or workspace not in state.get('workspaces', ())):
+        if (not state.get('can_close_workspace') or not canonical_u64(target)
+                or target not in state.get('workspaces', ())):
             raise ActionError('workspace_unavailable')
-        spec['workspace'] = workspace
+        spec['workspace'] = target
+    if operation == 'close_window':
+        selected = state.get('selection') or {}
+        if not canonical_u64(target) or selected.get('window') != target or not selected.get('can_close'):
+            raise ActionError('close_unavailable')
+        spec['window'] = target
     return tuple(spec.items())
 
 
@@ -217,7 +223,8 @@ class PreviewActions:
     def finish_overview(self, handle, state, receipt):
         action = self.take_press(handle)
         spec = dict(action.operation)
-        overview_operation(state, spec.get('operation'), spec.get('revision'), spec.get('workspace', ''))
+        overview_operation(state, spec.get('operation'), spec.get('revision'),
+                           spec.get('workspace', spec.get('window', '')))
         return self.resolve_release(action, receipt)
 
     def accessible(self, state, operation, mode, reverse):

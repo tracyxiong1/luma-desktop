@@ -26,6 +26,7 @@ Accessibility = common['accessibility_helpers'].Accessibility
 NEXT = 'Next overview window'
 PREVIOUS = 'Previous overview window'
 ACTIVATE = 'Activate selected overview window'
+CLOSE_WINDOW = 'Close selected window'
 CLOSE = 'Close overview'
 CREATE = 'Create workspace'
 CLOSE_WORKSPACE = 'Close current workspace'
@@ -240,6 +241,106 @@ def exercise_close_background_workspace(desk, a11y, record):
     assert receipt['consumed'] and not receipt['replayed']
     record('closing a background desktop migrates its original window and keeps the source overview and focus',
            receipt=receipt, compact_panel=frame)
+
+
+def exercise_close_window(desk, a11y, record):
+    state, send, run = desk.state, desk.send, desk.run
+    first, second = overview_helpers.launch_probe(desk, 'wayland')
+    launch = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
+                              if row['desktop_id'] == overview_helpers.APP+'.desktop'
+                              and row['pid'] == second['pid']), None),
+                  'the original client has its private state directory')
+    directory = run/'applications'/launch['instance']
+    mode = directory/'overview-close-mode'
+    events = directory/'overview-close-events.jsonl'
+    mode.write_text('refuse')
+
+    def received():
+        return [json.loads(line) for line in events.read_text().splitlines()] if events.exists() else []
+
+    def live(window):
+        return next((row for row in state()['windows'] if row['id'] == window['id'] and row['mapped']), None)
+
+    def reply():
+        return helpers.read(run/'shell-state.json').get('preview_actions', {}).get('last') or {}
+
+    def selected(window):
+        view = state().get('overview')
+        return view if view and (view['selection'] or {}).get('name') == window['title'] else None
+
+    def select_second():
+        send('key', 'Super_L+F10')
+        wait(lambda: state().get('overview'), 'the application overview opens')
+        if not selected(second):
+            send('key', 'Tab')
+        return wait(lambda: selected(second), 'overview selects the original second window')
+
+    def point():
+        return overview_button_point(desk, a11y, CLOSE_WINDOW)
+
+    def click_close():
+        wait(lambda: any(second['title'] in node.get('name', '') and 'showing' in node.get('states', ())
+                         for node in a11y.snapshot()), 'the panel announces the selected original window')
+        send('mousemove', 8, 8)
+        send('mousemove', *point(), 'mousedown', 1)
+        wait(lambda: helpers.read(run/'shell-state.json')['preview_actions']['pending'] == 1,
+             'the fresh close gesture captures a pointer receipt')
+        send('mouseup', 1)
+
+    def accepted(actor):
+        row = wait(lambda: entry if (entry := reply()).get('actor') == actor
+                   and entry.get('action_state') == 'submitted' else None, 'the close request is submitted')
+        assert row['action']['window'] == str(second['id']) and row['action']['operation'] == 'close_window'
+        assert row['consumed'] and not row['replayed']
+        return row
+
+    activate_window_menu(desk.control, run, second['id'], send, operation='minimize')
+    activate_window_menu(desk.control, run, first['id'], send)
+    resize_primary(desk, 320, 240)
+    original = select_second()
+    button = wait(lambda: (item := a11y.find(CLOSE_WINDOW, 'push button'))
+                  and 'enabled' in item['states'] and item, 'the compact panel exposes the window close button')
+    x, y, width, height = a11y.node('Luma Overview', 'frame')['rect']
+    bx, by, bw, bh = button['rect']
+    assert width == 288 and x <= bx < bx + bw <= x + width and y <= by < by + bh <= y + height
+
+    send('mousemove', *point(), 'mousedown', 1)
+    wait(lambda: helpers.read(run/'shell-state.json')['preview_actions']['pending'] == 1,
+         'the close control captures the original press')
+    send('key', 'Tab')
+    wait(lambda: (view := selected(first)) and view['revision'] != original['revision'],
+         'the other original window becomes selected during the held pointer gesture')
+    send('mouseup', 1)
+    wait(lambda: reply().get('reason') == 'overview_changed', 'the stale close cannot act on either window')
+    assert not received() and live(first) and live(second)
+    record('the compact close control rejects a release after overview selection changes')
+
+    send('key', 'Tab')
+    wait(lambda: selected(second), 'the second window is selected again')
+    if desk.remote:
+        a11y.press(CLOSE_WINDOW, 'push button')
+        wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+             'authentication does not enable a native accessibility command')
+        assert selected(second) and not received()
+    click_close()
+    expected = [dict(window=second['title'], refused=True)]
+    wait(lambda: received() == expected and live(second)['active'] and live(second)['visible'],
+         'the exact minimized window restores and may refuse the normal close request')
+    assert state().get('overview') is None and live(first)
+    record('a real pointer close restores the selected minimized client and honors its refusal',
+           receipt=accepted('input'))
+
+    mode.write_text('accept')
+    select_second()
+    if desk.remote:
+        click_close()
+    else:
+        a11y.press(CLOSE_WINDOW, 'push button')
+    expected.append(dict(window=second['title'], refused=False))
+    wait(lambda: received() == expected and live(second) is None and live(first) and not state().get('overview'),
+         'only the selected window closes when its own client accepts')
+    record('the selected client can close while its sibling remains mapped',
+           receipt=accepted('input' if desk.remote else 'native_accessibility'))
 
 
 def exercise(desk, a11y, record, compact_application=False):
@@ -630,6 +731,7 @@ def main():
     compact.add_argument('--compact-application', action='store_true')
     compact.add_argument('--workspace-close', action='store_true')
     compact.add_argument('--background-workspace-close', action='store_true')
+    compact.add_argument('--close-window', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -643,6 +745,7 @@ def main():
     result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces,
                   workspace_close=args.workspace_close,
                   background_workspace_close=args.background_workspace_close,
+                  close_window=args.close_window,
                   compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -686,6 +789,8 @@ def main():
                         exercise_close_workspace(desk, a11y, record)
                     elif args.background_workspace_close:
                         exercise_close_background_workspace(desk, a11y, record)
+                    elif args.close_window:
+                        exercise_close_window(desk, a11y, record)
                     else:
                         exercise(desk, a11y, record, compact_application=args.compact_application)
                 finally:

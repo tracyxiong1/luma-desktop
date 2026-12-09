@@ -413,6 +413,9 @@ impl Request {
                     Some("previous") => OverviewAction::Previous,
                     Some("next") => OverviewAction::Next,
                     Some("activate") => OverviewAction::Activate,
+                    Some("close_window") => {
+                        OverviewAction::CloseWindow(decimal(&action["window"])?)
+                    }
                     Some("cancel") => OverviewAction::Cancel,
                     Some("create_workspace") => OverviewAction::CreateWorkspace,
                     Some("switch_workspace") => {
@@ -423,13 +426,14 @@ impl Request {
                     }
                     _ => return Err("unsupported_overview_operation"),
                 };
-                if matches!(
-                    operation,
-                    OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_)
-                ) {
-                    fields(action, &["type", "revision", "operation", "workspace"])?;
-                } else {
-                    fields(action, &["type", "revision", "operation"])?;
+                match operation {
+                    OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_) => {
+                        fields(action, &["type", "revision", "operation", "workspace"])?;
+                    }
+                    OverviewAction::CloseWindow(_) => {
+                        fields(action, &["type", "revision", "operation", "window"])?;
+                    }
+                    _ => fields(action, &["type", "revision", "operation"])?,
                 }
                 Action::Overview {
                     revision: decimal(&action["revision"])?,
@@ -1196,7 +1200,7 @@ impl Luma {
             return Ok((id, ActionState::Applied, false));
         }
         if let Action::Overview { operation, .. } = &request.action {
-            if *operation != OverviewAction::Activate {
+            if !matches!(operation, OverviewAction::Activate | OverviewAction::CloseWindow(_)) {
                 if matches!(
                     operation,
                     OverviewAction::SwitchWorkspace(_) | OverviewAction::CloseWorkspace(_)
@@ -1217,9 +1221,11 @@ impl Luma {
                 });
                 return Ok((id, state, false));
             }
-            self.cancel_overview();
-            self.discard_pending_ime_keys();
-            self.refresh_modal_pointer();
+            if *operation == OverviewAction::Activate {
+                self.cancel_overview();
+                self.discard_pending_ime_keys();
+                self.refresh_modal_pointer();
+            }
         }
         if let Action::Workspace { operation, .. } = &request.action {
             use crate::workspaces::WorkspaceOperation;
@@ -1404,6 +1410,13 @@ impl Luma {
             self.cancel_switcher_input();
             self.discard_pending_ime_keys();
         }
+        let overview_close = matches!(
+            request.action,
+            Action::Overview {
+                operation: OverviewAction::CloseWindow(_),
+                ..
+            }
+        );
         let id = request.id.clone();
         self.shell_actions.results.push_back(ResultEntry {
             request,
@@ -1419,6 +1432,11 @@ impl Luma {
                 .find(|e| e.origin == authority.origin && e.request.id == authority.action_id)
                 .map(|e| e.state)
                 .unwrap_or(ActionState::Deferred)
+        } else if overview_close {
+            self.close_window_from_overview(
+                target.as_ref().expect("validated overview close target"),
+                Some(authority.clone()),
+            )
         } else {
             self.activate_with_authority(
                 target.as_ref().expect("activation target"),

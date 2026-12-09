@@ -10,7 +10,11 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
-use crate::{ime_gate::KeyEvent, Luma};
+use crate::{
+    ime_gate::KeyEvent,
+    shell_actions::{ActionState, ActivationAuthority},
+    Luma,
+};
 
 const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
@@ -528,6 +532,7 @@ pub(crate) enum OverviewAction {
     Previous,
     Next,
     Activate,
+    CloseWindow(u64),
     Cancel,
     CreateWorkspace,
     SwitchWorkspace(u64),
@@ -957,6 +962,15 @@ impl Luma {
                 .overview_window(scene.selected)
                 .map(Some)
                 .ok_or("target_unavailable"),
+            OverviewAction::CloseWindow(id) => self
+                .overview_window(scene.selected)
+                .filter(|window| self.window_ids.get(window) == Some(&id))
+                .ok_or("target_unavailable")
+                .and_then(|window| {
+                    self.can_request_window_close(&window)
+                        .then_some(Some(window))
+                        .ok_or("close_unavailable")
+                }),
             OverviewAction::Previous | OverviewAction::Next if count < 2 => {
                 Err("target_unavailable")
             }
@@ -1004,7 +1018,7 @@ impl Luma {
                 return true;
             }
             OverviewAction::CloseWorkspace(id) => return self.close_workspace(id),
-            OverviewAction::Activate => {
+            OverviewAction::Activate | OverviewAction::CloseWindow(_) => {
                 unreachable!("activation uses the common focus authority path")
             }
         }
@@ -1113,9 +1127,21 @@ impl Luma {
             return;
         };
         self.note_input_focus_choice(event.gesture);
+        self.close_window_from_overview(&window, None);
+    }
+
+    pub(crate) fn close_window_from_overview(
+        &mut self,
+        window: &Window,
+        authority: Option<ActivationAuthority>,
+    ) -> ActionState {
         self.cancel_overview();
-        if self.enter_window_workspace(&window) && self.workspaces.set_desktop_shown(false) {
-            self.close_window_for_user(&window, None);
+        self.discard_pending_ime_keys();
+        self.refresh_modal_pointer();
+        if self.enter_window_workspace(window) && self.workspaces.set_desktop_shown(false) {
+            self.close_window_for_user(window, authority)
+        } else {
+            ActionState::Failed
         }
     }
 
@@ -1372,7 +1398,7 @@ impl Luma {
                     + 1;
                 let mut summary = json!({"name": name.chars().take(160).collect::<String>(),
                 "minimized":window["minimized"] == true, "position":position,"display":display,
-                "can_close":window["can_close"] == true});
+                "window":identity.to_string(), "can_close":window["can_close"] == true});
                 if scene.scope == Scope::DockApplication && self.workspaces.ids().len() > 1 {
                     summary["workspace"] = window["workspace"].clone();
                 }

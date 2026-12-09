@@ -2715,9 +2715,9 @@ class Desktop(QObject):
             return False
 
     @Slot(str, str, str, str, result=str)
-    def beginOverviewAction(self, operation, revision, workspace, receipt):
+    def beginOverviewAction(self, operation, revision, target, receipt):
         try:
-            spec = overview_operation(self.overview, operation, revision, workspace)
+            spec = overview_operation(self.overview, operation, revision, target)
             handle = self._preview_actions.begin_operation(spec, receipt)
         except ActionError as error:
             self._preview_actions.reject(error)
@@ -2744,9 +2744,9 @@ class Desktop(QObject):
             return False
 
     @Slot(str, str, str, result=bool)
-    def overviewAccessible(self, operation, revision, workspace):
+    def overviewAccessible(self, operation, revision, target):
         try:
-            spec = overview_operation(self.overview, operation, revision, workspace)
+            spec = overview_operation(self.overview, operation, revision, target)
             return self.send_preview_action(self._preview_actions.accessible_operation(spec))
         except ActionError as error:
             self._preview_actions.reject(error)
