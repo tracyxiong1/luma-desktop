@@ -64,13 +64,28 @@ def check_release(session, root, manifest):
     BUNDLE['verify_compositor'](session, root, manifest)
     BUNDLE['verify_qt'](session['shell_pid'], root, 'shell/main.py')
     identity = session['remote_exporter']
-    target = root/'.local/remote-exporter'
-    assert Path(identity['binary']).resolve() == target/'bin/x11vnc'
-    assert Path(f"/proc/{identity['pid']}/exe").resolve() == target/'bin/x11vnc'
-    assert identity['binary_sha256'] == manifest['remote']['exporter_sha256']
-    assert identity['build_manifest_sha256'] == manifest['remote']['build_manifest_sha256']
-    build = json.loads((target/'build.json').read_bytes())
-    assert build['output'] != str(target)
+    remote_manifest = manifest['remote']
+    process = Path('/proc', str(identity['pid']))
+    if remote_manifest.get('capture') == 'stock':
+        target = root/'.local/remote'
+        package_lock = (root/'dependencies/remote-exporter/source.json').read_bytes()
+        binary, *libraries = json.loads(package_lock)['runtime_packages']
+        executable = target/binary['member'].removeprefix('./')
+        assert remote_manifest['exporter_sha256'] == binary['member_sha256']
+        assert remote_manifest['build_manifest_sha256'] == hashlib.sha256(package_lock).hexdigest()
+        assert identity['loaded_libraries'] == {
+            str(target/library['member'].removeprefix('./')): library['member_sha256']
+            for library in libraries
+        }
+        assert b'-viewonly' in (process/'cmdline').read_bytes().split(b'\0')
+    else:
+        target = root/'.local/remote-exporter'
+        executable = target/'bin/x11vnc'
+        build = json.loads((target/'build.json').read_bytes())
+        assert build['output'] != str(target)
+    assert Path(identity['binary']).resolve() == (process/'exe').resolve() == executable
+    assert identity['binary_sha256'] == remote_manifest['exporter_sha256']
+    assert identity['build_manifest_sha256'] == remote_manifest['build_manifest_sha256']
     assert len(identity['loaded_libraries']) == 2
     for path, expected in identity['loaded_libraries'].items():
         library = Path(path)
