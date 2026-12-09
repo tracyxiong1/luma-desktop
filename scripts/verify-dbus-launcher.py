@@ -890,7 +890,37 @@ def exercise_dock_actions(desk, base, record, owners):
                 and popup['y'] <= y < popup['y'] + popup['height']):
             return box
 
-    move_on_dock(wait(presented_toggle, 'the Actions button is inside the presented native popup'))
+    scroll_steps = 0
+    while not presented_toggle() and scroll_steps < 12:
+        current = menu()
+        assert current and current['opening'] == opened['opening'] and current['native_focused']
+        box = current['desktop_action_toggle']
+        popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'],
+                     'the original menu has a presented viewport')
+        _, y, scale = position_on_dock(box)
+        if popup['y'] <= y < popup['y'] + popup['height']:
+            break
+        # The menu's footer can start below the clipped window actions.
+        # Scroll inside the original menu before clicking the Actions button.
+        x = round((popup['x'] + popup['width'] / 2) * scale)
+        viewport_y = round((popup['y'] + popup['height'] * .75) * scale)
+        desk.send('mousemove', x, viewport_y, 'click', 4 if y < popup['y'] else 5)
+        scroll_steps += 1
+        wait(lambda: (current := menu()) and current['opening'] == opened['opening']
+             and current['desktop_action_toggle']['y'] != box['y'], 'the original menu scrolls toward Actions')
+    position, changed = None, time.monotonic()
+
+    def settled_toggle():
+        nonlocal position, changed
+        box = presented_toggle()
+        current = position_on_dock(box) if box else None
+        if current != position:
+            position, changed = current, time.monotonic()
+        # A wheel animation can keep moving after the first geometry sample
+        # enters the popup. Let the target settle before the pointer press.
+        return box if box and time.monotonic() - changed >= .6 else None
+
+    move_on_dock(wait(settled_toggle, 'the original Actions button settles inside the native popup'))
     desk.send('mousedown', 1)
     try:
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1
@@ -904,7 +934,8 @@ def exercise_dock_actions(desk, base, record, owners):
     wait(lambda: menu() is None and not shell()['launch_actions']['committing'],
          'the exact successful Dock action closes the original popup')
     assert active(ACTION_APP)['id'] == original['id'] and not fallback.exists()
-    record('the actual right-click menu and pointer selection call the exact action on the original service')
+    record('the actual right-click menu and pointer selection call the exact action on the original service',
+           scroll_steps=scroll_steps)
 
     menu, opening = open_menu(original['id'])
     keyboard_actions(menu)
