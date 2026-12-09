@@ -56,15 +56,17 @@ def document_path(raw):
     return None
 
 
-def descendant_hint(original, scoped_root, relative, key):
-    """Resolve an existing member of an actual application directory view."""
+def document_hint(original, scoped_root, relative, key):
+    """Resolve an existing hint against the actual application document view."""
     is_expected = stat.S_ISDIR if key == 'current_folder' else stat.S_ISREG
     try:
-        if not stat.S_ISDIR(scoped_root.lstat().st_mode):
+        if relative.parts and not stat.S_ISDIR(scoped_root.lstat().st_mode):
             return None
         scoped = scoped_root/relative
         if not is_expected(scoped.lstat().st_mode):
             return None
+        if not relative.parts:
+            return os.fspath(original) if is_expected(original.lstat().st_mode) else None
         directory = original.resolve(strict=True)
         target = directory/relative
         if target.resolve(strict=True) == target and is_expected(target.lstat().st_mode):
@@ -205,9 +207,7 @@ class Backend:
                     if info is None or info[0] != raw or 'read' not in info[1].get(app_id, ()):
                         continue
                     for key, relative in matches.items():
-                        selected = os.fspath(original)
-                        if relative.parts:
-                            selected = await asyncio.to_thread(descendant_hint, original, scoped_root, relative, key)
+                        selected = await asyncio.to_thread(document_hint, original, scoped_root, relative, key)
                         if selected is not None:
                             allowed[key] = selected
                             pending.pop(key)

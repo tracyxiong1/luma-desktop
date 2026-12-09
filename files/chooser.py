@@ -78,15 +78,18 @@ class Chooser(QObject):
             if selected not in identifiers:selected=identifiers[0]
             self.choice_values[identifier]=selected
         self.filter_index = self.filters.index(current_filter) if current_filter in self.filters else 0
-        directory=request.get('current_folder')or str(Path.home())
-        current=request.get('current_file')
-        if current:directory=os.path.dirname(current)
-        if not os.path.isabs(directory):raise ValueError('The initial folder must be absolute')
+        folder = request.get('current_folder') or ''
+        directory = folder if os.path.isabs(folder) and os.path.isdir(folder) else str(Path.home())
+        name = request.get('current_name', '')
+        current = request.get('current_file') if self.mode == 'save' else None
+        if current and os.path.isabs(current) and os.path.isfile(current):
+            directory = os.path.dirname(current)
+            name = os.path.basename(current)
         self.browser = ChooserBrowser(directory, multiple_files=self.mode == 'open' and self.multiple)
         self.browser.setParent(self)
         self.browser.filter_rules = self.rules()
         self.browser.directory_only = self.mode in ('directory', 'save-files')
-        self._name=os.path.basename(current)if current else request.get('current_name','')
+        self._name = name
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
         self._folder_draft = None
         self._bind_directory = self.mode == 'directory' and request.get('bind_directory', False)

@@ -894,6 +894,8 @@ def main():
             invalid_hints = {
                 'relative': b'../Source\0',
                 'embedded NUL': os.fsencode(hint) + b'\0extra\0',
+                'missing absolute': os.fsencode(home/'Previously opened folder') + b'\0',
+                'regular file': os.fsencode(suggested_file) + b'\0',
             }
             result['invalid_hints'] = {}
             for kind, path in invalid_hints.items():
@@ -905,6 +907,14 @@ def main():
                 response(1)
                 result['invalid_hints'][kind] = start == home
                 record(f'{kind} folder hints leave the chooser at its default location', start == home)
+
+            request('SaveFile', current_folder=hint_path, current_name='new draft.txt',
+                    current_file=list(os.fsencode(home/'Previous export'/'old draft.txt') + b'\0'))
+            view = settled(hint)
+            assert view['file_name'] == 'new draft.txt', view
+            click('cancel')
+            response(1)
+            record('a disappeared SaveFile source keeps the caller’s usable folder and suggested draft')
 
             reply = subprocess.run(['busctl', '--address='+session['dbus_address'], 'get-property',
                 'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',

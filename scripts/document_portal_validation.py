@@ -309,6 +309,14 @@ class Validation(SandboxValidation):
         batch = dict(files=[list(b'draft.txt\0')])
         inside = observed_start(self.a, 'SaveFiles', nested, 'current_folder', folder_hint, **batch)
         outside = observed_start(self.b, 'SaveFiles', self.folder.parent, 'current_folder', folder_hint, **batch)
+        if self.flatpak_fixture:
+            exact_directory = directory_uri.rstrip('/') + '/'
+            directory_open = observed_start(self.a, 'OpenFile', self.folder, 'current_folder', exact_directory)
+            directory_save = observed_start(self.a, 'SaveFile', self.folder, 'current_folder', exact_directory,
+                                            expected_name='draft.txt', current_name='draft.txt')
+            unrelated_start = observed_start(self.b, 'OpenFile', self.folder.parent, 'current_folder', exact_directory)
+            self.record('the original Portal preserves an exact directory grant with the directory separator and the other app has no corresponding hint',
+                        directory_open and directory_save and unrelated_start)
         self.call('RevokePermissions', 'ssas', [directory_id, self.a.app_id, ['read']])
         revoked = observed_start(self.a, 'SaveFiles', self.folder.parent, 'current_folder', folder_hint, **batch)
         self.record('batch save honors a nested folder only while the requesting application has its directory grant',
