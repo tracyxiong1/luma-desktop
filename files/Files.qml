@@ -3303,7 +3303,7 @@ ApplicationWindow {
         property int pendingFocusRow: -1
 
         function focusRow(index) {
-            if (!opened) return false
+            if (!opened || trashDelete.visible || trashRestoreTo.visible) return false
             const list = trashContents.view
             if (!list.count) {
                 const target = filterOpen ? trashNameFilter : trashRefresh
@@ -3348,7 +3348,10 @@ ApplicationWindow {
         function prepareStartupReview() {
             if (!root.reviewEmptyTrashOnOpen || !root.active || !opened || view.loading) return
             root.reviewEmptyTrashOnOpen = false
-            if (view.total > 0 && !view.error) fileTasks.prepareEmptyTrash()
+            if (view.total > 0 && !view.error) {
+                pendingFocusRow = -1
+                fileTasks.prepareEmptyTrash()
+            }
         }
         onViewChanged: {
             if (view.loading) return
@@ -3819,16 +3822,19 @@ ApplicationWindow {
         regularWidth: Math.min(440, root.contentItem.width - 24)
         regularHeight: Math.min(174, root.contentItem.height - 16)
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
-        onRejected: {
-            if (emptyCount > 0) fileTasks.discardEmptyTrash()
+        onRejected: if (emptyCount > 0) fileTasks.discardEmptyTrash()
+        onClosed: {
+            if (selectedCount > 0) fileTasks.discardDeleteTrashSelection()
             Qt.callLater(trashBrowser.focusCurrentRow)
         }
-        onClosed: if (selectedCount > 0) fileTasks.discardDeleteTrashSelection()
         footer: DialogButtonBox {
             Button {
                 id: trashDeleteCancel
                 text: qsTr("Cancel")
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
+                focusPolicy: Qt.StrongFocus
+                KeyNavigation.tab: trashDeleteAccept
+                KeyNavigation.backtab: trashDeleteAccept
                 Keys.onReturnPressed: trashDelete.reject()
                 Keys.onEnterPressed: trashDelete.reject()
             }
@@ -3836,6 +3842,9 @@ ApplicationWindow {
                 id: trashDeleteAccept
                 text: trashDelete.emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete")
                 DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
+                focusPolicy: Qt.StrongFocus
+                KeyNavigation.tab: trashDeleteCancel
+                KeyNavigation.backtab: trashDeleteCancel
                 Keys.onReturnPressed: trashDelete.accept()
                 Keys.onEnterPressed: trashDelete.accept()
                 onClicked: trashDelete.accept()
