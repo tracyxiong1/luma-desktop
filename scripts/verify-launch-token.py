@@ -58,9 +58,9 @@ def click_window(desk, window_id):
     windows = state['windows']
     index = next(index for index, w in enumerate(windows) if w['id'] == window_id)
     original = windows[index]
-    # Core reports the mapped space from bottom to top. Only higher windows
-    # can cover the pointer target, including any visible Shell surfaces.
-    above = [w for w in windows[index+1:] if w['visible']]
+    # Wallpaper is rendered behind the desktop independently of its position
+    # in the mapped space. Other higher windows can cover the pointer target.
+    above = [w for w in windows[index+1:] if w['visible'] and w.get('shell_panel') != 'wallpaper']
     point = next(((x, y)
                   for inset in (35, 12, 4)
                   for x in (original['x']+original['width']-inset, original['x']+inset)
