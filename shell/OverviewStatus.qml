@@ -217,6 +217,15 @@ Window {
                     Accessible.name: qsTr("Activate selected overview window")
                 }
                 OverviewButton {
+                    text: "+"
+                    operation: "create_workspace"
+                    visible: status.model.scope === "workspace"
+                    enabled: status.publishedRevision.length > 0 && !!status.model.can_create_workspace
+                    Accessible.name: qsTr("Create workspace")
+                    Accessible.description: status.model.can_create_workspace
+                        ? qsTr("Shortcut: Insert") : qsTr("Workspace limit reached")
+                }
+                OverviewButton {
                     text: "×"
                     operation: "cancel"
                     enabled: status.publishedRevision.length > 0

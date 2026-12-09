@@ -105,7 +105,7 @@ class RemoteInput:
         names = {'ctrl':0xffe3, 'Control_L':0xffe3, 'shift':0xffe1, 'Shift_L':0xffe1,
                  'alt':0xffe9, 'Super_L':0xffeb, 'Return':0xff0d, 'KP_Enter':0xff8d, 'Escape':0xff1b,
                  'BackSpace':0xff08, 'Tab':0xff09, 'Menu':0xff67, 'Right':0xff53, 'Left':0xff51,
-                 'Down':0xff54, 'Up':0xff52, 'Home':0xff50, 'End':0xff57,
+                 'Down':0xff54, 'Up':0xff52, 'Home':0xff50, 'End':0xff57, 'Insert':0xff63,
                  'KP_Home':0xff95, 'KP_End':0xff9c,
                  'Page_Up':0xff55, 'Page_Down':0xff56, 'space':0x20,
                  'equal':0x3d, 'minus':0x2d, 'grave':0x60,

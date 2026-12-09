@@ -189,9 +189,7 @@ impl Workspaces {
             return Err("workspace_changed");
         }
         match operation {
-            WorkspaceOperation::Create
-                if self.ids.len() >= MAX_WORKSPACES || self.next == u64::MAX =>
-            {
+            WorkspaceOperation::Create if !self.can_create() => {
                 Err("workspace_capacity")
             }
             WorkspaceOperation::Switch(id) | WorkspaceOperation::Close(id)
@@ -208,15 +206,29 @@ impl Workspaces {
             _ => Ok(()),
         }
     }
+    pub(crate) fn can_create(&self) -> bool {
+        self.ids.len() < MAX_WORKSPACES && self.next < u64::MAX && self.revision < u64::MAX
+    }
+
     pub fn create(&mut self) -> Option<u64> {
-        if self.ids.len() >= MAX_WORKSPACES || self.next == u64::MAX || self.revision == u64::MAX {
+        self.create_workspace(true)
+    }
+
+    pub(crate) fn create_in_background(&mut self) -> Option<u64> {
+        self.create_workspace(false)
+    }
+
+    fn create_workspace(&mut self, activate: bool) -> Option<u64> {
+        if !self.can_create() {
             return None;
         }
         let id = self.next;
         self.next += 1;
         self.ids.push(id);
-        self.active = id;
-        self.desktop_shown = false;
+        if activate {
+            self.active = id;
+            self.desktop_shown = false;
+        }
         self.layout_changed();
         self.created_revisions.insert(id, self.revision);
         Some(id)

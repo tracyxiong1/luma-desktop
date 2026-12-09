@@ -354,10 +354,16 @@ def exercise(desk, backend, record):
     desk.send('key', 'Super_L+Right')
     wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'single-workspace chord releases')
     assert overview() == single and active() == second
-    desk.send('key', 'Escape')
-    wait(lambda: overview() is None, 'single-workspace overview closes')
-
-    create_workspace(desk)
+    desk.send('key', 'Insert')
+    created = wait(lambda: model if (model := overview()) and [row['workspace'] for row in model['workspace_targets']]
+                   == [1, 2] else None, 'Insert creates a workspace in the open overview')
+    assert created['slots'][created['selected_slot']]['window'] == single['slots'][single['selected_slot']]['window']
+    assert active() == second and desk.state()['workspaces']['active'] == '1'
+    record('Insert adds a workspace target while overview keeps the source desktop and selected window')
+    destination = next(row for row in created['workspace_targets'] if row['workspace'] == 2)
+    desk.send('mousemove', *point(destination), 'click', 1)
+    wait(lambda: overview() is None and desk.state()['workspaces']['active'] == '2',
+         'the new workspace is immediately selectable')
     empty = open_overview('workspace')
     assert not empty['slots'] and empty['selected_slot'] is None
     assert [row['workspace'] for row in empty['workspace_targets']] == [1, 2]

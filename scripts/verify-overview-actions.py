@@ -27,6 +27,7 @@ NEXT = 'Next overview window'
 PREVIOUS = 'Previous overview window'
 ACTIVATE = 'Activate selected overview window'
 CLOSE = 'Close overview'
+CREATE = 'Create workspace'
 
 
 def overview_button_point(desk, a11y, name):
@@ -96,7 +97,39 @@ def exercise(desk, a11y, record, compact_application=False):
 
     def exercise_workspaces():
         before = active()
-        overview_helpers.create_workspace(desk)
+        send('key', 'Super_L+F9')
+        original = wait(model, 'workspace overview opens on the source desktop')
+        assert original['scope'] == 'workspace' and original['can_create_workspace']
+        wait(lambda: (button := a11y.find(CREATE, 'push button')) and 'enabled' in button['states'],
+             'the presented overview enables its create control')
+        send('mousemove', *point(CREATE), 'mousedown', 1)
+        wait(lambda: helpers.read(run/'shell-state.json').get('preview_actions', {}).get('pending') == 1,
+             'the panel captures the original create press')
+        send('key', 'Tab')
+        wait(lambda: model()['revision'] != original['revision'], 'selecting a different card changes the revision')
+        send('mouseup', 1)
+        wait(lambda: reply().get('reason') == 'overview_changed', 'stale create press is rejected')
+        assert len(state()['workspaces']['entries']) == 1 and active() == before
+
+        actor = 'input' if desk.remote else 'native_accessibility'
+        a11y.press(CREATE, 'push button')
+        if desk.remote:
+            wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+                 'the remote session refuses the native AT create actor')
+            assert len(state()['workspaces']['entries']) == 1
+            send('mousemove', *point(CREATE), 'click', 1)
+        wait(lambda: (view := model()) and view['workspaces'] == ['1', '2']
+             and state()['workspaces']['active'] == '1' and active() == before,
+             'a fresh action adds Desktop 2 without leaving Desktop 1')
+        assert accepted('create_workspace', actor)['action_state'] == 'applied'
+        record('a fresh overview control adds a workspace without switching away or accepting a stale press')
+
+        if desk.remote:
+            send('mousemove', *point('Switch to workspace 2'), 'click', 1)
+        else:
+            a11y.press('Switch to workspace 2', 'push button')
+        wait(lambda: model() is None and state()['workspaces']['active'] == '2',
+             'the new Desktop 2 is immediately operable from overview')
         send('key', 'Super_L+F9')
         wait(lambda: (view := model()) and view['scope'] == 'workspace' and not view['selection'],
              'workspace overview opens on the empty destination')
@@ -110,7 +143,6 @@ def exercise(desk, a11y, record, compact_application=False):
             send('mousemove', *point(workspace_one), 'click', 1)
         wait(lambda: model() is None and state()['workspaces']['active'] == '1' and active() == before,
              'selecting workspace 1 from the overview restores the original window focus')
-        actor = 'input' if desk.remote else 'native_accessibility'
         receipt = accepted('switch_workspace', actor)
         assert receipt['action']['workspace'] == '1' and receipt['action_state'] == 'applied'
         record('workspace controls select an exact desktop from an empty overview with destination focus restored',
@@ -281,6 +313,14 @@ def exercise_compact(desk, a11y, limit, record):
             a11y.press(name, 'push button')
 
     wait(lambda: grid(2), '16 workspace buttons fit into two rows on the compact primary')
+    control = a11y.node(CREATE, 'push button')
+    assert 'enabled' not in control['states']
+    at_capacity = desk.state()['overview']['revision']
+    desk.send('key', 'Insert')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'Insert releases at capacity')
+    assert desk.state()['overview']['revision'] == at_capacity
+    assert len(desk.state()['workspaces']['entries']) == limit
+    record('the create control and Insert respect workspace capacity in the compact overview')
     resize_primary(desk, 1280, 800, output_count=2)
     wide = wait(lambda: grid(1), 'all buttons reflow into a single row while overview remains open')
     resize_primary(desk, 640, 480, output_count=2)

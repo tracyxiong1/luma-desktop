@@ -414,6 +414,7 @@ impl Request {
                     Some("next") => OverviewAction::Next,
                     Some("activate") => OverviewAction::Activate,
                     Some("cancel") => OverviewAction::Cancel,
+                    Some("create_workspace") => OverviewAction::CreateWorkspace,
                     Some("switch_workspace") => {
                         OverviewAction::SwitchWorkspace(decimal(&action["workspace"])?)
                     }

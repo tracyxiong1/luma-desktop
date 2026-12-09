@@ -20,6 +20,7 @@ const SHORT_OUTPUT_HEIGHT: i32 = 320;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
 const KEY_HOME: u32 = 110;
 const KEY_END: u32 = 115;
+const KEY_INSERT: u32 = 118;
 const WORKSPACE_STRIP_TOP: i32 = 12;
 const WORKSPACE_STRIP_BOTTOM: i32 = 5;
 const WORKSPACE_TARGET_MIN_WIDTH: i32 = 28;
@@ -478,6 +479,7 @@ pub(crate) enum OverviewAction {
     Next,
     Activate,
     Cancel,
+    CreateWorkspace,
     SwitchWorkspace(u64),
 }
 
@@ -898,6 +900,12 @@ impl Luma {
             OverviewAction::Previous | OverviewAction::Next if count < 2 => {
                 Err("target_unavailable")
             }
+            OverviewAction::CreateWorkspace if scene.scope != Scope::Workspace => {
+                Err("workspace_unavailable")
+            }
+            OverviewAction::CreateWorkspace if !self.workspaces.can_create() => {
+                Err("workspace_capacity")
+            }
             OverviewAction::SwitchWorkspace(id)
                 if id == self.workspaces.active
                     || !scene.workspace_ids.contains(&id)
@@ -915,11 +923,39 @@ impl Luma {
                 self.step_overview(23, operation == OverviewAction::Previous);
             }
             OverviewAction::Cancel => self.cancel_overview(),
+            OverviewAction::CreateWorkspace => return self.create_overview_workspace(),
             OverviewAction::SwitchWorkspace(id) => return self.select_workspace(id),
             OverviewAction::Activate => {
                 unreachable!("activation uses the common focus authority path")
             }
         }
+        self.refresh_modal_pointer();
+        true
+    }
+
+    fn create_overview_workspace(&mut self) -> bool {
+        let Some(scene) = self
+            .overview
+            .scene
+            .as_mut()
+            .filter(|scene| scene.scope == Scope::Workspace && scene.press.is_none())
+        else {
+            return false;
+        };
+        if self.workspaces.create_in_background().is_none() {
+            return false;
+        }
+        scene.workspace_ids = self.workspaces.ids().to_vec();
+        for board in &mut scene.boards {
+            board.targets.extend(
+                scene.workspace_ids[board.targets.len()..]
+                    .iter()
+                    .copied()
+                    .map(WorkspaceTarget::new),
+            );
+        }
+        self.overview_changed();
+        self.layout_shell();
         self.refresh_modal_pointer();
         true
     }
@@ -1026,6 +1062,9 @@ impl Luma {
             }
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
+            KEY_INSERT if !logo && !shift => {
+                self.create_overview_workspace();
+            }
             KEY_HOME | KEY_END | 23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
                 self.step_overview(code, shift);
             }
@@ -1207,6 +1246,7 @@ impl Luma {
             json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},
             "revision": self.overview.revision.to_string(),
             "workspaces":workspace_ids, "active_workspace":self.workspaces.active.to_string(),
+            "can_create_workspace":scene.scope == Scope::Workspace && self.workspaces.can_create(),
             "workspace_columns":layout.columns, "workspace_page_size":layout.page_size,
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
