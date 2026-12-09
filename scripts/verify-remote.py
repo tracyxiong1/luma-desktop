@@ -364,6 +364,10 @@ try:
     if stock_capture:
         assert exporter_argv[exporter_argv.index('-rfbversion') + 1] == '3.8'
         defer_policy = 'Debian capture defaults'
+        if '-defer' in exporter_argv:
+            defer_ms = int(exporter_argv[exporter_argv.index('-defer') + 1])
+            poll_ms = int(exporter_argv[exporter_argv.index('-wait') + 1])
+            defer_policy = f'{defer_ms} ms frame deferral, {poll_ms} ms screen polling'
     else:
         assert exporter_argv[exporter_argv.index('-setdefer') + 1] == '-1'
         defer_policy = 'zero during the recent-input wait_ui window'

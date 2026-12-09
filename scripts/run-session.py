@@ -1456,7 +1456,10 @@ def launch_generation(parser, args, core_recovery=None):
             remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
                                       LUMA_REMOTE_INPUT_SOURCE=next_source or source_epoch)
             if args.remote_stock_capture:
-                capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos']
+                # The compositor receives input separately, so the capture
+                # process cannot use x11vnc's recent-input timing reduction.
+                capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos',
+                                   '-wait', '8', '-defer', '2']
             else:
                 remote_environment.update(LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
                 # Send updates immediately during recent input and retain the
