@@ -27,6 +27,8 @@ INTERFACE='org.freedesktop.impl.portal.FileChooser'
 FRONTEND='org.freedesktop.portal.Desktop'
 BACKEND='org.freedesktop.impl.portal.desktop.luma'
 OBJECT='/org/freedesktop/portal/desktop'
+DOCUMENTS = 'org.freedesktop.portal.Documents'
+PATH_COMPONENT = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*')
 XML='''<node><interface name="org.freedesktop.impl.portal.FileChooser">
 <method name="OpenFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
 <method name="SaveFile"><arg type="o" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>
@@ -41,6 +43,22 @@ def unwrap(value):
     if isinstance(value,dict):return {k:unwrap(v)for k,v in value.items()}
     if isinstance(value,(list,tuple)):return [unwrap(v)for v in value]
     return value
+
+
+def document_path(raw):
+    if not raw.startswith(b'/') or not raw.endswith(b'\0') or b'\0' in raw[:-1]:
+        return None
+    path = Path(os.fsdecode(raw[:-1]))
+    if path.anchor == '/' and '..' not in path.parts:
+        return path
+    return None
+
+
+def encode_request(request):
+    encoded = json.dumps(request, ensure_ascii=True).encode() + b'\n'
+    if len(encoded) > 65536:
+        raise ValueError('The chooser request exceeds 64 KiB')
+    return encoded
 
 
 def request_data(message):
@@ -66,9 +84,7 @@ def request_data(message):
             request['files'].append(os.fsdecode(raw[:-1]))
         # FileChooser SaveFiles selects a folder, without single-file hints.
         for key in ('current_file','current_name','filters','current_filter','multiple'):request.pop(key,None)
-    encoded=json.dumps(request,ensure_ascii=True).encode()+b'\n'
-    if len(encoded)>65536:raise ValueError('The chooser request exceeds 64 KiB')
-    return handle,request,encoded
+    return handle, request, encode_request(request)
 
 
 class Backend:
@@ -115,6 +131,41 @@ class Backend:
             path='/org/freedesktop/DBus', interface='org.freedesktop.DBus',
             member='GetConnectionUnixProcessID', signature='s', body=[sender]))
         return reply.body[0] if reply.message_type == MessageType.METHOD_RETURN else None
+
+    async def document_call(self, member, value, reply_signature):
+        reply = await self.bus.call(Message(destination=DOCUMENTS, path='/org/freedesktop/portal/documents',
+            interface=DOCUMENTS, member=member, signature='s', body=[value]))
+        if reply.message_type == MessageType.METHOD_RETURN and reply.signature == reply_signature:
+            return reply.body
+        return None
+
+    async def scoped_chooser_hints(self, app_id, hints):
+        if not PATH_COMPONENT.fullmatch(app_id):
+            return {}
+        mount = Path(self.environment['XDG_RUNTIME_DIR']) / 'doc'
+        allowed = {}
+        try:
+            async with asyncio.timeout(1):
+                listed = await self.document_call('List', app_id, 'a{say}')
+                if listed is None:
+                    return {}
+                for doc_id, raw in listed[0].items():
+                    original = document_path(raw)
+                    if not original or not PATH_COMPONENT.fullmatch(doc_id):
+                        continue
+                    paths = (original, mount/doc_id/original.name,
+                             mount/'by-app'/app_id/doc_id/original.name)
+                    matches = [key for key, hint in hints.items() if Path(hint) in paths and key not in allowed]
+                    if not matches:
+                        continue
+                    info = await self.document_call('Info', doc_id, 'aya{sas}')
+                    if info is not None and info[0] == raw and 'read' in info[1].get(app_id, ()):
+                        allowed.update((key, os.fspath(original)) for key in matches)
+                    if len(allowed) == len(hints):
+                        break
+        except (OSError, TimeoutError):
+            pass
+        return allowed
 
     async def attach_x11_file_chooser(self, handle, parent, peer, chooser_pid):
         # The authenticated frontend builds this component itself from the bus
@@ -278,6 +329,16 @@ class Backend:
             if handle in self.active:raise ValueError('The request handle is already active')
             value=dict(sender=message.sender,cancelled=False);self.active[handle]=value;self.record()
             try:
+                if request['app_id']:
+                    # A frontend may translate path hints before handing them
+                    # over. Require an independent grant for their host path.
+                    hints = {key: request.pop(key) for key in ('current_folder', 'current_file') if key in request}
+                    if hints:
+                        request.update(await self.scoped_chooser_hints(request['app_id'], hints))
+                        encoded = encode_request(request)
+                if value['cancelled']:
+                    self.bus.send(Message.new_method_return(message, 'ua{sv}', [1, {}]))
+                    return
                 environment=dict(self.environment)
                 if self.output:environment['LUMA_CHOOSER_STATE_LOG']=str(self.output.parent/(handle.rsplit('/',1)[-1]+'-chooser.json'))
                 with ExitStack() as sockets:
@@ -291,7 +352,7 @@ class Backend:
                     process=await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),str(ROOT/'scripts/portal_ui.py'),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,env=environment,pass_fds=passed)
                     value['process']=process;self.record()
                     if passed and not value['cancelled'] and await self.attach_x11_file_chooser(handle, request['parent_window'], server, process.pid):
-                        encoded = json.dumps(dict(request, x11_parent=True), ensure_ascii=True).encode()+b'\n'
+                        encoded = encode_request(dict(request, x11_parent=True))
                 if value['cancelled']:await self.stop_request(value)
                 else:
                     process.stdin.write(encoded);await process.stdin.drain();process.stdin.close()
