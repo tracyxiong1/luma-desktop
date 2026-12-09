@@ -1,7 +1,9 @@
 """Small synchronous client for the private M0 control socket."""
 import json
 from pathlib import Path
+import select
 import socket
+import time
 
 from control_frames import ControlFrames
 
@@ -21,14 +23,28 @@ class ControlClient:
             raise RuntimeError("Control authentication failed")
         self.epoch = reply["epoch"]
 
-    def request(self, command, **values):
+    def request(self, command, *, check_cancel=None, **values):
+        receive = self.socket.recv
+        if check_cancel is not None:
+            check_cancel()
+            deadline = time.monotonic() + self.socket.gettimeout()
+
+            def receive(size):
+                while True:
+                    check_cancel()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError('Control reply timed out')
+                    if select.select([self.socket], [], [], min(.1, remaining))[0]:
+                        return self.socket.recv(size)
+
         self.sequence += 1
         message = dict(command=command, epoch=self.epoch, id=self.sequence)
         message.update(values)
         self.socket.sendall((json.dumps(message) + "\n").encode())
         while True:
             try:
-                reply = self.frames.read(self.socket.recv)
+                reply = self.frames.read(receive)
             except ValueError as error:
                 raise RuntimeError("Invalid control reply") from error
             if reply is None:

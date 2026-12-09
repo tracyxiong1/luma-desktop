@@ -244,8 +244,9 @@ class RemoteSupervisor:
             self.close()
             raise
 
-    def keyboard_layout_status(self):
-        reply = self.client.request('remote_keyboard_layout_status', source_epoch=self.source_epoch)
+    def keyboard_layout_status(self, *, check_cancel=None):
+        reply = self.client.request('remote_keyboard_layout_status', source_epoch=self.source_epoch,
+                                    check_cancel=check_cancel)
         return reply['keyboard_layout'], self._state(reply)
 
     def commit_keyboard_layout(self, next_source, revision, applied):

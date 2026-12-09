@@ -1548,7 +1548,7 @@ def launch_generation(parser, args, core_recovery=None):
             stop_gateway()
             deadline = time.monotonic() + 2
             while True:
-                _, state = supervisor.keyboard_layout_status()
+                _, state = supervisor.keyboard_layout_status(check_cancel=check_stop)
                 if (state['phase'] == 'fenced' and state['terminal_count'] == terminal
                         and state['owner_peer_id'] is None and not state['marker_down']):
                     break
@@ -2054,10 +2054,12 @@ def launch_generation(parser, args, core_recovery=None):
                     and time.monotonic() >= remote_layout_poll):
                 remote_layout_poll = time.monotonic() + .5
                 try:
-                    pending, layout_state = supervisor.keyboard_layout_status()
+                    pending, layout_state = supervisor.keyboard_layout_status(check_cancel=check_stop)
+                    check_stop()
                     if pending['next'] is not None:
                         change_remote_keyboard_layout(pending, layout_state)
                 except (RuntimeError, TimeoutError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    check_stop()
                     print(f'Remote keyboard change stopped: {error}', file=sys.stderr)
                     fail_remote_source(error.reason if isinstance(error, SourceFailure)
                                        else 'source_configuration_changed')
