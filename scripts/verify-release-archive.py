@@ -98,7 +98,6 @@ def verify_matching_runtime_files(base):
     (runtime/'mode').chmod(0o755)
     expected = fingerprint(target, seal=True)
     old_payload = fingerprint(source, seal=True)
-    runtime.chmod(0o755)
     with patch('releasectl.os.link', side_effect=OSError(errno.EXDEV, 'different device')):
         reuse_sealed_runtime(target, source)
     assert not (runtime/'fallback').samefile(original/'fallback')
@@ -107,7 +106,7 @@ def verify_matching_runtime_files(base):
     assert (runtime/'alias').is_symlink() and (runtime/'alias').readlink() == Path('matching')
     for name in ('changed', 'mode'):
         assert not (runtime/name).samefile(original/name)
-    assert fingerprint(target, seal=True) == expected and fingerprint(source) == old_payload
+    assert fingerprint(target) == expected and fingerprint(source) == old_payload
     remove_worktree(source)
     assert fingerprint(target) == expected
 

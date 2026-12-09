@@ -699,8 +699,9 @@ def reuse_sealed_runtime(candidate, source):
 
     # Build has finished. Only substitute byte-identical files just before
     # sealing, so all bootstrap steps still receive their private inputs.
-    with tempfile.TemporaryDirectory(dir=candidate) as scratch:
+    with tempfile.TemporaryDirectory(dir=candidate) as scratch, ExitStack() as permissions:
         replacement = Path(scratch)/'link'
+        writable = set()
         for path in runtime.rglob('*'):
             match = reference.get(path.relative_to(runtime))
             if match is None:
@@ -718,6 +719,12 @@ def reuse_sealed_runtime(candidate, source):
                     continue
             try:
                 os.link(original, replacement, follow_symlinks=False)
+                if path.parent not in writable:
+                    mode = stat.S_IMODE(path.parent.lstat().st_mode)
+                    if not mode & stat.S_IWUSR:
+                        path.parent.chmod(mode | stat.S_IWUSR, follow_symlinks=False)
+                        permissions.callback(path.parent.chmod, mode, follow_symlinks=False)
+                    writable.add(path.parent)
                 replacement.replace(path)
             except OSError as error:
                 if error.errno not in LINK_UNAVAILABLE:
