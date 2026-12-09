@@ -23,7 +23,10 @@ def validate_launch_request(fd):
     except ValueError:
         # The standard file manager interface has a synchronous caller and
         # no request pipe. Its supervised frontend's pidfd covers that call.
-        signal.pidfd_send_signal(fd, 0)
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        except ProcessLookupError as error:
+            raise PortalRequestClosed('The original portal request closed before delivery') from error
         return True
     return False
 
