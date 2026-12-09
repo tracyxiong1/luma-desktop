@@ -130,7 +130,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 也可通过总览状态栏的关闭按钮请求关闭所选窗口。窄屏上该按钮显示为「×」，「Esc」则退出总览。原生辅助技术可操作「关闭所选窗口」。[鼠标与辅助技术关闭窗口](docs/verification/2026-12-09-overview-close-control-b029adc.md)
 
-窄屏上的多工作区总览会把当前窗口标题放在操作按钮上方。空间不足时，工作区编号分为多页。[窄屏总览验收](docs/verification/2026-12-09-overview-compact-caption-0c7aefc.md)
+窄屏上的工作区总览与应用总览会把当前窗口标题放在操作按钮上方。跨工作区的 Dock 应用总览在标题右侧显示目标桌面，工作区总览的编号在空间不足时分页。[工作区总览验收](docs/verification/2026-12-09-overview-compact-caption-0c7aefc.md) · [Dock 应用总览验收](docs/verification/2026-12-09-overview-application-caption-97ff4a5.md)
 
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
