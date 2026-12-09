@@ -16,6 +16,7 @@ from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
@@ -35,18 +36,21 @@ def verify(run, session, record, firefox):
         def notes():
             return json.loads((run/'qt-ime.json').read_text())
 
-        def click_editor(page):
+        def editor_position():
             state = control.state()['state']
             w = next(w for w in state['windows'] if w['pid'] == session['demo_pid'] and w['visible'])
             output = state['outputs'][0]
+            return (w['id'], (w['x'] + 100 - output['x']) * output['scale'],
+                    (w['y'] + 180 - output['y']) * output['scale'])
+
+        def click_editor(page):
+            window_id, x, y = editor_position()
             canvas = page.locator('#desktop canvas')
             size = canvas.evaluate('(canvas) => [canvas.width, canvas.height]')
             box = canvas.bounding_box()
-            x = (w['x'] + 100 - output['x']) * output['scale']
-            y = (w['y'] + 180 - output['y']) * output['scale']
             page.mouse.click(box['x'] + x*box['width']/size[0], box['y'] + y*box['height']/size[1])
             wait(lambda: notes().get('focused'), 'browser pointer focuses the actual Notes editor')
-            return w['id']
+            return window_id
 
         def connect(browser):
             page = browser.page
@@ -66,10 +70,33 @@ def verify(run, session, record, firefox):
             metrics = control.request('metrics')
             return metrics['keyboard_pressed_count'], metrics['pointer_buttons_pressed']
 
+        raw = RemoteInput(session, run, control)
+        try:
+            _, x, y = editor_position()
+            raw.input('mousemove', round(x), round(y), 'click', 1)
+            wait(lambda: notes().get('focused'), 'RFB pointer focuses the actual Notes editor')
+            raw.input('type', 'aB!2')
+            raw.input('keydown', 'Shift_L')
+            raw.input('type', 'cD')
+            raw.input('keyup', 'Shift_L')
+            wait(lambda: notes().get('text') == 'aB!2cD', 'RFB keysyms preserve case and punctuation')
+            record('keysyms alone select shifted symbols and restore the explicitly held Shift', text=notes()['text'])
+            raw.input('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: notes().get('text') == '', 'ordinary chords still select and clear the text')
+            raw.input('keydown', 'B')
+            wait(lambda: held() == (1, 0) and notes().get('text') == 'B',
+                 'only the original key remains held after a translated key press')
+        finally:
+            raw.close(control)
+        wait(lambda: held() == (0, 0), 'raw client disconnect clears the original held key')
+        record('retiring a keysym-only RFB client clears the held key and all modifiers')
+
         browser = browser_at(run/'first-browser')
         try:
             page, first = connect(browser)
             window_id = click_editor(page)
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
             page.keyboard.press('KeyA')
             page.keyboard.down('Shift')
             page.keyboard.press('KeyB')

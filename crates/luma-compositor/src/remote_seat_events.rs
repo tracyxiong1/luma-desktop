@@ -7,13 +7,174 @@ use smithay::{
         DeviceCapability, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
         PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent, UnusedEvent,
     },
-    input::keyboard::{keysyms, Keycode, Keysym},
+    input::keyboard::{keysyms, xkb, Keycode, Keysym},
 };
 use std::path::PathBuf;
 
 use crate::{remote_input::TERMINAL_KEY, Luma};
 
 const MAX_EVENTS: usize = 64;
+const SHIFT_KEYS: [u8; 2] = [50, 62];
+const RIGHT_ALT: u8 = 108;
+
+fn keycode(code: u8) -> Keycode {
+    Keycode::new(u32::from(code))
+}
+
+fn rfb_keycodes() -> impl Iterator<Item = u8> {
+    (8..=u8::MAX).filter(|code| !matches!(code, 200..=202))
+}
+
+fn modifier_mask(keymap: &xkb::Keymap, name: &str) -> xkb::ModMask {
+    1u32.checked_shl(keymap.mod_get_index(name)).unwrap_or(0)
+}
+
+struct RfbKeyPress {
+    code: u8,
+    modifiers: Vec<(u8, bool)>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfb_symbols_resolve_in_the_guest_layout() {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_names(
+            &context,
+            "evdev",
+            "pc105",
+            "de",
+            "",
+            Some(String::new()),
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .unwrap();
+        let mut state = xkb::State::new(&map);
+        let resolve = |state: &xkb::State, symbol, held: &[u8]| {
+            let press = rfb_key_press(state, &map, Keysym::new(symbol), |code| {
+                held.contains(&code)
+            })
+            .unwrap();
+            (press.code, press.modifiers)
+        };
+
+        assert_eq!(
+            resolve(&state, keysyms::KEY_at, &[]),
+            (24, vec![(108, true)])
+        );
+        assert_eq!(resolve(&state, keysyms::KEY_Z, &[50]), (29, vec![]));
+        assert_eq!(
+            resolve(&state, keysyms::KEY_z, &[50]),
+            (29, vec![(50, false)])
+        );
+        assert_eq!(resolve(&state, keysyms::KEY_z, &[37, 50]), (29, vec![]));
+        assert_eq!(resolve(&state, keysyms::KEY_Tab, &[50]), (23, vec![]));
+        assert_eq!(
+            resolve(&state, keysyms::KEY_ISO_Left_Tab, &[]),
+            (23, vec![(50, true)])
+        );
+
+        // The preceding key release can still be queued. Use the lease's
+        // state rather than the old depressed Shift reported by the seat.
+        state.update_key(keycode(50), xkb::KeyDirection::Down);
+        assert_eq!(resolve(&state, keysyms::KEY_z, &[]), (29, vec![]));
+    }
+}
+
+impl RfbKeyPress {
+    fn plain(code: u8) -> Self {
+        Self {
+            code,
+            modifiers: Vec::new(),
+        }
+    }
+}
+
+fn rfb_key_press(
+    seat_state: &xkb::State,
+    keymap: &xkb::Keymap,
+    wanted: Keysym,
+    held: impl Fn(u8) -> bool,
+) -> Option<RfbKeyPress> {
+    let shift_mask = modifier_mask(keymap, xkb::MOD_NAME_SHIFT);
+    let alt_key = keycode(RIGHT_ALT);
+    let alt_gr_mask = if keymap
+        .key_get_syms_by_level(alt_key, seat_state.key_get_layout(alt_key), 0)
+        .contains(&Keysym::new(keysyms::KEY_ISO_Level3_Shift))
+    {
+        modifier_mask(keymap, xkb::MOD_NAME_ISO_LEVEL3_SHIFT)
+    } else {
+        0
+    };
+    // Preceding edges can still be queued by the IME or shortcut gate.
+    let shift = SHIFT_KEYS.into_iter().any(&held);
+    let alt_gr = alt_gr_mask != 0 && held(RIGHT_ALT);
+    let locked = seat_state.serialize_mods(xkb::STATE_MODS_LOCKED);
+    let latched = seat_state.serialize_mods(xkb::STATE_MODS_LATCHED);
+    let other_mods =
+        seat_state.serialize_mods(xkb::STATE_MODS_DEPRESSED) & !(shift_mask | alt_gr_mask);
+    let layout = seat_state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+    let mut preview = xkb::State::new(keymap);
+    let mut lookup = |with_shift, with_alt_gr| {
+        let depressed = other_mods
+            | if with_shift { shift_mask } else { 0 }
+            | if with_alt_gr { alt_gr_mask } else { 0 };
+        preview.update_mask(depressed, latched, locked, 0, 0, layout);
+        rfb_keycodes().find(|&code| preview.key_get_syms(keycode(code)).contains(&wanted))
+    };
+
+    if let Some(code) = lookup(shift, alt_gr) {
+        return Some(RfbKeyPress::plain(code));
+    }
+    // RFB KeyEvent carries the resulting symbol, including the exact case,
+    // even when the client did not send the modifier needed by this layout.
+    let text = char::from_u32(xkb::keysym_to_utf32(wanted)).is_some_and(|ch| !ch.is_control());
+    let shortcut =
+        [37, 64, 105, 133, 134].into_iter().any(&held) || alt_gr_mask == 0 && held(RIGHT_ALT);
+    if text || wanted.raw() == keysyms::KEY_ISO_Left_Tab {
+        for (want_shift, want_alt_gr) in [(!shift, alt_gr), (shift, !alt_gr), (!shift, !alt_gr)] {
+            if (want_alt_gr && alt_gr_mask == 0)
+                || (shortcut && ((shift && !want_shift) || (alt_gr && !want_alt_gr)))
+            {
+                continue;
+            }
+            let Some(code) = lookup(want_shift, want_alt_gr) else {
+                continue;
+            };
+            let mut modifiers = Vec::new();
+            if want_shift != shift {
+                if want_shift {
+                    modifiers.push((SHIFT_KEYS[0], true));
+                } else {
+                    modifiers.extend(
+                        SHIFT_KEYS
+                            .into_iter()
+                            .filter(|&key| held(key))
+                            .map(|key| (key, false)),
+                    );
+                }
+            }
+            if want_alt_gr != alt_gr {
+                modifiers.push((RIGHT_ALT, want_alt_gr));
+            }
+            return Some(RfbKeyPress { code, modifiers });
+        }
+    }
+
+    // A normalized Tab can still mean the physical Tab key while Shift is
+    // held and XKB reports ISO_Left_Tab. Keep the existing shortcut path.
+    rfb_keycodes()
+        .find(|&code| {
+            let key = keycode(code);
+            let group = seat_state.key_get_layout(key);
+            keymap
+                .key_get_syms_by_level(key, group, 0)
+                .contains(&wanted)
+        })
+        .map(RfbKeyPress::plain)
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -191,9 +352,7 @@ impl Luma {
                     self.deliver_remote_key(keycode, pressed, at);
                 }
                 RemoteEvent::Keysym { keysym, pressed } => {
-                    if let Some(keycode) = self.remote_keysym_code(keysym, pressed) {
-                        self.deliver_remote_key(keycode, pressed, at);
-                    }
+                    self.deliver_remote_keysym(keysym, pressed, at);
                 }
                 RemoteEvent::Pointer { x, y, mask } => self.deliver_remote_pointer(x, y, mask, at),
             }
@@ -221,70 +380,56 @@ impl Luma {
         );
     }
 
-    fn remote_keysym_code(&mut self, symbol: u32, pressed: bool) -> Option<u8> {
-        // The browser's cleanup markers use the same core keycodes as the
-        // legacy private XKB mapping, independent of the guest layout.
-        match symbol {
-            keysyms::KEY_F22 => return Some(200),
-            keysyms::KEY_F24 => return Some(202),
-            _ => {}
+    fn deliver_remote_keysym(&mut self, symbol: u32, pressed: bool, at: u64) {
+        // These private browser cleanup markers are layout independent.
+        let cleanup_code = match symbol {
+            keysyms::KEY_F22 => Some(200),
+            keysyms::KEY_F24 => Some(202),
+            _ => None,
+        };
+        if let Some(code) = cleanup_code {
+            self.deliver_remote_key(code, pressed, at);
+            return;
         }
+
         let tracked = self.remote_input.control_keycodes();
         if !pressed {
             // The modifier state may have changed between the two edges.
-            return tracked.remove(&symbol);
+            if let Some(code) = tracked.remove(&symbol) {
+                self.deliver_remote_key(code, false, at);
+            }
+            return;
         }
         if symbol == 0 || tracked.contains_key(&symbol) {
-            return None;
+            return;
         }
-        let keyboard = self.seat.get_keyboard()?;
-        let wanted = Keysym::new(symbol);
-        let keycode = keyboard.with_xkb_state(self, |context| {
+
+        let held: Vec<_> = tracked.values().copied().collect();
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let press = keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
-            let layout = xkb.active_layout();
             // Borrow while the XKB lock and callback's keyboard state are live.
-            let state = unsafe { xkb.state() };
-            let keymap = unsafe { xkb.keymap() };
-            let mut unshifted = None;
-            let mut other_level = None;
-            for code in 8..=u8::MAX {
-                if matches!(code, 200..=202) {
-                    continue;
-                }
-                let key = Keycode::new(u32::from(code));
-                if state.key_get_syms(key).contains(&wanted) {
-                    return Some(code);
-                }
-                // A normalized RFB Tab can still mean the physical Tab key
-                // when Shift is held and XKB reports ISO_Left_Tab.
-                if unshifted.is_none()
-                    && xkb
-                        .raw_syms_for_key_in_layout(key, layout)
-                        .contains(&wanted)
-                {
-                    unshifted = Some(code);
-                }
-                // The IME gate can still hold a preceding modifier. Resolve
-                // its physical key now and let the seat deliver both in order.
-                let group = state.key_get_layout(key);
-                if other_level.is_none()
-                    && (1..keymap.num_levels_for_key(key, group)).any(|level| {
-                        keymap
-                            .key_get_syms_by_level(key, group, level)
-                            .contains(&wanted)
-                    })
-                {
-                    other_level = Some(code);
-                }
-            }
-            unshifted.or(other_level)
-        })?;
-        let tracked = self.remote_input.control_keycodes();
-        if tracked.values().any(|code| *code == keycode) {
-            return None;
+            let (state, keymap) = unsafe { (xkb.state(), xkb.keymap()) };
+            rfb_key_press(state, keymap, Keysym::new(symbol), |code| {
+                held.contains(&code)
+            })
+        });
+        let Some(press) = press.filter(|press| !held.contains(&press.code)) else {
+            return;
+        };
+        self.remote_input
+            .control_keycodes()
+            .insert(symbol, press.code);
+
+        // Restore the client's modifier state before its next key. Route all
+        // edges in order through the same shortcut and IME gates as other keys.
+        for &(code, down) in &press.modifiers {
+            self.deliver_remote_key(code, down, at);
         }
-        tracked.insert(symbol, keycode);
-        Some(keycode)
+        self.deliver_remote_key(press.code, true, at);
+        for &(code, down) in press.modifiers.iter().rev() {
+            self.deliver_remote_key(code, !down, at);
+        }
     }
 
     fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {
