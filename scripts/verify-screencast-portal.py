@@ -272,7 +272,7 @@ async def exercise(desktop, base, work, runtime, result, record):
         notice = base/'withheld-frontend-owner.json'
         previous = notice.read_bytes() if notice.exists() else None
         with os.fdopen(os.pidfd_open(frontend), 'rb') as process:
-            expected = product_root/verify_frontend().relative_to(ROOT)
+            expected = Path(result['frontend_executable'])
             assert Path(f'/proc/{frontend}/exe').resolve(strict=True) == expected
             poller = select.poll()
             poller.register(process.fileno(), select.POLLIN)
@@ -554,6 +554,7 @@ async def exercise(desktop, base, work, runtime, result, record):
                     chooser = wait(lambda: preview(mode, bool(opener)), 'the real switcher preview opens')
                     selected = next(entry['window'] for entry in chooser['entries'] if entry['id'] == chooser['selected'])
                     assert selected == expected and active_window() == original
+                    wait(visible_indicator, 'the sharing indicator is painted over the switcher')
                     if opener:
                         desktop.send('key', 'Shift_L+F7')
                     else:
@@ -854,7 +855,8 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator() and not prompt()
         record('resizing during consent retires the old chooser without opening any stream')
 
-        layout_change(640, 280)
+        # The Dock compacts at 280 pixels. A 220-pixel output exercises the shorter work area.
+        layout_change(640, 220)
         share, _ = await approve(1, compact='short_prompt')
         assert result['short_prompt']['work_area']['height'] == 132
         with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
@@ -1080,6 +1082,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     add_bundle_arguments(parser)
+    parser.add_argument('--upstream-portal', action='store_true',
+                        help='verify the locked unmodified portal frontend in a workspace session')
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--window', action='store_true')
@@ -1087,7 +1091,13 @@ def main():
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     scope.add_argument('--handoff', action='store_true', help='exercise a Start arriving during media teardown')
     options = parser.parse_args()
+    if options.upstream_portal and options.installed_bundle:
+        parser.error('--upstream-portal is available for workspace sessions')
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
+    frontend = verify_frontend(upstream=options.upstream_portal)
+    if installed:
+        frontend = product_root/frontend.relative_to(ROOT)
+    frontend = frontend.resolve(strict=True)
     if installed:
         runtime = Path(subprocess.check_output(
             ['/usr/bin/python3', '-EBs', str(product_root/'scripts/screencast_runtime.py'), '--check'],
@@ -1133,6 +1143,8 @@ def main():
             locker.chmod(0o700)
             profile = None
             flags = ['--profile', profile_name, '--with-screen-cast', '--session-locker', str(locker)]
+            if options.upstream_portal:
+                flags.append('--with-upstream-portal')
             if options.window:
                 profile = work/'profile'
                 SessionProfile(profile).close()
@@ -1156,10 +1168,12 @@ def main():
                                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
                                               **(withhold_frontend_owner_notice(base)
                                                  if options.frontend_owner_fault else {})}) as (_, session):
+                running_frontend = Path(f"/proc/{session['portal_frontend_pid']}/exe").resolve(strict=True)
+                assert running_frontend == frontend
+                result['frontend_executable'] = str(running_frontend)
+                result['frontend_sha256'] = digest(running_frontend)
                 if installed:
-                    frontend = product_root/verify_frontend().relative_to(ROOT)
                     assert Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True) == compositor
-                    assert Path(f"/proc/{session['portal_frontend_pid']}/exe").resolve(strict=True) == frontend
                     backend = Path('/proc', str(session['portal_backend_pid']))
                     assert (backend/'cwd').resolve(strict=True) == product_root
                     assert b'scripts/portal_backend.py' in (backend/'cmdline').read_bytes().split(b'\0')
