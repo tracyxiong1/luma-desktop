@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import secrets
 import socket
@@ -117,6 +118,7 @@ source_files.update({name: ROOT / name for name in (
     'scripts/network_fault.py', 'scripts/releasectl.py', 'scripts/validation.py',
     'scripts/validation_remote.py', 'scripts/verify-transport.py',
     'scripts/verify-remote-input-integration.py', 'scripts/verify-x11vnc-reconnect.py',
+    'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
 )})
 source_files[str(Path(__file__).resolve().relative_to(ROOT))] = Path(__file__).resolve()
 result['sources'] = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()}
@@ -281,7 +283,14 @@ def watch_lease_retirement(started, cookie):
 
 
 def held_input():
-    # Read server state, independently of browser-side key tracking.
+    if stock_capture:
+        metrics = control.request('metrics')
+        modifiers = metrics['keyboard_modifiers']
+        keys = [name for name in ('ctrl', 'alt', 'shift', 'logo') if modifiers[name]]
+        keys.extend(['ordinary'] * (metrics['keyboard_pressed_count'] - len(keys)))
+        return {'keys': keys, 'buttons': metrics['pointer_buttons_pressed']}
+
+    # The legacy exporter uses the private X11 seat, instead of Luma's input API.
     x11 = ctypes.CDLL('libX11.so.6')
     pointer = ctypes.c_void_p
     x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -320,10 +329,13 @@ signal.signal(signal.SIGTERM, interrupt)
 signal.signal(signal.SIGINT, interrupt)
 try:
     result['stage'] = 'session-startup'
+    session_environment = os.environ.copy()
+    if args.display and bundle and bundle['remote'].get('capture') == 'stock':
+        session_environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
     with acquire_owned_resource():
         process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *remote_options,
                                     '--output-dir', str(run)], cwd=ROOT, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, start_new_session=True)
+                                    stderr=subprocess.PIPE, start_new_session=True, env=session_environment)
 
     def ready():
         if process.poll() is not None:
@@ -346,7 +358,15 @@ try:
     assert Path(f'/proc/{exporter_pid}/stat').read_text().rsplit(') ', 1)[1].split()[19] == exporter_identity['start_ticks']
     exporter_argv = Path(f'/proc/{exporter_pid}/cmdline').read_bytes().decode().rstrip('\0').split('\0')
     assert exporter_argv[exporter_argv.index('-speeds') + 1] == '0,100000,1'
-    assert exporter_argv[exporter_argv.index('-setdefer') + 1] == '-1'
+    stock_capture = '-viewonly' in exporter_argv
+    if bundle:
+        assert stock_capture == (bundle['remote'].get('capture') == 'stock')
+    if stock_capture:
+        assert exporter_argv[exporter_argv.index('-rfbversion') + 1] == '3.8'
+        defer_policy = 'Debian capture defaults'
+    else:
+        assert exporter_argv[exporter_argv.index('-setdefer') + 1] == '-1'
+        defer_policy = 'zero during the recent-input wait_ui window'
     assert not any(value.startswith(b'SET_DEFER=') for value in Path(f'/proc/{exporter_pid}/environ').read_bytes().split(b'\0'))
     with Path(f'/proc/{exporter_pid}/exe').open('rb') as executable:
         exporter_sha = hashlib.file_digest(executable, 'sha256').hexdigest()
@@ -361,7 +381,7 @@ try:
     result['exporter'] = {'pid': exporter_pid, 'argv': exporter_argv,
                           'running_binary_sha256': exporter_sha,
                           'source_identity': exporter_identity,
-                          'interactive_defer_policy': 'zero during the recent-input wait_ui window',
+                          'interactive_defer_policy': defer_policy,
                           'speeds_are_scheduling_hints_not_measurements': True}
     os.environ['XAUTHORITY'] = session['xauthority']
     base = session['remote']['url'].rstrip('/')
@@ -1656,7 +1676,21 @@ try:
             if not hidden:
                 focus_browser('Luma Desktop')
 
+        notes_accessibility = None
+        if stock_capture and args.display:
+            accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            notes_accessibility = accessibility(dict(session, shell_pid=session['demo_pid']), run)
+            services.callback(notes_accessibility.close)
+
         def edit_hidden_notes(expected, suffix):
+            if notes_accessibility is not None:
+                # The stock capture seat ignores native host input. Use the
+                # actual editor's public accessibility interface for this edit.
+                entry = notes_accessibility.node('Note text')
+                expected += suffix
+                assert notes_accessibility.request('set_text', path=entry['path'], text=expected) is True
+                wait(lambda: client_state()['text'] == expected, 'the hidden editor reflects the accessible edit')
+                return expected
             w = window()
             display = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
             host = ['xdotool', 'mousemove', '--window', str(session['host_window'])]
@@ -3219,29 +3253,46 @@ try:
             page.screenshot(path=str(run / 'lost-exporter.png'))
             wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'frozen exporter lease retired')
             draining = json.loads(http('/session', cookie=cookie)[2])
-            assert draining['input_state'] == 'draining' and draining['input_ready'] is False, draining
-            old_generation = draining['remote_input']['lease_generation']
-            reconnect_started = time.monotonic()
-            page.locator('#reconnect').click()
-            page.locator('body[data-state="draining"]').wait_for(timeout=3000)
-            wait(lambda: page.locator('#reconnect').is_enabled(), 'draining wait offers reconnect', 7.5)
-            wait_elapsed = time.monotonic() - reconnect_started
-            assert page.evaluate('document.body.dataset.state') == 'draining'
-            still_draining = json.loads(http('/session', cookie=cookie)[2])
-            assert not still_draining['busy'] and not still_draining['input_ready'], still_draining
-            assert still_draining['remote_input']['phase'] == 'draining', still_draining
-            assert still_draining['remote_input']['lease_generation'] == old_generation, still_draining
-            assert still_draining['remote_input']['terminal_count'] < still_draining['remote_input']['expected_terminal']
-            assert websocket_status(cookie=cookie, origin=base) == 409
-            result['stage'] = 'pagehide-on-final-reconnect-wait'
-            before_pagehide = list(leases)
-            hidden = hide_during_final_reconnect_wait(page)
-            result['reconnect_pagehide'] = hidden
-            disconnected = dict(state='disconnected', retry=True)
-            assert hidden == dict(count=50, afterHide=disconnected, afterDelay=disconnected), hidden
-            assert leases == before_pagehide
-            record('pagehide cancels the final reconnect wait without replacing the disconnected state',
-                   observation=hidden)
+            if stock_capture:
+                # The capture process owns no input, so the core can finish
+                # fencing the old lease even while capture stays frozen.
+                assert draining['input_ready'] and draining['input_state'] == 'fenced', draining
+                old_input = draining['remote_input']
+                assert old_input['phase'] == 'fenced'
+                assert old_input['terminal_count'] == old_input['expected_terminal']
+                assert held_input() == {'keys': [], 'buttons': 0}
+                stopped = http('/release', cookie=cookie, origin=True, data={'lease': old_input['browser_lease']})
+                assert stopped[0] == 202, stopped[0]
+                repeated_fence = json.loads(stopped[2])['remote_input']
+                assert repeated_fence['terminal_count'] == old_input['terminal_count']
+                stale_input = http('/text-input', cookie=cookie, origin=True,
+                                   data={'lease': old_input['browser_lease'], 'operation': 'prepare'})
+                assert stale_input[0] == 409, stale_input[0]
+                wait_elapsed = 0
+            else:
+                assert draining['input_state'] == 'draining' and draining['input_ready'] is False, draining
+                old_generation = draining['remote_input']['lease_generation']
+                reconnect_started = time.monotonic()
+                page.locator('#reconnect').click()
+                page.locator('body[data-state="draining"]').wait_for(timeout=3000)
+                wait(lambda: page.locator('#reconnect').is_enabled(), 'draining wait offers reconnect', 7.5)
+                wait_elapsed = time.monotonic() - reconnect_started
+                assert page.evaluate('document.body.dataset.state') == 'draining'
+                still_draining = json.loads(http('/session', cookie=cookie)[2])
+                assert not still_draining['busy'] and not still_draining['input_ready'], still_draining
+                assert still_draining['remote_input']['phase'] == 'draining', still_draining
+                assert still_draining['remote_input']['lease_generation'] == old_generation, still_draining
+                assert still_draining['remote_input']['terminal_count'] < still_draining['remote_input']['expected_terminal']
+                assert websocket_status(cookie=cookie, origin=base) == 409
+                result['stage'] = 'pagehide-on-final-reconnect-wait'
+                before_pagehide = list(leases)
+                hidden = hide_during_final_reconnect_wait(page)
+                result['reconnect_pagehide'] = hidden
+                disconnected = dict(state='disconnected', retry=True)
+                assert hidden == dict(count=50, afterHide=disconnected, afterDelay=disconnected), hidden
+                assert leases == before_pagehide
+                record('pagehide cancels the final reconnect wait without replacing the disconnected state',
+                       observation=hidden)
             os.kill(exporter, signal.SIGCONT)
             suspended_exporter = None
             ready_input = wait(lambda: (value if (value := json.loads(http('/session', cookie=cookie)[2]))['input_ready']
@@ -3258,6 +3309,7 @@ try:
             record('frozen exporter detected despite healthy HTTP and WebSocket echo; same app resumes after explicit reconnect',
                    browser_loss_s=round(elapsed, 4), websocket_echoes_while_exporter_stopped=echoes,
                    blocked_reconnect_wait_s=round(wait_elapsed, 4),
+                   retired_while_capture_stopped=stock_capture,
                    no_new_lease_before_terminal=True,
                    already_delivered_downstream_input='not_covered')
 
