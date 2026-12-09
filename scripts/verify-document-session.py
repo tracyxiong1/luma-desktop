@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual standalone document-session entry, kernel mount and normal cleanup."""
+import argparse
 import ctypes
 import hashlib
 import json
@@ -18,16 +19,27 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--flatpak-runtime', action='store_true',
+                        help='verify the standard private runtime path with the upstream 1.22.1 runtime')
+    args = parser.parse_args()
     assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
     run=ROOT/'.local/verification'/f'document-session-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     paths=[Path(__file__),*[ROOT/'scripts'/n for n in ('run-session.py','run-session.sh','display_lease.py','portal_documents.py','portal_frontend.py','control_client.py','validation.py','validation_remote.py','verify-remote-input-integration.py')],ROOT/'dependencies/portal/frontend-source.json']
+    if args.flatpak_runtime:
+        paths.extend((ROOT/'dependencies/portal/modern-source.json', ROOT/'scripts/portal_upstream_runtime.py'))
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     result=dict(scope='actual standalone wrapper, independent kernel mount inspection and original normal session shutdown',checks=[],sources={str(p.relative_to(ROOT)):digest(p)for p in paths},references=_transport.reference_processes())
     parent_namespace=os.readlink('/proc/self/ns/mnt');parent_mounts=Path('/proc/self/mountinfo').read_text();session=None;process=None
     try:
         try:expected_reuse=namespace()
         except RuntimeError:expected_reuse=None
-        with(run/'launcher.log').open('wb')as log:process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-document-portal','--output-dir',str(run/'desktop')],stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        flags = ['--with-document-portal']
+        if args.flatpak_runtime:
+            flags = ['--with-flatpak-document-portal', '--upstream-portal-version', '1.22.1', '--profile', 'release']
+        with (run/'launcher.log').open('wb') as log:
+            process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), *flags, '--output-dir', str(run/'desktop')],
+                                       stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError((run/'launcher.log').read_text())
             p=run/'desktop/session.json';return json.loads(p.read_text())if p.exists()else None
@@ -35,10 +47,24 @@ def main():
         original=session['portal_document_state'];mounts=Path('/proc',str(session['session_pid']),'mountinfo').read_text()
         assert original['mount']['raw']in mounts and original['mount']['filesystem']=='fuse.portal'
         child_namespace=os.readlink('/proc/'+str(session['session_pid'])+'/ns/mnt')
-        assert(child_namespace==parent_namespace)==bool(expected_reuse)
-        binary=Path('/proc',str(session['portal_documents_pid']),'exe');lock=json.loads((ROOT/'dependencies/portal/frontend-source.json').read_text())
-        assert digest(binary)==lock['binaries']['xdg-document-portal']
-        result['checks'].append(dict(name='standalone entry establishes or reuses the required private namespace and the original locked daemon owns an actual kernel FUSE mount',passed=True,child_mount_namespace=child_namespace,reused=bool(expected_reuse),binary_sha256=digest(binary)))
+        reused = child_namespace == parent_namespace
+        assert reused == (bool(expected_reuse) and not args.flatpak_runtime)
+        binary = Path('/proc', str(session['portal_documents_pid']), 'exe')
+        if args.flatpak_runtime:
+            from portal_upstream_runtime import verify as verify_upstream
+
+            assert binary.resolve(strict=True) == verify_upstream()/'libexec/xdg-document-portal'
+            inside = Path('/run/user/0')
+            alias = Path('/proc', str(session['session_pid']), 'root')/inside.relative_to('/')
+            assert session['xdg_runtime_dir'] == str(inside) and alias.is_symlink()
+            assert alias.readlink() == Path(session['runtime'])
+            assert original['mount']['path'] == str(Path(session['runtime'])/'doc')
+        else:
+            lock = json.loads((ROOT/'dependencies/portal/frontend-source.json').read_text())
+            assert digest(binary) == lock['binaries']['xdg-document-portal']
+        result['checks'].append(dict(name='standalone entry prepares the private namespace and the locked daemon owns a real FUSE mount',
+                                     passed=True, child_mount_namespace=child_namespace, reused=reused,
+                                     binary_sha256=digest(binary)))
         with ControlClient(session['runtime'])as control:
             snapshot=wait(lambda:(s if(s:=control.state()['state'])['shell_connected']else None),'original Shell connection becomes ready')
             result['core_ready']=dict(shell_connected=snapshot['shell_connected'],window_count=len(snapshot['windows']))
