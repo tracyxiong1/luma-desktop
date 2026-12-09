@@ -323,6 +323,7 @@ def session_options():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
     reader_options = parser.add_mutually_exclusive_group()
     reader_options.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
                                 help="start Orca and its speech service from the supplied runtime")
@@ -432,6 +433,8 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    if args.stock_ime and not args.with_ime:
+        parser.error('--stock-ime requires --with-ime')
     if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
         parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
     reader_runtime = None
@@ -555,7 +558,7 @@ def launch_generation(parser, args, core_recovery=None):
         parser.error('Build the selected compositor first with scripts/build.sh'
                      + (' --release' if args.profile == 'release' else ''))
     try:
-        fcitx_gtk_modules = load_fcitx_gtk_modules() if args.with_x11_ime else None
+        fcitx_gtk_modules = load_fcitx_gtk_modules() if args.with_x11_ime and not args.stock_ime else None
     except (OSError, ValueError) as error:
         parser.error(f'Prepare the Fcitx GTK modules with scripts/bootstrap-compat.sh ({error})')
     qt_base_environment, qt_build = prepare_qt(os.environ, args.qt_wayland)
@@ -572,12 +575,22 @@ def launch_generation(parser, args, core_recovery=None):
         exporter_build = (StockCapture() if args.remote_stock_capture
                           else ExporterBuild(args.remote_exporter_build or default_exporter_build()))
     ime_versions = {}
+    stock_gtk4 = None
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
         installed = subprocess.check_output(['dpkg-query', '-W', '-f=${Package}\t${Version}\n', *expected], text=True)
         ime_versions = dict(line.split('\t') for line in installed.splitlines())
         if ime_versions != expected:
             raise RuntimeError('Host Fcitx/Pinyin packages differ from dependencies/ime-host-packages.tsv')
+        if args.stock_ime:
+            from stock_ime_runtime import gtk4_path, verify_host
+
+            try:
+                verify_host(x11=args.with_x11_ime)
+                if args.with_x11_ime:
+                    stock_gtk4 = gtk4_path()
+            except (OSError, ValueError) as error:
+                parser.error(f'Prepare the original Debian Fcitx runtime ({error})')
     run = core_recovery.directory if core_recovery else output_directory(args)
     check_profile_location(parser, args, run)
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -954,6 +967,9 @@ def launch_generation(parser, args, core_recovery=None):
                 inherited_gtk_path = env.get("GTK_PATH")
                 env["GTK_PATH"] = str(fcitx_gtk_modules) + (os.pathsep + inherited_gtk_path if inherited_gtk_path else "")
                 use_gtk3_module(env, fcitx_gtk_modules, run/'gtk3-immodules.cache')
+            elif stock_gtk4 is not None:
+                env['GTK_PATH'] = str(stock_gtk4)
+                env.pop('GTK_IM_MODULE_FILE', None)
             subprocess.run(["xauth", "-f", env["LUMA_XWAYLAND_AUTH"], "add", f":{xdisplay}",
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
@@ -1120,6 +1136,8 @@ def launch_generation(parser, args, core_recovery=None):
             ime_env = dict(env, WAYLAND_DEBUG=os.environ.get('LUMA_IME_WAYLAND_DEBUG', '0'))
             ime_env.pop('DISPLAY', None)
             ime_command = ['/usr/bin/python3', 'scripts/launch-ime.py', '--ui=classicui']
+            if args.stock_ime:
+                ime_command.append('--stock')
             if args.with_x11_ime:
                 ime_env.update(DISPLAY=f':{xdisplay}', XAUTHORITY=env['LUMA_XWAYLAND_AUTH'])
                 ime_command.append('--xwayland-xim')
@@ -1694,6 +1712,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
+                    "stock_ime": args.stock_ime,
                     "screen_reader": reader_state,
                     **portal_state(),
                     "remote": remote_metadata, "remote_restarts": 0,

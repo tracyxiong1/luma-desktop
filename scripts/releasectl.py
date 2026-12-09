@@ -25,6 +25,7 @@ if __name__ == '__main__':
 from profile_record import write_private_json
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
+from stock_ime_runtime import bundle_metadata as stock_ime_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
@@ -398,7 +399,7 @@ def python_runtime_ignore(source, exclusions, python_cache):
     return ignore
 
 
-def prepare_runtime(candidate, work, *, stock_terminal=False):
+def prepare_runtime(candidate, work, *, stock_terminal=False, stock_ime=False):
     local = candidate/'.local'
     local.mkdir()
     runtime = ROOT/'.local'
@@ -425,8 +426,9 @@ def prepare_runtime(candidate, work, *, stock_terminal=False):
     # Use the archived revision's own Qt lock and wheel before building Rust.
     work.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
              env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
-    for addon in ('gtk4', 'classicui'):
-        prepare_fcitx_addon(candidate, runtime, addon, work)
+    if not stock_ime:
+        for addon in ('gtk4', 'classicui'):
+            prepare_fcitx_addon(candidate, runtime, addon, work)
     font = (runtime/'fonts-current').resolve(strict=True)
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
@@ -721,7 +723,7 @@ class Releases:
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False,
-              work=None):
+              with_stock_ime=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -747,6 +749,7 @@ class Releases:
                     or (remote.get('capture') == 'stock') != with_stock_capture
                     or ('screencast' in manifest) != with_screen_cast
                     or ('terminal' in manifest) != with_stock_terminal
+                    or ('ime' in manifest) != with_stock_ime
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
@@ -769,7 +772,10 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
-                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal)
+                if with_stock_ime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
+                    raise ValueError('This revision does not support the original Debian Fcitx runtime')
+                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=with_stock_ime)
+                ime = stock_ime_metadata(candidate) if with_stock_ime else None
                 terminal = prepare_stock_terminal(candidate, work) if with_stock_terminal else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = (prepare_remote(candidate, work, exporter, stock_capture=with_stock_capture)
@@ -787,6 +793,8 @@ class Releases:
                     manifest['gtk3'] = gtk3
                 if terminal is not None:
                     manifest['terminal'] = terminal
+                if ime is not None:
+                    manifest['ime'] = ime
                 if remote is not None:
                     manifest['remote'] = remote
                 if screencast is not None:
@@ -856,6 +864,10 @@ class Releases:
                         'package_lock_sha256': hashlib.sha256(package_lock.read_bytes()).hexdigest(),
                     }):
                 raise ValueError(f'Invalid bundled Debian Foot runtime: {name}')
+        if 'ime' in manifest:
+            if (manifest['ime'] != stock_ime_metadata(directory)
+                    or any(os.path.lexists(directory/'.local'/module) for module in ('fcitx-classicui', 'fcitx-gtk4'))):
+                raise ValueError(f'Invalid bundled Debian Fcitx runtime: {name}')
         return manifest
 
     def bundle_directory(self, name):
@@ -1216,6 +1228,10 @@ class Releases:
             raise ValueError('Stage this version with --with-remote-video before enabling remote video')
         if '--with-screen-cast' in arguments and 'screencast' not in manifest:
             raise ValueError('Stage this version with --with-screen-cast before enabling screen sharing')
+        if '--stock-ime' in arguments and 'ime' not in manifest:
+            raise ValueError('Stage this version with --with-stock-ime before selecting the Debian IME runtime')
+        if 'ime' in manifest and '--with-ime' in arguments and '--stock-ime' not in arguments:
+            arguments = [*arguments, '--stock-ime']
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
@@ -1254,6 +1270,8 @@ def main():
                        help='stage Debian capture with Luma input instead of the legacy exporter')
     stage.add_argument('--with-stock-terminal', action='store_true',
                        help='stage the Debian Foot runtime')
+    stage.add_argument('--with-stock-ime', action='store_true',
+                       help='stage the original Debian Fcitx runtime for the checked host packages')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
@@ -1300,7 +1318,8 @@ def main():
                                         without_gtk3=args.without_gtk3,
                                         remote_exporter_build=args.remote_exporter_build,
                                         with_stock_capture=args.with_stock_capture,
-                                        with_stock_terminal=args.with_stock_terminal, work=work)
+                                        with_stock_terminal=args.with_stock_terminal,
+                                        with_stock_ime=args.with_stock_ime, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():

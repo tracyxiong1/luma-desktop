@@ -31,11 +31,15 @@ def main():
     parser.add_argument('--ime-wayland-debug', action='store_true', help='trace the private Fcitx Wayland client')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--stock-capture', action='store_true', help='use original Debian capture in checkout runs')
+    parser.add_argument('--stock-ime', action='store_true', help='use original Debian Fcitx in checkout runs')
     parser.add_argument('--reconnect-preedit', action='store_true',
                         help='alternate Disconnect and page reload with an uncommitted Fcitx candidate')
     args = parser.parse_args()
     if not 1 <= args.cycles <= 100:
         parser.error('cycles must be in 1..100')
+    if args.installed_bundle and (args.stock_capture or args.stock_ime):
+        parser.error('installed bundles select their own capture and input method runtimes')
     run = ROOT / '.local/verification' / f"ime-focus-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     env = dict(os.environ)
     if args.wayland_debug:
@@ -63,7 +67,12 @@ def main():
         result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
-    process = subprocess.Popen([*command, '--with-demo', '--with-ime', '--with-remote', '--output-dir', str(run)],
+    flags = ['--with-demo', '--with-ime', '--with-remote', '--output-dir', str(run)]
+    if args.stock_capture:
+        flags.append('--remote-stock-capture')
+    if args.stock_ime:
+        flags.append('--stock-ime')
+    process = subprocess.Popen([*command, *flags],
                                cwd=product, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
     session = browser = None
@@ -76,6 +85,7 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'IME focus diagnostic session', 40)
         session = json.loads((run / 'session.json').read_text())
+        assert bool(session.get('stock_ime')) == bool(args.stock_ime or (bundle and bundle.get('ime')))
         result['qt_runtime'] = session['qt_build']
         executable = Path('/proc', str(session['compositor_pid']), 'exe')
         with executable.open('rb') as binary:
@@ -243,6 +253,10 @@ def main():
             assert not result['metrics']['keyboard_ctrl']
             assert gate['counters']['timeout'] == gate['counters']['overflow'] == 0, gate
             result['final_text'] = state()['text']
+            if session.get('stock_ime'):
+                from stock_ime_runtime import observe_daemon
+
+                result['system_fcitx'] = observe_daemon(session['ime_pid'])
             browser.close()
             browser = None
         if bundle:

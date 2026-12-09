@@ -14,6 +14,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from fcitx_gtk4_runtime import GTK3_MODULE, MODULE, load as load_fcitx_gtk
+from stock_ime_runtime import GTK4_MODULE, HOST_GTK3
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -176,17 +177,22 @@ def exercise(desk, record, toolkit):
             assert not desk.state()['input_method_keyboard_grabbed']
             assert state['module'] == 'fcitx:xim' and state['xmodifiers'] == '@im=fcitx'
             maps = Path(f"/proc/{window['pid']}/maps").read_text()
-            if toolkit == '3.0' and '/immodules/im-xim.so' in maps:
+            if desk.session.get('stock_ime'):
+                plugin = Path('/') / HOST_GTK3 if toolkit == '3.0' else GTK_COMPAT.parent / GTK4_MODULE
+                assert str(plugin.resolve(strict=True)) in maps
+                implementation = 'Debian Fcitx D-Bus'
+            elif toolkit == '3.0' and '/immodules/im-xim.so' in maps:
                 implementation = 'XIM'
             else:
                 libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
                 assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
                 plugin = load_fcitx_gtk() / (GTK3_MODULE if toolkit == '3.0' else MODULE)
                 assert str(plugin) in maps
+                implementation = 'Fcitx D-Bus'
+            if implementation != 'XIM':
                 owner = bus_call(bus, time.monotonic()+3, DAEMON, 'GetConnectionUnixProcessID',
                                  's', 'org.fcitx.Fcitx5')
                 assert owner == ['u', str(desk.session['ime_pid'])]
-                implementation = 'Fcitx D-Bus'
         else:
             wait(lambda: (w := desk.window(app)) and w['input_popups'], 'Wayland candidate')
             expected = ('wayland',) if toolkit == '3.0' else ('', 'wayland')
@@ -272,11 +278,15 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--toolkit', choices=('3.0', '4.0'), default='3.0')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--stock-ime', action='store_true', help='use the original Debian Fcitx frontends')
+    parser.add_argument('--stock-capture', action='store_true', help='use the original Debian VNC capture')
     parser.add_argument('--check-reconnect-composition', action='store_true',
                         help='require a new RFB lease to discard uncommitted XWayland text')
     args = parser.parse_args()
     if args.check_reconnect_composition and not args.remote_input:
         parser.error('--check-reconnect-composition requires --remote-input')
+    if args.stock_capture and not args.remote_input:
+        parser.error('--stock-capture requires --remote-input')
     base = Path(tempfile.mkdtemp(prefix='ime-launchers-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
@@ -299,6 +309,10 @@ def main():
         print(message, flush=True)
 
     flags = ('--with-x11', '--with-ime', '--with-x11-ime', '--profile', args.profile)
+    if args.stock_ime:
+        flags += ('--stock-ime',)
+    if args.stock_capture:
+        flags += ('--remote-stock-capture',)
     try:
         with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
                                extra_args=flags) as (process, session):

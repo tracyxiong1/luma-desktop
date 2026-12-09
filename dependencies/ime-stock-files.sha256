@@ -1,0 +1,5 @@
+50e1b9bf50334cc8584bfce23fc0b9277960f90f02ac152ccaa9e1b9cfbec47d  usr/bin/fcitx5
+7be7443c46a4068c03a483daf32d08f462c7753b7e087275fb0e014427f36eeb  usr/lib/x86_64-linux-gnu/fcitx5/libclassicui.so
+49a3ccfc63cd1baa2622438302bd0a2288860955ff60deb47508ae33fc966354  usr/lib/x86_64-linux-gnu/fcitx5/libwaylandim.so
+e8c8aafcbf691ca60fa95e3053d9923460bc81878b2b78ab33a920a01d1fe66d  usr/lib/x86_64-linux-gnu/gtk-3.0/3.0.0/immodules/im-fcitx5.so
+6de9d70d40387cd08b6145141871d97fe0d8e0a62adc7c5c17e08ddbe9f31892  usr/lib/x86_64-linux-gnu/gtk-4.0/4.0.0/immodules/libim-fcitx5.so

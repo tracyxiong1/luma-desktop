@@ -54,6 +54,10 @@ def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
         return SESSION['read'](run/'session.json')['ime_pid']
 
     def xim_owner(ime):
+        if session.get('stock_ime'):
+            from stock_ime_runtime import observe_daemon
+
+            result.setdefault('system_fcitx', []).append(dict(pid=ime, files=observe_daemon(ime)))
         values = Path(f'/proc/{ime}/environ').read_bytes().split(b'\0')
         assert os.fsencode('DISPLAY='+session['xwayland_display']) in values
         assert os.fsencode('XAUTHORITY='+session['xwayland_authority']) in values
@@ -265,6 +269,7 @@ def main():
             if manifest:
                 core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
                 assert core == product/'target'/manifest['profile']/'luma-compositor'
+                assert bool(session.get('stock_ime')) == bool(manifest.get('ime'))
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 desk = SESSION['Desktop'](run, session, control, seat)
