@@ -171,6 +171,7 @@ struct Peer {
     snapshot_streams: bool,
     authenticated: bool,
     subscribed_revision: Option<u64>,
+    subscribed_lock: Option<bool>,
     shell: bool,
     input_method: bool,
     closed: bool,
@@ -320,6 +321,7 @@ mod tests {
                 snapshot_streams: true,
                 authenticated: true,
                 subscribed_revision: Some(1),
+                subscribed_lock: None,
                 shell: false,
                 input_method: false,
                 closed: false,
@@ -490,7 +492,16 @@ impl Control {
             self.revision += 1;
             self.snapshot.take();
         }
+        let locked = state.session_locked();
         for peer in &mut self.peers {
+            if !peer.closed
+                && peer
+                    .subscribed_lock
+                    .is_some_and(|previous| previous != locked)
+            {
+                peer.queue(&json!({"event":"session_lock", "epoch":self.epoch, "locked":locked}));
+                peer.subscribed_lock = Some(locked);
+            }
             // A full subscription snapshot supersedes earlier revisions that
             // have not been queued. Leave queued replies and partial frames in
             // order, then send the newest revision once their bytes drain.
@@ -536,6 +547,7 @@ impl Control {
                         snapshot_streams: false,
                         authenticated: false,
                         subscribed_revision: None,
+                        subscribed_lock: None,
                         shell: false,
                         input_method: false,
                         closed: false,
@@ -656,6 +668,12 @@ impl Control {
                                 }
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
+                        }
+                        "subscribe_session_lock" => {
+                            let locked = state.session_locked();
+                            peer.subscribed_lock = Some(locked);
+                            reply["locked"] = json!(locked);
+                            reply["status"] = json!("accepted");
                         }
                         "usage_foreground" => {
                             reply["status"] = json!("accepted");

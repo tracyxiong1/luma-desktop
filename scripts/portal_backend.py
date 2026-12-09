@@ -1,7 +1,7 @@
 """Session-local FileChooser, Settings and Screenshot backends for the standard portal."""
 import argparse
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import ctypes
 import json
 import os
@@ -19,6 +19,7 @@ import portal_settings
 import portal_screenshot
 import portal_screencast
 import portal_open_uri
+import portal_lockdown
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
 
@@ -93,6 +94,8 @@ class Backend:
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.with_document_portal = with_document_portal
         self.with_file_manager = with_file_manager
+        self.lockdown = (portal_lockdown.Lockdown(environment['XDG_RUNTIME_DIR'], bus, OBJECT)
+                         if with_file_manager else None)
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
@@ -473,9 +476,16 @@ class Backend:
                 extra = (portal_screenshot.XML if self.screenshot else '') + (portal_open_uri.XML if self.open_uri else '')
                 if self.screencast:
                     extra += portal_screencast.XML
+                if self.lockdown:
+                    extra += portal_lockdown.XML
                 xml = XML.replace('</node>', extra+'</node>')
                 self.bus.send(Message.new_method_return(message,signature='s',body=[xml]));return True
             if message.interface=='org.freedesktop.DBus.Properties':
+                if self.lockdown and message.body and message.body[0] == portal_lockdown.INTERFACE:
+                    reply = self.lockdown.properties_reply(message)
+                    if reply is not None:
+                        self.bus.send(reply)
+                        return True
                 if self.screencast and message.body and message.body[0] == portal_screencast.INTERFACE:
                     if message.member == 'GetAll' and message.signature == 's':
                         self.bus.send(Message.new_method_return(message, 'a{sv}', [portal_screencast.PROPERTIES]))
@@ -559,12 +569,23 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
         await screen_text.start()
     stopped=asyncio.Event();loop=asyncio.get_running_loop()
     for sig in (signal.SIGTERM,signal.SIGINT):loop.add_signal_handler(sig,stopped.set)
+    lockdown_task = asyncio.create_task(backend.lockdown.watch()) if backend.lockdown else None
+    if lockdown_task:
+        try:
+            await asyncio.wait_for(backend.lockdown.ready.wait(), 4)
+        except TimeoutError:
+            lockdown_task.cancel()
+            raise RuntimeError('The Core lock subscription did not become ready') from None
     backend.record();print('LUMA_PORTAL_READY',flush=True)
     disconnected=asyncio.create_task(bus.wait_for_disconnect());stopping=asyncio.create_task(stopped.wait())
     try:
         await asyncio.wait([disconnected,stopping],return_when=asyncio.FIRST_COMPLETED)
     finally:
         backend.settings.close()
+        if lockdown_task:
+            lockdown_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await lockdown_task
     backend.stopping=True
     if screen_text:
         await screen_text.close()

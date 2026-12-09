@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import signal
 import tempfile
 from uuid import uuid4
@@ -25,13 +26,87 @@ DOCUMENTS = 'org.freedesktop.portal.Documents'
 DOC_PATH = '/org/freedesktop/portal/documents'
 FILE_MANAGER = 'org.freedesktop.FileManager1'
 FILE_MANAGER_PATH = '/org/freedesktop/FileManager1'
+LOCKDOWN = 'org.freedesktop.impl.portal.Lockdown'
+PROPERTIES = 'org.freedesktop.DBus.Properties'
+HANDLERS_DISABLED = 'disable-application-handlers'
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-async def exercise(desk, home, sandbox, result, record):
+async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=None, scoped_path=None):
+    Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
+    changed = asyncio.Event()
+    notices = []
+
+    def observe(message):
+        if (message.message_type == Kind.SIGNAL and message.interface == PROPERTIES
+                and message.path == PORTAL['OBJECT'] and message.member == 'PropertiesChanged'):
+            interface, values, _ = message.body
+            if interface == LOCKDOWN and HANDLERS_DISABLED in values:
+                notices.append(values[HANDLERS_DISABLED].value)
+                changed.set()
+        return False
+
+    async def read_state():
+        value, = await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], PROPERTIES, 'Get',
+                                   'ss', [LOCKDOWN, HANDLERS_DISABLED])
+        return value.value
+
+    async def await_change(expected):
+        async with asyncio.timeout(6):
+            while not notices or notices[-1] is not expected:
+                await changed.wait()
+                changed.clear()
+        assert await read_state() is expected
+
+    bus.add_message_handler(observe)
+    try:
+        rule = (f"type='signal',sender='{PORTAL['BACKEND']}',interface='{PROPERTIES}',"
+                f"member='PropertiesChanged',arg0='{LOCKDOWN}'")
+        await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                          'AddMatch', 's', [rule])
+        assert await read_state() is False
+        await caller.call(PORTAL['BACKEND'], PORTAL['OBJECT'], PROPERTIES, 'Set', 'ssv',
+                          [LOCKDOWN, HANDLERS_DISABLED, Variant('b', True)],
+                          error='org.freedesktop.DBus.Error.PropertyReadOnly')
+
+        desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        wait(lambda: desk.control.request('metrics')['session_lock'] == 'locked', 'the real locker confirms')
+        await await_change(True)
+        with path.open('rb') as descriptor:
+            for method in ('OpenDirectory', 'OpenFile'):
+                reply = await asyncio.wait_for(bus.call(Message(
+                    destination=PORTAL['FRONTEND'], path=PORTAL['OBJECT'],
+                    interface='org.freedesktop.portal.OpenURI', member=method,
+                    signature='sha{sv}', body=['', 0, {'handle_token': Variant('s', 'locked_'+method)}],
+                    unix_fds=[descriptor.fileno()])), 6)
+                assert (reply.message_type == Kind.ERROR
+                        and reply.error_name == 'org.freedesktop.portal.Error.NotAllowed'), reply.body
+        await caller.call(PORTAL['FRONTEND'], PORTAL['OBJECT'], 'org.freedesktop.portal.OpenURI',
+                          'OpenURI', 'ssa{sv}', ['', 'luma-validation:locked', {}],
+                          error='org.freedesktop.portal.Error.NotAllowed')
+        assert not desk.window('org.luma.Files')
+        record('the original frontend rejects OpenDirectory, OpenFile, and OpenURI during the confirmed lock')
+        if sandbox:
+            sequence = sandbox.a.send('open-directory', path=str(scoped_path))
+            denied = sandbox.event(sandbox.a, 'request-error', sequence)
+            assert denied['error'] == 'org.freedesktop.portal.Error.NotAllowed', denied
+            record('the same lock rejects the real Flatpak caller with an existing document grant')
+
+        (commands/'draw').touch()
+        wait(lambda: (commands/'keyboard').is_file(), 'the locker receives keyboard focus')
+        desk.send('key', 'a', 'Return')
+        wait(lambda: desk.control.request('metrics')['session_lock'] == 'unlocked', 'the locker approves unlock')
+        await await_change(False)
+        assert notices == [True, False], notices
+        record('the compositor publishes the unlock and the original portal re-enables application handlers')
+    finally:
+        bus.remove_message_handler(observe)
+
+
+async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
     Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -118,12 +193,16 @@ async def exercise(desk, home, sandbox, result, record):
         first = folder/'z 研究.txt'
         (folder/'a different file.txt').write_text('unrelated\n')
         first.write_text('first original\n')
+        if sandbox:
+            alias, _ = await grant(first)
+        if lock_commands:
+            await verify_lockdown(desk, bus, caller, first, lock_commands, record,
+                                  sandbox=sandbox, scoped_path=alias if sandbox else None)
         if result['upstream_portal']:
             await caller.call(FILE_MANAGER, FILE_MANAGER_PATH, FILE_MANAGER, 'ShowItems', 'ass',
                               [[first.as_uri()], ''], error='org.freedesktop.DBus.Error.AccessDenied')
             record('an ordinary caller cannot use the original portal file manager handoff')
         if sandbox:
-            alias, _ = await grant(first)
             assert not sandbox.access(sandbox.a, 'digest', str(first))['allowed']
             assert sandbox.access(sandbox.a, 'digest', str(alias))['sha256'] == sha(first)
             assert not sandbox.access(sandbox.b, 'digest', str(alias))['allowed']
@@ -188,9 +267,12 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--upstream-portal', action='store_true',
                         help='verify the unmodified frontend in a workspace session')
+    parser.add_argument('--lockdown', action='store_true', help='exercise the session lock with the unmodified frontend')
     args = parser.parse_args()
     if args.installed_bundle and (args.upstream_portal or args.profile):
         parser.error('--upstream-portal and --profile require a workspace session')
+    if args.lockdown and not args.upstream_portal:
+        parser.error('--lockdown requires --upstream-portal')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
@@ -199,11 +281,12 @@ def main():
     home.mkdir(mode=0o700)
     files = [Path(__file__), *(ROOT/name for name in ('scripts/portal_open_uri.py', 'scripts/portal_backend.py',
         'scripts/application_content.py', 'scripts/application_service.py', 'scripts/application_exec_gate.py',
-        'scripts/document_portal_probe.py', 'scripts/run-session.py', 'files/main.py', 'files/Files.qml',
+        'scripts/document_portal_probe.py', 'scripts/run-session.py', 'scripts/portal_lockdown.py',
+        'crates/luma-compositor/src/control.rs', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
     result = dict(passed=False, sandbox=args.sandbox, remote_input=args.remote_input,
-                  upstream_portal=args.upstream_portal, checks=[], revealed=[],
+                  upstream_portal=args.upstream_portal, lockdown=args.lockdown, checks=[], revealed=[],
                   sources={str(path.relative_to(ROOT)): sha(path) for path in files})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
@@ -224,6 +307,16 @@ def main():
             flags.extend(('--profile', args.profile))
         if args.upstream_portal:
             flags.append('--with-upstream-portal')
+        lock_commands = None
+        if args.lockdown:
+            lock_commands = base/'lock-commands'
+            lock_commands.mkdir(mode=0o700)
+            build_locker = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))['build_fixture']
+            binary, _ = build_locker(base)
+            locker = base/'locker'
+            locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(lock_commands)])+'\n')
+            locker.chmod(0o700)
+            flags.extend(('--session-locker', str(locker)))
         with launch(run, home, None, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
             result['core'] = session['compositor_build']
             if bundle:
@@ -247,7 +340,7 @@ def main():
                             remote.configure_output(640, 480, 1.5)
                             wait(lambda: any(o['width'] == 640 and o['height'] == 480 and o['scale'] == 1.5
                                              for o in desk.state()['outputs']), 'actual scaled RFB scene')
-                        asyncio.run(exercise(desk, home, sandbox, result, record))
+                        asyncio.run(exercise(desk, home, sandbox, result, record, lock_commands=lock_commands))
                     finally:
                         if sandbox:
                             sandbox.close()

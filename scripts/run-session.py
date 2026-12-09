@@ -1425,10 +1425,11 @@ def launch_generation(parser, args, core_recovery=None):
                 config = (ROOT/'portal/luma.portal').read_text()
                 if cast_portal is not None:
                     config = config.replace('Interfaces=', 'Interfaces=org.freedesktop.impl.portal.ScreenCast;', 1)
-                (descriptors/'luma.portal').write_text(config)
                 if args.with_upstream_portal:
+                    config = config.replace('Interfaces=', 'Interfaces=org.freedesktop.impl.portal.Lockdown;', 1)
                     # Both the descriptor and its selection config are read from this directory.
                     (descriptors/'portals.conf').write_text('[preferred]\ndefault=luma\n')
+                (descriptors/'luma.portal').write_text(config)
                 frontend_env = dict(frontend_env, XDG_DESKTOP_PORTAL_DIR=str(descriptors))
             portal_backend = PortalProcess('backend',
                 ['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log', str(run/'portal-state.json'),
