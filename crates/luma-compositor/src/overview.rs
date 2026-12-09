@@ -352,8 +352,8 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
-    pub(crate) fn is_dock_application(&self) -> bool {
-        self.scope == Scope::DockApplication
+    pub(crate) fn is_application(&self) -> bool {
+        self.scope != Scope::Workspace
     }
 
     fn board_at(&self, position: Point<f64, Logical>) -> Option<&Board> {
@@ -589,7 +589,7 @@ impl Luma {
         self.window_ids.contains_key(window)
             && self.mapped_windows.contains(window)
             && self.window_workspace_admitted(window)
-            && (scope == Scope::DockApplication || self.on_current_workspace(window))
+            && (scope != Scope::Workspace || self.on_current_workspace(window))
             && (self.window_has_buffer(window) || self.retained_dock_thumbnail(window).is_some())
     }
 
@@ -1415,7 +1415,7 @@ impl Luma {
                 let card = scene.slots[slot].as_ref();
                 slots[slot] = json!({"window": card.and_then(|card| self.window_ids.get(&card.window)),
                     "output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h});
-                if scene.scope == Scope::DockApplication {
+                if scene.is_application() {
                     slots[slot]["workspace"] =
                         json!(card.and_then(|card| self.window_workspace(&card.window)));
                 }
@@ -1494,7 +1494,7 @@ impl Luma {
                 let mut summary = json!({"name": name.chars().take(160).collect::<String>(),
                 "minimized":window["minimized"] == true, "position":position,"display":display,
                 "window":identity.to_string(), "can_close":window["can_close"] == true});
-                if scene.scope == Scope::DockApplication && self.workspaces.ids().len() > 1 {
+                if scene.is_application() && self.workspaces.ids().len() > 1 {
                     summary["workspace"] = window["workspace"].clone();
                 }
                 Some(summary)

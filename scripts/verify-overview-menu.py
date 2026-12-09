@@ -133,6 +133,30 @@ def exercise(desk, a11y, record):
         record('native AT-SPI opens the original application overview',
                **action('application', 'native_accessibility'))
 
+    def window_desktop(identity):
+        return next(row['workspace'] for row in state()['windows'] if row['id'] == identity)
+
+    click_latched(WINDOWS)
+    wait(overview, 'workspace overview opens before creating a second desktop')
+    send('key', 'Insert')
+    wait(lambda: '2' in overview()['workspaces'], 'the second desktop exists')
+    send('key', 'Escape')
+    wait(lambda: overview() is None, 'workspace overview closes before the move')
+    activate_window_menu(desk.control, run, second['id'], send)
+    send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: window_desktop(second['id']) == '2', 'the other window belongs to Desktop 2')
+    activate_window_menu(desk.control, run, app, send)
+    click_latched(APPLICATION)
+    details = action('application', 'input')
+    assert details['overview']['selection']['workspace'] == '1'
+    assert state()['workspaces']['active'] == '1' and active() == app
+    record('the menu shows the same application across desktops and Escape preserves the source', **details)
+
+    activate_window_menu(desk.control, run, second['id'], send)
+    send('key', 'Super_L+Shift_L+Left')
+    wait(lambda: window_desktop(second['id']) == '1', 'the other window returns to Desktop 1')
+    activate_window_menu(desk.control, run, app, send)
+
     launch = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
                               if row['pid'] == first['pid']), None), 'managed original fixture')
     command = run/'applications'/launch['instance']/'command.json'

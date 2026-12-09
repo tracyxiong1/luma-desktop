@@ -476,9 +476,9 @@ def exercise(desk, backend, record):
     paint = pixel_check('dock-overview-across-workspaces',
                         [('first', slot(model, replacement), 2), ('second', slot(model, second), 1)])
 
-    def workspace_badges():
+    def workspace_badges(filename='dock-overview-workspace-badges.png'):
         image = capture(desk.session['display'], desk.session['xauthority'],
-                        run/'dock-overview-workspace-badges.png', desk.session['host_window'])
+                        run/filename, desk.session['host_window'])
         result = []
         for identity, workspace in ((replacement, 1), (second, 2)):
             card = slot(model, identity)
@@ -528,6 +528,28 @@ def exercise(desk, backend, record):
     wait(lambda: overview() is None and workspace() == '1' and active() == replacement,
          'clicking the card switches to the original source window')
     record('keyboard and pointer confirmation go to the selected desktop and activate the original window')
+
+    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+    activate_window_menu(desk.control, run, replacement, desk.send)
+    wait(lambda: window(second)['minimized'] and active() == replacement,
+         'the other desktop keeps the minimized original and the source window stays active')
+    model = open_overview('application')
+    assert {row['window']: row.get('workspace') for row in model['slots']} == {replacement: 1, second: 2}, model
+    assert model['slots'][model['selected_slot']]['window'] == replacement
+    application_paint = pixel_check('application-overview-across-workspaces',
+                                    [('first', slot(model, replacement), 2), ('second', slot(model, second), 1)])
+    application_badges = wait(lambda: workspace_badges('application-overview-workspace-badges.png'),
+                              'application shortcut paints both workspace numbers')
+    desk.send('key', 'End')
+    wait(lambda: (target := (desk.state().get('overview') or {}).get('selection'))
+         and target['window'] == str(second) and target['workspace'] == '2',
+         'keyboard selection names the exact minimized window and its other desktop')
+    assert workspace() == '1' and active() == replacement and window(second)['minimized']
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and workspace() == '2' and active() == second
+         and not window(second)['minimized'], 'application shortcut restores the exact window on Desktop 2')
+    record('the application shortcut includes other desktops, paints workspace badges and restores the original window',
+           pixels=application_paint, badges=application_badges)
 
     activate_window_menu(desk.control, run, second, desk.send)
     desk.send('key', 'Super_L+Shift_L+Left')

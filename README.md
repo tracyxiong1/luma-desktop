@@ -116,7 +116,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 可在同一页面开启 **Keep a document index between searches**，将可检索的正文缓存到私有会话配置。重用同一会话配置时，后续查询可复用未变化的条目。关闭开关会移除已保存的缓存。[正文索引验证](docs/verification/2026-11-20-m3-search-index.md)
 
-默认按 `Super+F9` 查看当前工作区的窗口，按 `Super+F10` 查看前台应用的窗口。两项快捷键都可以在 **System Settings → Keyboard → Keyboard Shortcuts** 更改。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可通过工作区总览找回它。点击实时缩略图，或用 Tab 和方向键选窗。Home 和 End 跳到 Tab 顺序中首个或末个可用窗口，按 Enter 打开，按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
+默认按 `Super+F9` 查看当前工作区的窗口，按 `Super+F10` 查看前台应用在各个工作区的窗口。应用总览会标出目标桌面，打开窗口时切过去并恢复该窗口。两项快捷键都可以在 **System Settings → Keyboard → Keyboard Shortcuts** 更改。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可通过工作区总览找回它。点击实时缩略图，或用 Tab 和方向键选窗。Home 和 End 跳到 Tab 顺序中首个或末个可用窗口，按 Enter 打开，按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
 保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 

@@ -938,7 +938,7 @@ fn overview_elements(
         fill(elements, id, pixels, color);
     }
     let dragged_slot = scene.dragged_slot();
-    let show_workspace_badges = scene.is_dock_application() && {
+    let show_workspace_badges = scene.is_application() && {
         let mut workspaces = scene
             .slots
             .iter()
