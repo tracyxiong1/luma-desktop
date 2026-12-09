@@ -110,14 +110,16 @@ def main():
         'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/window_owners.rs',
         'crates/luma-compositor/src/focus.rs',
         'dependencies/smithay/source.json', 'dependencies/smithay/0045-track-foreign-toplevel-children.patch'))
+    source_paths = {str(path.relative_to(ROOT)): path for path in sources}
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
-        contrast=args.contrast, accent=args.accent, x11_parent=args.x11_parent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+        contrast=args.contrast, accent=args.accent, x11_parent=args.x11_parent, checks=[],sources={},references=_transport.reference_processes(),gpu_validation=False)
     if args.trace_chooser_protocol:
         result['chooser_protocol_log'] = 'desktop/portal-backend.log'
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     actor = None
     display_pins=ExitStack()
     display_paths={}
+    bundle = None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
     try:
@@ -126,6 +128,8 @@ def main():
             store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
             product, bundle = releases.validate(bundle_name)
+            for script in ('scripts/run-session.py', 'scripts/run-session.sh'):
+                source_paths[script] = product / script
             result['bundle_commit'] = bundle['commit']
             result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
             command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
@@ -133,6 +137,7 @@ def main():
         else:
             result['chooser_qml_sha256'] = sha(ROOT/'files/Chooser.qml')
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        result['sources'] = {name: sha(path) for name, path in source_paths.items()}
         command += ['--with-portal', '--output-dir', str(desktop)]
         if args.x11_parent:command.append('--with-x11')
         if args.document_portal:command.append('--with-document-portal')
@@ -1875,7 +1880,13 @@ asyncio.run(probe())
         result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items())
         result['uis']=uis;result['readers']=readers
         result['workers_retired']=all(not(v:=_transport.identity(pid))or v['start_ticks']!=before['start_ticks']for pid,before in {**uis,**readers}.items())
-        result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
+        result['sources_unchanged'] = bool(result['sources']) and all(
+            sha(source_paths[name]) == checksum for name, checksum in result['sources'].items())
+        if bundle:
+            try:
+                result['sealed_after_run'] = releases.validate(bundle_name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
         result['source_data_unchanged']=all(Path(p).exists()and sha(Path(p))==expected for p,expected in original.items())
         if session:
             pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
@@ -1884,6 +1895,7 @@ asyncio.run(probe())
             result['cleanup']=launcher.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and result['display_paths_retired']
         display_pins.close()
         result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','workers_retired','sources_unchanged','source_data_unchanged'))and not result.get('document_cleanup_error')
+        result['passed'] &= result.get('sealed_after_run', True)
         if args.document_portal:result['passed']=result['passed']and result.get('documents',{}).get('cleanup',{}).get('all_retired',False)
         (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
