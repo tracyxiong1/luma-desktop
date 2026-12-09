@@ -586,7 +586,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 刷新 **Remote Outbox** 时，版本一致的文件会保留勾选。已变更或消失的文件会被取消勾选，面板会提示数量。[刷新勾选验证](docs/verification/2026-12-06-m4-outbox-selection-refresh.md)
 
-在 **Remote Outbox** 的搜索框输入部分名称并按 Enter，可查找文件和文件夹。勾选可跨搜索保留，清除搜索可返回未筛选的列表。[名称搜索验证](docs/verification/2026-12-09-outbox-search-e22c0f0.md)
+在 **Remote Outbox** 的搜索框输入部分名称并按 Enter，可查找文件和文件夹。勾选可跨搜索保留，清除搜索可返回未筛选的列表。展开「已选 N 项」可核对本批 ZIP 的文件并取消任意一项。[名称搜索验证](docs/verification/2026-12-09-outbox-search-e22c0f0.md) · [已选清单验证](docs/verification/2026-12-09-outbox-selection-review-dfc5d6d.md)
 
 ZIP 下载中断后，在原页面重新连接并打开“文件”。成员版本保持一致时，原勾选项会恢复，再点“下载 ZIP”继续。成员发生变化时，旧进度清零，未变更的成员保留勾选。可重新勾选变更的文件并从头下载。[ZIP 续传验证](docs/verification/2026-11-20-m4-remote-file-batches.md#zip-下载续传)
 
