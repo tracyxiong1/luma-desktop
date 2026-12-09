@@ -2730,7 +2730,7 @@ class Desktop(QObject):
         return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
 
     @Slot(str, result=bool)
-    def canPageOverviewAccessible(self, revision):
+    def canUseOverviewControlsAccessible(self, revision):
         return (self.ready and self._dock_actions.native_accessibility
                 and bool(revision) and self.overview.get('revision') == revision)
 

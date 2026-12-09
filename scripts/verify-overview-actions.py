@@ -29,6 +29,8 @@ ACTIVATE = 'Activate selected overview window'
 CLOSE = 'Close overview'
 CREATE = 'Create workspace'
 CLOSE_WORKSPACE = 'Close current workspace'
+CHOOSE_CLOSE = 'Choose a workspace to close'
+CANCEL_CHOOSE_CLOSE = 'Cancel choosing a workspace'
 
 
 def overview_button_point(desk, a11y, name):
@@ -133,6 +135,111 @@ def exercise_close_workspace(desk, a11y, record):
     assert receipt['action']['workspace'] == '2' and receipt['action']['operation'] == 'close_workspace'
     assert receipt['consumed'] and not receipt['replayed']
     record('the overview close action merges the current desktop and preserves windows and focus', receipt=receipt)
+
+
+def exercise_close_background_workspace(desk, a11y, record):
+    state, send, run = desk.state, desk.send, desk.run
+    first, moved = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
+
+    def overview():
+        return state().get('overview')
+
+    def workspace_ids():
+        return [row['id'] for row in state()['workspaces']['entries']]
+
+    def window(identity):
+        return next(row for row in state()['windows'] if row['id'] == identity)
+
+    def click(name):
+        send('mousemove', *overview_button_point(desk, a11y, name), 'click', 1)
+
+    def operate(name):
+        if desk.remote:
+            click(name)
+        else:
+            a11y.press(name, 'push button')
+
+    def reply():
+        return helpers.read(run/'shell-state.json').get('preview_actions', {}).get('last') or {}
+
+    def overview_windows():
+        scene = desk.control.request('metrics')['overview'] or {}
+        return {slot['window'] for slot in scene.get('slots', ()) if slot.get('window') is not None}
+
+    send('key', 'Super_L+F9')
+    wait(overview, 'workspace overview opens')
+    for expected in (['1', '2'], ['1', '2', '3']):
+        send('key', 'Insert')
+        wait(lambda: workspace_ids() == expected, 'the expected workspace becomes available')
+    send('key', 'Escape')
+    wait(lambda: overview() is None, 'overview leaves the source workspace')
+    activate_window_menu(desk.control, run, moved, send)
+    send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: window(moved)['workspace'] == '2', 'the original window moves to Desktop 2')
+    activate_window_menu(desk.control, run, moved, send)
+    activate_window_menu(desk.control, run, moved, send, operation='minimize')
+    activate_window_menu(desk.control, run, first, send)
+    assert window(moved)['minimized'] and state()['workspaces']['active'] == '1'
+    resize_primary(desk, 320, 240)
+    send('key', 'Super_L+F9')
+    wait(lambda: (view := overview()) and view['selection']['name'] == 'Thumbnail probe 0',
+         'overview keeps the existing Desktop 1 selection')
+    source_windows = overview_windows()
+    assert first in source_windows and moved not in source_windows
+    choose = wait(lambda: a11y.find(CHOOSE_CLOSE, 'push button'), 'the compact panel exposes its close chooser')
+    frame = a11y.node('Luma Overview', 'frame')['rect']
+    x, y, width, height = choose['rect']
+    assert frame[2] == 288 and frame[0] <= x < x + width <= frame[0] + frame[2]
+    assert frame[1] <= y < y + height <= frame[1] + frame[3]
+    operate(CHOOSE_CLOSE)
+    target = 'Close workspace 2'
+    wait(lambda: a11y.find(target, 'push button'), 'the chooser describes Desktop 2 as a close target')
+    assert workspace_ids() == ['1', '2', '3'] and window(first)['active']
+    operate(CANCEL_CHOOSE_CLOSE)
+    wait(lambda: a11y.find('Switch to workspace 2', 'push button'),
+         'cancelling returns the numbered controls to switching')
+    record('the close chooser fits the compact panel and can be cancelled without changing workspaces')
+
+    operate(CHOOSE_CLOSE)
+    send('mousemove', *overview_button_point(desk, a11y, target), 'mousedown', 1)
+    wait(lambda: helpers.read(run/'shell-state.json')['preview_actions']['pending'] == 1,
+         'the compositor records the original close button press')
+    send('key', 'Insert')
+    wait(lambda: workspace_ids() == ['1', '2', '3', '4'], 'another workspace changes the overview')
+    wait(lambda: a11y.find('Switch to workspace 2', 'push button'), 'a workspace list change resets the chooser')
+    send('mouseup', 1)
+    wait(lambda: helpers.read(run/'shell-state.json')['preview_actions']['pending'] == 0,
+         'the old close press is retired')
+    assert workspace_ids() == ['1', '2', '3', '4'] and window(moved)['workspace'] == '2'
+    record('a workspace list change discards a pending close when its button changes operation')
+
+    operate(CHOOSE_CLOSE)
+    wait(lambda: a11y.find(target, 'push button'), 'the exact background desktop can be chosen again')
+    actor = 'input' if desk.remote else 'native_accessibility'
+    a11y.press(target, 'push button')
+    if desk.remote:
+        wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+             'the authenticated viewer denies the native close actor')
+        assert workspace_ids() == ['1', '2', '3', '4']
+        click(target)
+    try:
+        wait(lambda: (view := overview()) and view['workspaces'] == ['1', '3', '4']
+             and source_windows | {moved} <= overview_windows(),
+             'the original overview remains open and joins the migrated window')
+    except AssertionError as error:
+        error.add_note(str(dict(overview=overview(), scene=desk.control.request('metrics')['overview'],
+                                workspace_ids=workspace_ids(), first=window(first), moved=window(moved),
+                                receipt=reply())))
+        raise
+    assert state()['workspaces']['active'] == '1' and window(first)['active']
+    assert overview()['selection']['name'] == 'Thumbnail probe 0'
+    assert window(moved)['workspace'] == '1' and window(moved)['minimized']
+    receipt = wait(lambda: row if (row := reply()).get('actor') == actor
+                   and row.get('action_state') == 'applied' else None, 'core applies the exact close operation')
+    assert receipt['action']['workspace'] == '2' and receipt['action']['operation'] == 'close_workspace'
+    assert receipt['consumed'] and not receipt['replayed']
+    record('closing a background desktop migrates its original window and keeps the source overview and focus',
+           receipt=receipt, compact_panel=frame)
 
 
 def exercise(desk, a11y, record, compact_application=False):
@@ -522,6 +629,7 @@ def main():
     compact.add_argument('--compact-workspaces', action='store_true')
     compact.add_argument('--compact-application', action='store_true')
     compact.add_argument('--workspace-close', action='store_true')
+    compact.add_argument('--background-workspace-close', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -534,6 +642,7 @@ def main():
                ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces,
                   workspace_close=args.workspace_close,
+                  background_workspace_close=args.background_workspace_close,
                   compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
@@ -575,6 +684,8 @@ def main():
                         exercise_compact(desk, a11y, limit, record)
                     elif args.workspace_close:
                         exercise_close_workspace(desk, a11y, record)
+                    elif args.background_workspace_close:
+                        exercise_close_background_workspace(desk, a11y, record)
                     else:
                         exercise(desk, a11y, record, compact_application=args.compact_application)
                 finally:

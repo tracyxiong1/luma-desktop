@@ -611,14 +611,20 @@ impl Luma {
         } else {
             None
         };
+        if !self.retire_workspace(id) {
+            return false;
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus_preferring(focused);
+        true
+    }
+    pub(crate) fn retire_workspace(&mut self, id: u64) -> bool {
         let Some(successor) = self.workspaces.close(id) else {
             return false;
         };
         self.window_placements
             .migrate_workspace(id, successor, self.workspaces.layout_barrier());
         self.retarget_launch_workspace(id, successor);
-        self.workspace_scene_boundary();
-        self.restore_workspace_focus_preferring(focused);
         true
     }
 }

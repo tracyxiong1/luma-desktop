@@ -141,7 +141,7 @@ def overview_operation(state, operation, revision, workspace=''):
         spec['workspace'] = workspace
     if operation == 'close_workspace':
         if (not state.get('can_close_workspace') or not canonical_u64(workspace)
-                or workspace != state.get('active_workspace')):
+                or workspace not in state.get('workspaces', ())):
             raise ActionError('workspace_unavailable')
         spec['workspace'] = workspace
     return tuple(spec.items())

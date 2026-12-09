@@ -212,6 +212,10 @@ impl Board {
             .last()
             .is_some_and(|target| target.destination == WorkspaceDestination::Create);
         let previous_create = if create { self.targets.pop() } else { None };
+        // Existing workspaces keep their order when removed. New IDs append.
+        self.targets.retain(|target| {
+            matches!(target.destination, WorkspaceDestination::Existing(id) if workspaces.contains(&id))
+        });
         self.targets.extend(
             workspaces[self.targets.len()..]
                 .iter()
@@ -970,7 +974,9 @@ impl Luma {
                 Err("workspace_unavailable")
             }
             OverviewAction::CloseWorkspace(id)
-                if scene.scope != Scope::Workspace || id != self.workspaces.active =>
+                if scene.scope != Scope::Workspace
+                    || !scene.workspace_ids.contains(&id)
+                    || !self.workspaces.contains(id) =>
             {
                 Err("workspace_unavailable")
             }
@@ -989,6 +995,14 @@ impl Luma {
             OverviewAction::Cancel => self.cancel_overview(),
             OverviewAction::CreateWorkspace => return self.create_overview_workspace().is_some(),
             OverviewAction::SwitchWorkspace(id) => return self.select_workspace(id),
+            OverviewAction::CloseWorkspace(id) if id != self.workspaces.active => {
+                if !self.retire_workspace(id) {
+                    return false;
+                }
+                self.update_overview_workspace_targets();
+                self.refresh_overview_after_applications();
+                return true;
+            }
             OverviewAction::CloseWorkspace(id) => return self.close_workspace(id),
             OverviewAction::Activate => {
                 unreachable!("activation uses the common focus authority path")
@@ -999,12 +1013,19 @@ impl Luma {
     }
 
     fn create_overview_workspace(&mut self) -> Option<u64> {
-        let scene = self
-            .overview
+        self.overview
             .scene
-            .as_mut()
+            .as_ref()
             .filter(|scene| scene.scope == Scope::Workspace && scene.press.is_none())?;
         let id = self.workspaces.create_in_background()?;
+        self.update_overview_workspace_targets();
+        Some(id)
+    }
+
+    fn update_overview_workspace_targets(&mut self) {
+        let Some(scene) = self.overview.scene.as_mut() else {
+            return;
+        };
         scene.workspace_ids = self.workspaces.ids().to_vec();
         scene.can_create_workspace = self.workspaces.can_create();
         for board in &mut scene.boards {
@@ -1013,7 +1034,6 @@ impl Luma {
         self.overview_changed();
         self.layout_shell();
         self.refresh_modal_pointer();
-        Some(id)
     }
 
     fn step_overview(&mut self, code: u32, backwards: bool) {
