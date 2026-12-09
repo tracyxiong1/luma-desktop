@@ -2553,8 +2553,9 @@ try:
                       ConnectionHealth.prototype.check = check;
                       window.releaseLossTriggered = true;
                       if (expireWrite) {
-                        this.sentBytes = 8;
-                        this.sendQueue = [{end: 8, size: 8, kind: 'rfb', started: performance.now() - 1200}];
+                        // Place the synthetic write after the bytes already sent on this connection.
+                        this.sentBytes += 8;
+                        this.sendQueue = [{end: this.sentBytes, size: 8, kind: 'rfb', started: performance.now() - 1200}];
                         Object.defineProperty(this.socket, 'bufferedAmount', {value: 4});
                       } else {
                         this.fail('send_timeout');
