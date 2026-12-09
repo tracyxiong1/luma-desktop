@@ -4,7 +4,7 @@
 const CHECK_INTERVAL_MS = 100;
 
 export class ConnectionHealth {
-  constructor(socket, limits, lost, measuredRoundTrip = () => {}) {
+  constructor(socket, limits, lost, measuredRoundTrip = () => {}, prepareSend = data => data) {
     this.socket = socket;
     this.limits = limits;
     this.lost = lost;
@@ -32,6 +32,7 @@ export class ConnectionHealth {
         this.fail('transport_closed');
         return;
       }
+      data = prepareSend(data);
       const size = typeof data === 'string' ? new TextEncoder().encode(data).byteLength : data.size ?? data.byteLength;
       if (!Number.isFinite(size) || socket.bufferedAmount + size > limits.send_bytes) {
         this.fail('send_limit');

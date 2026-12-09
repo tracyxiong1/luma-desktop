@@ -532,14 +532,12 @@ try:
         page.locator('body[data-state="connected"]').wait_for()
         page.locator('canvas').wait_for()
         watching_initial_updates = False
-        novnc_rfb = product_root/'.local/remote/usr/share/novnc/core/rfb.js'
-        if b'this._requestInitialUpdate();' in novnc_rfb.read_bytes():
-            geometry = page.locator('canvas').evaluate('(canvas) => [canvas.width, canvas.height]')
-            assert initial_updates[0] == (False, 1, 1), initial_updates
-            assert [(w, h) for incremental, w, h in initial_updates
-                    if not incremental and (w, h) != (1, 1)] == [tuple(geometry)], initial_updates
-            record('initial RFB setup requests only one full frame at the presented output size',
-                   geometry=geometry, requests=initial_updates)
+        geometry = page.locator('canvas').evaluate('(canvas) => [canvas.width, canvas.height]')
+        assert initial_updates and initial_updates[0] == (False, 1, 1), initial_updates
+        assert [(w, h) for incremental, w, h in initial_updates
+                if not incremental and (w, h) != (1, 1)] == [tuple(geometry)], initial_updates
+        record('initial RFB setup requests only one full frame at the presented output size',
+               geometry=geometry, requests=initial_updates)
         assert page.locator('#secondary-display').is_hidden()
         assert page.locator('#secondary-rotation').is_hidden()
         assert page.locator('#resize').is_checked() is args.follow_window

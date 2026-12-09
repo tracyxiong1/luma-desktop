@@ -65,7 +65,20 @@ function startupDownloadRate() {
 
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 const FRAMEBUFFER_UPDATE = 0;
+const FRAMEBUFFER_UPDATE_REQUEST = 3;
 const END_CONTINUOUS_UPDATES = 150;
+
+function initialFramebufferProbe() {
+  let pending = true;
+  return data => {
+    // The viewer's WebSocket carries the complete RFB messages from noVNC.
+    // Confirm SetEncodings with a one-pixel update before resizing the desktop.
+    if (!pending || !(data instanceof Uint8Array) || data.byteLength !== 10 ||
+        data[0] !== FRAMEBUFFER_UPDATE_REQUEST || data[1] || data[2] || data[3] || data[4] || data[5]) return data;
+    pending = false;
+    return Uint8Array.of(FRAMEBUFFER_UPDATE_REQUEST, 0, 0, 0, 0, 0, 0, 1, 0, 1);
+  };
+}
 
 class BrowserGestures extends GestureHandler {
   constructor(interrupt, finish, discarding = false) {
@@ -105,6 +118,7 @@ class ClearRFB extends RFB {
     super(...args);
     installCanvasDamage(this._display);
     this.initialUpdateReceived = false;
+    this.initialPullDeferred = true;
     this.continuousStopPending = false;
     this.foregroundRefreshPending = false;
     this.pinchControlSent = null;
@@ -193,12 +207,6 @@ class ClearRFB extends RFB {
       return this.setAutomaticBandwidthSaving(false);
     }
     return false;
-  }
-
-  _requestInitialUpdate() {
-    // Confirm SetEncodings on the old framebuffer before laying out the new one.
-    this.initialPullDeferred = true;
-    this.requestHealthFrame();
   }
 
   get continuousUpdatesSupported() { return this._supportsContinuousUpdates; }
@@ -993,7 +1001,7 @@ async function connect() {
           client._sendEncodings();
           showBandwidthSelection(client);
         }
-      });
+      }, initialFramebufferProbe());
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.continuousUpdatesPreference = continuousUpdatesPreference;
