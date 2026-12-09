@@ -134,6 +134,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
+在工作区总览按 `Page Up` 或 `Page Down` 可选中一个桌面，接着用左右键或 `Home`、`End` 定位。窄屏上的编号页跟随所选桌面。按 `Enter` 切换，按 `Esc` 或 `Tab` 返回选窗。[键盘选择工作区验收](docs/verification/2026-12-09-overview-keyboard-workspaces-93064af.md)
+
 按 `Super+F12` 可进入应用分组模式。当前组的窗口留在桌面上，主屏右侧以实时缩略图显示同一工作区的其他组。点击缩略图切组，再按一次快捷键恢复普通窗口布局。[应用分组验证](docs/verification/2026-11-20-m5-grouped-work.md)
 
 在分组模式中，按住 Shift 点击右侧缩略图，可把该组加入前台组。按 `Super+F11` 可将当前聚焦的应用拆出，其余应用继续留在原组。手动分组保留在本次会话的各自工作区内。[手动分组验证](docs/verification/2026-11-20-m5-manual-work-groups.md)
