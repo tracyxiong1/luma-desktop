@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,14 +13,57 @@ import releasectl
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
+    def test_bundled_chromium_requires_an_explicit_historical_launch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            releases = releasectl.Releases(Path(temporary)/'releases')
+            for name in ('system-browser', 'historical-browser'):
+                directory = releases.versions/name
+                executable = directory/'target/release/luma-compositor'
+                executable.parent.mkdir(parents=True)
+                executable.touch(mode=0o755)
+                manifest = dict(schema=releasectl.BUNDLE_SCHEMA, name=name, commit='1'*40, profile='release')
+                if name == 'historical-browser':
+                    browser = directory/releasectl.CHROMIUM_RUNTIME/'chrome'
+                    browser.parent.mkdir(parents=True)
+                    browser.touch(mode=0o755)
+                    lock = directory/releasectl.CHROMIUM_LOCK
+                    lock.parent.mkdir(parents=True)
+                    manifest['chromium'] = {'revision': 'historical'}
+                    lock.write_text(json.dumps(manifest['chromium']))
+                manifest['payload'] = releasectl.fingerprint(directory)
+                (directory/releasectl.MANIFEST).write_text(json.dumps(manifest))
+
+            active = releases.select('system-browser')
+            with self.assertRaisesRegex(ValueError, 'historical Chromium runtime'):
+                releases.select('historical-browser')
+            self.assertEqual(releases.state(), active)
+
+            # A selection file written by a previous launcher can still refer to this bundle.
+            previous = dict(active, previous='historical-browser')
+            releasectl.write_private_json(releases.selection, previous)
+            with self.assertRaisesRegex(ValueError, 'historical Chromium runtime'):
+                releases.select(None)
+            self.assertEqual(releases.state(), previous)
+
+            with patch.object(releases, 'exec_session') as launch:
+                releases.launch(None, [])
+                self.assertEqual(launch.call_args.args[0], 'system-browser')
+                launch.reset_mock()
+                releasectl.write_private_json(releases.selection, dict(active, active='historical-browser'))
+                with self.assertRaisesRegex(ValueError, 'historical Chromium runtime'):
+                    releases.launch(None, [])
+                launch.assert_not_called()
+                releases.launch('historical-browser', ['--with-chromium'])
+                self.assertEqual(launch.call_args.args[0], 'historical-browser')
+
     def test_stage_and_install_reuse_only_a_valid_sealed_runtime(self):
-        def prepare(candidate, work):
+        def prepare(candidate, work, **options):
             runtime = candidate/'.local'
             runtime.mkdir()
             (runtime/'library').write_bytes(b'same library')
             (runtime/'alias').symlink_to('library')
 
-        def build(candidate, profile, work):
+        def build(candidate, profile, work, upstream_portal_version):
             executable = candidate/'target'/profile/'luma-compositor'
             executable.parent.mkdir(parents=True)
             executable.write_bytes(b'compositor')

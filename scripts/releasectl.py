@@ -1287,12 +1287,20 @@ class Releases:
                 name = state['previous']
                 if name is None:
                     raise ValueError('No previous desktop bundle is selected')
-            self.validate(name)
+            _, manifest = self.validate(name)
+            self._require_system_browser(name, manifest)
             if name == state['active']:
                 return state
             state.update(active=name, previous=state['active'])
             write_private_json(self.selection, state)
             return state
+
+    @staticmethod
+    def _require_system_browser(name, manifest):
+        if 'chromium' in manifest:
+            raise ValueError(f'{name} contains a historical Chromium runtime. '
+                             'Select a bundle that uses the system browser for desktop launch, '
+                             'or use launch --bundle for historical verification.')
 
     def forget_rollback(self, name):
         release_reference(name)
@@ -1306,6 +1314,8 @@ class Releases:
 
     def launch(self, selected, arguments):
         with self.use_bundle(selected) as (name, directory, manifest, lease):
+            if not selected:
+                self._require_system_browser(name, manifest)
             self.exec_session(name, directory, manifest, lease, arguments)
 
     def exec_session(self, name, directory, manifest, lease, arguments):
