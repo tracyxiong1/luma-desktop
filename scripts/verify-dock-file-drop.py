@@ -430,6 +430,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source files selected')
     if unsupported_targets:
+        targets = {NO_FILE_MIME, NO_FILE_ARGUMENT}
+        wait(lambda: {row['desktop_id'] for row in shell().get('application_catalog', [])
+                      if row['desktop_id'] in targets and row.get('entry_fingerprint')
+                      and not row.get('launch_blocked')} == targets,
+             'both unsuitable apps are registered and can be launched normally')
+
         def rejection():
             hint = shell()['switcher_ui'].get('dock_name_hint', {})
             return hint if hint.get('source') == 'file-rejected' else None
@@ -866,9 +872,10 @@ def main():
         elif args.pinned:
             write_private_json(config/'dock-pins.json', dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
         if args.unsupported_targets:
-            install_fixture_entry(base/'profile/data', NO_FILE_MIME, 'No File Types', ['/usr/bin/true'], file_argument=True)
+            install_fixture_entry(base/'profile/data', NO_FILE_MIME, 'No File Types', ['/usr/bin/true'],
+                                  visible=True, file_argument=True)
             install_fixture_entry(base/'profile/data', NO_FILE_ARGUMENT, 'No File Arguments', ['/usr/bin/true'],
-                                  mime_types=['text/plain'])
+                                  visible=True, mime_types=['text/plain'])
             pins = read_private_json(config/'dock-pins.json', 4096) if (config/'dock-pins.json').exists() else dict(version=1, entries=[])
             pins['entries'][:0] = [NO_FILE_MIME, NO_FILE_ARGUMENT]
             write_private_json(config/'dock-pins.json', pins)
