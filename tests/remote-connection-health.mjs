@@ -100,6 +100,42 @@ test('the failure snapshot identifies a waiting probe without including its cont
   });
 });
 
+test('an echoed probe cannot expire from a stale browser send count', () => {
+  withSocket(({ socket, health, lost, at }) => {
+    health.start(() => {});
+    const { nonce } = health.pending;
+    socket.bufferedAmount = 12;
+    at(940);
+    socket.receive(nonce);
+    assert.equal(health.pending, null);
+    at(1040);
+    assert.equal(health.check(), true);
+    at(2900);
+    assert.equal(health.check(), true);
+    at(3000);
+    assert.equal(health.check(), false);
+    assert.deepEqual(lost, ['graphics_timeout']);
+  });
+});
+
+test('a matching echo retires only writes through its probe', () => {
+  withSocket(({ socket, health, lost, details, at }) => {
+    health.start(() => {});
+    const { nonce } = health.pending;
+    at(300);
+    socket.send(new Uint8Array(8));
+    socket.bufferedAmount = 16;
+    at(900);
+    socket.receive(nonce);
+    at(1000);
+    assert.equal(health.check(), true);
+    at(1300);
+    assert.equal(health.check(), false);
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.deepEqual(details[0].oldestWrite, { kind: 'rfb', size: 8, remainingBytes: 8, ageMs: 1000 });
+  });
+});
+
 test('a late check confirms stale buffered bytes in the next task', () => {
   withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
     socket.send(new Uint8Array(8));

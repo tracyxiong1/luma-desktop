@@ -17,6 +17,7 @@ export class ConnectionHealth {
     this.receivedBytes = 0;
     this.acknowledgedBytes = 0;
     this.sentBytes = 0;
+    this.confirmedSentBytes = 0;
     this.sendQueue = [];
     this.sendAgeRecheck = null;
     this.responseRecheck = null;
@@ -42,6 +43,7 @@ export class ConnectionHealth {
         this.sentBytes += size;
         this.sendQueue.push({ end: this.sentBytes, started, size,
           kind: typeof data !== 'string' ? 'rfb' : data.startsWith('luma-received:') ? 'receipt' : 'probe' });
+        if (data === this.pending?.nonce) this.pending.sentThrough = this.sentBytes;
       }
       this.check();
     };
@@ -57,7 +59,11 @@ export class ConnectionHealth {
       // noVNC only sees its binary RFB stream.
       event.stopImmediatePropagation();
       const pending = this.pending;
-      if (event.data !== pending?.nonce || !this.check(null, 'response')) return;
+      if (event.data !== pending?.nonce) return;
+      // The echo proves the FIFO prefix reached the gateway even if the
+      // browser's bufferedAmount still includes part of that prefix.
+      this.confirmedSentBytes = Math.max(this.confirmedSentBytes, pending.sentThrough ?? 0);
+      if (!this.check(null, 'response')) return;
       const roundTripMs = performance.now() - pending.started;
       this.pending = null;
       // The browser can dispatch a queued echo late after a local long task.
@@ -113,12 +119,14 @@ export class ConnectionHealth {
     if (buffered) {
       // The aggregate can stay nonzero while previous writes drain and new
       // writes arrive. Expire the oldest write with bytes still buffered.
-      const drained = this.sentBytes - buffered;
+      const drained = Math.max(this.confirmedSentBytes, this.sentBytes - buffered);
       let complete = 0;
       while (complete < this.sendQueue.length && this.sendQueue[complete].end <= drained) complete++;
       if (complete) this.sendQueue.splice(0, complete);
       const oldest = this.sendQueue[0];
-      const oldestAge = now - (oldest?.started ?? this.connectStarted);
+      const bytesConfirmed = this.confirmedSentBytes > 0 && this.confirmedSentBytes === this.sentBytes;
+      const oldestStarted = oldest?.started ?? (bytesConfirmed ? now : this.connectStarted);
+      const oldestAge = now - oldestStarted;
       const sendAgeLimit = this.limits.send_age_s * 1000;
       if (buffered <= this.limits.send_bytes && oldestAge >= sendAgeLimit && sinceLastCheck >= sendAgeLimit &&
           this.sendAgeRecheck === null && recheckGap === null) {
@@ -144,7 +152,7 @@ export class ConnectionHealth {
         return false;
       }
     } else {
-      this.sentBytes = 0;
+      this.confirmedSentBytes = this.sentBytes;
       this.sendQueue.length = 0;
     }
     const probeTimeout = this.limits.probe_timeout_s * 1000;
