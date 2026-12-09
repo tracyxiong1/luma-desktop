@@ -344,11 +344,12 @@ impl Luma {
     pub fn output_work_area(&self, output: &Output) -> Option<Rectangle<i32, Logical>> {
         let mut area = self.space.output_geometry(output)?;
         if self.space.outputs().next() == Some(output) {
+            let output_height = area.size.h;
             let menu_bar = self.menu_bar_reservation();
             area.loc.y += menu_bar;
             area.size.h = (area.size.h - menu_bar).max(1);
             if !self.dock_auto_hide {
-                area.size.h = (area.size.h - self.bottom_dock_clearance()).max(1);
+                area.size.h = (area.size.h - self.bottom_dock_clearance(output_height)).max(1);
                 area = self.inset_dock_sides(area);
             }
         }

@@ -271,7 +271,7 @@ impl Luma {
             .map(|rect| {
                 self.screen_keyboard.panel_size(
                     self.inset_dock_sides(rect).size,
-                    self.bottom_dock_clearance(),
+                    self.bottom_dock_clearance(rect.size.h),
                 )
             });
         let mut keys = Vec::new();
@@ -317,7 +317,7 @@ impl Luma {
         }
         let output =
             self.inset_dock_sides(self.space.output_geometry(self.space.outputs().next()?)?);
-        let margin = self.bottom_dock_clearance();
+        let margin = self.bottom_dock_clearance(output.size.h);
         let size = self.screen_keyboard.panel_size(output.size, margin);
         let loc = self.screen_keyboard.panel_origin(output, margin);
         let rect = Rectangle::new(loc.into(), size.into());

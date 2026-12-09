@@ -65,7 +65,7 @@ ApplicationWindow {
     function offersDockFiles(drag) {
         return drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
     }
-    readonly property bool narrowDock: width < dockMetric(400)
+    readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool shortSidebar: verticalDock && height < 280
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)

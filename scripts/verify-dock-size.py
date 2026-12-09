@@ -466,18 +466,23 @@ def exercise_compact_bottom(desk, record, result):
     def dock():
         return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['buffer']), None)
 
-    def resize(width):
+    def resize(width, height=480):
+        thickness = 48 if height == 240 else SIZES['large'][1]
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
-                        str(width*2), '480'], env=desk.env, check=True, timeout=5)
+                        str(width*2), str(height)], env=desk.env, check=True, timeout=5)
         def applied():
             outputs = desk.state()['outputs']
             panel = dock()
-            if (len(outputs) == 2 and (outputs[0]['width'], outputs[0]['height']) == (width, 480)
+            if (len(outputs) == 2 and (outputs[0]['width'], outputs[0]['height']) == (width, height)
                     and panel and panel['width'] == min(SIZES['large'][0], width-32)
-                    and panel['height'] == SIZES['large'][1]
-                    and panel['buffer']['width'] == panel['width']):
+                    and panel['height'] == thickness
+                    and panel['buffer']['width'] == panel['width'] and panel['buffer']['height'] == panel['height']):
                 return panel
-        return wait(applied, 'the actual Large Dock presents the requested primary width')
+        try:
+            return wait(applied, f'the actual Large Dock presents {width} by {height}')
+        except AssertionError:
+            result['resize_failure'] = dict(requested=[width,height], dock=dock(), output=desk.state()['outputs'][0])
+            raise
 
     def pin(identity, view):
         return next((item for item in view.get('dock_buttons', []) if item['pin_id'] == identity), None)
@@ -570,6 +575,45 @@ def exercise_compact_bottom(desk, record, result):
          'the same Notes window remains reachable after resizing')
     assert [row['pin_id'] for row in ui()['dock_buttons'] if row['pin_id']] == PINS
     record('the same Dock and pinned app retain pointer and keyboard access through a width roundtrip')
+
+    activate_window_menu(desk.control, desk.run, notes['id'], desk.send, operation='maximize')
+    wait(lambda: desk.window(NOTES)['maximized'], 'the same Notes window fills the original work area')
+    short = resize(320, 240)
+    assert (short['id'], short['pid'], short['y']) == (panel['id'], panel['pid'], 186)
+    area = {'x': 0, 'y': 28, 'width': 320, 'height': 152}
+    assert desk.state()['dock_size'] == 'large'
+    assert desk.state()['outputs'][0]['work_area'] == area
+    secondary = desk.state()['outputs'][1]
+    assert secondary['work_area'] == {key: secondary[key] for key in RECT}
+    wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['maximized']
+         and not w['layout_pending'] and {key:w[key] for key in RECT} == area,
+         'the same maximized Notes fills the larger short-screen work area')
+    if not desk.remote:
+        image = desk.run/'short-bottom-dock.png'
+        capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
+        result['short_bottom_screenshot'] = str(image.relative_to(ROOT))
+
+    buttons = wait(lambda: view.get('buttons') if (view := ui()).get('buttons', {}).get('launcher', {}).get('visible') else None,
+                   'the compact Dock presents an actual Launcher button')
+    desk.click(short, buttons['launcher'])
+    wait(lambda: ui()['catalog_popup_native_focused'], 'the compact Dock opens Launcher by pointer')
+    popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'Launcher has compositor geometry')
+    assert popup['y'] >= 28 and popup['y']+popup['height'] <= short['y'], popup
+    desk.send('key', 'Escape')
+    wait(lambda: SESSION['read'](desk.run/'shell-state.json').get('catalog_popup_visible') is False,
+         'Escape closes the compact Launcher')
+    record('a short bottom Dock reclaims window space and its actual button opens Launcher above the Dock')
+
+    restored=resize(320)
+    assert (restored['id'], restored['pid'], restored['y']) == (panel['id'], panel['pid'], 360)
+    full_area = desk.state()['outputs'][0]['work_area']
+    assert full_area == dict(x=0,y=28,width=320,height=316)
+    wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['maximized']
+         and not w['layout_pending'] and {key:w[key] for key in RECT} == full_area,
+         'the same maximized Notes expands after the preferred Dock size returns')
+    result['short_bottom'] = dict(output=[320,240],dock={key:short[key] for key in RECT},
+                                  work_area=area,popup=popup,restored_dock={key:restored[key] for key in RECT})
+    record('restoring output height restores the preferred Large Dock and preserves the maximized window')
 
 
 def main():

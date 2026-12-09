@@ -20,6 +20,9 @@ use smithay::{
 use std::time::Duration;
 
 const FULLSCREEN_DOCK_DWELL: Duration = Duration::from_millis(400);
+const COMPACT_WORK_HEIGHT: i32 = 152;
+const MIN_BOTTOM_DOCK_THICKNESS: i32 = 48;
+const MIN_BOTTOM_DOCK_MARGIN: i32 = 6;
 
 pub(crate) struct FullscreenDockReveal {
     window: Window,
@@ -98,6 +101,19 @@ impl DockSize {
             Self::Large => (616, 104),
         }
     }
+
+    fn bottom_metrics(self, output_height: i32) -> (i32, i32) {
+        // Preserve room for windows on short outputs while keeping the Dock's
+        // controls usable. The stored size remains the preferred size.
+        let minimum = MIN_BOTTOM_DOCK_THICKNESS + 2 * MIN_BOTTOM_DOCK_MARGIN;
+        let reserve = (output_height - MENU_BAR_HEIGHT - COMPACT_WORK_HEIGHT).max(minimum);
+        let margin = ((reserve - MIN_BOTTOM_DOCK_THICKNESS) / 2).min(DOCK_MARGIN);
+        let thickness = self
+            .dimensions()
+            .1
+            .min((reserve - 2 * DOCK_MARGIN).max(MIN_BOTTOM_DOCK_THICKNESS));
+        (thickness, margin)
+    }
 }
 
 impl Luma {
@@ -105,9 +121,10 @@ impl Luma {
         self.dock_size.dimensions().1 + 2 * DOCK_MARGIN
     }
 
-    pub(crate) fn bottom_dock_clearance(&self) -> i32 {
+    pub(crate) fn bottom_dock_clearance(&self, output_height: i32) -> i32 {
         if self.dock_edge == DockEdge::Bottom {
-            self.dock_clearance()
+            let (thickness, margin) = self.dock_size.bottom_metrics(output_height);
+            thickness + 2 * margin
         } else {
             0
         }
@@ -131,11 +148,12 @@ impl Luma {
         let (length, thickness) = self.dock_size.dimensions();
         let (location, size) = match self.dock_edge {
             DockEdge::Bottom => {
+                let (thickness, margin) = self.dock_size.bottom_metrics(output.size.h);
                 let width = length.min(output.size.w - 2 * DOCK_MARGIN).max(1);
                 (
                     (
                         output.loc.x + (output.size.w - width) / 2,
-                        output.loc.y + output.size.h - thickness - DOCK_MARGIN,
+                        output.loc.y + output.size.h - thickness - margin,
                     ),
                     (width, thickness),
                 )

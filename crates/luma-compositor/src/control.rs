@@ -1797,7 +1797,7 @@ impl Luma {
                 (260.min(geometry.size.w.max(1)), 40)
             } else if keyboard {
                 self.screen_keyboard
-                    .panel_size(inset.size, self.bottom_dock_clearance())
+                    .panel_size(inset.size, self.bottom_dock_clearance(geometry.size.h))
             } else if overview {
                 self.overview_status_size(geometry.size)
             } else {
@@ -1826,7 +1826,7 @@ impl Luma {
                     )
                 } else if keyboard {
                     self.screen_keyboard
-                        .panel_origin(inset, self.bottom_dock_clearance())
+                        .panel_origin(inset, self.bottom_dock_clearance(geometry.size.h))
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,
