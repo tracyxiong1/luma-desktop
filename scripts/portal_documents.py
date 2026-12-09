@@ -10,6 +10,8 @@ import sys
 from portal_supervision import PortalProcess
 
 BUS_NAME = 'org.freedesktop.portal.Documents'
+FLATPAK_RUNTIME_ROOT = Path('/run/user')
+FLATPAK_SESSION_FLAG = '--with-flatpak-document-portal'
 
 
 def reserve_bus_activation(runtime):
@@ -39,6 +41,21 @@ def mount_at(path):
     return None
 
 
+def flatpak_runtime(runtime):
+    mount = mount_at(FLATPAK_RUNTIME_ROOT)
+    if mount is None or mount['filesystem'] != 'tmpfs':
+        raise RuntimeError('Start Flatpak document sessions through scripts/run-session.sh')
+    session = FLATPAK_RUNTIME_ROOT/str(os.getuid())
+    # The session controls keep using the same backing directory from outside
+    # this mount namespace. Flatpak can find the sockets and FUSE mount here.
+    session.symlink_to(runtime, target_is_directory=True)
+    return session
+
+
+def document_mount_at(runtime):
+    return mount_at(Path(runtime).resolve(strict=True)/'doc')
+
+
 async def query(runtime,pid,bus_address):
     from portal_runtime import verify
     sys.path.insert(0,str(verify()))
@@ -57,7 +74,7 @@ async def query(runtime,pid,bus_address):
         if reply.message_type!=MessageType.METHOD_RETURN:return None
         raw=bytes(reply.body[0]);expected=Path(runtime)/'doc'
         if raw!=os.fsencode(expected)+b'\0':raise RuntimeError('Document Portal returned an unexpected mount point')
-        mount=mount_at(expected)
+        mount=document_mount_at(runtime)
         if mount is None:return None
         if mount['filesystem']!='fuse.portal':raise RuntimeError('The document store is not an actual portal FUSE mount')
         return dict(pid=pid,owner=owner.body[0],mount=mount,namespace=namespace())
@@ -69,7 +86,7 @@ def ready(runtime,process,bus_address):return asyncio.run(query(runtime,process.
 
 def unmount(runtime,prefix,original,*,detach=False):
     """After child reaping, detach only this session's original FUSE mount."""
-    path=Path(runtime)/'doc';current=mount_at(path)
+    path=Path(runtime).resolve(strict=True)/'doc';current=mount_at(path)
     if current is None:return dict(unmounted=True,already_removed=True)
     namespace()
     if original is None or current!=original['mount'] or current['filesystem']!='fuse.portal':
@@ -130,7 +147,7 @@ class DocumentMount:
                 return False
             finally:
                 self.detaching = None
-        if mount_at(self.runtime/'doc') is None:
+        if document_mount_at(self.runtime) is None:
             self.state = None
             return True
         self.detaching = self.worker.submit(unmount, self.runtime, self.prefix, self.state, detach=True)
@@ -158,11 +175,34 @@ class DocumentPortal(PortalProcess):
                     portal_document_error=self.owner.error)
 
 
-if __name__=='__main__':
-    if sys.argv[1:2]!=['--launch-session']:raise SystemExit('Use scripts/run-session.sh --with-document-portal')
+def main():
     from display_lease import user_key
-    os.environ.setdefault('LUMA_DISPLAY_LEASE_UID',user_key())
-    command=['/usr/bin/python3',str(Path(__file__).with_name('run-session.py')),*sys.argv[2:]]
-    try:namespace()
-    except RuntimeError:command=['/usr/bin/unshare','--user','--map-root-user','--mount','--propagation','private',*command]
-    os.execvp(command[0],command)
+
+    mode, args = sys.argv[1:2], sys.argv[2:]
+    command = ['/usr/bin/python3', str(Path(__file__).with_name('run-session.py')), *args]
+    if mode == ['--enter-flatpak-session']:
+        namespace()
+        if FLATPAK_RUNTIME_ROOT.is_symlink() or not FLATPAK_RUNTIME_ROOT.is_dir():
+            raise RuntimeError('Expected the standard /run/user directory')
+        subprocess.run(['/usr/bin/mount', '-t', 'tmpfs', '-o', 'mode=0755,nosuid,nodev,noexec',
+                        'tmpfs', str(FLATPAK_RUNTIME_ROOT)], check=True)
+        os.execv(command[0], command)
+    if mode != ['--launch-session']:
+        raise SystemExit('Use scripts/run-session.sh --with-document-portal')
+    os.environ.setdefault('LUMA_DISPLAY_LEASE_UID', user_key())
+    try:
+        namespace()
+    except RuntimeError:
+        mapping = ['--user', '--map-root-user']
+    else:
+        mapping = []
+    flatpak = FLATPAK_SESSION_FLAG in args
+    if flatpak:
+        command = ['/usr/bin/python3', __file__, '--enter-flatpak-session', *args]
+    if mapping or flatpak:
+        command = ['/usr/bin/unshare', *mapping, '--mount', '--propagation', 'private', *command]
+    os.execv(command[0], command)
+
+
+if __name__=='__main__':
+    main()

@@ -350,6 +350,8 @@ def session_options():
     parser.add_argument("--with-continuity", action="store_true",
                         help="register Luma Transfer for paired device exchange")
     parser.add_argument("--with-document-portal", action="store_true", help="Include real FUSE document export in a private user/mount namespace; implies --with-portal; use run-session.sh")
+    parser.add_argument("--with-flatpak-document-portal", action="store_true",
+                        help="enable the document portal at the standard private Flatpak runtime path")
     parser.add_argument("--max-output-size", choices=("1280x800", "3200x2400"),
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
@@ -547,6 +549,8 @@ def launch_generation(parser, args, core_recovery=None):
         except (OSError, ValueError, RuntimeError) as error:
             parser.error(f'Prepare ScreenCast with python3 scripts/screencast_runtime.py ({error})')
         args.with_portal = True
+    if args.with_flatpak_document_portal:
+        args.with_document_portal = True
     if args.with_document_portal:
         from portal_documents import namespace as document_namespace
         document_namespace()
@@ -622,6 +626,15 @@ def launch_generation(parser, args, core_recovery=None):
     # AF_UNIX paths are limited to 108 bytes on Linux; deep workspaces cannot
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
+    xdg_runtime = runtime
+    if args.with_flatpak_document_portal:
+        from portal_documents import flatpak_runtime
+
+        try:
+            xdg_runtime = flatpak_runtime(runtime)
+        except (OSError, RuntimeError) as error:
+            runtime.rmdir()
+            parser.error(str(error))
     cast_directory = runtime/'screencast'
     if cast_runtime is not None:
         cast_directory.mkdir(mode=0o700)
@@ -656,7 +669,7 @@ def launch_generation(parser, args, core_recovery=None):
     # Resolve once for this session, including future Shell/worker restarts.
     # Font registration remains local to Luma Qt applications.
     env['LUMA_FONT_PROFILE'] = str(FONT_PROFILE.resolve())
-    env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CONFIG_HOME=str(run / "config"),
+    env.update(XDG_RUNTIME_DIR=str(xdg_runtime), XDG_CONFIG_HOME=str(run / "config"),
                XDG_CACHE_HOME=str(run / "cache"), XDG_DATA_HOME=str(run / "data"), XDG_STATE_HOME=str(run / "state"),
                LIBGL_ALWAYS_SOFTWARE="1", WINIT_UNIX_BACKEND="x11",
                QT_QUICK_BACKEND="software", QT_QPA_PLATFORM="wayland",
@@ -1117,7 +1130,7 @@ def launch_generation(parser, args, core_recovery=None):
         (Path(env['XDG_DATA_HOME'])/'dbus-1/services').mkdir(parents=True, exist_ok=True)
         if args.with_document_portal:
             from portal_documents import reserve_bus_activation
-            reserve_bus_activation(runtime)
+            reserve_bus_activation(xdg_runtime)
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
         env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
@@ -1424,7 +1437,7 @@ def launch_generation(parser, args, core_recovery=None):
             wait_until(portal_permission.ready, children)
             if args.with_document_portal:
                 from portal_documents import DocumentMount, DocumentPortal
-                document_mount = DocumentMount(runtime, portal_prefix, bus_address, run)
+                document_mount = DocumentMount(xdg_runtime, portal_prefix, bus_address, run)
                 portal_documents = DocumentPortal('documents',
                     ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
                     portal_env, None, launch, children, run, owner=document_mount)
@@ -1732,7 +1745,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "host_window": int(host_window) if host_window is not None else None,
                     "max_output_size": maximum_output,
                     "session_start_ticks": Path('/proc/self/stat').read_text().split(') ', 1)[1].split()[19],
-                    "xauthority": env.get("XAUTHORITY"), "runtime": str(runtime),
+                    "xauthority": env.get("XAUTHORITY"), "runtime": str(runtime), "xdg_runtime_dir": str(xdg_runtime),
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
@@ -2337,8 +2350,10 @@ def launch_generation(parser, args, core_recovery=None):
             from portal_documents import unmount as unmount_documents
             if document_mount is not None:
                 document_mount.close()
-            cleanup=unmount_documents(runtime,portal_prefix,document_mount.state if document_mount else None)
+            cleanup=unmount_documents(xdg_runtime,portal_prefix,document_mount.state if document_mount else None)
             (run/'document-cleanup.json').write_text(json.dumps(cleanup,indent=2)+'\n')
+        if xdg_runtime != runtime and xdg_runtime.is_symlink() and xdg_runtime.readlink() == runtime:
+            xdg_runtime.unlink()
         shutil.rmtree(runtime)
         for lease in display_leases:
             lease.close()
