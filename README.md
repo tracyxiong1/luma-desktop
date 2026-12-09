@@ -1043,6 +1043,8 @@ Files 将文件操作集中在同一排。宽窗口可直接使用 **New Folder�
 
 图标内有两条短线时，表示废纸篓里还有项目。移除最后一项后，图标恢复为空。Files 关闭时也会更新。[废纸篓状态验收](docs/verification/2026-12-09-dock-trash-presence-9f00dc4.md)
 
+右键点击 Dock 的 **Trash**，或把 Dock 键盘焦点移到 **Trash** 后按 **Shift+F10**，可打开废纸篓菜单。有项目时可选择 **Empty Trash…**，在 Files 查看这一批的项目数量并单独确认。确认窗口默认聚焦 **Cancel**。[废纸篓菜单验收](docs/verification/2026-12-09-dock-trash-menu-b6949dd.md)
+
 把本地文件、文件夹或符号链接拖到 **Trash**，松手后即移入废纸篓。按 **Escape** 可取消尚未松手的拖放。操作完成后，点通知里的 **Undo** 可恢复该批次。通知消失后，可在 Files 的 **Queue** 中对该批次选择 **Undo completed**。[Dock 废纸篓通知验收](docs/verification/2026-12-09-dock-trash-notice-bfc7808.md)
 
 文件列表的右键菜单支持方向键、**Home** 和 **End**。窗口高度不足时可以滚动菜单，缩小窗口也会让当前键盘焦点项保持可见。

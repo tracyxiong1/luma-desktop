@@ -341,11 +341,12 @@ def pin_files_for_dock_action(profile, compact_edge=None):
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
-def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False):
+def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, screenshot=False, menu_mode=False):
     trash = profile/'data/Trash'
-    fixture(home, trash)
     trashed = trash/'files/first'
-    previous_contents = trashed.read_bytes()
+    if not menu_mode:
+        fixture(home, trash)
+        previous_contents = trashed.read_bytes()
     if compact_edge:
         width, height = (320, 240) if compact_edge == 'bottom' else (400, 300)
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
@@ -362,22 +363,25 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
     def tile():
         return next((row for row in switcher()['dock_controls'] if row['key'] == 'trash' and row['in_view']), None)
 
-    def invoke():
+    def invoke(*, menu=False):
         button = wait(tile, 'the independent Trash control is visible')
         assert button['name'] == 'Trash'
         if desk.remote:
-            desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-            wait(lambda: desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'launcher',
-                 'the Dock accepts keyboard focus')
+            if not (desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'trash'):
+                desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+                wait(lambda: desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'launcher',
+                     'the Dock accepts keyboard focus')
             for _ in range(16):
                 old = switcher()['dock_focus']
+                if old == 'trash':
+                    break
                 desk.send('key', 'Tab')
                 if wait(lambda: (focus := switcher()['dock_focus']) and focus != old and focus,
                         'focus advances to the next Dock control') == 'trash':
                     break
             else:
                 raise AssertionError('the dedicated Trash tile is unreachable from the end of the Dock')
-            desk.send('key', 'space')
+            desk.send('key', 'shift+F10' if menu else 'space')
         else:
             def presented_button():
                 dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
@@ -408,20 +412,33 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
                 return False
 
             wait(aim, 'the pointer reaches the Trash button at the trailing edge of the presented Dock')
-            desk.send('mousedown', 1)
+            button = 3 if menu else 1
+            desk.send('mousedown', button)
             try:
-                wait(lambda: shell()['launch_actions']['presses'] == 1 or shell()['dock_actions']['pending'] == 1,
-                     'the dedicated Trash button captures the physical press')
+                if menu:
+                    wait(lambda: desk.control.request('metrics')['pointer_internal_pressed_count'] == 1,
+                         'the physical right press reaches the Dock')
+                else:
+                    wait(lambda: shell()['launch_actions']['presses'] == 1 or shell()['dock_actions']['pending'] == 1,
+                         'the dedicated Trash button captures the physical press')
             finally:
-                desk.send('mouseup', 1)
+                desk.send('mouseup', button)
 
-    assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
-    invoke()
+        if menu:
+            return wait(lambda: (value := switcher().get('trash_menu', {})).get('visible') and value.get('opening')
+                        and value.get('native_focused') and value.get('open_focused') and value,
+                        'the actual Trash menu opens and focuses Open Trash')
 
     def showing_trash(state):
         return next((window for window in state['windows'] if window['app_id'] == FILES
                      and window['showing_trash'] and window['active']), None)
 
+    if menu_mode:
+        exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot)
+        return
+
+    assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
+    invoke()
     original = wait(lambda: showing_trash(desk.state()), 'the dedicated control starts Files in Trash')
     assert original['workspace'] == '1'
 
@@ -459,6 +476,81 @@ def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None, 
          'the original active Trash window retains its filter')
     assert trashed.read_bytes() == previous_contents
     record('the Trash tile favors the original searched window over the other active Files instance without launching')
+
+
+def exercise_dock_trash_menu(desk, home, trash, record, invoke, shell, switcher, showing_trash, screenshot):
+    def state(window):
+        return HELPERS.read(desk.run/f"files-state-{window['pid']}.json") or {}
+
+    def review(*, other_pid=None):
+        assert invoke(menu=True)['review_enabled']
+        desk.send('key', 'Down')
+        wait(lambda: switcher()['trash_menu']['review_focused'], 'the menu focuses Empty Trash')
+        desk.send('key', 'Return')
+        window = wait(lambda: (w := showing_trash(desk.state())) and w['pid'] != other_pid and w,
+                      'the authorized menu item opens a dedicated Files review window')
+        wait(lambda: (ui := state(window).get('ui', {})).get('rootActive') and ui.get('trashDeleteVisible')
+             and ui.get('trashDeleteCancel', {}).get('focused'), 'the review is visible and focused on Cancel')
+        return window
+
+    wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'Dock observes the empty isolated Trash')
+    assert not invoke(menu=True)['review_enabled']
+    desk.send('key', 'Down')
+    assert not switcher()['trash_menu']['review_focused']
+    if desk.remote:
+        desk.send('key', 'Escape')
+        wait(lambda: not switcher()['trash_menu']['visible'] and switcher()['dock_focus'] == 'trash',
+             'Escape restores focus to the keyboard opener')
+        invoke(menu=True)
+    desk.send('key', 'Return')
+    empty_window = wait(lambda: showing_trash(desk.state()), 'Open Trash works from a cold menu with Files closed')
+    wait(lambda: (ui := state(empty_window).get('ui', {})).get('trashVisible') and not ui.get('trashLoading'),
+         'the empty Trash is loaded')
+    assert not state(empty_window)['ui']['trashDeleteVisible']
+    desk.send('key', 'Escape', 'key', 'ctrl+q')
+    wait(lambda: not any(w['app_id'] == FILES for w in desk.state()['windows']), 'the cold Files process closes')
+    record('the empty Trash menu disables Empty Trash, and Open Trash starts Files with no deletion review')
+
+    outside, _, _ = fixture(home, trash)
+    store = trash/'files'
+    before = {path.name: path.read_bytes() for path in store.iterdir()}
+    wait(lambda: shell()['dock_trash']['contents'] == 'full', 'Dock observes the populated Trash')
+    first = review()
+    assert state(first)['ui']['emptyTrashCount'] == len(before) and not state(first)['batches']
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'dock-trash-menu-confirm.png', desk.session['host_window'])
+    desk.send('key', 'Return')
+    wait(lambda: state(first).get('ui', {}).get('trashVisible') and not state(first)['ui']['trashDeleteVisible'],
+         'Return cancels from the default focus and returns to the Trash browser')
+    assert {path.name: path.read_bytes() for path in store.iterdir()} == before and not state(first)['batches']
+    record('Empty Trash from Dock opens a full-count review and Enter defaults to Cancel without queuing a deletion')
+
+    desk.send('key', 'ctrl+f')
+    wait(lambda: state(first)['ui']['trashFilter'].get('focused'), 'search in the first Trash window is ready')
+    desk.send('type', '--clearmodifiers', '--', 'report')
+    wait(lambda: state(first)['ui'].get('trashAppliedFilter') == 'report', 'the first Trash window applies its filter')
+    before_launch = desk.state()['launch_intents']['total_accepted']
+    invoke(menu=True)
+    desk.send('key', 'Return')
+    wait(lambda: not switcher()['trash_menu']['visible'] and (w := showing_trash(desk.state())) and w['id'] == first['id'],
+         'the menu Open Trash returns to the existing window')
+    assert desk.state()['launch_intents']['total_accepted'] == before_launch
+    assert state(first)['ui']['trashAppliedFilter'] == 'report'
+    record('Open Trash reuses the already open Trash window and keeps its search')
+
+    second = review(other_pid=first['pid'])
+    assert state(second)['ui']['emptyTrashCount'] == len(before)
+    late = store/'unreviewed arrival'
+    late.write_bytes(b'Arrived after the review')
+    desk.send('key', 'Tab')
+    wait(lambda: state(second)['ui']['trashDeleteAccept']['focused'], 'keyboard focus reaches explicit confirmation')
+    desk.send('key', 'Return')
+    batch = wait(lambda: next((row for row in state(second).get('batches', ()) if row['operation'] == 'empty_trash'
+                              and row['state'] == 'completed'), None), 'the confirmed fixture batch completes', timeout=70)
+    assert batch['total'] == batch['counts']['completed'] == len(before) and not batch['can_undo_completed']
+    assert set(store.iterdir()) == {late} and late.read_bytes() == b'Arrived after the review'
+    assert not list((trash/'info').iterdir()) and outside.read_bytes() == b'existing original location'
+    record('explicit confirmation deletes the reviewed fixture batch and preserves the unreviewed arrival and outside file')
 
 
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
@@ -1290,6 +1382,14 @@ def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, p
         record('Empty Trash shows the full count from the last page and Enter defaults to Cancel')
 
         prepare(total)
+        button = ui()['trashDeleteCancel']
+        window = desk.window(FILES)
+        desk.click(window, dict(x=window['width']/2, y=button['y']-180, width=1, height=1))
+        wait(lambda: not ui()['trashDeleteVisible'] and ui()['trashVisible'],
+             'clicking outside dismisses only the confirmation')
+        assert len(list(files.iterdir())) == 69 and not state()['batches']
+        prepare(total)
+        record('outside dismissal retires the pending review so a fresh confirmation can open')
         late = files/'late arrival.txt'
         late.write_bytes(b'arrived after confirmation')
         old = home/'parked original.txt'
@@ -1583,6 +1683,7 @@ def main():
     parser.add_argument('--dock-open-trash', action='store_true', help='open the populated Trash from the Files Dock action')
     parser.add_argument('--dock-new-window', action='store_true', help='open a new Home window from the Files Dock action')
     parser.add_argument('--dock-trash-tile', action='store_true', help='open and reuse Trash from the dedicated Dock control')
+    parser.add_argument('--dock-trash-menu', action='store_true', help='open Trash and confirm an isolated batch from the dedicated Dock menu')
     parser.add_argument('--dock-compact-edge', choices=('bottom', 'left', 'right'),
                         help='invoke the running Files Dock action directly by pointer on a compact output')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
@@ -1592,7 +1693,7 @@ def main():
         parser.error('--purge uses a separate Trash fixture')
     if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
             args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection,
-            args.dock_open_trash, args.dock_new_window, args.dock_trash_tile)) > 1:
+            args.dock_open_trash, args.dock_new_window, args.dock_trash_tile, args.dock_trash_menu)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
@@ -1600,11 +1701,12 @@ def main():
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     dock_action = args.dock_open_trash or args.dock_new_window
-    if args.dock_compact_edge and not (dock_action or args.dock_trash_tile):
+    trash_tile = args.dock_trash_tile or args.dock_trash_menu
+    if args.dock_compact_edge and not (dock_action or trash_tile):
         parser.error('--dock-compact-edge requires a Files Dock action')
     if dock_action:
         pin_files_for_dock_action(profile, args.dock_compact_edge)
-    elif args.dock_trash_tile and args.dock_compact_edge:
+    elif trash_tile and args.dock_compact_edge:
         SessionProfile(profile).close()
         config = profile/'config/luma'
         config.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -1615,16 +1717,16 @@ def main():
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
                   dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window, dock_trash_tile=args.dock_trash_tile,
-                  dock_compact_edge=args.dock_compact_edge,
+                  dock_trash_menu=args.dock_trash_menu, dock_compact_edge=args.dock_compact_edge,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
-    if dock_action or args.dock_trash_tile:
+    if dock_action or trash_tile:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
                          ROOT/'scripts/run-session.py', ROOT/'scripts/validation_dock.py',
-                         ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml')
+                         ROOT/'scripts/application_model.py', ROOT/'shell/Shell.qml', ROOT/'shell/launch_owners.py')
         }
 
     def record(name):
@@ -1633,7 +1735,7 @@ def main():
 
     try:
         diagnostics = {}
-        if args.dock_trash_tile:
+        if trash_tile:
             diagnostics['LUMA_FILES_STATE_PER_PROCESS'] = '1'
         if args.browse_restore:
             diagnostics['LUMA_CHOOSER_STATE_LOG'] = str(run/'restore-folder-chooser.json')
@@ -1653,9 +1755,9 @@ def main():
                     from validation_orca import OrcaSpeech
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
-                if args.dock_trash_tile:
+                if trash_tile:
                     exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge,
-                                             screenshot=args.screenshot)
+                                             screenshot=args.screenshot, menu_mode=args.dock_trash_menu)
                 elif dock_action:
                     exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
                                          compact_edge=args.dock_compact_edge)
