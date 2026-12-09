@@ -93,7 +93,7 @@ def describe(mime,environment):
     for row in result['handlers']:
         entry=entries.get(row['desktop_id'])
         if entry is None or entry.desktop_id not in candidates:continue
-        try:fingerprint,_,_=entry_plan(entry,environment)
+        try:fingerprint,_,_=entry_plan(entry,environment,check_interpreter=True)
         except EntryError:continue
         handlers.append(dict(desktop_id=entry.desktop_id,name=entry.name,entry_fingerprint=fingerprint))
     after,after_error,_=preference_snapshot(environment)
@@ -114,7 +114,7 @@ def change(request,environment):
     if match is None:raise EntryError('The selected application changed or is no longer available. Reload this page.')
     entries,_=scan_catalog(environment,for_handlers=True)
     entry=entries.get(request['desktop_id'])
-    if entry is None or entry_plan(entry,environment)[0]!=request['entry_fingerprint']:
+    if entry is None or entry_plan(entry,environment,check_interpreter=True)[0]!=request['entry_fingerprint']:
         raise EntryError('The selected application changed. Reload this page.')
     return save(environment,request['snapshot'],current['mime_types'],entry.desktop_id,entries,Gio().is_a)
 

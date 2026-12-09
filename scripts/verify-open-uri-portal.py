@@ -350,6 +350,32 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         finally:
             access.close()
 
+    async def unavailable_handler():
+        uri = 'luma-fail:original-interpreter'
+        upstream_evidence['direct_failed_exec_response'] = await response(await open_uri(uri))
+        assert not desk.window(CHOOSER) and not opened()
+        failed = await asyncio.wait_for(response(await open_uri(uri, ask=True)), timeout=10)
+        assert failed == [2, {}] and not desk.window(CHOOSER) and not opened()
+        upstream_evidence['unavailable_interpreter_response'] = failed
+        record('explicit selection reports failure when its only installed handler has no interpreter')
+
+        executable = base/'broken-handler'
+        original = executable.read_bytes()
+        interpreter = base/'uri-handler-interpreter'
+        interpreter.symlink_to('/bin/sh')
+        executable.write_text(f'#!{interpreter}\nexit 0\n')
+        try:
+            handle = await open_uri('luma-fail:removed-interpreter', ask=True)
+            window = wait(lambda: desk.window(CHOOSER), 'valid script handler offered by the original Portal')
+            interpreter.unlink()
+            choose(handle, window, 'Broken URI Handler')
+            failed = await response(handle)
+            assert failed == [2, {}] and not opened()
+            upstream_evidence['interpreter_removed_at_confirmation_response'] = failed
+            record('the real chooser rechecks a valid script when its interpreter disappears before confirmation')
+        finally:
+            executable.write_bytes(original)
+
     def open_bounds(access, window):
         dialog_x, dialog_y, _, _ = access.node('Open Link With')['rect']
         x, y, width, height = access.node('Open', 'push button')['rect']
@@ -625,6 +651,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
 
     try:
         if live_choices:
+            await unavailable_handler()
             await refresh_choices()
             return
         if compact_geometry is not None:
@@ -789,7 +816,8 @@ def main():
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
              'scripts/mime_associations.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
              'scripts/output_observer.py',
-             'scripts/application_service.py', 'scripts/application_model.py', 'scripts/run-session.py', 'portal/luma.portal',
+             'scripts/application_service.py', 'scripts/application_model.py', 'scripts/application_content.py',
+             'scripts/desktop_catalog.py', 'scripts/run-session.py', 'portal/luma.portal',
              'shell/Shell.qml', 'shell/main.py',
              'portal/ConsentButton.qml', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',

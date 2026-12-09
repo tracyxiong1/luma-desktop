@@ -98,6 +98,26 @@ finally:
             assert subprocess.check_output([sys.executable,'-c',query_code],env=env,text=True).strip()=='first.desktop'
             assert not marker.exists()
             check('a stale clear is rejected, and a fresh clear removes only the explicit default and restores inherited GIO resolution')
+            interpreter = home/'fixture-interpreter'
+            interpreter.symlink_to('/bin/sh')
+            script = home/'script-handler'
+            script.write_text(f'#!{interpreter}\nexit 0\n')
+            script.chmod(0o700)
+            entry = install_fixture_entry(data, 'script.desktop', 'Script handler', [script],
+                                          file_argument=True, mime_types=('text/plain',))
+            available = worker(dict(command='describe', mime_type='text/plain'))
+            selected = next(row for row in available['handlers'] if row['desktop_id'] == entry.name)
+            interpreter.unlink()
+            write = worker(dict(command='save', mime_type='text/plain', desktop_id=entry.name,
+                                entry_fingerprint=selected['entry_fingerprint'], snapshot=available['snapshot']))
+            current = worker(dict(command='describe', mime_type='text/plain'))
+            assert write['status'] == 'error' and custom.read_bytes() == external.replace(
+                'text/plain=second.desktop;\n', '', 1).encode()
+            assert entry.name not in {row['desktop_id'] for row in current['handlers']}
+            custom.write_text('[Default Applications]\ntext/plain=script.desktop;\n')
+            expired = worker(dict(command='describe', mime_type='text/plain'))
+            assert expired['default'] is None and expired['unavailable_default'] == entry.name
+            check('a script with a vanished interpreter cannot become the default and existing overrides show as unavailable')
             (config/'mimeapps.list').write_text('[broken\n')
             broken=worker(dict(command='describe',mime_type='text/plain'));assert broken['status']=='ready'and broken['snapshot']is None and broken['preference_error']
             assert (config/'mimeapps.list').read_text()=='[broken\n'and not marker.exists()

@@ -62,7 +62,7 @@ def chooser_entries(choices, content, file_identity, environment):
             entry = read_entry(desktop_id, path, environment, for_handlers=True) if path else None
             if entry is None or (file_identity and entry.isolated):
                 continue
-            fingerprint, _, _ = entry_plan(entry, environment, content)
+            fingerprint, _, _ = entry_plan(entry, environment, content, check_interpreter=True)
         except (OSError, ValueError, ConfigError):
             continue
         rows.append(dict(name=entry.name, choice=choice))
@@ -419,7 +419,7 @@ class OpenURI:
             return 1, {}
         _, current = chooser_entries([choice], value['content'], value['file_identity'], self.backend.environment)
         if current.get(choice) != expected:
-            return 1, {}
+            return 2, {}
         self.reap_approvals()
         if len(self.approved) >= MAX_CHOICES:
             return 2, {}

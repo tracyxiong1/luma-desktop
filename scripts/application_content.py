@@ -176,22 +176,23 @@ def argv_digest(command):
     return hashlib.sha256(json.dumps(list(command),ensure_ascii=True,separators=(',',':')).encode()).hexdigest()
 
 
-def launch_argv(entry, environment, uris=(), action=None):
+def launch_argv(entry, environment, uris=(), action=None, *, check_interpreter=False):
     if entry.dbus_name and not entry.unsupported:
         from application_dbus import bus_command
         bus_command(environment)
         return []
-    return entry.argv(environment, uris, action)
+    return entry.argv(environment, uris, action, check_interpreter=check_interpreter)
 
 
-def entry_plan(entry,environment,content=None,*,desktop_action=''):
+def entry_plan(entry,environment,content=None,*,desktop_action='',check_interpreter=False):
     """The same command binding for execution and explicit preference changes."""
     if (content is not None and content.dock_drop_capability is not None
             and content.dock_drop_capability != entry.file_drop_capability):
         raise EntryError('This Dock application changed. Drop the files again.')
     action = entry.action(desktop_action) if desktop_action else None
     terminal_folder = content is not None and content.terminal_folder
-    argv=tuple(launch_argv(entry,environment,content.uris if content is not None and not terminal_folder else (),action))
+    argv=tuple(launch_argv(entry, environment, content.uris if content is not None and not terminal_folder else (),
+                           action, check_interpreter=check_interpreter))
     if terminal_folder:
         if (entry.desktop_id != TERMINAL_HANDLER or entry.dbus_name or desktop_action
                 or not argv or not argv[-1].startswith('--working-directory=')):

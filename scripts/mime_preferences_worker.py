@@ -22,7 +22,7 @@ def main():
         if not isinstance(request,dict)or set(request)!={'content','desktop_id','entry_fingerprint','mime_types','snapshot'}:raise EntryError('Invalid default application request')
         content=ContentIntent.parse(request['content']);content.validate_files()
         entries,_=scan_catalog(os.environ,for_handlers=True);entry=entries.get(request['desktop_id'])
-        if entry is None or entry_plan(entry,os.environ,content)[0]!=request['entry_fingerprint']:
+        if entry is None or entry_plan(entry,os.environ,content,check_interpreter=True)[0]!=request['entry_fingerprint']:
             raise EntryError('The selected application changed. Choose it again.')
         result=save(os.environ,request['snapshot'],request['mime_types'],entry.desktop_id,entries,Gio().is_a)
     except Exception as error:result=dict(status='error',message=str(error)[:256])

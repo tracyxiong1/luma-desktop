@@ -266,6 +266,27 @@ def find_executable(value, environment):
     return shutil.which(value, path=environment.get('PATH', os.defpath))
 
 
+def check_script_interpreter(executable, environment):
+    """Reject a definite missing interpreter without launching the application."""
+    try:
+        with open(executable, 'rb',
+                  opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK | os.O_NOCTTY)) as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                return
+            header = source.read(256)
+    except OSError:
+        # Execute-only files and other formats are handled by the actual launch.
+        return
+    first_line, newline, _ = header.partition(b'\n')
+    if not first_line.startswith(b'#!') or (not newline and len(header) == 256):
+        return
+    interpreter = re.split(rb'[ \t]', first_line[2:].lstrip(b' \t'), maxsplit=1)[0]
+    # Relative interpreters depend on the eventual process's working directory.
+    if interpreter.startswith(b'/') and b'\0' not in interpreter:
+        if find_executable(os.fsdecode(interpreter), environment) is None:
+            raise EntryError('The application script interpreter is missing or cannot be executed')
+
+
 @dataclass(frozen=True)
 class DesktopAction:
     id: str
@@ -324,7 +345,7 @@ class DesktopEntry:
             raise EntryError('This desktop action is no longer available')
         return action
 
-    def argv(self, environment, uris=(), action=None):
+    def argv(self, environment, uris=(), action=None, *, check_interpreter=False):
         if self.unsupported:
             raise EntryError(self.unsupported)
         if self.dbus_name:
@@ -333,6 +354,8 @@ class DesktopEntry:
         executable = find_executable(argv[0], environment)
         if executable is None:
             raise EntryError('Application executable is missing or is not executable')
+        if check_interpreter:
+            check_script_interpreter(executable, environment)
         argv[0] = executable
         if self.directory and (not Path(self.directory).is_absolute() or not Path(self.directory).is_dir()):
             raise EntryError('Application working directory is unavailable')

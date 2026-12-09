@@ -100,7 +100,7 @@ def resolve(request,environment):
     for identifier in dict.fromkeys(([default]if default else[])+associated):
         entry=entries.get(identifier)
         if entry is None:continue
-        try:argv=launch_argv(entry,environment,targets)
+        try:argv=launch_argv(entry,environment,targets,check_interpreter=True)
         except EntryError as error:
             rejected.append(dict(desktop_id=identifier,error=str(error)));continue
         handlers.append(dict(entry.public(),mime_types=list(entry.mime_types),argv=argv))

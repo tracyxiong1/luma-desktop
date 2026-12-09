@@ -173,6 +173,20 @@ os.fsync=fsync
             reply=execute(value);assert reply['status']=='saved';parsed=parse(target.read_bytes())
             assert all(parsed.get('Default Applications',mime).startswith('second.desktop;')and parsed.get('Added Associations',mime).startswith('second.desktop;')for mime in value['mime_types'])
             check('one publication saves both explicitly selected MIME defaults and their associations')
+            interpreter = base/'fixture-interpreter'
+            interpreter.symlink_to('/bin/sh')
+            script = base/'script-handler'
+            script.write_text(f'#!{interpreter}\nexit 0\n')
+            script.chmod(0o700)
+            entry = install_fixture_entry(data, 'script.desktop', 'Script handler', [script],
+                                          file_argument=True, mime_types=('text/plain',))
+            value = payload(entry.name)
+            before = target.read_bytes()
+            interpreter.unlink()
+            rejected = execute(value)
+            assert rejected['status'] == 'error' and 'interpreter' in rejected['message']
+            assert target.read_bytes() == before
+            check('the file handler preference writer preserves the old default when the selected script loses its interpreter')
         result['passed']=True
     except BaseException:result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
     finally:
