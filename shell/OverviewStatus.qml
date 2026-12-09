@@ -204,9 +204,11 @@ Window {
                     Accessible.name: status.publishedAnnouncement
                     Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
                     Accessible.description: status.keyboardWorkspaceAvailable
-                        ? (status.selection && status.keyboardWorkspace !== status.model.active_workspace
+                        ? [status.selection && status.keyboardWorkspace !== status.model.active_workspace
                             ? qsTr("Press Enter to switch desktops, or Shift+Enter to move the selected window there.")
-                            : qsTr("Press Enter to switch to this desktop."))
+                            : qsTr("Press Enter to switch to this desktop."),
+                           status.model.can_close_workspace ? qsTr("Press Delete to close this workspace and move its windows to an adjacent workspace.") : ""]
+                            .filter(part => part.length).join(" ")
                         : !status.keyboardWorkspace && status.selection && status.selection.can_close
                         ? qsTr("Press Super+W to close the selected window.") : ""
                     Accessible.focusable: false

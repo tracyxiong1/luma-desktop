@@ -22,6 +22,7 @@ const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 const OVERVIEW_CLOSE_KEY: u32 = 25; // W
+const OVERVIEW_CLOSE_WORKSPACE_KEY: u32 = 119; // Delete
 const EMERGENCY_EXIT_KEY: u32 = 115; // Physical End, excluding KP_End.
 const LEFT_ALT: u32 = 64; // Right Alt can be AltGr.
 
@@ -515,6 +516,15 @@ impl Luma {
                         } else {
                             self.select_overview_neighbor(event);
                         }
+                    }
+                } else if event.code.raw() == OVERVIEW_CLOSE_WORKSPACE_KEY {
+                    if self.system_keys.physical.len() == 1
+                        && self.switcher_pointer_ready()
+                        && self
+                            .shell_input
+                            .fresh_key_press(event, self.capture_shell_input_origin())
+                    {
+                        self.close_overview_workspace_selection(event);
                     }
                 } else {
                     if matches!(event.code.raw(), 36 | 104) || workspace_arrow {

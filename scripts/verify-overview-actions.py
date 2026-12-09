@@ -138,7 +138,7 @@ def exercise_close_workspace(desk, a11y, record):
     record('the overview close action merges the current desktop and preserves windows and focus', receipt=receipt)
 
 
-def exercise_close_background_workspace(desk, a11y, record):
+def exercise_close_background_workspace(desk, a11y, record, *, keyboard=False):
     state, send, run = desk.state, desk.send, desk.run
     first, moved = (row['id'] for row in overview_helpers.launch_probe(desk, 'wayland'))
 
@@ -187,6 +187,59 @@ def exercise_close_background_workspace(desk, a11y, record):
          'overview keeps the existing Desktop 1 selection')
     source_windows = overview_windows()
     assert first in source_windows and moved not in source_windows
+
+    if keyboard:
+        def select_workspace(key, target):
+            send('key', key)
+            wait(lambda: (view := overview()) and view.get('keyboard_workspace') == target,
+                 f'keyboard selects Desktop {target}')
+
+        def key_released():
+            wait(lambda: not desk.control.request('metrics')['system_keys']['physical_keys'],
+                 'the close key and any modifiers have been released')
+
+        send('key', 'Delete')
+        key_released()
+        assert workspace_ids() == ['1', '2', '3'] and overview()['keyboard_workspace'] is None
+        select_workspace('Page_Down', '2')
+        send('key', 'Control_L+Delete')
+        key_released()
+        assert workspace_ids() == ['1', '2', '3'] and overview()['keyboard_workspace'] == '2'
+        record('closing requires an explicitly selected workspace and an unmodified Delete key')
+
+        send('key', 'Delete')
+        wait(lambda: (view := overview()) and view['workspaces'] == ['1', '3']
+             and view['keyboard_workspace'] is None and source_windows | {moved} <= overview_windows(),
+             'Delete closes only Desktop 2 and joins the migrated window to the same overview')
+        assert state()['workspaces']['active'] == '1' and window(first)['active']
+        assert overview()['selection']['name'] == 'Thumbnail probe 0'
+        assert window(moved)['workspace'] == '1' and window(moved)['minimized']
+        send('key', 'Delete')
+        key_released()
+        assert workspace_ids() == ['1', '3']
+        record('keyboard close of a background desktop preserves the selection and migrates the minimized window once')
+
+        select_workspace('Page_Up', '1')
+        hint = wait(lambda: next((node for node in a11y.snapshot()
+                                 if 'Desktop 1' in node.get('name', '')
+                                 and 'Press Delete to close this workspace' in node.get('description', '')
+                                 and 'showing' in node.get('states', ())), None),
+                    'the selected desktop exposes its close shortcut to assistive technology')
+        capture(desk.session['display'], desk.session['xauthority'], run/'keyboard-close-workspace.png',
+                window=desk.session['host_window'])
+        send('key', 'Delete')
+        wait(lambda: overview() is None and workspace_ids() == ['3'] and window(first)['active'],
+             'closing the selected active desktop focuses the original window after it migrates')
+        assert window(first)['workspace'] == window(moved)['workspace'] == '3' and window(moved)['minimized']
+        send('key', 'Super_L+F9')
+        view = wait(overview, 'workspace overview reopens on the surviving desktop')
+        assert not view['can_close_workspace']
+        send('key', 'Page_Up', 'Delete')
+        key_released()
+        assert workspace_ids() == ['3'] and overview()['keyboard_workspace'] is None
+        record('keyboard close merges the active desktop and protects the last desktop', accessible_hint=hint['description'])
+        return
+
     choose = wait(lambda: a11y.find(CHOOSE_CLOSE, 'push button'), 'the compact panel exposes its close chooser')
     frame = a11y.node('Luma Overview', 'frame')['rect']
     x, y, width, height = choose['rect']
@@ -844,6 +897,7 @@ def main():
     compact.add_argument('--compact-application', action='store_true')
     compact.add_argument('--workspace-close', action='store_true')
     compact.add_argument('--background-workspace-close', action='store_true')
+    compact.add_argument('--keyboard-workspace-close', action='store_true')
     compact.add_argument('--close-window', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -858,6 +912,7 @@ def main():
     result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces,
                   workspace_close=args.workspace_close,
                   background_workspace_close=args.background_workspace_close,
+                  keyboard_workspace_close=args.keyboard_workspace_close,
                   close_window=args.close_window,
                   compact_application=args.compact_application, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
@@ -900,8 +955,8 @@ def main():
                         exercise_compact(desk, a11y, limit, record)
                     elif args.workspace_close:
                         exercise_close_workspace(desk, a11y, record)
-                    elif args.background_workspace_close:
-                        exercise_close_background_workspace(desk, a11y, record)
+                    elif args.background_workspace_close or args.keyboard_workspace_close:
+                        exercise_close_background_workspace(desk, a11y, record, keyboard=args.keyboard_workspace_close)
                     elif args.close_window:
                         exercise_close_window(desk, a11y, record)
                     else:

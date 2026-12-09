@@ -1150,6 +1150,33 @@ impl Luma {
         self.close_window_from_overview(&window, None);
     }
 
+    pub(crate) fn close_overview_workspace_selection(&mut self, event: KeyEvent) {
+        let Some(scene) = self
+            .overview
+            .scene
+            .as_mut()
+            .filter(|scene| scene.scope == Scope::Workspace && scene.press.is_none())
+        else {
+            return;
+        };
+        let Some(workspace) = scene.keyboard_workspace else {
+            return;
+        };
+        if !self.workspaces.contains(workspace) {
+            scene.keyboard_workspace = None;
+            self.overview_changed();
+            return;
+        }
+        if !self.workspaces.can_close() {
+            return;
+        }
+        scene.keyboard_workspace = None;
+        if workspace == self.workspaces.active {
+            self.note_input_focus_choice(event.gesture);
+        }
+        self.overview_panel_action(OverviewAction::CloseWorkspace(workspace));
+    }
+
     pub(crate) fn close_window_from_overview(
         &mut self,
         window: &Window,
