@@ -994,12 +994,20 @@ fn overview_elements(
         };
         fill(elements, id, pixels, border);
     }
+    let wallpaper = window_scene.windows.iter().rev().find(|window| {
+        !window_scene.omits(window) && state.wallpaper_output(window) == Some(&board.output)
+    });
+    let [red, green, blue] = [0.035, 0.044, 0.066];
+    let opacity = if wallpaper.is_some() { 0.7 } else { 1.0 };
     fill(
         elements,
         &board.background,
         clip,
-        [0.035, 0.044, 0.066, 1.0],
+        [red * opacity, green * opacity, blue * opacity, opacity],
     );
+    if let Some(wallpaper) = wallpaper {
+        append_window(state, wallpaper, logical, scale, clip, renderer, elements);
+    }
 }
 
 fn overview_workspace_badge(

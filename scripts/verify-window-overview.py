@@ -15,6 +15,7 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import dim_overview_wallpaper, filled, near
 from x11_test_client import X11Windows
 
 
@@ -168,7 +169,10 @@ def exercise(desk, backend, record):
                 actual[label] = colors
             if expect_empty:
                 x, y = point(expect_empty)
-                if image.getpixel((x, y)) != image.getpixel((10, 10)):
+                background = dim_overview_wallpaper(filled(image.size).getpixel((x, y)))
+                pixel = image.getpixel((x, y))
+                # Older sealed builds paint the same solid color across the overview.
+                if pixel != image.getpixel((10, 10)) and not near(pixel, background, tolerance=3):
                     return None
             return actual
         return wait(expected_frame, 'actual composited pixels for '+name)
@@ -1328,7 +1332,8 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'shell/Shell.qml',
                *[ROOT/'scripts'/name for name in ('validation_remote.py', 'validation_dock.py',
-                  'verify-session-profile.py', 'run-session.py', 'capture.py', 'x11_test_client.py')],
+                  'verify-session-profile.py', 'run-session.py', 'capture.py', 'x11_test_client.py',
+                  'validation_wallpaper.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], gpu_validation=False,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',

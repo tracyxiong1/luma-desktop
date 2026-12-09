@@ -15,7 +15,9 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_wallpaper import dim_overview_wallpaper, near
 
 ROOT = Path(__file__).resolve().parents[1]
 DUAL = runpy.run_path(str(ROOT/'scripts/verify-dual-wallpaper.py'))
@@ -47,21 +49,44 @@ def pattern(path, colors):
     path.chmod(0o600)
 
 
-def capture_pixels(desk, path, rectangles):
+def capture_pixels(desk, path, rectangles, points=POINTS):
     s = desk.session
     frame = capture(s['display'], s['xauthority'], path, s['host_window'])
     return [[frame.getpixel((round(x+width*nx), round(y+height*ny)))[:3]
-             for nx, ny in POINTS] for x, y, width, height in rectangles]
+             for nx, ny in points] for x, y, width, height in rectangles]
+
+
+def output_areas(desk):
+    outputs = {o['name']: o for o in desk.state()['outputs']}
+    return [(o['x'], o['y'], o['width'], o['height']) for o in (outputs[PRIMARY], outputs[SECONDARY])]
 
 
 def desktop_pixels(desk, name, left, right):
     DUAL['expose'](desk)
     def painted():
-        outputs = {o['name']: o for o in desk.state()['outputs']}
-        areas = [(o['x'], o['y'], o['width'], o['height']) for o in (outputs[PRIMARY], outputs[SECONDARY])]
-        actual = capture_pixels(desk, desk.run/(name+'.png'), areas)
+        actual = capture_pixels(desk, desk.run/(name+'.png'), output_areas(desk))
         return actual if actual == [left, right] else None
     return wait(painted, 'actual desktop pixels for '+name)
+
+
+def overview_pixels(desk, name, wallpaper, *, application=False, points=POINTS):
+    expected = [[dim_overview_wallpaper(rgb) for rgb in output] for output in wallpaper]
+    scope = 'application' if application else 'workspace'
+    desk.send('key', 'Super_L+F10' if application else 'Super_L+F9')
+    wait(lambda: (view := desk.state().get('overview')) and view['scope'] == scope,
+         f'{scope} overview opens on both displays')
+
+    def painted():
+        actual = capture_pixels(desk, desk.run/(name+'.png'), output_areas(desk), points)
+        if all(near(actual_pixel, expected_pixel, tolerance=2)
+               for actual_output, expected_output in zip(actual, expected, strict=True)
+               for actual_pixel, expected_pixel in zip(actual_output, expected_output, strict=True)):
+            return actual
+
+    pixels = wait(painted, f'{scope} overview dims each display’s wallpaper')
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.state().get('overview'), 'Escape closes the overview')
+    return pixels
 
 
 def settings_page(desk, target):
@@ -116,6 +141,7 @@ def preview(desk, name, target, colors, placement):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='wallpaper-fit-', dir=ROOT/'.local/verification'))
@@ -134,9 +160,10 @@ def main():
     image_digests = [digest(path) for path in (left, right)]
     product_sources = ('settings/Wallpaper.qml', 'shell/WallpaperWindow.qml',
                        'ui/Luma/WallpaperImage.qml', 'ui/Luma/qmldir',
-                       'scripts/wallpaper.py', 'scripts/profile_record.py')
+                       'scripts/wallpaper.py', 'scripts/profile_record.py',
+                       'crates/luma-compositor/src/winit/render.rs', 'crates/luma-compositor/src/window_layout.rs')
     harness_sources = ('scripts/verify-wallpaper.py', 'scripts/verify-dual-wallpaper.py',
-                       'scripts/verify-wallpaper-fit.py')
+                       'scripts/verify-wallpaper-fit.py', 'scripts/validation_wallpaper.py')
     result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
@@ -152,7 +179,7 @@ def main():
     flags = ('--with-virtual-dual-output',)
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
-    product, launch = ROOT, HELPERS.launch
+    product, bundle, launch = ROOT, None, HELPERS.launch
     try:
         if args.installed_bundle:
             store, bundle_name = args.installed_bundle
@@ -160,11 +187,13 @@ def main():
             product, bundle, launch = HELPERS.installed_launch(store, bundle_name)
             result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
             release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        flags += ('--profile', bundle['profile'] if bundle else args.profile)
         result['sources'] = {path: digest(product/path) for path in product_sources}
         result['sources'].update({path: digest(ROOT/path) for path in harness_sources})
 
         run = base/'edit'
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=flags) as (_, session):
+            result['running_core_sha256'] = session['compositor_build']['sha256']
             if args.installed_bundle:
                 release_checks['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
@@ -174,6 +203,8 @@ def main():
                     values = desktop_pixels(desk, 'legacy-fill', expected(COLORS, 'fill'), expected(OTHER, 'fill'))
                     assert not left_fit.exists() and not right_fit.exists()
                     record('existing profile images render with Fill and require no migration', pixels=values)
+                    overview = overview_pixels(desk, 'workspace-overview-wallpaper', values)
+                    record('the empty workspace overview dims the actual wallpaper on each display', pixels=overview)
 
                     set_fit(desk, PRIMARY, 'fit')
                     if args.installed_bundle:
@@ -188,10 +219,24 @@ def main():
                     set_fit(desk, SECONDARY, 'stretch')
                     painted = preview(desk, 'secondary-stretch-preview', SECONDARY, OTHER, 'stretch')
                     persist(right_fit, 'stretch')
+                    settings = desk.window(WALLPAPER.SETTINGS)['id']
                     values = desktop_pixels(desk, 'different-modes', expected(COLORS, 'fit'), expected(OTHER, 'stretch'))
                     assert [digest(path) for path in (left, right)] == image_digests
                     record('the secondary image stretches independently without rewriting either image',
                            pixels=values, preview=painted)
+
+                    edges = ((.02, .06), (.98, .06))
+                    wallpaper = capture_pixels(desk, run/'desktop-wallpaper-edges.png', output_areas(desk), edges)
+                    activate_window_menu(desk.control, run, settings, desk.send)
+                    activate_window_menu(desk.control, run, settings, desk.send, operation='fullscreen')
+                    wait(lambda: desk.window(WALLPAPER.SETTINGS)['fullscreen'], 'the original Settings window is fullscreen')
+                    overview = overview_pixels(desk, 'fullscreen-application-overview-wallpaper', wallpaper,
+                                               application=True, points=edges)
+                    assert desk.window(WALLPAPER.SETTINGS)['fullscreen'] and desk.window(WALLPAPER.SETTINGS)['active']
+                    activate_window_menu(desk.control, run, settings, desk.send, operation='unfullscreen')
+                    wait(lambda: not desk.window(WALLPAPER.SETTINGS)['fullscreen'], 'the original Settings window leaves fullscreen')
+                    record('the application overview uses each wallpaper from fullscreen and restores the same window',
+                           pixels=overview)
 
                     settings_page(desk, SECONDARY)
                     write_private_json(right_fit, {'version': 1, 'fit': ['invalid']})

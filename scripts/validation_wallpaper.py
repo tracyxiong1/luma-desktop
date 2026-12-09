@@ -19,6 +19,11 @@ def near(actual, expected, tolerance=PIXEL_TOLERANCE):
     return actual is not None and all(abs(a - b) <= tolerance for a, b in zip(actual, expected, strict=True))
 
 
+def dim_overview_wallpaper(rgb):
+    return tuple(round(channel * .3 + base * 255 * .7)
+                 for channel, base in zip(rgb, (0.035, 0.044, 0.066), strict=True))
+
+
 def crop_delta(frame, box):
     expected = filled(frame.size).crop(box)
     bounds = ImageChops.difference(frame.crop(box), expected).getextrema()

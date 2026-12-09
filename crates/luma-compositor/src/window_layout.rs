@@ -1859,6 +1859,7 @@ impl Luma {
                 self.is_window_descendant(window, full)
                     || fullscreen_dock
                     || exposed_menu_bar
+                    || (self.overview.scene.is_some() && self.is_wallpaper(window))
                     || self.is_content_dialog(window)
                     || self.is_trusted_portal_window(window)
                     || ((self.switcher.active || self.dock_keyboard_active())
