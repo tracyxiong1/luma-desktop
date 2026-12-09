@@ -61,6 +61,14 @@ addEventListener('resize', report);
     area = resize(*sizes[0])
     install_chrome(desk, home, browser, page.as_uri())
     original = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+    executable = Path('/proc', str(original['pid']), 'exe')
+    browser_binary = Path(browser).resolve(strict=True).with_name('chrome').resolve(strict=True)
+    assert executable.samefile(browser_binary), f'Chrome launched {executable.readlink()} instead of {browser_binary}'
+    with executable.open('rb') as stream:
+        result['browser_executable'] = {
+            'path': str(browser_binary),
+            'sha256': hashlib.file_digest(stream, 'sha256').hexdigest(),
+        }
     activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
     toolbar_height = None
     result['samples'] = []
