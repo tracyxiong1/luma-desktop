@@ -443,9 +443,11 @@ def main():
             # GTK's CSD resize input border sits just outside the xdg geometry.
             edge = -2 if args.backend == 'x11' else 2
             sx, sy = start['x'] + start['width'] + edge, start['y'] + start['height'] + edge
-            ev('mousemove', sx, sy, 'mousedown', 1, 'sleep', .15, 'mousemove', sx + 80, sy + 40,
+            # End beyond the Notes window's alignment range to measure free resizing.
+            dx, dy = 80, 112
+            ev('mousemove', sx, sy, 'mousedown', 1, 'sleep', .15, 'mousemove', sx + dx, sy + dy,
                'sleep', .2, 'mouseup', 1)
-            wait(lambda: parent()['width'] == start['width'] + 80 and parent()['height'] == start['height'] + 40,
+            wait(lambda: parent()['width'] == start['width'] + dx and parent()['height'] == start['height'] + dy,
                  'native GTK CSD resize')
             record('GTK native CSD resize remains functional', before=[start['width'], start['height']],
                    after=[parent()['width'], parent()['height']])
