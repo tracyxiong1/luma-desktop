@@ -1020,7 +1020,9 @@ def orca_session(root, playwright, record, result, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
-    parser.add_argument('--bundle-store', type=Path, help='test the selected sealed release')
+    store = parser.add_mutually_exclusive_group()
+    store.add_argument('--bundle-store', type=Path, help='test the selected sealed release')
+    store.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), help='test a sealed release')
     parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
@@ -1039,6 +1041,15 @@ def main():
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
+    if args.installed_bundle:
+        if args.bundle:
+            parser.error('--bundle is supplied by --installed-bundle')
+        store_path, bundle_name = args.installed_bundle
+        try:
+            args.bundle = version_name(bundle_name)
+        except ValueError as error:
+            parser.error(str(error))
+        args.bundle_store = Path(store_path)
     if (args.firefox_executable or args.graphics_fault or args.savefiles or args.overview or args.voice
             or args.expect_audio_profile or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
             or args.audio_delay_ms) and not args.orca_runtime:

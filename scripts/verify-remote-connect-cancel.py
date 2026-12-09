@@ -1088,7 +1088,10 @@ def reconnect_during_shell_restart(desk, browser, proxy, link, result, *, produc
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--firefox', action='store_true')
+    browser_choice = parser.add_mutually_exclusive_group()
+    browser_choice.add_argument('--firefox', action='store_true')
+    browser_choice.add_argument('--firefox-executable', type=Path,
+                                help='use the selected Playwright-compatible Firefox binary')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--paused-exporter', action='store_true',
@@ -1112,7 +1115,8 @@ def main():
     cases.add_argument('--offline-lock', action='store_true',
                        help='reconnect and authenticate after the session locks while disconnected')
     args = parser.parse_args()
-    if args.browser_crash and args.firefox:
+    firefox = args.firefox or args.firefox_executable is not None
+    if args.browser_crash and firefox:
         parser.error('--browser-crash requires the owned Chromium process')
     base = Path(tempfile.mkdtemp(prefix='remote-connect-cancel-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -1165,7 +1169,8 @@ def main():
             try:
                 fractional = args.offline_resize or args.preedit_loss
                 size = (960, 740) if fractional else (520, 520)
-                browser = BrowserFixture(run, playwright, size=size, firefox=args.firefox,
+                browser = BrowserFixture(run, playwright, size=size, firefox=firefox,
+                                         firefox_executable=args.firefox_executable,
                                          device_scale_factor=1.5 if fractional else 1)
                 result['browser'] = browser.browser.version
                 desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
