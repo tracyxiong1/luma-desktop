@@ -284,7 +284,7 @@ scripts/releasectl.py stage desktop-chromium --chromium-build "$chromium_src/out
 scripts/releasectl.py launch --bundle desktop-chromium -- --with-portal
 ```
 
-如果新版本沿用同一份 Chromium 运行时锁，可直接从已安装的封存包复制经过校验的浏览器运行时。这个入口无需 Chromium 源码、GN 输出目录或再次精简符号。新版本拥有独立的运行时副本，可以单独启动、导出和回退。
+如果新版本沿用同一份 Chromium 运行时锁，可直接从已安装的封存包复用经过校验的浏览器运行时。同一文件系统上的只读运行时文件使用硬链接，文件系统不支持时复制。每个版本保留完整的文件路径和内容校验，可以独立启动、导出和回退。导出的归档包含全部运行时文件。这个入口无需 Chromium 源码、GN 输出目录或再次精简符号。
 
 ```bash
 scripts/releasectl.py stage desktop-next --revision HEAD --chromium-from desktop-chromium

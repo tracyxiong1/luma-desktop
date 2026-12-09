@@ -2,6 +2,7 @@
 """Build and select versioned, user-local Luma desktop bundles."""
 import argparse
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import hashlib
 import json
@@ -583,7 +584,7 @@ def fingerprint(directory, *, seal=False):
             dirs.append(path)
             entry = ['directory', mode & ~0o222 if seal else mode]
         elif stat.S_ISREG(info.st_mode):
-            if seal:
+            if seal and mode & 0o222:
                 mode &= ~0o222
                 path.chmod(mode)
             with path.open('rb') as file:
@@ -670,6 +671,18 @@ def prepare_chromium(candidate, build, lock, work):
         strip_chromium_runtime(runtime, strip, work)
     if fingerprint(runtime, seal=True) != lock['payload']:
         raise ValueError('Chromium runtime contents differ from the selected revision lock')
+
+
+def copy_sealed_chromium_file(source, destination):
+    mode = os.stat(source, follow_symlinks=False).st_mode
+    if stat.S_ISREG(mode) and not mode & 0o222:
+        try:
+            os.link(source, destination, follow_symlinks=False)
+            return destination
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EMLINK, errno.EOPNOTSUPP, errno.EPERM, errno.EACCES):
+                raise
+    return shutil.copy2(source, destination, follow_symlinks=False)
 
 
 class Releases:
@@ -773,7 +786,7 @@ class Releases:
                 prepare_runtime(candidate, work)
                 if runtime_source is not None:
                     runtime = candidate/CHROMIUM_RUNTIME
-                    shutil.copytree(runtime_source, runtime, symlinks=True)
+                    shutil.copytree(runtime_source, runtime, symlinks=True, copy_function=copy_sealed_chromium_file)
                     if fingerprint(runtime, seal=True) != chromium['payload']:
                         raise ValueError(f'Chromium contents copied from {chromium_from} differ from the runtime lock')
                     reader.close()

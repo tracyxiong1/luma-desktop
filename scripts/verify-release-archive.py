@@ -2,6 +2,7 @@
 """Transfer sealed releases to an independent store through the public CLI."""
 import argparse
 from contextlib import ExitStack
+import errno
 import fcntl
 import hashlib
 import io
@@ -9,11 +10,15 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import stat
 import subprocess
 import tarfile
 import tempfile
+from unittest.mock import patch
 
+from release_archive import pack, unpack
+from releasectl import copy_sealed_chromium_file, fingerprint, remove_worktree
 from validation import wait
 
 
@@ -51,6 +56,33 @@ def fixture(path, entries):
                 member.linkname = value
                 archive.addfile(member)
     return sha(path)
+
+
+def verify_shared_chromium_files(base):
+    source, target, restored = (base/name for name in ('chromium-source', 'chromium-target', 'chromium-restored'))
+    source.mkdir()
+    chrome = source/'chrome'
+    chrome.write_bytes(b'locked executable')
+    chrome.chmod(0o755)
+    (source/'helper').symlink_to('chrome')
+    expected = fingerprint(source, seal=True)
+    shutil.copytree(source, target, symlinks=True, copy_function=copy_sealed_chromium_file)
+    assert (target/'chrome').samefile(chrome) and (target/'helper').is_symlink()
+    assert fingerprint(target, seal=True) == fingerprint(source) == expected
+
+    with patch('releasectl.os.link', side_effect=OSError(errno.EXDEV, 'different device')):
+        copied = Path(copy_sealed_chromium_file(chrome, base/'cross-device'))
+    assert not copied.samefile(chrome) and sha(copied) == sha(chrome)
+    assert copied.stat().st_mode == chrome.stat().st_mode
+
+    archive = base/'linked-chromium.tar.gz'
+    with archive.open('wb') as output:
+        pack(target, output)
+    remove_worktree(source)
+    assert fingerprint(target) == expected and os.access(target/'chrome', os.X_OK)
+    restored.mkdir()
+    unpack(archive, sha(archive), restored)
+    assert fingerprint(restored) == expected and not (restored/'chrome').samefile(target/'chrome')
 
 
 def verify_install_recovery(archive):
@@ -255,6 +287,8 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **detail))
 
     try:
+        verify_shared_chromium_files(base)
+        record('readonly runtime files share storage, survive source removal and unpack as independent files')
         prior = command(source, 'status')
         blank = command(target, 'status')
         packages = {}
