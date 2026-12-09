@@ -128,7 +128,7 @@ def main():
             store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
             product, bundle = releases.validate(bundle_name)
-            for script in ('scripts/run-session.py', 'scripts/run-session.sh'):
+            for script in ('scripts/run-session.py', 'scripts/run-session.sh', 'scripts/portal_backend.py'):
                 source_paths[script] = product / script
             result['bundle_commit'] = bundle['commit']
             result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
