@@ -20,6 +20,7 @@ const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
 const STATUS_HEIGHT: i32 = 62;
 const COMPACT_STATUS_HEIGHT: i32 = 48;
+const WORKSPACE_CAPTION_ROW_EXTRA: i32 = 16;
 const SHORT_OUTPUT_HEIGHT: i32 = 320;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
 const KEY_HOME: u32 = 110;
@@ -35,6 +36,7 @@ struct StatusLayout {
     size: Size<i32, Logical>,
     columns: i32,
     page_size: i32,
+    caption_row: bool,
 }
 
 fn status_layout(output: Size<i32, Logical>, workspaces: usize) -> StatusLayout {
@@ -42,15 +44,17 @@ fn status_layout(output: Size<i32, Logical>, workspaces: usize) -> StatusLayout 
     let columns = ((width - 32) / WORKSPACE_BUTTON_PITCH).max(1);
     let rows = workspaces.div_ceil(columns as usize) as i32;
     let paged = rows > 1 && columns > 2 && output.h < SHORT_OUTPUT_HEIGHT;
+    let caption_row = width <= 300 && workspaces > 0;
     let height = if paged {
         COMPACT_STATUS_HEIGHT + WORKSPACE_BUTTON_PITCH
     } else {
         STATUS_HEIGHT + rows * WORKSPACE_BUTTON_PITCH
     };
     StatusLayout {
-        size: (width, height).into(),
+        size: (width, height + if caption_row { WORKSPACE_CAPTION_ROW_EXTRA } else { 0 }).into(),
         columns,
         page_size: if paged { columns - 2 } else { 0 },
+        caption_row,
     }
 }
 
@@ -1411,6 +1415,7 @@ impl Luma {
             "can_create_workspace":scene.scope == Scope::Workspace && self.workspaces.can_create(),
             "can_close_workspace":scene.scope == Scope::Workspace && self.workspaces.can_close(),
             "workspace_columns":layout.columns, "workspace_page_size":layout.page_size,
+            "caption_row":layout.caption_row,
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
     }

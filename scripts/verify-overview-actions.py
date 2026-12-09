@@ -567,6 +567,25 @@ def exercise_compact(desk, a11y, limit, record):
     last = f'Switch to workspace {limit}'
     names = [first, *(f'Switch to workspace {index}' for index in range(2, limit+1))]
 
+    def compact_caption():
+        title = ((desk.state().get('overview') or {}).get('selection') or {}).get('name')
+        nodes = a11y.snapshot()
+        frame = next((node for node in nodes if node.get('name') == 'Luma Overview' and node.get('role') == 'frame'), None)
+        close = next((node for node in nodes if node.get('name') == CLOSE_WINDOW and 'showing' in node['states']), None)
+        caption = next((node for node in nodes if title and title in node.get('name', '')
+                        and 'Window overview' in node.get('name', '')
+                        and 'showing' in node['states']), None)
+        if not (frame and close and caption):
+            return None
+        x, y, width, height = frame['rect']
+        cx, cy, cw, ch = caption['rect']
+        if cw >= width / 2 and x <= cx < cx + cw <= x + width and y <= cy < cy + ch <= close['rect'][1] <= y + height:
+            return dict(frame=frame['rect'], caption=caption['rect'], close=close['rect'], title=title)
+        return None
+
+    caption_layout = wait(compact_caption, 'the selected title spans its own readable line above the controls')
+    record('compact workspace overview gives the selected window title a separate line', layout=caption_layout)
+
     def grid(rows, labels=names, paged=False):
         nodes = a11y.snapshot()
         frame = next((node for node in nodes if node.get('name') == 'Luma Overview' and node.get('role') == 'frame'), None)
@@ -631,7 +650,8 @@ def exercise_compact(desk, a11y, limit, record):
         return grid(1, labels, paged=True)
 
     initial = wait(lambda: page(0), 'the short overview shows the first page of workspace controls')
-    assert initial['panel'][3] == 80 and previous_page not in initial['enabled']
+    assert initial['panel'][3] == 96 and previous_page not in initial['enabled']
+    short_caption = wait(compact_caption, 'the title remains above the controls in paged overview')
     if desk.remote:
         a11y.press(next_page, 'push button')
         assert page(0), 'unavailable native AT does not navigate the remote panel'
@@ -720,7 +740,7 @@ def exercise_compact(desk, a11y, limit, record):
     desk.send('key', 'Super_L+F9')
     reopened = wait(lambda: page(2, active=limit), 'reopening lands on the current desktop page')
     record('the short panel pages through workspaces and reopens on the active workspace page',
-           first=initial, last=final_page, reopened=reopened)
+           first=initial, last=final_page, reopened=reopened, caption=short_caption)
 
 
 def main():

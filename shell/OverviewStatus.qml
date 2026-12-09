@@ -41,6 +41,7 @@ Window {
     property int workspacePage: 0
     property bool choosingWorkspaceToClose: false
     readonly property bool compactWorkspaceControls: model.scope === "workspace" && width <= 300
+    readonly property bool separateCaption: !!model.caption_row
     readonly property int workspacePageSize: model.workspace_page_size || 0
     readonly property int workspacePages: workspacePageSize ? Math.ceil(workspaceIds.length / workspacePageSize) : 1
     readonly property var displayedWorkspaces: workspacePageSize
@@ -112,7 +113,7 @@ Window {
         focusPolicy: Qt.NoFocus
         Layout.preferredWidth: operation === "activate" ? (status.compactWorkspaceControls ? 44 : 54)
             : status.compactWorkspaceControls ? 26 : 34
-        Layout.preferredHeight: 34
+        Layout.preferredHeight: status.separateCaption ? 30 : 34
         function cancelPress() {
             if (handle.length) status.bridge.cancelSwitcherPreview(handle)
             handle = ""
@@ -160,52 +161,67 @@ Window {
         color: theme.tokens.colors.panel
         border.color: theme.tokens.colors.border
         ColumnLayout {
+            parent: status.separateCaption ? captionRow : captionInline
+            anchors.fill: parent
+            spacing: 0
+            Label {
+                id: summary
+                Layout.fillWidth: true
+                visible: !status.separateCaption
+                text: status.workspaceText && summaryMetrics.advanceWidth > width
+                    ? status.workspaceText : summaryMetrics.text
+                textFormat: Text.PlainText
+                color: theme.tokens.colors.muted
+                font.pixelSize: theme.tokens.font.caption
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
+            TextMetrics {
+                id: summaryMetrics
+                font: summary.font
+                text: status.choosingWorkspaceToClose ? qsTr("Choose a workspace to close")
+                    : status.details ? status.scopeName + " · " + status.details : status.scopeName
+            }
+            Label {
+                id: caption
+                Layout.fillWidth: true
+                visible: status.captionVisible
+                text: status.separateCaption && status.choosingWorkspaceToClose
+                    ? qsTr("Choose a workspace to close") : status.publishedName
+                textFormat: Text.PlainText
+                color: theme.tokens.colors.text
+                font.pixelSize: theme.tokens.font.subtitle
+                elide: Text.ElideRight
+                Accessible.name: status.publishedAnnouncement
+                Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
+                Accessible.description: status.selection && status.selection.can_close
+                    ? qsTr("Press Super+W to close the selected window.") : ""
+                Accessible.focusable: false
+            }
+        }
+        ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: theme.tokens.space.lg
             anchors.rightMargin: theme.tokens.space.lg
             anchors.topMargin: theme.tokens.space.xs
             anchors.bottomMargin: theme.tokens.space.xs
             spacing: theme.tokens.space.xs
+            Item {
+                id: captionRow
+                visible: status.separateCaption
+                Layout.fillWidth: true
+                Layout.preferredHeight: theme.tokens.space.panel
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: status.compactWorkspaceControls ? theme.tokens.space.xxs : theme.tokens.space.xs
-                ColumnLayout {
+                Item {
+                    id: captionInline
+                    visible: !status.separateCaption
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     Layout.minimumWidth: 0
-                    spacing: 0
-                    Label {
-                        id: summary
-                        Layout.fillWidth: true
-                        text: status.workspaceText && summaryMetrics.advanceWidth > width
-                            ? status.workspaceText : summaryMetrics.text
-                        textFormat: Text.PlainText
-                        color: theme.tokens.colors.muted
-                        font.pixelSize: theme.tokens.font.caption
-                        elide: Text.ElideRight
-                        Accessible.ignored: true
-                    }
-                    TextMetrics {
-                        id: summaryMetrics
-                        font: summary.font
-                        text: status.choosingWorkspaceToClose ? qsTr("Choose a workspace to close")
-                            : status.details ? status.scopeName + " · " + status.details : status.scopeName
-                    }
-                    Label {
-                        id: caption
-                        Layout.fillWidth: true
-                        visible: status.captionVisible
-                        text: status.publishedName
-                        textFormat: Text.PlainText
-                        color: theme.tokens.colors.text
-                        font.pixelSize: theme.tokens.font.subtitle
-                        elide: Text.ElideRight
-                        Accessible.name: status.publishedAnnouncement
-                        Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-                        Accessible.description: status.selection && status.selection.can_close
-                            ? qsTr("Press Super+W to close the selected window.") : ""
-                        Accessible.focusable: false
-                    }
                 }
                 OverviewButton {
                     text: "‹"
@@ -263,7 +279,7 @@ Window {
                     text: status.choosingWorkspaceToClose ? "✓" : "…"
                     focusPolicy: Qt.NoFocus
                     Layout.preferredWidth: 28
-                    Layout.preferredHeight: 34
+                    Layout.preferredHeight: status.separateCaption ? 30 : 34
                     visible: status.model.scope === "workspace" && !!status.model.can_close_workspace
                     enabled: status.publishedRevision.length > 0
                     Accessible.name: status.choosingWorkspaceToClose ? qsTr("Cancel choosing a workspace")
