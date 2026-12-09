@@ -286,7 +286,7 @@ scripts/releasectl.py launch --bundle desktop-chromium -- --with-portal
 
 如果新版本沿用同一份 Chromium 运行时锁，可直接从已安装的封存包复用经过校验的浏览器运行时。同一文件系统上的只读运行时文件使用硬链接，文件系统不支持时复制。每个版本保留完整的文件路径和内容校验，可以独立启动、导出和回退。导出的归档包含全部运行时文件。这个入口无需 Chromium 源码、GN 输出目录或再次精简符号。[Chromium 运行时复用验证](docs/verification/2026-12-09-shared-chromium-runtime-ccc07ae.md)
 
-用 `--chromium-from` 装配时，构建结束后还会核对其余运行时文件。与来源包内容和封存权限相同的只读文件共享存储，更新过的文件按新版本封存。
+用 `--chromium-from` 装配时，构建结束后还会核对其余运行时文件。与来源包内容和封存权限相同的只读文件共享存储，更新过的文件按新版本封存。[桌面运行时复用验证](docs/verification/2026-12-09-shared-release-runtime-ad7d926.md)
 
 ```bash
 scripts/releasectl.py stage desktop-next --revision HEAD --chromium-from desktop-chromium
