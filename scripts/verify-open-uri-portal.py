@@ -261,7 +261,8 @@ def clear_link_defaults(settings, base, opened, record):
     record('Clear Override removes both web defaults together and clears email separately without editing inherited settings')
 
 
-async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *, scheme_lookup=False):
+async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
+                   scheme_lookup=False, upstream_evidence=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -301,6 +302,10 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         window = wait(lambda: next((item for item in desk.state()['windows']
             if item['app_id'] == app_id and item['pid'] == value['pid'] and item['mapped']
             and item['visible'] and item['buffer']), None), 'actual Wayland handler window')
+        if upstream_evidence is not None:
+            upstream_evidence['deliveries'].append(dict(uri=uri, app_id=app_id, pid=value['pid'],
+                window_id=window['id'], launch_instance_generation=window.get('launch_instance_generation')))
+            return
         assert wait(lambda: any(app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
                                 for app in desk.state()['applications']), 'worker-owned application window')
 
@@ -554,30 +559,36 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         assert len(opened()) == 2
         record('explicit user cancellation leaves the original URI unopened')
 
-        assert await response(await open_uri('luma-fail:broken')) == [2, {}]
+        broken = await response(await open_uri('luma-fail:broken'))
         assert len(opened()) == 2
-        record('an executable whose real exec fails returns a standard unsuccessful response')
+        if upstream_evidence is not None:
+            upstream_evidence['broken_handler_response'] = broken
+            record(f'the isolated broken handler received response {broken[0]}')
+        else:
+            assert broken == [2, {}]
+            record('an executable whose real exec fails returns a standard unsuccessful response')
 
-        supervisor = desk.session['session_pid']
-        pidfd = os.pidfd_open(supervisor)
-        try:
-            signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+            supervisor = desk.session['session_pid']
+            pidfd = os.pidfd_open(supervisor)
             try:
-                stat = Path('/proc', str(supervisor), 'stat')
-                wait(lambda: stat.read_text().rsplit(') ', 1)[1][0] == 'T', 'original worker has stopped')
-                assert await response(await open_uri('https://example.invalid/expired')) == [2, {}]
+                signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+                try:
+                    stat = Path('/proc', str(supervisor), 'stat')
+                    wait(lambda: stat.read_text().rsplit(') ', 1)[1][0] == 'T', 'original worker has stopped')
+                    assert await response(await open_uri('https://example.invalid/expired')) == [2, {}]
+                finally:
+                    signal.pidfd_send_signal(pidfd, signal.SIGCONT)
             finally:
-                signal.pidfd_send_signal(pidfd, signal.SIGCONT)
-        finally:
-            os.close(pidfd)
-        log = desk.run/'application-authority.jsonl'
-        wait(lambda: 'Invalid or expired portal launch' in log.read_text(), 'resumed worker rejects the expired request')
-        assert len(opened()) == 2
+                os.close(pidfd)
+            log = desk.run/'application-authority.jsonl'
+            wait(lambda: 'Invalid or expired portal launch' in log.read_text(), 'resumed worker rejects the expired request')
+            assert len(opened()) == 2
         recovered = 'https://example.invalid/after-timeout'
         assert await response(await open_uri(recovered)) == [0, {}]
         recipient(APP_A, recovered)
         assert len(opened()) == 3
-        record('the real stalled worker rejects the expired original and a subsequent request launches normally')
+        record('a request after the failed executable launches normally' if upstream_evidence is not None else
+               'the real stalled worker rejects the expired original and a subsequent request launches normally')
         if web_default:
             original, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                           'GetNameOwner', 's', [frontend])
@@ -630,12 +641,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--upstream-portal', action='store_true',
+                        help='run stock Portal and record launch ownership and failure-response differences')
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.upstream_portal and (args.installed_bundle or args.compact):
+        parser.error('--upstream-portal requires a workspace run outside the compact chooser check')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
@@ -653,7 +668,8 @@ def main():
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py',
              'dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
-    inputs = [Path(__file__), PROBE, ROOT/SCHEME_HANDLER_PATCH, *(ROOT/name for name in names)]
+    inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
+    inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
     if args.web_default:
         inputs.extend(ROOT/name for name in (
             'settings/Displays.qml', 'settings/DefaultApplications.qml', 'settings/default_applications.py',
@@ -663,6 +679,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
     compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
+    upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal else None
     def record(note):
         result['checks'].append(note)
         print(note, flush=True)
@@ -683,6 +700,8 @@ def main():
             }
         else:
             extra_args.extend(('--profile', args.profile))
+        if upstream is not None:
+            extra_args.append('--with-upstream-portal')
         install(profile, base, args.web_default, product=product)
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
@@ -690,6 +709,10 @@ def main():
             if bundle:
                 proof['verify_compositor'](session, product, bundle)
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
+            elif upstream is not None:
+                executable = Path('/proc', str(session['portal_frontend_pid']), 'exe')
+                with executable.open('rb') as binary:
+                    result['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -700,7 +723,8 @@ def main():
                             record('the real filtered caller and its read-only application identity were verified')
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
                                              args.web_default, compact_geometry,
-                                             scheme_lookup=(product/SCHEME_HANDLER_PATCH).is_file()))
+                                             scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
+                                             upstream_evidence=upstream))
                     finally:
                         if sandbox:
                             sandbox.close()
@@ -715,12 +739,20 @@ def main():
             assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
             result['sealed_after_run'] = True
             record('the real OpenURI frontend and compositor use the selected sealed bundle')
-        result['passed'] = True
+        if upstream is None:
+            result['passed'] = True
+        else:
+            upstream['behavior_checks_completed'] = True
+            upstream['application_service_ownership'] = all(
+                item['launch_instance_generation'] for item in upstream['deliveries'])
+            result['passed'] = upstream['application_service_ownership'] and upstream['broken_handler_response'] == [2, {}]
     except Exception:
         result['error'] = traceback.format_exc()
         raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    if not result['passed']:
+        raise SystemExit('OpenURI acceptance failed. See the upstream evidence in result.json.')
 
 
 if __name__ == '__main__':
