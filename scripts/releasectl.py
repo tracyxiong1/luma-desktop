@@ -34,6 +34,7 @@ REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
                     'portal-runtimes', 'portal-builds', 'portal-sandboxes')
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
                     'document-ocr', 'document-ocr-runtimes')
+TERMINAL_PACKAGES = 'dependencies/terminal-packages.sha256'
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 PYTHON_EXCLUSIONS = 'dependencies/desktop-python-exclusions.txt'
@@ -397,13 +398,15 @@ def python_runtime_ignore(source, exclusions, python_cache):
     return ignore
 
 
-def prepare_runtime(candidate, work):
+def prepare_runtime(candidate, work, *, stock_terminal=False):
     local = candidate/'.local'
     local.mkdir()
     runtime = ROOT/'.local'
     python_cache = shutil.ignore_patterns('__pycache__', '*.pyc')
     qt_override = os.environ.get(QT_RUNTIME_ENV)
     for name in REQUIRED_RUNTIME + OPTIONAL_RUNTIME:
+        if stock_terminal and name in ('terminal', 'terminal-ime'):
+            continue
         directory = Path(qt_override).expanduser() if name == 'qt-wayland' and qt_override else runtime/name
         if name in REQUIRED_RUNTIME or directory.is_dir():
             source = directory.resolve(strict=True)
@@ -428,6 +431,19 @@ def prepare_runtime(candidate, work):
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
         (local/name).symlink_to((runtime/name).resolve(strict=True), target_is_directory=True)
+
+
+def prepare_stock_terminal(candidate, work):
+    cache = ROOT/'.local/terminal-debs'
+    cache.mkdir(parents=True, exist_ok=True)
+    link = candidate/'.local/terminal-debs'
+    link.symlink_to(cache, target_is_directory=True)
+    try:
+        work.run(['bash', 'scripts/bootstrap-stock-terminal.sh'], cwd=candidate,
+                 env=bundle_environment(), check=True, stdout=sys.stderr)
+    finally:
+        link.unlink()
+    return dict(package_lock_sha256=hashlib.sha256((candidate/TERMINAL_PACKAGES).read_bytes()).hexdigest())
 
 
 def relocate_remote_audio(remote):
@@ -704,7 +720,8 @@ class Releases:
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
-              remote_exporter_build=None, with_stock_capture=False, work=None):
+              remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False,
+              work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -729,6 +746,7 @@ class Releases:
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
                     or (remote.get('capture') == 'stock') != with_stock_capture
                     or ('screencast' in manifest) != with_screen_cast
+                    or ('terminal' in manifest) != with_stock_terminal
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
@@ -751,7 +769,8 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
-                prepare_runtime(candidate, work)
+                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal)
+                terminal = prepare_stock_terminal(candidate, work) if with_stock_terminal else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = (prepare_remote(candidate, work, exporter, stock_capture=with_stock_capture)
                           if with_remote else None)
@@ -766,6 +785,8 @@ class Releases:
                 manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
                 if gtk3 is not None:
                     manifest['gtk3'] = gtk3
+                if terminal is not None:
+                    manifest['terminal'] = terminal
                 if remote is not None:
                     manifest['remote'] = remote
                 if screencast is not None:
@@ -824,6 +845,17 @@ class Releases:
                     or not os.access(browser, os.X_OK)
                     or manifest['chromium'] != json.loads((directory/CHROMIUM_LOCK).read_text())):
                 raise ValueError(f'Invalid bundled Chromium runtime: {name}')
+        if 'terminal' in manifest:
+            foot = directory/'.local/terminal/usr/bin/foot'
+            wrapper = directory/'.local/terminal/bin/foot'
+            package_lock = directory/TERMINAL_PACKAGES
+            if (os.path.lexists(directory/'.local/terminal-ime') or not package_lock.is_file()
+                    or any(path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK)
+                           for path in (foot, wrapper))
+                    or manifest['terminal'] != {
+                        'package_lock_sha256': hashlib.sha256(package_lock.read_bytes()).hexdigest(),
+                    }):
+                raise ValueError(f'Invalid bundled Debian Foot runtime: {name}')
         return manifest
 
     def bundle_directory(self, name):
@@ -1220,6 +1252,8 @@ def main():
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     stage.add_argument('--with-stock-capture', action='store_true',
                        help='stage Debian capture with Luma input instead of the legacy exporter')
+    stage.add_argument('--with-stock-terminal', action='store_true',
+                       help='stage the Debian Foot runtime')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
@@ -1265,7 +1299,8 @@ def main():
                                         with_screen_cast=args.with_screen_cast,
                                         without_gtk3=args.without_gtk3,
                                         remote_exporter_build=args.remote_exporter_build,
-                                        with_stock_capture=args.with_stock_capture, work=work)
+                                        with_stock_capture=args.with_stock_capture,
+                                        with_stock_terminal=args.with_stock_terminal, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():

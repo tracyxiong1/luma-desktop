@@ -347,6 +347,7 @@ def main():
     args = parser.parse_args()
     files_folder = args.files_folder or args.selected_folder
     product, launcher = ROOT, None
+    bundle = {}
     flags = ('--with-ime', '--profile', args.profile)
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -355,7 +356,7 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
         flags = ('--with-ime',)
-    foot = product/'.local/terminal-ime/foot'
+    foot = product/('.local/terminal/usr/bin/foot' if 'terminal' in bundle else '.local/terminal-ime/foot')
     base = ROOT/'.local/verification'/f'terminal-application-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -393,7 +394,7 @@ def main():
         print(name, flush=True)
 
     try:
-        assert foot.is_file(), 'Prepare the patched foot runtime before testing'
+        assert foot.is_file(), f'Expected the selected Foot executable at {foot}'
         environment = {'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}
         if args.selected_folder:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
