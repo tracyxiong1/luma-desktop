@@ -443,16 +443,7 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
     assert desk.leases[-1] == pointer_lease and notes()['text'] == '你好-fox'
     record('Firefox toolbar focus cancels a held Window menu click, and a fresh click confirms')
 
-    private_display = dict(os.environ, DISPLAY=desk.session['display'], XAUTHORITY=desk.session['xauthority'])
-
-    def x11_position(*command):
-        info = subprocess.check_output(['xdotool', *command], env=private_display, text=True, timeout=5)
-        fields = dict(line.split('=', 1) for line in info.splitlines() if '=' in line)
-        return int(fields['X']), int(fields['Y'])
-
-    host_x, host_y = x11_position('getwindowgeometry', '--shell', str(desk.session['host_window']))
-
-    def drag_to_fill():
+    def drag_to_fill(*, expect_hover=False):
         editor()
         header = pointer_center(shell_state()['top_panel']['window_button'])
         page.mouse.move(*header)
@@ -465,16 +456,12 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
         box = fill_geometry()
         position = pointer_center(box)
         page.mouse.move(*position, steps=3)
-
-        def reached_target():
-            x, y = x11_position('getmouselocation', '--shell')
-            scale = control.state()['state']['outputs'][0]['scale']
-            x, y = (x-host_x)/scale, (y-host_y)/scale
-            return (box['x'] <= x < box['x']+box['width'] and box['y'] <= y < box['y']+box['height']
-                    and window_menu()['pointer_gesture'] and held() == [0, 1])
+        if not expect_hover:
+            return
 
         try:
-            wait(reached_target, 'the original held header gesture reaches Fill in the private display')
+            wait(lambda: (menu := window_menu())['pointer_gesture'] and menu['focused_action'] == 'Fill'
+                 and held() == [0, 1], 'the original held header gesture focuses Fill in the desktop menu')
         except AssertionError:
             trace = dict(header=header, target=position, held=held(), menu=window_menu(),
                          browser_focus=page.evaluate('document.activeElement.tagName'),
@@ -482,7 +469,7 @@ def exercise_firefox(desk, browser, run, browser_home, record, *, encoding_prefe
             (run/'firefox-menu-drag-trace.json').write_text(json.dumps(trace,indent=2)+'\n')
             raise
 
-    drag_to_fill()
+    drag_to_fill(expect_hover=True)
     previous = shell_state()['window_actions']['last']
     page.locator('#fit').focus()
     wait_for_cancellation(previous)
