@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pause the owned IME to expose retiring grabs during GTK focus/reset."""
+import argparse
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import time
 import traceback
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window
 
@@ -17,17 +19,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
     run = ROOT / '.local/verification' / f"ime-transition-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'GTK3/Fcitx retiring grab, real XTest input, isolated software output', 'checks': []}
+    product, bundle = ROOT, None
+    launcher = [str(ROOT / 'scripts/run-session.sh')]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launcher = ['/usr/bin/python3', '-B', str(ROOT / 'scripts/releasectl.py'),
+                    '--store', str(releases.store), 'launch', '--bundle', name, '--']
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
     session = None
     paused = False
-    process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
+    process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk',
         '--with-ime', '--max-output-size', '3200x2400', '--output-dir', str(run)], stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, start_new_session=True, env=dict(os.environ, LUMA_GTK_SECOND_ENTRY='1'))
     try:
         wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
+        result['gtk3_runtime'] = session.get('gtk3_runtime')
+        if bundle:
+            executable = Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True)
+            assert executable == product / 'target' / bundle['profile'] / 'luma-compositor'
         def ev(*args):
             subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ,
                 DISPLAY=session['display'], XAUTHORITY=session['xauthority']), capture_output=True, check=True)
@@ -164,8 +182,13 @@ def main():
                 not Path(f'/proc/{pid}').exists() for pid in [session['session_pid'],session['compositor_pid'],
                 session['gtk_pid'],session['demo_pid'],session['shell_pid'],session['ime_pid'],*session['remote_pids']])
             result['passed'] = result.get('passed',False) and result['cleanup']
-        files = [*sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')), Path(__file__), ROOT / 'tests/clients/gtk_probe.py']
-        result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+        if bundle:
+            result['installed_bundle']['sealed_after_run'] = releases.validate(name) == (product, bundle)
+            result['passed'] = result.get('passed', False) and result['installed_bundle']['sealed_after_run']
+        files = [*sorted((product / 'crates/luma-compositor/src').rglob('*.rs')),
+                 product / 'tests/clients/gtk_probe.py']
+        result['source_sha256'] = {str(p.relative_to(product)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+        result['source_sha256'][str(Path(__file__).relative_to(ROOT))] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         run.mkdir(parents=True,exist_ok=True); (run / 'result.json').write_text(json.dumps(result,indent=2)+'\n')
         print(run,flush=True)
     if not result.get('passed'):
