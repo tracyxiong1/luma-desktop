@@ -154,7 +154,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 双屏时，也可在总览中按 **Super+Shift+↑**，或点按 **Move** 把所选窗口移到另一屏。按钮支持原生读屏操作，窄屏上显示为「↗」。移动后继续留在当前总览，工作区和焦点保持原位。[总览跨屏操作验收](docs/verification/2026-12-09-overview-display-controls-218ce7a.md)
 
-应用总览里其他工作区的窗口也能移屏。最小化窗口会保留原工作区和最小化状态，主动还原时才在目标屏幕显示。Dock 的逐窗菜单也可为最小化窗口选择 **Move to Other Display**。
+应用总览里其他工作区的窗口也能移屏。最小化窗口会保留原工作区和最小化状态，主动还原时才在目标屏幕显示。Dock 的逐窗菜单也可为最小化窗口选择 **Move to Other Display**。[后台窗口跨屏验收](docs/verification/2026-12-09-overview-hidden-display-2baf1b9.md)
 
 总览底部显示选中的窗口标题。Orca 可以读出标题、位置和最小化状态。按 Esc 返回原应用。[Orca 总览验证](docs/verification/2026-11-19-m2-overview-orca.md)
 
