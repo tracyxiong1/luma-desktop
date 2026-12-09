@@ -334,6 +334,8 @@ def session_options():
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
+    parser.add_argument("--with-upstream-portal", action="store_true",
+                        help="use the locked upstream portal frontend in this session")
     parser.add_argument("--with-screen-text", action="store_true",
                         help="enable local OCR of a user-approved screen selection; implies --with-portal")
     parser.add_argument("--with-screen-cast", action="store_true",
@@ -546,6 +548,8 @@ def launch_generation(parser, args, core_recovery=None):
         from portal_documents import namespace as document_namespace
         document_namespace()
         args.with_portal=True
+    if args.with_upstream_portal:
+        args.with_portal = True
     if args.remote_input_source is not None and not re.fullmatch(r'[0-9a-fA-F]{32}', args.remote_input_source):
         parser.error('--remote-input-source must be exactly 32 hexadecimal characters')
     if args.remote_exporter_build is not None and not args.with_remote:
@@ -1390,7 +1394,11 @@ def launch_generation(parser, args, core_recovery=None):
             from portal_frontend import environment as portal_environment
             from portal_frontend_build import verify as portal_frontend_binary
             portal_env,portal_prefix=portal_environment(env)
-            frontend_binary = portal_frontend_binary()
+            frontend_binary = portal_frontend_binary(upstream=args.with_upstream_portal)
+            if args.with_upstream_portal:
+                config_directory = Path(env['XDG_CONFIG_HOME'])/'xdg-desktop-portal'
+                config_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (config_directory/'portals.conf').write_text('[preferred]\ndefault=luma\n')
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
             portal_permission = PortalProcess('permission',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],

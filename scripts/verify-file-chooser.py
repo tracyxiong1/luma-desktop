@@ -80,7 +80,10 @@ def main():
     parser.add_argument('--compact', action='store_true', help='exercise narrow chooser layouts and reviews')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime.add_argument('--upstream-portal', action='store_true',
+                         help='use the locked original upstream frontend in a workspace session')
     args=parser.parse_args()
     if args.selection_speech:
         args.list_navigation = True
@@ -99,6 +102,8 @@ def main():
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*portal_files,*sorted((ROOT/'dependencies/portal').glob('*')),
         ROOT/'ui/tokens.json', ROOT/'scripts/appearance.py', *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py','output_observer.py')]]
+    if args.upstream_portal:
+        sources.append(ROOT/'scripts/portal_frontend_build.py')
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.selection_speech:
@@ -121,7 +126,9 @@ def main():
     display_paths={}
     bundle = None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
-    def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
+    def record(name, passed=True):
+        result['checks'].append(dict(name=name, passed=passed))
+        print(name if passed else 'FAIL: '+name, flush=True)
     try:
         if args.installed_bundle:
             from releasectl import Releases
@@ -139,6 +146,7 @@ def main():
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
         result['sources'] = {name: sha(path) for name, path in source_paths.items()}
         command += ['--with-portal', '--output-dir', str(desktop)]
+        if args.upstream_portal:command.append('--with-upstream-portal')
         if args.x11_parent:command.append('--with-x11')
         if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
@@ -155,6 +163,9 @@ def main():
             return (desktop/'session.json').exists()
         wait(ready,'private portal session',40);session=read(desktop/'session.json');result['core']=session['compositor_build'];result['qt']=session['qt_build']
         result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
+        if args.upstream_portal:
+            from portal_frontend_build import verify as verify_frontend
+            assert result['frontend_sha256'] == sha(verify_frontend(upstream=True))
         display_paths=display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
         if args.x11_parent:
             display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(session['xwayland_display']))))
@@ -850,19 +861,27 @@ def main():
             assert response(0)['uris'] == [hint.as_uri()]
             record('the directory picker also honors the public current_folder hint')
 
-            for ignored_hint in (b'../Source\0', os.fsencode(hint) + b'\0extra\0'):
-                request(current_folder=list(ignored_hint))
-                settled(home)
+            invalid_hints = {
+                'relative': b'../Source\0',
+                'embedded NUL': os.fsencode(hint) + b'\0extra\0',
+            }
+            result['invalid_hints'] = {}
+            for kind, path in invalid_hints.items():
+                request(current_folder=list(path))
+                start = Path(ui()['path'])
+                assert start in (home, hint), start
+                settled(start)
                 click('cancel')
                 response(1)
-            record('relative and malformed folder hints leave the chooser at its default location')
+                result['invalid_hints'][kind] = start == home
+                record(f'{kind} folder hints leave the chooser at its default location', start == home)
 
             reply = subprocess.run(['busctl', '--address='+session['dbus_address'], 'get-property',
                 'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
                 'org.freedesktop.portal.FileChooser', 'version'], capture_output=True, text=True, check=True)
-            assert reply.stdout.strip() == 'u 4'
-            result['filechooser_version'] = 4
-            record('the public frontend advertises FileChooser version 4 for clients that gate current_folder')
+            result['filechooser_version'] = int(reply.stdout.split()[1])
+            record('the public frontend advertises FileChooser version 4 for clients that gate current_folder',
+                   result['filechooser_version'] >= 4)
 
             source_folder = list(os.fsencode(folder) + b'\0')
             images = ['Image formats', [[1, 'image/*']]]
@@ -1847,7 +1866,7 @@ asyncio.run(probe())
                 record('actual backend SIGKILL retires the original chooser and a fresh request reaches the replacement behind the original frontend')
             if args.installed_bundle:
                 assert releases.validate(bundle_name)[1] == bundle
-            result['passed']=True
+            result['passed'] = all(check['passed'] for check in result['checks'])
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
         if session:
