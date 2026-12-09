@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 const SOURCE_ENV: &str = "LUMA_REMOTE_INPUT_SOURCE";
 const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
-const TERMINAL_KEY: u32 = 201;
+pub(crate) const TERMINAL_KEY: u32 = 201;
 const MAX_BROWSER_LEASE: usize = 64;
 
 /// Authority captured for one lease. Generations never wrap or reset.
@@ -65,6 +65,7 @@ struct Lease {
     browser_lease: String,
     previous_terminal: u64,
     expected_terminal: u64,
+    pointer_mask: u8,
 }
 
 /// Bounded state for one source, at most one owner, and its last lease.
@@ -76,6 +77,7 @@ struct Lease {
 pub struct RemoteInput {
     source_epoch: Option<String>,
     supervisor_required: bool,
+    control_delivery: bool,
     supervisor_expected_pid: Option<i32>,
     supervisor_peer_id: Option<u64>,
     phase: Phase,
@@ -106,6 +108,11 @@ impl RemoteInput {
         // supervisor, and later process reparenting cannot transfer authority.
         let parent_pid = rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get());
         let mut input = Self::configured(source, required, parent_pid)?;
+        input.control_delivery = match std::env::var("LUMA_REMOTE_INPUT_DELIVERY") {
+            Ok(value) if value == "control" && required => true,
+            Err(std::env::VarError::NotPresent) => false,
+            _ => return Err("invalid_remote_input_delivery"),
+        };
         input.layout_changes_enabled =
             required && std::env::var("LUMA_REMOTE_LAYOUT_CHANGES").as_deref() == Ok("1");
         Ok(input)
@@ -147,6 +154,18 @@ impl RemoteInput {
         self.source_epoch.is_some()
     }
 
+    pub(crate) fn uses_control_events(&self) -> bool {
+        self.control_delivery
+    }
+
+    pub(crate) fn set_control_pointer_mask(&mut self, mask: u8) -> u8 {
+        let lease = self
+            .lease
+            .as_mut()
+            .expect("authorized remote pointer event");
+        std::mem::replace(&mut lease.pointer_mask, mask)
+    }
+
     pub(crate) fn layout_changes_enabled(&self) -> bool {
         self.layout_changes_enabled
     }
@@ -163,8 +182,7 @@ impl RemoteInput {
             return Err("remote_input_not_active");
         }
         self.changing_layout = true;
-        self.phase = Phase::Draining;
-        Ok(InputEffect::Quarantine)
+        Ok(self.retire_active_lease())
     }
 
     pub(crate) fn authorize_layout_supervisor(
@@ -268,6 +286,7 @@ impl RemoteInput {
             "phase": self.phase.name(),
             "allows_input": self.allows_input(),
             "source_epoch": self.source_epoch,
+            "delivery": if self.control_delivery { "control" } else { "host" },
             "supervisor_required": self.supervisor_required,
             "supervisor_expected_pid": self.supervisor_expected_pid,
             "supervisor_peer_id": self.supervisor_peer_id,
@@ -477,6 +496,7 @@ impl RemoteInput {
             browser_lease: browser_lease.to_owned(),
             previous_terminal,
             expected_terminal,
+            pointer_mask: 0,
         });
         self.marker_down = false;
         self.phase = Phase::Active;
@@ -503,20 +523,29 @@ impl RemoteInput {
             return (Err("remote_lease_mismatch"), InputEffect::None);
         }
         match self.phase {
-            Phase::Active => {
-                self.phase = Phase::Draining;
-                (Ok(()), InputEffect::Quarantine)
-            }
+            Phase::Active => (Ok(()), self.retire_active_lease()),
             Phase::Draining | Phase::Fenced => (Ok(()), InputEffect::None),
             _ => unreachable!("disabled and blocked were rejected before checking the lease"),
         }
+    }
+
+    fn retire_active_lease(&mut self) -> InputEffect {
+        if self.control_delivery {
+            // Control input and quarantine run on the same event loop. Future
+            // messages must pass lease authorization before they reach the seat.
+            self.terminal_count = self.lease.as_ref().expect("active lease").expected_terminal;
+            self.phase = Phase::Fenced;
+        } else {
+            self.phase = Phase::Draining;
+        }
+        InputEffect::Quarantine
     }
 
     /// Consume the reserved physical marker only in a remote session. Its press
     /// fences input immediately, even if the retire command has not arrived.
     /// Its release confirms exactly the boundary allocated by `acquire`.
     pub fn marker(&mut self, code: u32, pressed: bool) -> (bool, InputEffect) {
-        if code != TERMINAL_KEY || !self.enabled() {
+        if code != TERMINAL_KEY || !self.enabled() || self.control_delivery {
             return (false, InputEffect::None);
         }
         if self.phase == Phase::Blocked {
@@ -559,9 +588,8 @@ impl RemoteInput {
         (true, InputEffect::None)
     }
 
-    /// Closing the owner revokes its authority, but cannot certify that exporter
-    /// input stopped. Losing the trusted supervisor permanently blocks the
-    /// source because subsequent exporter failure can no longer be certified.
+    /// Closing the owner revokes its authority. The host path must still
+    /// observe the exporter boundary. Losing supervision blocks either path.
     pub fn owner_closed(&mut self, peer_id: u64) -> InputEffect {
         let effect = if self.supervisor_peer_id == Some(peer_id) {
             self.supervisor_peer_id = None;
@@ -578,8 +606,7 @@ impl RemoteInput {
         }
         self.owner = None;
         if self.phase == Phase::Active {
-            self.phase = Phase::Draining;
-            InputEffect::Quarantine
+            self.retire_active_lease()
         } else {
             effect
         }
@@ -1394,6 +1421,60 @@ mod tests {
 
     fn failure(reason: &str) -> Value {
         json!({"source_epoch": SOURCE, "reason": reason})
+    }
+
+    #[test]
+    fn control_events_retire_once_without_a_host_marker() {
+        let mut input = supervised_registered();
+        input.control_delivery = true;
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()),
+            (Ok(()), InputEffect::Resume)
+        );
+        assert_eq!(input.set_control_pointer_mask(1), 0);
+        assert_eq!(input.marker(TERMINAL_KEY, true), (false, InputEffect::None));
+        assert_eq!(
+            send(&mut input, "remote_input_begin_retire", &identity()),
+            (Ok(()), InputEffect::Quarantine)
+        );
+        assert_eq!(
+            send(&mut input, "remote_input_begin_retire", &identity()),
+            (Ok(()), InputEffect::None)
+        );
+        assert_eq!(input.phase, Phase::Fenced);
+        assert_eq!(input.terminal_count, 1);
+        assert!(input.input_source().is_none());
+        assert_eq!(input.owner_closed(PEER), InputEffect::None);
+    }
+
+    #[test]
+    fn control_owner_eof_retires_the_lease_before_rebinding() {
+        let mut input = supervised_registered();
+        input.control_delivery = true;
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()),
+            (Ok(()), InputEffect::Resume)
+        );
+        input.set_control_pointer_mask(4);
+        assert_eq!(input.owner_closed(PEER), InputEffect::Quarantine);
+        assert_eq!(input.phase, Phase::Fenced);
+        assert_eq!(input.terminal_count, 1);
+        assert!(input.owner.is_none());
+        assert_eq!(
+            input.command(PEER + 1, PID, "register_remote_owner", &identity()),
+            (Ok(()), InputEffect::None)
+        );
+        let mut replacement = identity();
+        replacement["owner_generation"] = json!(2);
+        replacement["previous_terminal"] = json!(1);
+        replacement["browser_lease"] = json!("replacement");
+        assert_eq!(
+            input.command(PEER + 1, PID, "remote_input_acquire", &replacement),
+            (Ok(()), InputEffect::Resume)
+        );
+        assert_eq!(input.set_control_pointer_mask(0), 0);
+        assert_eq!(input.lease_generation, 2);
+        assert_eq!(input.terminal_count, 1);
     }
 
     #[test]

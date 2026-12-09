@@ -1354,12 +1354,14 @@ pub fn init_winit(
                     state.needs_redraw = true;
                     state.apply_output_size(size);
                 }
-                WinitEvent::Input(event) => {
+                WinitEvent::Input(event) if !state.remote_input.uses_control_events() => {
                     // Wayland axis values are surface-local. X11 pixel deltas are already physical.
                     state.process_input_event(event, if wayland_host { host_scale } else { 1.0 });
                 }
-                WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event, host_scale),
-                WinitEvent::CursorLeft => {
+                WinitEvent::PointerGesture(event) if !state.remote_input.uses_control_events() => {
+                    state.host_pointer_gesture(event, host_scale)
+                }
+                WinitEvent::CursorLeft if !state.remote_input.uses_control_events() => {
                     state.clear_tile_preview();
                     state.cancel_wallpaper_click();
                     state.reset_hot_corner_visit();
@@ -1372,7 +1374,7 @@ pub fn init_winit(
                     state.grouped_work.cancel_rail_input();
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
-                WinitEvent::Focus(false) => {
+                WinitEvent::Focus(false) if !state.remote_input.uses_control_events() => {
                     state.cancel_wallpaper_click();
                     state.reset_hot_corner_visit();
                     state.retire_dock_pointer();

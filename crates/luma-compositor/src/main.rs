@@ -42,6 +42,7 @@ mod remote_clipboard;
 mod remote_clipboard_png;
 mod remote_input;
 mod remote_seat;
+mod remote_seat_events;
 mod remote_text_input;
 mod screen_keyboard;
 mod screencast;

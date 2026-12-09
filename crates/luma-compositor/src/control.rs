@@ -590,6 +590,7 @@ impl Control {
                             | "remote_files"
                             | "remote_text_input"
                             | "remote_video"
+                            | "remote_seat_input"
                     ) {
                     state
                         .remote_input
@@ -619,6 +620,12 @@ impl Control {
                     reply["reason"] = json!(reason);
                 } else {
                     match command {
+                        "remote_seat_input" => {
+                            match state.deliver_remote_seat_events(&request["events"]) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "register_remote_owner"
                         | "register_remote_supervisor"
                         | "remote_input_source_failed"
