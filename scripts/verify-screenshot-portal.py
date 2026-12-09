@@ -268,7 +268,10 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
     session, control = desktop.session, desktop.control
     images = Path(session['runtime'])/'screenshots'
     description = 'One image of all displays will be sent to the requesting application.'
-    resize_private_output(desktop, (320, 280))
+    # The Dock compacts to preserve 152 pixels of work area on a 280px output.
+    # Use a shorter private output so the explanation still requires scrolling.
+    compact_size = (320, 220)
+    resize_private_output(desktop, compact_size)
     Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
     a11y = Accessibility(session, directory)
     bus = await MessageBus(bus_address=session['dbus_address']).connect()
@@ -337,7 +340,7 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         resize_private_output(desktop, (640, 490))
         wide, _, _ = inspect('wide')
         assert wide['id'] == window['id'] and wide['height'] > window['height']
-        resize_private_output(desktop, (320, 280))
+        resize_private_output(desktop, compact_size)
         current, _, buttons = inspect('short-again')
         assert current['id'] == window['id'] and current['height'] == window['height']
         desktop.click(current, buttons['Cancel'])
@@ -352,7 +355,7 @@ async def exercise_compact_consent(desktop, directory, _commands, result, record
         path = Path(unquote(urlsplit(values['uri'].value).path))
         assert path.parent == images and stat.S_IMODE(path.stat().st_mode) == 0o600
         with Image.open(path) as approved:
-            assert approved.size == (320, 280)
+            assert approved.size == compact_size
         record('a real Allow Once click in the short prompt publishes the requested private screenshot')
     finally:
         a11y.close()
