@@ -335,7 +335,14 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None, resi
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
 
     def release():
-        page.evaluate('() => window.fileFocusProbe.pending.release()')
+        # A resize can cancel a held reply between Playwright calls. Release
+        # the next available reply in the same browser task that finds it.
+        page.wait_for_function('''() => {
+            const release = window.fileFocusProbe.pending?.release;
+            if (!release) return false;
+            release();
+            return true;
+        }''')
 
     viewport = page.viewport_size if resize_during_download else None
     assert not resize_during_download or viewport
@@ -349,10 +356,7 @@ def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None, resi
         hold(download, '/files/download')
         if viewport:
             page.set_viewport_size({'width': viewport['width'] - 128, 'height': viewport['height'] - 64})
-            page.wait_for_function('''() => {
-                const pending = window.fileFocusProbe.pending;
-                return pending.aborts > 0 && Boolean(pending.release);
-            }''')
+            page.wait_for_function('() => window.fileFocusProbe.pending.aborts > 0')
             expect(download).to_be_disabled()
         if download_dir is None:
             with page.expect_download(timeout=12000) as pending:
