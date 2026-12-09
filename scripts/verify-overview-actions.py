@@ -663,6 +663,15 @@ def exercise_display_move(desk, a11y, backend, record):
         metrics = desk.control.request('metrics')['overview']
         return {row['window']: row['output'] for row in metrics['slots'] if row['window'] is not None}
 
+    def select(identity):
+        for _ in locations():
+            if selected(identity):
+                return
+            revision = overview()['revision']
+            send('key', 'Tab')
+            wait(lambda: overview()['revision'] != revision, 'Tab selects a different visible card')
+        assert selected(identity), 'the requested card is in the overview tab order'
+
     def reply():
         return helpers.read(desk.run/'shell-state.json').get('preview_actions', {}).get('last') or {}
 
@@ -698,19 +707,20 @@ def exercise_display_move(desk, a11y, backend, record):
     record('a fresh exact shortcut moves only the selected window while overview keeps focus')
 
     wait(button, 'the selected window can return to its original display')
+    before_press = locations()
     send('mousemove', *overview_button_point(desk, a11y, MOVE_DISPLAY), 'mousedown', 1)
     wait(lambda: helpers.read(desk.run/'shell-state.json')['preview_actions']['pending'] == 1,
          'the panel captures the original move press')
     send('key', 'Tab')
-    wait(lambda: selected(second), 'the overview selection changes while the move press is held')
+    wait(lambda: overview()['selection']['window'] != str(first),
+         'the overview selection changes while the move press is held')
     send('mouseup', 1)
     wait(lambda: reply().get('reason') == 'overview_changed', 'the stale move press is rejected')
-    assert locations()[first] != original[first] and locations()[second] == original[second]
+    assert locations() == before_press
     assert window(first)['active']
     record('a held move button cannot transfer a different window after a selection change')
 
-    send('key', 'Tab')
-    wait(lambda: selected(first), 'the original window is selected again')
+    select(first)
     wait(button, 'the move button follows the current selection')
     a11y.press(MOVE_DISPLAY, 'push button')
     actor = 'input' if desk.remote else 'native_accessibility'
