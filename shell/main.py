@@ -863,10 +863,9 @@ class Desktop(QObject):
         return self.last_snapshot['state'].get('dock_position', 'bottom') if self.last_snapshot else 'bottom'
 
     @Slot(QObject, QPointF)
-    def positionDockToolTip(self, window, position):
+    def positionPanelToolTip(self, window, position):
         if isinstance(window, QWindow) and shiboken6.isValid(window) and window.type() == Qt.ToolTip:
-            # The native xdg tooltip has no grab. Anchor it to the Dock with
-            # the same parent-relative positioner hint used by the menus.
+            # Use the same parent-relative positioner hint as the menus.
             point = position.toPoint()
             if window.property('_q_waylandPopupPosition') != point:
                 window.setProperty('_q_waylandPopupPosition', point)

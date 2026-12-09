@@ -31,6 +31,78 @@ Window {
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton]
+    readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
+    readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
+    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen
+        || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
+    property bool hoverHintReady: false
+    readonly property Item hintHeader: {
+        if (!visible || headerMenuOpen || menuHeaders.some(button => button.down)) return null
+        if (hoveredHeader) return hoverHintReady ? hoveredHeader : null
+        return active ? focusedHeader : null
+    }
+    onHoveredHeaderChanged: {
+        hoverHintReady = false
+        if (hoveredHeader) hintDelay.restart()
+        else hintDelay.stop()
+    }
+    Timer { id: hintDelay; interval: 600; onTriggered: panel.hoverHintReady = true }
+    Loader {
+        id: hintLoader
+        active: false
+        sourceComponent: Window {
+            id: hint
+            transientParent: panel
+            flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
+            color: "transparent"
+            visible: panel.hintHeader !== null
+            width: Math.min(panel.width, Math.ceil(label.implicitWidth) + 2 * gap)
+            height: label.implicitHeight + 2 * theme.tokens.space.xs
+            readonly property int gap: theme.tokens.space.sm
+            readonly property point anchorPosition: {
+                const button = panel.hintHeader
+                if (!button) return Qt.point(0, panel.height)
+                const center = button.mapToItem(panel.contentItem, button.width / 2, 0).x
+                return Qt.point(Math.max(0, Math.min(center - width / 2, panel.width - width)),
+                                panel.height + theme.tokens.space.xxs)
+            }
+            function snapshot() {
+                return visible ? {text: label.text, x: anchorPosition.x, y: anchorPosition.y,
+                                  width: width, height: height, focused: active} : {}
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: panel.palette.toolTipBase
+                radius: theme.tokens.radius.medium
+                border.color: theme.tokens.colors.border
+            }
+            Text {
+                id: label
+                anchors.fill: parent
+                anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
+                verticalAlignment: Text.AlignVCenter
+                text: panel.hintHeader?.Accessible.name ?? ""
+                textFormat: Text.PlainText
+                font.pixelSize: theme.tokens.font.small
+                color: panel.palette.toolTipText
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
+            onVisibleChanged: {
+                if (visible) panel.bridge.positionPanelToolTip(hint, anchorPosition)
+                Qt.callLater(panel.record)
+            }
+            onAnchorPositionChanged: if (visible) {
+                panel.bridge.positionPanelToolTip(hint, anchorPosition)
+                Qt.callLater(panel.record)
+            }
+        }
+    }
+    onHintHeaderChanged: {
+        if (hintHeader) hintLoader.active = true
+        Qt.callLater(panel.record)
+    }
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
@@ -44,8 +116,7 @@ Window {
     property int selectedMenu: 0
     function focusHeader(index, reason) {
         selectedMenu = index
-        const button = [desktopButton, windowButton, controlButton, notificationButton, appMenuButton][index]
-        button.forceActiveFocus(reason)
+        menuHeaders[index].forceActiveFocus(reason)
         record()
     }
     function selectMenu(direction) {
@@ -99,6 +170,7 @@ Window {
         const clock = timeLabel.mapToItem(panel.contentItem, 0, 0)
         bridge.recordTopPanel({width: width, height: height, name: currentApp.text,
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
+            header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: currentApp.width},
             clock_geometry: {x: clock.x, width: timeLabel.width},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,

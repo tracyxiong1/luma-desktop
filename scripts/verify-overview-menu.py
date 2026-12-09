@@ -1098,6 +1098,105 @@ def exercise_keyboard_pages(desk, record, result):
            upper=upper, last=last, window=original, survivor=second['id'])
 
 
+def exercise_header_hints(desk, record, result):
+    def notes():
+        return desk.window('org.luma.Probe')
+
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def hint():
+        return panel().get('header_hint', {})
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width), str(height)], env=desk.env, check=True, timeout=5)
+        wait(lambda: panel().get('width') == width and (output := desk.state()['outputs'][0])['height'] == height
+             and output['scale'] == 1, 'the private output and top panel resize at unit scale')
+
+    def point(box):
+        return round(box['x'] + box['width']/2), round(box['y'] + box['height']/2)
+
+    def screenshot(filename):
+        return capture(desk.session['display'], desk.session['xauthority'], desk.run/filename,
+                       desk.session['host_window'])
+
+    def shown(text):
+        value = wait(lambda: found if (found := hint()).get('text') == text else None,
+                     f'the top bar identifies {text}')
+        assert 0 <= value['x'] < value['x'] + value['width'] <= 320
+        assert panel()['height'] <= value['y'] < value['y'] + value['height'] <= 100
+        return value
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1)
+        wait(lambda: (area := desk.state()['outputs'][0])['scale'] == 1 and not area['pending_configuration_id'],
+             'authenticated input has a settled unit-scale output')
+    note = wait(notes, 'the private Notes editing window')
+    desk.click(note, {'x': 80, 'y': 75, 'width': 40, 'height': 40})
+    wait(lambda: notes()['active'], 'the original Notes owns focus before maximizing')
+    activate_window_menu(desk.control, desk.run, note['id'], desk.send, operation='maximize')
+    if desk.state()['dock_keyboard']['active']:
+        desk.send('key', 'Escape')
+    resize(320, 240)
+    wait(lambda: (window := notes()) and window['maximized'] and not window['layout_pending'],
+         'the same Notes fills the short work area')
+    desk.send('mousemove', 110, 105, 'click', 1)
+    wait(lambda: notes()['active'], 'the original note accepts focus on the short output')
+    desk.send('mousemove', 4, 105)
+    before = screenshot('header-without-hint.png')
+    boxes = result['header_hints'] = {}
+    for button, label in [('desktop_button','Desktops menu'), ('window_button','Window menu'),
+                          ('control_button','Control Center'), ('notification_button','Notifications')]:
+        desk.send('mousemove', *point(panel()[button]))
+        tooltip = shown(label)
+        boxes[button] = tooltip
+        assert notes()['active'] and not panel()['native_focused']
+        region = (round(tooltip['x'] + 3), round(tooltip['y'] + 3),
+                  round(tooltip['x']+tooltip['width']-3), round(tooltip['y']+tooltip['height']-3))
+        previous_pixels = before.crop(region).tobytes()
+        wait(lambda: screenshot(f'{button}-hint.png').crop(region).tobytes() != previous_pixels,
+             f'the compositor paints the {label} hint')
+    desk.send('mousemove', *point(boxes['notification_button']))
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == note['id'] and not hint(),
+         'the hover hint is transparent to the pointer and retires on leave')
+    record('320 pixel header icons show real labels while the pointer and keyboard can still reach Notes')
+
+    desk.send('mousemove', *point(panel()['notification_button']))
+    shown('Notifications')
+    desk.send('click', 1)
+    wait(lambda: panel()['notification_center']['native_focused'] and not hint(),
+         'the notification menu opens and the hint clears')
+    desk.send('key', 'Escape')
+    wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
+         'closing the notification menu returns focus to the original note')
+    desk.send('mousemove', 4, 105)
+    desk.send('key', 'Super_L+F2')
+    shown('Desktops menu')
+    desk.send('key', 'Right')
+    shown('Window menu')
+    assert panel()['native_focused'] and desk.state()['dock_keyboard']['panel'] == 'menu_bar'
+    desk.send('key', 'Down')
+    wait(lambda: panel()['menu']['native_focused'] and panel()['menu']['page'] == 'window' and not hint(),
+         'the original Window popup opens from the same keyboard header')
+    desk.send('key', 'Escape')
+    wait(lambda: not panel()['menu']['visible'] and (panel()['native_focused'] or notes()['active']),
+         'the Window popup returns borrowed focus before the next key')
+    if panel()['native_focused']:
+        desk.send('key', 'Escape')
+    wait(lambda: not panel()['menu']['visible'] and notes()['active'],
+         'native keyboard focus returns to the original note')
+    record('hover and keyboard hints disappear when the corresponding actual menus open')
+
+    desk.send('mousemove', *point(panel()['desktop_button']))
+    shown('Desktops menu')
+    resize(640, 480)
+    desk.send('mousemove', *point(panel()['desktop_button']))
+    wait(lambda: not hint(), 'wide text headers remove the previous compact hint')
+    assert notes()['id'] == note['id']
+    record('enlarging the output retires the hint when the original header gains a visible text label')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -1108,6 +1207,7 @@ def main():
     mode.add_argument('--dock-recovery', action='store_true', help='replace Shell while confirming in a compact right Dock menu')
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
+    mode.add_argument('--header-hints', action='store_true', help='check hover and keyboard labels for icon-only menu headers')
     mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1136,7 +1236,7 @@ def main():
                   long_desktop_labels=args.long_desktop_labels,
                   dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,
-                  keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
+                  keyboard_pages=args.keyboard_pages, header_hints=args.header_hints, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -1158,14 +1258,15 @@ def main():
                                dict(version=1, scheme='light', dock_size='large', dock_position='right'))
             write_private_json(profile/'state/workspaces.json',
                                dict(version=1, active=1, ids=[1, *LONG_DESKTOPS], next=LONG_DESKTOPS[-1]+1))
-        with launch(run, home, profile, remote=args.remote_input, demo=args.dock_recovery,
+        with launch(run, home, profile, remote=args.remote_input, demo=args.dock_recovery or args.header_hints,
                     extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 uses_a11y = args.long_desktop_labels or not (
-                    remote or args.dock_recovery or args.live_resize or args.held_resize or args.keyboard_pages)
+                    remote or args.dock_recovery or args.live_resize or args.held_resize or args.keyboard_pages
+                    or args.header_hints)
                 a11y = Accessibility(session, run) if uses_a11y else None
                 try:
                     if a11y:
@@ -1177,6 +1278,8 @@ def main():
                         exercise_live_resize(desk, record, result, held_confirmation=args.held_resize)
                     elif args.keyboard_pages:
                         exercise_keyboard_pages(desk, record, result)
+                    elif args.header_hints:
+                        exercise_header_hints(desk, record, result)
                     else:
                         exercise(desk, a11y, record)
                 finally:

@@ -232,11 +232,11 @@ ApplicationWindow {
                 Accessible.ignored: true
             }
             onVisibleChanged: {
-                if (visible) desktop.positionDockToolTip(hintWindow, anchorPosition)
+                if (visible) desktop.positionPanelToolTip(hintWindow, anchorPosition)
                 Qt.callLater(shellWindow.recordSwitcherUi)
             }
             onAnchorPositionChanged: {
-                if (dockHint.hintAnchor) desktop.positionDockToolTip(hintWindow, anchorPosition)
+                if (dockHint.hintAnchor) desktop.positionPanelToolTip(hintWindow, anchorPosition)
                 if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
             }
             Connections {
