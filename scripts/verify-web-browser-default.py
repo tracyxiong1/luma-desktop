@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import tempfile
 from threading import Thread
+import time
 import traceback
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -159,6 +160,38 @@ async def exercise(desk, servers, report, record, default, app_id):
                                    'GetNameOwner', 's', [frontend])
         return value
 
+    async def wait_for_standard_default(desktop_id, engine):
+        """Observe the stock frontend's choice after its catalog notification."""
+        name = 'Local Firefox test' if engine == 'firefox' else f'Local {app_id} test'
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        started = time.monotonic()
+        offers = []
+        try:
+            while time.monotonic()-started < 10:
+                server = servers['https']
+                handle, = await caller.call(frontend, path, OPEN_URI['INTERFACE'], 'OpenURI', 'ssa{sv}', [
+                    '', f'https://127.0.0.1:{server.server_port}/check-default',
+                    {'handle_token': PORTAL['Variant']('s', 'default_'+uuid4().hex),
+                     'ask': PORTAL['Variant']('b', True)}])
+                try:
+                    pid = wait(lambda: next((request['pid'] for request in
+                        HELPERS['read'](desk.run/'portal-state.json')['requests']
+                        if request['handle'] == handle and request['pid']), None), 'actual default picker')
+                    access.request('retarget', pid=pid)
+                    access.node(name, 'list item')
+                    offers.append(bool(access.find(name, 'list item', selected=True)))
+                finally:
+                    await caller.call(frontend, handle, PORTAL['REQUEST'], 'Close')
+                    wait(lambda: not desk.window(OPEN_URI['CHOOSER']), 'default probe closes without opening a URL')
+                if offers[-1]:
+                    break
+                await asyncio.sleep(.15)
+        finally:
+            access.close()
+        report.setdefault('stock_preference_updates', []).append(dict(desktop_id=desktop_id, selected=offers,
+            elapsed_ms=round((time.monotonic()-started)*1000)))
+        assert offers and offers[-1], (desktop_id, offers)
+
     async def navigate(scheme, expected_engine, browser_process=None):
         token = uuid4().hex
         server = servers[scheme]
@@ -188,14 +221,21 @@ async def exercise(desk, servers, report, record, default, app_id):
         if report.get('upstream_runtime'):
             libraries = report['upstream_runtime']+'/lib/'
             assert libraries not in Path(f'/proc/{pid}/maps').read_text(), (pid, libraries)
-        if not report['upstream_portal']:
-            desktop_id = FIREFOX if is_firefox else default
+        desktop_id = FIREFOX if is_firefox else default
+        presentation = None
+        if report['upstream_portal']:
+            presentation = OPEN_URI['portal_presentation'](desk, desktop_id, window)
+            previous = next((row['presentation'] for row in report['navigation']
+                             if row['engine'] == expected_engine), None)
+            if previous is not None:
+                assert presentation == previous, (previous, presentation)
+        else:
             wait(lambda: any(row['desktop_id'] == desktop_id and window['id'] in row['mapped_window_ids']
                              for row in desk.state()['applications']), 'the managed desktop entry owns the browser window')
         if browser_process is not None:
             assert browser_process == (pid, start), (browser_process, pid, start)
         report['navigation'].append(dict(engine=expected_engine, scheme=scheme, window=window['id'], pid=pid,
-                                         start_ticks=start, image=image.name, page=receipt))
+                                         start_ticks=start, image=image.name, page=receipt, presentation=presentation))
         return pid, start
 
     def select(settings, desktop_id):
@@ -266,6 +306,8 @@ async def exercise(desk, servers, report, record, default, app_id):
         record(f'the Dock opens Launcher with two existing {app_id} windows')
         assert settings.model()['default'] == default
         select(settings, FIREFOX)
+        if report['upstream_portal']:
+            await wait_for_standard_default(FIREFOX, 'firefox')
         assert await owner() == previous_owner
         firefox = await navigate('https', 'firefox')
         await navigate('http', 'firefox', firefox)
@@ -274,6 +316,8 @@ async def exercise(desk, servers, report, record, default, app_id):
 
         activate_window(desk.control, desk.run, settings.window['id'], desk.send)
         select(settings, default)
+        if report['upstream_portal']:
+            await wait_for_standard_default(default, app_id)
         for scheme in SCHEMES:
             await navigate(scheme, app_id, original_browser)
         assert await owner() == previous_owner and not desk.window(OPEN_URI['CHOOSER'])
@@ -309,7 +353,8 @@ def main():
         'scripts/mime_preferences.py', 'scripts/portal_open_uri.py', 'scripts/application_service.py',
         'scripts/run-session.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py',
         'scripts/validation_dock.py', 'scripts/application_model.py',
-        'crates/luma-compositor/src/focus.rs', 'shell/Shell.qml',
+        'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/applications.rs',
+        'crates/luma-compositor/src/switcher.rs', 'shell/Shell.qml', 'shell/main.py',
     ))
     if args.upstream_portal_version:
         inputs.append(ROOT/'dependencies/portal/modern-source.json')
@@ -345,7 +390,9 @@ def main():
             else:
                 extra = ('--with-upstream-portal',) if args.upstream_portal else ()
             with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                                   extra_args=('--profile', 'release', '--with-portal', *extra)) as (_, session):
+                                   extra_args=('--profile', 'release', '--with-portal', *extra),
+                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if report['upstream_portal']
+                                   else None) as (_, session):
                 report['core'] = session['compositor_build']
                 if report['upstream_portal']:
                     with Path('/proc', str(session['portal_frontend_pid']), 'exe').open('rb') as binary:
@@ -372,6 +419,8 @@ def main():
         assert not fixture.exists()
         assert before == [path_identity(path) for path in refs]
         assert report['sources'] == sources()
+        if report['upstream_portal']:
+            record('all six browser windows resolve to the two original named Dock groups')
         record('the isolated session and browsers exit, temporary profiles are removed, and the reference display stays intact')
         report['passed'] = True
     except Exception:

@@ -25,7 +25,7 @@ import sys
 from threading import Event
 import time
 
-from application_model import process_start
+from application_model import Launch, process_start
 from application_catalog_watch import CatalogWatch
 from application_process import OwnedApplicationProcess
 from application_dbus import BusInvocation, BusOwnerChanged, BusProcess, activate, bus_command, prepare_activation
@@ -35,7 +35,7 @@ from portal_launch_lifetime import (
 )
 from application_journal import ApplicationJournal, JournalConflict, JournalError
 from control_client import ControlClient
-from desktop_catalog import EntryError, scan_catalog,read_entry,resolve_entry_path
+from desktop_catalog import EntryError, desktop_paths, scan_catalog,read_entry,resolve_entry_path
 from launcher_pinyin import pinyin_forms
 from application_content import FOLDER_HANDLER,TERMINAL_HANDLER,ContentIntent,ContentInput,create_sealed_content,entry_plan
 from document_recovery import DocumentLaunch, FAILURE_MESSAGES
@@ -272,6 +272,7 @@ class ApplicationService(NativeWindowOwners):
         self.portal_sequence = 0
         self.portal_waiting = None
         self.portal_bus_open = None
+        self.portal_presentations = {}
         self.core_state = {'applications': [], 'windows': []}
         self.control_status = 'connecting'
         self.previous = None
@@ -834,6 +835,30 @@ class ApplicationService(NativeWindowOwners):
             except OSError:
                 self.close_portal_socket()
 
+    def observe_portal_launch(self, notice):
+        # This record supplies Dock and switcher labels only. The Portal
+        # process and its children remain outside the execution ledger.
+        path, pid, start = (notice.get(key) for key in ('gio_desktop_file', 'pid', 'start_ticks'))
+        if (not isinstance(path, str) or type(pid) is not int or not 0 < pid < 2**31
+                or not decimal(start) or process_start(pid) != start):
+            return
+        self.portal_presentations = {key: record for key, record in self.portal_presentations.items()
+                                     if process_start(record.pid) == record.start_ticks}
+        if len(self.portal_presentations) >= MAX_LAUNCHES or (pid, start) in self.portal_presentations:
+            return
+        # NoDisplay entries can still handle links. Resolve only the winning
+        # installed entry and check its advertised native app IDs at binding.
+        try:
+            installed = next(((desktop_id, entry_path) for desktop_id, entry_path in desktop_paths(self.environment)
+                              if os.fspath(entry_path) == path), None)
+            entry = read_entry(*installed, self.environment, for_handlers=True) if installed else None
+        except (OSError, ValueError, ConfigError):
+            return
+        if entry is not None and not entry.unsupported and process_start(pid) == start:
+            self.portal_presentations[pid, start] = Launch(pid, start, entry.desktop_id,
+                f'gio-{pid}-{start}', entry.name, entry.app_ids)
+            self.audit('portal_presentation_observed', desktop_id=entry.desktop_id, pid=pid)
+
     def receive_portal_launch(self):
         readers = array('i')
         try:
@@ -855,7 +880,11 @@ class ApplicationService(NativeWindowOwners):
             if (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(data) > MAX_PORTAL_MESSAGE
                     or self.worker_control is None or self.worker_failed):
                 raise EntryError('Portal application execution is unavailable')
-            request, desktop_id, intent, expected, deadline, *extra = json.loads(data)
+            packet = json.loads(data)
+            if isinstance(packet, dict) and not readers:
+                self.observe_portal_launch(packet)
+                return
+            request, desktop_id, intent, expected, deadline, *extra = packet
             activation_token = extra[0] if extra else ''
             if (not hex_id(request) or not isinstance(desktop_id, str) or not desktop_id.endswith('.desktop')
                     or not isinstance(expected, str) or (expected and not re.fullmatch(r'[a-f0-9]{64}', expected))
@@ -2147,7 +2176,8 @@ class ApplicationService(NativeWindowOwners):
                     try:
                         if control is None:
                             control = ControlClient(self.runtime)
-                        self.core_state = self.model.update(control, metadata_request=self.worker_request)
+                        self.core_state = self.model.update(control, metadata_request=self.worker_request,
+                            portal_presentations=self.portal_presentations.values())
                         if self.worker_control is not None:
                             self.adopt_owned()
                             self.bind_windows()

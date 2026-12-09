@@ -13,6 +13,7 @@ import time
 from dbus_next import Message, MessageType, Variant
 
 from application_content import FIELDS, FOLDER_HANDLER, ContentIntent, ContentSource, current_identity, entry_plan
+from application_model import process_start
 from desktop_catalog import normalize_uri, read_entry, resolve_entry_path, scan_catalog
 from mime_associations import Associations
 from portal_launch_lifetime import PortalRequestClosed, require_live_request, reveal_activation_token, validate_reader
@@ -23,6 +24,10 @@ FILE_IDENTITY = '(ttutxtxt)'
 LAUNCH_SIGNATURE = 'ossba'+FILE_IDENTITY+'h'
 REVEAL_SIGNATURE = 'oss'+FILE_IDENTITY+'h'
 SCHEME_HANDLERS = 'GetSchemeHandlers'
+GIO_LAUNCHED = 'org.gtk.gio.DesktopAppInfo'
+GIO_LAUNCHED_PATH = '/org/gtk/gio/DesktopAppInfo'
+GIO_LAUNCHED_RULE = ("type='signal',sender='org.freedesktop.portal.Desktop',"
+                     f"path='{GIO_LAUNCHED_PATH}',interface='{GIO_LAUNCHED}',member='Launched'")
 MANAGED_SCHEMES = ('http', 'https', 'mailto')
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 FILE_MANAGER = 'org.freedesktop.FileManager1'
@@ -137,12 +142,14 @@ class OpenURI:
         self.channel.setblocking(False)
         self.lock = asyncio.Lock()
         self.approved = {}
+        self.pending_observations = 0
 
-    async def supervised_frontend(self, sender):
+    async def supervised_frontend(self, sender, expected_pid=None):
         reply = await self.backend.bus.call(Message(destination='org.freedesktop.DBus',
             path='/org/freedesktop/DBus', interface='org.freedesktop.DBus',
             member='GetConnectionUnixProcessID', signature='s', body=[sender]))
-        if reply.message_type != MessageType.METHOD_RETURN:
+        if (reply.message_type != MessageType.METHOD_RETURN
+                or (expected_pid is not None and reply.body != [expected_pid])):
             return False
         try:
             proc = Path('/proc', str(reply.body[0]))
@@ -150,6 +157,35 @@ class OpenURI:
             return parent == self.supervisor and (proc/'exe').resolve(strict=True) == self.frontend
         except (OSError, ValueError, IndexError):
             return False
+
+    def queue_observation(self, message):
+        if self.pending_observations >= 16 or self.backend.stopping:
+            return
+        path, _, pid, uris, attributes = message.body
+        origin = attributes.get('origin-pid')
+        if (not uris or not 0 < pid < 2**31 or origin is None or origin.signature != 'x'
+                or not 0 < origin.value < 2**31 or not 1 < len(path) <= 4097
+                or not path.startswith(b'/') or not path.endswith(b'.desktop\0') or b'\0' in path[:-1]):
+            return
+        start = process_start(pid)
+        if start is None:
+            return
+        self.pending_observations += 1
+        self.backend.spawn(self.observe_launch(message, pid, path[:-1], origin.value, start))
+
+    async def observe_launch(self, message, pid, path, origin_pid, start):
+        try:
+            async with asyncio.timeout(1):
+                if not await self.backend.authorized(message, expected_pid=origin_pid):
+                    return
+            if process_start(pid) != start:
+                return
+            self.channel.send(json.dumps(dict(gio_desktop_file=os.fsdecode(path), pid=pid, start_ticks=start)).encode())
+        except (OSError, TimeoutError):
+            # A process which exits before observation needs no Dock identity.
+            pass
+        finally:
+            self.pending_observations -= 1
 
     def reap_approvals(self):
         now = time.monotonic()

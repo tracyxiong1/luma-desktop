@@ -126,7 +126,7 @@ class SessionApplications:
         temporary.write_text(json.dumps([asdict(r) for r in self.records], indent=2) + '\n')
         temporary.replace(destination)
 
-    def update(self, control, *, metadata_request=None):
+    def update(self, control, *, metadata_request=None, portal_presentations=()):
         # Snapshot reads and worker mutations use separate connections. Core
         # checks the original registered peer/PID/generation, not its bearer ID.
         send=metadata_request or control.request
@@ -140,12 +140,17 @@ class SessionApplications:
             raise RuntimeError('Application model unsupported by this compositor build')
         applications = {a['id']: a for a in state['applications']}
         live = {r for r in self.records if process_start(r.pid) == r.start_ticks}
+        portal = {r for r in portal_presentations if process_start(r.pid) == r.start_ticks}
         current_ids = {w['id'] for w in state['windows']}
         self.owned.intersection_update(current_ids)
         for window in state['windows']:
             if window['role'] != 'application' or (not window['mapped'] and not window['app_id']):
                 continue
             matches = {r for r in live if r.matches(window)}
+            source = 'session_launch'
+            if not matches and window['backend'] == 'wayland':
+                matches = {r for r in portal if r.matches(window)}
+                source = 'portal_launch'
             if len(matches) != 1:
                 if window['id'] in self.owned:
                     mutate('unbind_application', window=window['id'])
@@ -153,13 +158,13 @@ class SessionApplications:
                 continue
             record = matches.pop()
             application = applications.get(window['application'], {})
-            if application.get('identity_source') == 'session_launch' and (
+            if application.get('identity_source') == source and (
                     application.get('desktop_id'), application.get('instance'), application.get('name')) == (
                     record.desktop_id, record.instance, record.name):
                 continue
             reply = mutate('bind_application', window=window['id'], pid=window['pid'],
                 app_id=window['app_id'], backend=window['backend'], desktop_id=record.desktop_id,
-                instance=record.instance, name=record.name)
+                instance=record.instance, name=record.name, identity_source=source)
             if reply['status'] == 'accepted':
                 self.owned.add(window['id'])
         return state

@@ -18,6 +18,7 @@ struct Claim {
     app_id: String,
     backend: String,
     pid: Option<i64>,
+    source: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -119,6 +120,12 @@ impl Applications {
         let Some(backend) = request["backend"].as_str() else {
             return false;
         };
+        let source = match request.get("identity_source") {
+            None => "session_launch",
+            Some(source) if source == "session_launch" => "session_launch",
+            Some(source) if source == "portal_launch" && backend == "wayland" => "portal_launch",
+            _ => return false,
+        };
         self.claims.insert(
             id,
             Claim {
@@ -128,6 +135,7 @@ impl Applications {
                 app_id,
                 backend: backend.to_owned(),
                 pid: request["pid"].as_i64(),
+                source,
             },
         );
         true
@@ -216,11 +224,7 @@ impl Applications {
                 desktop_id: claim.as_ref().map(|c| c.desktop_id.clone()),
                 instance: claim.as_ref().map(|c| c.instance.clone()),
                 name: claim.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
-                identity_source: if claim.is_some() {
-                    "session_launch"
-                } else {
-                    "window"
-                },
+                identity_source: claim.as_ref().map_or("window", |c| c.source),
                 window_ids: Vec::new(),
                 mapped_window_ids: Vec::new(),
                 root_window_ids: Vec::new(),

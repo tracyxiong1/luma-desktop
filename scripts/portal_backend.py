@@ -109,10 +109,11 @@ def request_data(message):
 
 class Backend:
     def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None,
-                 *, with_document_portal=False, with_file_manager=False):
+                 *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.with_document_portal = with_document_portal
         self.with_file_manager = with_file_manager
+        self.observe_portal_launches = observe_portal_launches
         self.lockdown = (portal_lockdown.Lockdown(environment['XDG_RUNTIME_DIR'], bus, OBJECT)
                          if with_file_manager else None)
         self.settings = portal_settings.PortalSettings(self.publish_setting)
@@ -145,8 +146,8 @@ class Backend:
     def spawn(self,coroutine):
         task=asyncio.create_task(coroutine);self.tasks.add(task);task.add_done_callback(self.tasks.discard)
 
-    async def authorized(self,message):
-        if self.open_uri and not await self.open_uri.supervised_frontend(message.sender):
+    async def authorized(self,message, *, expected_pid=None):
+        if self.open_uri and not await self.open_uri.supervised_frontend(message.sender, expected_pid):
             return False
         reply=await self.bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='GetNameOwner',signature='s',body=[FRONTEND]))
         return reply.message_type == MessageType.METHOD_RETURN and reply.body == [message.sender]
@@ -450,6 +451,12 @@ class Backend:
                 self.spawn(self.stop_request(value))
 
     def dispatch(self,message):
+        if (self.observe_portal_launches and self.open_uri and message.message_type == MessageType.SIGNAL
+                and message.path == portal_open_uri.GIO_LAUNCHED_PATH
+                and message.interface == portal_open_uri.GIO_LAUNCHED
+                and message.member == 'Launched' and message.signature == 'aysxasa{sv}'):
+            self.open_uri.queue_observation(message)
+            return False
         if (message.message_type == MessageType.SIGNAL and message.sender == 'org.freedesktop.DBus'
                 and message.interface == 'org.freedesktop.DBus' and message.member == 'NameOwnerChanged'):
             name,old,new=message.body
@@ -576,7 +583,7 @@ class Backend:
 
 
 async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir,
-                *, with_document_portal=False, with_file_manager=False):
+                *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
@@ -584,7 +591,8 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
         await screenshot.register_backend(lifetime)
     bus=await MessageBus(negotiate_unix_fd=True).connect()
     backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir,
-                    with_document_portal=with_document_portal, with_file_manager=with_file_manager)
+                    with_document_portal=with_document_portal, with_file_manager=with_file_manager,
+                    observe_portal_launches=observe_portal_launches)
     bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
@@ -593,6 +601,11 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
         if reply != RequestNameReply.PRIMARY_OWNER:
             raise RuntimeError('Another file manager already owns the private session bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
+    if observe_portal_launches:
+        reply = await bus.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
+            interface='org.freedesktop.DBus', member='AddMatch', signature='s', body=[portal_open_uri.GIO_LAUNCHED_RULE]))
+        if reply.message_type != MessageType.METHOD_RETURN:
+            raise RuntimeError('Could not subscribe to original Portal launch notifications')
     screen_text = None
     if screen_text_enabled:
         from portal_screen_text import ScreenTextService
@@ -639,6 +652,8 @@ def main():
     parser.add_argument('--document-portal', action='store_true', help='require the original document store for scoped selections')
     parser.add_argument('--with-file-manager', action='store_true',
                         help='serve the original portal frontend through FileManager1')
+    parser.add_argument('--observe-portal-launches', action='store_true',
+                        help='group windows started by the original portal frontend')
     parser.add_argument('--screen-text', action='store_true')
     parser.add_argument('--screencast-fd', type=int)
     parser.add_argument('--screencast-dir', type=Path)
@@ -649,6 +664,8 @@ def main():
         parser.error('OpenURI requires the compositor portal channel')
     if args.with_file_manager and args.open_uri_fd is None:
         parser.error('FileManager1 requires the application worker channel')
+    if args.observe_portal_launches and args.open_uri_fd is None:
+        parser.error('Portal launch notifications require the application worker channel')
     if args.screen_text and args.screenshot_fd is None:
         parser.error('Screen Text requires the compositor portal channel')
     if (args.screencast_fd is None) != (args.screencast_dir is None) or (
@@ -660,7 +677,8 @@ def main():
     try:
         asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
                           args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir,
-                          with_document_portal=args.document_portal, with_file_manager=args.with_file_manager))
+                          with_document_portal=args.document_portal, with_file_manager=args.with_file_manager,
+                          observe_portal_launches=args.observe_portal_launches))
     finally:
         os.close(writer)
         os.close(reader)

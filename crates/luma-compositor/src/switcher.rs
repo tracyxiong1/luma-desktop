@@ -270,7 +270,7 @@ impl Luma {
             let app = app.or_else(|| {
                 self.applications.model.iter().find(|app| {
                     Some(app.id) == application
-                        && app.identity_source == "session_launch"
+                        && matches!(app.identity_source, "session_launch" | "portal_launch")
                         && app.mapped_window_ids.contains(&entry.window)
                 })
             });

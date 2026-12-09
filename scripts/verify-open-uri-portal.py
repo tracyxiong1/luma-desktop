@@ -38,6 +38,20 @@ MAILTO = 'x-scheme-handler/mailto'
 HTTPS = 'x-scheme-handler/https'
 
 
+def portal_presentation(desk, desktop_id, window):
+    application = wait(lambda: next((row for row in desk.state()['applications']
+        if row['desktop_id'] == desktop_id and row['identity_source'] == 'portal_launch'
+        and window['id'] in row['mapped_window_ids']), None), 'Portal window grouped under its desktop entry')
+    dock = wait(lambda: next((row for row in HELPERS['read'](desk.run/'shell-state.json')
+        .get('switcher_ui', {}).get('dock_buttons', [])
+        if row['application'] == application['id'] and row['desktop_id'] == desktop_id
+        and row['window_count']), None), 'named running application in the real Dock')
+    assert window['launch_instance_generation'] is None
+    assert all(row['pid'] != window['pid'] for row in HELPERS['read'](desk.run/'application-service-state.json')['launches'])
+    return dict(application=application['id'], instance=application['instance'],
+                name=application['name'], dock_key=dock['key'])
+
+
 def install_handler(profile, base, app_id, supported, product=ROOT):
     entry = install_fixture_entry(profile/'data', app_id+'.desktop', 'URI Handler '+app_id[-1],
         [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, base/'opened.jsonl'],
@@ -309,8 +323,11 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             if item['app_id'] == app_id and item['pid'] == value['pid'] and item['mapped']
             and item['visible'] and item['buffer']), None), 'actual Wayland handler window')
         if upstream_evidence is not None:
-            upstream_evidence['deliveries'].append(dict(uri=uri, app_id=app_id, pid=value['pid'],
-                window_id=window['id'], launch_instance_generation=window.get('launch_instance_generation')))
+            delivery = dict(uri=uri, app_id=app_id, pid=value['pid'],
+                window_id=window['id'], launch_instance_generation=window.get('launch_instance_generation'))
+            if live_choices:
+                delivery['presentation'] = portal_presentation(desk, app_id+'.desktop', window)
+            upstream_evidence['deliveries'].append(delivery)
             return
         assert wait(lambda: any(app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
                                 for app in desk.state()['applications']), 'worker-owned application window')
@@ -405,6 +422,26 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         recipient(APP_C, uri)
         assert len(opened()) == 1
         record('a fresh confirmation opens the exact URI once in the newly registered Wayland application')
+        record('the genuine Portal launch supplies the mapped Dock identity without a managed execution instance')
+
+        delivered = upstream_evidence['deliveries'][-1]
+        presentation = delivered['presentation']
+        note = desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+        wait(lambda: any(w['id'] == note['id'] and w['active'] for w in desk.state()['windows']),
+             'real Notes window gets focus before switching')
+        desk.send('keydown', 'Super_L', 'key', 'Tab')
+        try:
+            switcher = wait(lambda: state if (state := desk.state()['switcher'])['active'] else None,
+                            'real application switcher opened by keyboard')
+            entry = next(item for item in switcher['entries'] if item['id'] == switcher['selected'])
+            assert (entry['application'], entry['window'], entry['name']) == (
+                presentation['application'], delivered['window_id'], presentation['name'])
+            presentation['switcher_entry'] = entry
+        finally:
+            desk.send('keyup', 'Super_L')
+        wait(lambda: any(w['id'] == delivered['window_id'] and w['active'] for w in desk.state()['windows']),
+             'switcher focuses the original Portal handler on confirmation')
+        record('the keyboard switcher shows the desktop entry name and focuses its actual Portal window')
 
         # A fixture-only scheme has no installed browser as a fallback.
         fixture_mime = 'x-scheme-handler/luma-live-choices'
@@ -752,10 +789,12 @@ def main():
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
              'scripts/mime_associations.py', 'scripts/filename_jump.py', 'ui/Luma/NameJump.qml',
              'scripts/output_observer.py',
-             'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal',
+             'scripts/application_service.py', 'scripts/application_model.py', 'scripts/run-session.py', 'portal/luma.portal',
+             'shell/Shell.qml', 'shell/main.py',
              'portal/ConsentButton.qml', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
+             'crates/luma-compositor/src/applications.rs', 'crates/luma-compositor/src/switcher.rs',
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py')
     if not args.upstream_portal_version:
         names += ('dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
