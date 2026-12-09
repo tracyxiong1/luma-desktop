@@ -28,6 +28,17 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ((640, 480, 2.0), (1024, 768, 1.25), (960, 640, 1.5), (640, 480, 1.0),
          (800, 600, 1.25), (1120, 720, 2.0), (800, 520, 1.5), (1280, 800, 1.0))
+# Requested mode, expected Large Dock, and expected window work area.
+SHORT_BOTTOM_MODES = (
+    ((640, 480, 1.0), [16, 360, 608, 104], [0, 28, 640, 316]),
+    ((320, 240, 1.0), [16, 186, 288, 48], [0, 28, 320, 152]),
+    ((960, 640, 1.5), [172, 520, 616, 104], [0, 28, 960, 476]),
+    ((400, 264, 1.5), [16, 196, 368, 52], [0, 28, 400, 152]),
+    ((640, 480, 2.0), [16, 360, 608, 104], [0, 28, 640, 316]),
+    ((400, 300, 2.0), [16, 196, 368, 88], [0, 28, 400, 152]),
+    ((1024, 768, 1.25), [204, 648, 616, 104], [0, 28, 1024, 604]),
+    ((400, 240, 1.25), [16, 186, 368, 48], [0, 28, 400, 152]),
+)
 TITLES = {'qt': 'Luma Notes', 'gtk': 'Luma GTK Probe', 'chromium': 'Luma Chromium Probe',
           'x11': 'Luma X11 Probe'}
 
@@ -97,7 +108,8 @@ class FramebufferSample:
         return color, resized
 
 
-def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide, position, keyboard_dock):
+def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide, position,
+             keyboard_dock, short_bottom):
     def state():
         return control.state()['state']
 
@@ -122,6 +134,11 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
 
     wait(ready_shell, 'original Shell registration, buffers and application directory ready')
     wait(lambda: state().get('dock_position', 'bottom') == position, 'Shell applies the saved Dock position')
+    if short_bottom:
+        wait(lambda: state()['dock_size'] == 'large', 'Shell applies the saved Large Dock size')
+        activate_window_menu(control, run, note, remote.input, operation='maximize')
+        wait(lambda: any(w['id'] == note and w['maximized'] and not w['layout_pending']
+                         for w in state()['windows']), 'the original Notes fills the current work area')
     if auto_hide:
         wait(lambda: state().get('dock_auto_hide') is True, 'Shell applies the saved auto-hide preference')
         remote.input('key', 'Super_L+F6')
@@ -150,7 +167,8 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         wait(lambda: control.request('metrics')['pointer_window'] == target, 'RFB pointer hits original surface', 4)
 
     def editor_point(editor, scale):
-        return [round((editor['x'] + 110) * scale), round((editor['y'] + 150) * scale)]
+        inset = min(150, editor['height'] // 2) if short_bottom else 150
+        return [round((editor['x'] + 110) * scale), round((editor['y'] + inset) * scale)]
 
     def enter_text(text):
         remote.input('key', 'ctrl+a')
@@ -159,7 +177,11 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         wait(lambda: output_file.is_file() and output_file.read_text() == text, 'original Notes receives RFB text', 4)
 
     for index in range(count):
-        mode = MODES[index % len(MODES)]
+        expected_work = None
+        if short_bottom:
+            mode, expected_dock, expected_work = SHORT_BOTTOM_MODES[index % len(SHORT_BOTTOM_MODES)]
+        else:
+            mode = MODES[index % len(MODES)]
         width, height, scale = mode
         physical = [round(width * scale), round(height * scale)]
         before = state()['outputs'][0]
@@ -182,14 +204,25 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         if expect_shm:
             assert control.request('trace_frames', enabled=True)['status'] == 'accepted'
         requested_at = time.monotonic()
-        reply = remote.configure_output(*mode)
-        serial = reply['configuration_id']
+        if short_bottom and height < 480:
+            # The remote settings API starts at 640×480 logical pixels. A
+            # real host resize can shrink further at the current scale.
+            assert before['scale'] == scale and before['pending_configuration_id'] is None, before
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), *map(str, physical)],
+                           env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                           check=True, timeout=5)
+            serial = before['configuration_id']
+            check['resize_source'] = 'host'
+        else:
+            reply = remote.configure_output(*mode)
+            serial = reply['configuration_id']
+            assert serial == before['configuration_id'] + 1, (before, reply)
+            check['resize_source'] = 'rfb'
         check['configuration_id'] = serial
-        assert serial == before['configuration_id'] + 1, (before, reply)
-        if position == 'bottom':
+        if not short_bottom and position == 'bottom':
             dock_width = min(520, width - 32)
             expected_dock = [(width - dock_width) // 2, height - 104, dock_width, 88]
-        else:
+        elif not short_bottom:
             dock_height = min(520, height - 60)
             expected_dock = [16 if position == 'left' else width - 104,
                              28 + (height - 28 - dock_height) // 2, 88, dock_height]
@@ -226,11 +259,16 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                               or geometry(by_id[note]) != geometry(output['work_area'])
                               or geometry(output['work_area']) != [0, 28, width, height - 28]):
                 return None
+            if expected_work and (snapshot['dock_size'] != 'large' or not by_id[note]['maximized']
+                                  or geometry(by_id[note]) != expected_work
+                                  or geometry(output['work_area']) != expected_work):
+                return None
             # Use the layout snapshot received by the running Shell as well as
             # the compositor reply, so launcher coordinates belong to this mode.
             diagnostic = shell()
             shell_outputs = diagnostic.get('state', {}).get('outputs', [])
-            if not shell_outputs or shell_outputs[0]['configuration_id'] != serial:
+            if (not shell_outputs or shell_outputs[0]['configuration_id'] != serial
+                    or [shell_outputs[0].get(key) for key in ('width', 'height', 'scale')] != list(mode)):
                 return None
             launcher = diagnostic.get('switcher_ui', {}).get('buttons', {}).get('launcher')
             if dock_visible and (not launcher or not launcher['visible'] or not launcher['enabled']):
@@ -278,7 +316,8 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             check['edge_reveal'] = edge
         point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
                  round((dock['y'] + launcher['y'] + launcher['height'] / 2) * scale)]
-        sample = (round(point[0] - 18 * scale), point[1])
+        sample_x = dock['x'] + launcher['x'] + launcher['width'] / 5
+        sample = (round(sample_x * scale) if short_bottom else round(point[0] - 18 * scale), point[1])
         wait(lambda: display.read(*sample) == rgb and display.size == physical,
              'exact visible Launcher pixel and size through the live RFB connection', 8)
         check['rfb_sample'] = dict(point=sample, pixel=rgb, physical=display.size)
@@ -297,7 +336,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         remote.input('click', 1)
         wait(lambda: (view := shell())['catalog_popup_visible']
              and view['switcher_ui']['catalog_popup_native_focused'], 'actual click opens Launcher', 4)
-        if position != 'bottom':
+        if short_bottom or position != 'bottom':
             def committed_popup():
                 frame = control.request('metrics')['shell_popup_geometry']
                 return frame if frame and frame['width'] > 0 and frame['height'] > 0 else None
@@ -305,7 +344,9 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             popup = wait(committed_popup, 'the focused Launcher commits native geometry')
             assert 0 <= popup['x'] and popup['x'] + popup['width'] <= width, popup
             assert 28 <= popup['y'] and popup['y'] + popup['height'] <= height, popup
-            if position == 'left':
+            if position == 'bottom':
+                assert popup['y'] + popup['height'] <= dock['y'], popup
+            elif position == 'left':
                 assert popup['x'] >= dock['x'] + dock['width'], popup
             else:
                 assert popup['x'] + popup['width'] <= dock['x'], popup
@@ -373,12 +414,16 @@ def main():
     parser.add_argument('--keyboard-dock', action='store_true', help='keep an auto-hidden Dock keyboard-focused through each output change')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom',
                         help='select the Dock edge used by the test profile')
+    parser.add_argument('--short-bottom', action='store_true',
+                        help='alternate real host shrink with expansion and verify a fixed Large Dock')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.cycles < 1 or args.dock_rounds < 1:
         parser.error('--cycles and --dock-rounds must be positive')
     if args.keyboard_dock and not args.dock_auto_hide:
         parser.error('--keyboard-dock requires --dock-auto-hide')
+    if args.short_bottom and (args.dock_auto_hide or args.dock_position != 'bottom'):
+        parser.error('--short-bottom exercises the fixed bottom Dock')
     run = ROOT / '.local/verification' / f'output-churn-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT / 'ui/tokens.json',
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
@@ -393,7 +438,7 @@ def main():
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
                   dock_rounds=args.dock_rounds, dock_auto_hide=args.dock_auto_hide, dock_position=args.dock_position,
-                  keyboard_dock=args.keyboard_dock,
+                  keyboard_dock=args.keyboard_dock, short_bottom=args.short_bottom,
                   source_sha256=hashes, cycles=[], passed=False)
     product, launcher = ROOT, [str(ROOT / 'scripts/run-session.sh')]
     if args.installed_bundle:
@@ -404,7 +449,7 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
-    needs_profile = args.dock_auto_hide or args.dock_position != 'bottom'
+    needs_profile = args.short_bottom or args.dock_auto_hide or args.dock_position != 'bottom'
     profile = tempfile.TemporaryDirectory(prefix='luma-churn-profile-') if needs_profile else None
     flags = []
     if profile:
@@ -414,6 +459,8 @@ def main():
             path = Path(lease.environment()['XDG_CONFIG_HOME']) / 'luma/appearance.json'
             path.parent.mkdir(mode=0o700)
             appearance = dict(version=1, scheme='light', dock_auto_hide=args.dock_auto_hide)
+            if args.short_bottom:
+                appearance['dock_size'] = 'large'
             if args.dock_position != 'bottom':
                 appearance['dock_position'] = args.dock_position
             write_private_json(path, appearance)
@@ -449,7 +496,8 @@ def main():
             try:
                 started = time.monotonic()
                 exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result,
-                         auto_hide=args.dock_auto_hide, position=args.dock_position, keyboard_dock=args.keyboard_dock)
+                         auto_hide=args.dock_auto_hide, position=args.dock_position, keyboard_dock=args.keyboard_dock,
+                         short_bottom=args.short_bottom)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
             except Exception:
                 try:
