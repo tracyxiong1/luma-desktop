@@ -30,6 +30,7 @@ from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cl
 from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
 import keyboard_profile
 from logind_supervision import LogindMonitor
+from mime_preferences import prepare as prepare_mime_preferences
 from orca_runtime import OrcaRuntime, ScreenReader
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
@@ -887,6 +888,10 @@ def launch_generation(parser, args, core_recovery=None):
                 if core_recovery:
                     core_recovery.profile = session_profile
             env.update(session_profile.environment())
+        try:
+            prepare_mime_preferences(env)
+        except (OSError, ValueError) as error:
+            print(f'Default application preferences could not be prepared: {error}', file=sys.stderr)
         if args.chromium_executable is not None:
             # Keep the optional entry for this run, including when XDG_DATA_HOME is persistent.
             browser_catalog = runtime / "browser-catalog"

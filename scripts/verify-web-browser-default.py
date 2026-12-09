@@ -192,7 +192,7 @@ async def exercise(desk, servers, report, record, default, app_id):
             elapsed_ms=round((time.monotonic()-started)*1000)))
         assert offers and offers[-1], (desktop_id, offers)
 
-    async def navigate(scheme, expected_engine, browser_process=None):
+    async def navigate(scheme, expected_engine, browser_process=None, *, saved_at=None):
         token = uuid4().hex
         server = servers[scheme]
         query = 'path=Some%20file&value=%26'
@@ -200,6 +200,8 @@ async def exercise(desk, servers, report, record, default, app_id):
         report['last_navigation'] = dict(scheme=scheme, engine=expected_engine, id=token)
         options = dict(handle_token=PORTAL['Variant']('s', 'browser_'+token),
                        ask=PORTAL['Variant']('b', False))
+        if saved_at is not None:
+            report['last_navigation']['ms_after_save'] = round((time.monotonic()-saved_at)*1000, 2)
         handle, = await caller.call(frontend, path, OPEN_URI['INTERFACE'], 'OpenURI', 'ssa{sv}', ['', url, options])
         response = await caller.response(handle)
         assert response == [0, {}], response
@@ -236,6 +238,8 @@ async def exercise(desk, servers, report, record, default, app_id):
             assert browser_process == (pid, start), (browser_process, pid, start)
         report['navigation'].append(dict(engine=expected_engine, scheme=scheme, window=window['id'], pid=pid,
                                          start_ticks=start, image=image.name, page=receipt, presentation=presentation))
+        if saved_at is not None:
+            report['navigation'][-1]['ms_after_save'] = report['last_navigation']['ms_after_save']
         return pid, start
 
     def select(settings, desktop_id):
@@ -246,8 +250,9 @@ async def exercise(desk, servers, report, record, default, app_id):
         previous = browser_launches()
         settings.choose(desktop_id)
         settings.save(desktop_id)
-        assert settings.reload()['default'] == desktop_id
+        saved_at = time.monotonic()
         assert browser_launches() <= previous
+        return saved_at
 
     def launcher_state():
         state = desk.state()
@@ -305,21 +310,21 @@ async def exercise(desk, servers, report, record, default, app_id):
         check_launcher()
         record(f'the Dock opens Launcher with two existing {app_id} windows')
         assert settings.model()['default'] == default
-        select(settings, FIREFOX)
-        if report['upstream_portal']:
+        saved_at = select(settings, FIREFOX)
+        if report['wait_for_portal_default']:
             await wait_for_standard_default(FIREFOX, 'firefox')
+        firefox = await navigate('https', 'firefox', saved_at=saved_at)
         assert await owner() == previous_owner
-        firefox = await navigate('https', 'firefox')
         await navigate('http', 'firefox', firefox)
         assert firefox != original_browser
         record('Settings changes both associations and the original portal delivers HTTPS and HTTP to the same Firefox')
 
         activate_window(desk.control, desk.run, settings.window['id'], desk.send)
-        select(settings, default)
-        if report['upstream_portal']:
+        saved_at = select(settings, default)
+        if report['wait_for_portal_default']:
             await wait_for_standard_default(default, app_id)
-        for scheme in SCHEMES:
-            await navigate(scheme, app_id, original_browser)
+        await navigate('http', app_id, original_browser, saved_at=saved_at)
+        await navigate('https', app_id, original_browser)
         assert await owner() == previous_owner and not desk.window(OPEN_URI['CHOOSER'])
         record(f'switching back delivers both links to the original {app_id} without restarting the portal')
 
@@ -337,6 +342,8 @@ def main():
     upstream = parser.add_mutually_exclusive_group()
     upstream.add_argument('--upstream-portal', action='store_true')
     upstream.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    parser.add_argument('--wait-for-portal-default', action='store_true',
+                        help='diagnose delayed adoption by waiting for the stock chooser to show the saved default')
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     app_id, default = ('google-chrome', CHROME) if args.chrome else ('chromium', CHROMIUM)
@@ -368,6 +375,7 @@ def main():
 
     report = dict(passed=False, remote_input=args.remote_input,
                   upstream_portal=args.upstream_portal or bool(args.upstream_portal_version),
+                  wait_for_portal_default=args.wait_for_portal_default,
                   checks=[], navigation=[], sources=sources())
 
     def record(note):
@@ -391,7 +399,7 @@ def main():
                 extra = ('--with-upstream-portal',) if args.upstream_portal else ()
             with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
                                    extra_args=('--profile', 'release', '--with-portal', *extra),
-                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if report['upstream_portal']
+                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.wait_for_portal_default
                                    else None) as (_, session):
                 report['core'] = session['compositor_build']
                 if report['upstream_portal']:

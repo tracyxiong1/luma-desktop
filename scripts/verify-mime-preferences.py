@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual private XDG writes, concurrent processes, errors and publication death."""
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -14,16 +15,43 @@ import threading
 import time
 import traceback
 from application_content import ContentIntent,FIELDS,current_identity,entry_plan
+from application_catalog_watch import ENTRY_EVENTS, EVENT
 from application_model import install_fixture_entry
 from desktop_catalog import scan_catalog
-from mime_preferences import snapshot,parse
+from mime_preferences import PENDING_FILE, STAGING_DIRECTORY, snapshot, parse
 
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def configuration_watch(path):
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), 'Could not watch the configuration directory')
+    if libc.inotify_add_watch(fd, os.fsencode(path), ENTRY_EVENTS) < 0:
+        error = ctypes.get_errno()
+        os.close(fd)
+        raise OSError(error, 'Could not watch the configuration directory')
+    return fd
+
+
+def configuration_events(fd):
+    try:
+        data = os.read(fd, 65536)
+    except BlockingIOError:
+        return []
+    events, offset = [], 0
+    while offset < len(data):
+        _, mask, _, length = EVENT.unpack_from(data, offset)
+        offset += EVENT.size
+        events.append(dict(mask=mask, name=os.fsdecode(data[offset:offset+length].rstrip(b'\0'))))
+        offset += length
+    return events
+
+
 def main():
     run=ROOT/'.local/verification'/f'mime-preferences-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[Path(__file__),*[ROOT/'scripts'/n for n in ('application_content.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','content_handlers.py','desktop_catalog.py','application_model.py')]]
+    paths=[Path(__file__),*[ROOT/'scripts'/n for n in ('application_content.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','content_handlers.py','desktop_catalog.py','application_model.py','application_catalog_watch.py')]]
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(scope='actual user MIME configuration worker writes in isolated XDG roots; no GUI, input or application execution assertion',checks=[],workers=[],sources={str(p.relative_to(ROOT)):sha(p)for p in paths});children=[]
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
     try:
@@ -81,7 +109,8 @@ finally:
             old=target.read_bytes();value=payload('second.desktop');config.chmod(0o500)
             try:reply=execute(value);assert reply['status']=='error'and target.read_bytes()==old
             finally:config.chmod(0o700)
-            reply=execute(value,limit=True);assert reply['status']=='error'and target.read_bytes()==old and not list(config.glob('.luma-mimeapps-*.tmp'))
+            pending = config/STAGING_DIRECTORY/PENDING_FILE
+            reply=execute(value,limit=True);assert reply['status']=='error'and target.read_bytes()==old and not pending.exists()
             check('real directory permission denial and a real file-size write failure preserve the old configuration and clean temporary files')
             target.unlink();outside=base/'outside';outside.write_bytes(old);target.symlink_to(outside)
             try:snapshot(env)
@@ -113,18 +142,28 @@ os.fsync=fsync
 ''');result['private_sources']={str(module.relative_to(ROOT)):sha(module)}
             for phase in (1,2):
                 target.write_bytes(initial);value=payload('second.desktop');flag=gate/f'phase-{phase}'
-                p=start(value,dict(PYTHONPATH=str(gate),PREF_SYNC_PHASE=str(phase),PREF_SYNC_MARKER=str(flag)))
-                p.stdin.write((json.dumps(value)+'\n').encode());p.stdin.flush();p.stdin.close();p.stdin=None
-                until=time.monotonic()+10
-                while not flag.exists()and p.poll()is None and time.monotonic()<until:time.sleep(.01)
-                assert flag.exists()and int(flag.read_text())==p.pid and Path('/proc',str(p.pid),'stat').read_text().rsplit(') ',1)[1].startswith('T ')
-                actual=target.read_bytes();assert(actual==initial)if phase==1 else(parse(actual).get('Default Applications','text/plain').startswith('second.desktop;'))
+                watch = configuration_watch(config)
+                try:
+                    p=start(value,dict(PYTHONPATH=str(gate),PREF_SYNC_PHASE=str(phase),PREF_SYNC_MARKER=str(flag)))
+                    p.stdin.write((json.dumps(value)+'\n').encode());p.stdin.flush();p.stdin.close();p.stdin=None
+                    until=time.monotonic()+10
+                    while not flag.exists()and p.poll()is None and time.monotonic()<until:time.sleep(.01)
+                    assert flag.exists()and int(flag.read_text())==p.pid and Path('/proc',str(p.pid),'stat').read_text().rsplit(') ',1)[1].startswith('T ')
+                    actual=target.read_bytes();assert(actual==initial)if phase==1 else(parse(actual).get('Default Applications','text/plain').startswith('second.desktop;'))
+                    observed = configuration_events(watch)
+                finally:
+                    os.close(watch)
                 fd=os.pidfd_open(p.pid)
                 try:signal.pidfd_send_signal(fd,signal.SIGKILL)
                 finally:os.close(fd)
                 p.communicate(timeout=10);assert p.returncode==-signal.SIGKILL and target.read_bytes()==actual
-                result['workers'].append(dict(pid=p.pid,code=p.returncode,fsync_phase=phase,configuration_sha256=hashlib.sha256(actual).hexdigest()))
+                result['workers'].append(dict(pid=p.pid,code=p.returncode,fsync_phase=phase,
+                    configuration_sha256=hashlib.sha256(actual).hexdigest(), configuration_events=observed))
+                expected = [] if phase == 1 else [dict(mask=0x80, name='mimeapps.list')]
+                assert observed == expected, observed
+                assert pending.exists() == (phase == 1)
             check('actual SIGKILL after temporary-file fsync preserves old bytes; after publication/directory fsync preserves a complete new default, without replay')
+            check('a warmed watcher sees only the final rename, and the next save reuses the abandoned staging file')
             # A new profile has no association file or parent directories yet.
             env['XDG_CONFIG_HOME']=str(base/'new-config'/'nested');target=Path(env['XDG_CONFIG_HOME'])/'mimeapps.list'
             value=payload('first.desktop');assert value['snapshot']['exists']is False

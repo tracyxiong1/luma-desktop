@@ -5,12 +5,12 @@ The lock coordinates Luma writers. Other applications need not honor it, so
 this is not an atomic compare-and-swap against arbitrary external writers.
 """
 from configparser import ConfigParser
+from contextlib import ExitStack, contextmanager, suppress
 import fcntl
 import hashlib
 import os
 from pathlib import Path
 import re
-import secrets
 import stat
 
 from desktop_catalog import EntryError
@@ -18,12 +18,42 @@ from application_content import current_identity,FIELDS
 from mime_associations import Associations
 
 LIMIT=262144
+STAGING_DIRECTORY = '.luma-mimeapps-stage'
+PENDING_FILE = 'mimeapps.pending'
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 
 
 def config_path(environment):
     directory=Path(environment.get('XDG_CONFIG_HOME')or str(Path(environment.get('HOME')or Path.home())/'.config'))
     if not directory.is_absolute():raise EntryError('The user configuration directory must be absolute')
     return directory/'mimeapps.list'
+
+
+@contextmanager
+def preference_storage(parent):
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with ExitStack() as descriptors:
+        directory = os.open(parent, DIRECTORY_FLAGS)
+        descriptors.callback(os.close, directory)
+        with suppress(FileExistsError):
+            os.mkdir(STAGING_DIRECTORY, mode=0o700, dir_fd=directory)
+        staging = os.open(STAGING_DIRECTORY, DIRECTORY_FLAGS, dir_fd=directory)
+        descriptors.callback(os.close, staging)
+        info = os.fstat(staging)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise EntryError('The default application staging directory must be private')
+        lock = os.open('.luma-mimeapps.lock', os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
+                       0o600, dir_fd=directory)
+        descriptors.callback(os.close, lock)
+        if not stat.S_ISREG(os.fstat(lock).st_mode):
+            raise EntryError('The default application lock is unavailable')
+        yield directory, staging, lock
+
+
+def prepare(environment):
+    """Establish the reserved files before the session's MIME readers start."""
+    with preference_storage(config_path(environment).parent):
+        pass
 
 
 def read_document(path):
@@ -124,52 +154,65 @@ def publish(environment,expected,mime_types,desktop_id,entries=None,is_a=None):
     if (not isinstance(mime_types,list)or not 1<=len(mime_types)<=64
             or any(not isinstance(m,str)or len(m)>256 or not re.fullmatch(r'[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+',m)for m in mime_types)):
         raise EntryError('Invalid default application file types')
-    mime_types=list(dict.fromkeys(mime_types));path=config_path(environment)
-    if not isinstance(expected,dict)or expected.get('path')!=str(path):raise EntryError('The default application configuration target changed')
-    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-    directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_CLOEXEC|os.O_NOFOLLOW)
-    lock=None;temporary=None;published=False
+    mime_types = list(dict.fromkeys(mime_types))
+    path = config_path(environment)
+    if not isinstance(expected, dict) or expected.get('path') != str(path):
+        raise EntryError('The default application configuration target changed')
+    published = False
     try:
-        lock=os.open('.luma-mimeapps.lock',os.O_CREAT|os.O_RDWR|os.O_CLOEXEC|os.O_NOFOLLOW,0o600,dir_fd=directory)
-        if not stat.S_ISREG(os.fstat(lock).st_mode):raise EntryError('The default application lock is unavailable')
-        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:raise EntryError('Another default application change is in progress')
-        data,before=read_document(path)
-        if before!=expected:raise EntryError('Default applications changed since this window opened. Close it and choose again.')
-        updated=render(data,mime_types,desktop_id)
-        if desktop_id is None:
-            if updated==data:raise EntryError('There is no custom default for this type.')
-        else:
-            proposed=Associations(entries,environment,is_a,overrides={path:updated})
-            if any(proposed.resolve(mime)[1]!=desktop_id for mime in mime_types):
-                raise EntryError('A desktop-specific default overrides this selection. Its existing configuration was kept.')
-        # Hold the directory and publish only a complete, synced temporary file.
-        temporary='.luma-mimeapps-'+secrets.token_hex(16)+'.tmp'
-        fd=os.open(temporary,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC|os.O_NOFOLLOW,0o600,dir_fd=directory)
-        try:
-            if before['exists']:os.fchmod(fd,before['identity']['mode']&0o777)
-            view=memoryview(updated)
-            while view:
-                count=os.write(fd,view)
-                if count<=0:raise OSError('The default application configuration could not be written')
-                view=view[count:]
-            os.fsync(fd)
-        finally:os.close(fd)
-        if read_document(path)[1]!=before:raise EntryError('Default applications changed during saving. Its new configuration was kept.')
-        if current_identity(os.stat(path.parent))[:2]!=current_identity(os.fstat(directory))[:2]:raise EntryError('The user configuration directory changed during saving')
-        os.replace(temporary,path.name,src_dir_fd=directory,dst_dir_fd=directory);temporary=None
-        published=True
-        os.fsync(directory)
-        actual,after=read_document(path)
-        if actual!=updated:raise EntryError('Default applications changed immediately after saving. Reload the selection.')
-        return dict(status='cleared' if desktop_id is None else 'saved',snapshot=after,
-                    mime_types=mime_types,desktop_id=desktop_id)
-    except (OSError,EntryError)as error:
-        if published:raise EntryError('Default applications may have changed, but saving could not be confirmed. Reopen to check the actual default.')from error
+        with preference_storage(path.parent) as (directory, staging, lock):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise EntryError('Another default application change is in progress') from None
+            data, before = read_document(path)
+            if before != expected:
+                raise EntryError('Default applications changed since this window opened. Close it and choose again.')
+            updated = render(data, mime_types, desktop_id)
+            if desktop_id is None:
+                if updated == data:
+                    raise EntryError('There is no custom default for this type.')
+            else:
+                proposed = Associations(entries, environment, is_a, overrides={path: updated})
+                if any(proposed.resolve(mime)[1] != desktop_id for mime in mime_types):
+                    raise EntryError('A desktop-specific default overrides this selection. Its existing configuration was kept.')
+            # GIO watches the configuration directory. Stage below it so the
+            # first notification for this write is the final atomic rename.
+            with suppress(FileNotFoundError):
+                os.unlink(PENDING_FILE, dir_fd=staging)
+            try:
+                fd = os.open(PENDING_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                             0o600, dir_fd=staging)
+                try:
+                    if before['exists']:
+                        os.fchmod(fd, before['identity']['mode'] & 0o777)
+                    view = memoryview(updated)
+                    while view:
+                        count = os.write(fd, view)
+                        if count <= 0:
+                            raise OSError('The default application configuration could not be written')
+                        view = view[count:]
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                if read_document(path)[1] != before:
+                    raise EntryError('Default applications changed during saving. Its new configuration was kept.')
+                if current_identity(os.stat(path.parent))[:2] != current_identity(os.fstat(directory))[:2]:
+                    raise EntryError('The user configuration directory changed during saving')
+                os.replace(PENDING_FILE, path.name, src_dir_fd=staging, dst_dir_fd=directory)
+                published = True
+            finally:
+                if not published:
+                    with suppress(FileNotFoundError):
+                        os.unlink(PENDING_FILE, dir_fd=staging)
+            os.fsync(directory)
+            os.fsync(staging)
+            actual, after = read_document(path)
+            if actual != updated:
+                raise EntryError('Default applications changed immediately after saving. Reload the selection.')
+            return dict(status='cleared' if desktop_id is None else 'saved', snapshot=after,
+                        mime_types=mime_types, desktop_id=desktop_id)
+    except (OSError, EntryError) as error:
+        if published:
+            raise EntryError('Default applications may have changed, but saving could not be confirmed. Reopen to check the actual default.') from error
         raise
-    finally:
-        if temporary is not None:
-            try:os.unlink(temporary,dir_fd=directory)
-            except FileNotFoundError:pass
-        if lock is not None:os.close(lock)
-        os.close(directory)
