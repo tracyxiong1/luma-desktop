@@ -94,7 +94,9 @@ def verify(run, session, record, firefox):
             page.locator('#fixed-size-apply').click()
             page.wait_for_function('''() => {
                 const c = document.querySelector('#desktop canvas');
-                return c && c.width === 1024 && c.height === 640;
+                return c && c.width === 1024 && c.height === 640 &&
+                    document.body.dataset.state === 'connected' &&
+                    document.querySelector('#desktop-size').textContent === '桌面 1024×640';
             }''', timeout=16000)
             assert click_editor(page) == window_id
             page.keyboard.press('End')
@@ -141,6 +143,8 @@ def verify(run, session, record, firefox):
             fenced = seat('fenced')
             assert fenced['terminal_count'] == replacement['expected_terminal']
             wait(lambda: held() == (0, 0), 'gateway owner EOF clears both input classes')
+            page.keyboard.up('Control')
+            page.mouse.up()
 
             def new_gateway():
                 path = run/'remote.json'
