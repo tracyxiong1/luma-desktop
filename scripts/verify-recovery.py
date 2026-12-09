@@ -130,28 +130,15 @@ def main():
     if args.expect_deferred_switcher and not args.large_snapshot:
         parser.error('--expect-deferred-switcher requires --large-snapshot')
     run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
-                    *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
-                    ROOT/'dependencies/fonts/source.json',
-                    *[ROOT/'scripts'/name for name in ('run-session.py', 'run-session.sh', 'control_client.py',
-                                                      'control_frames.py', 'validation_launch.py',
-                                                      'validation_remote.py', 'validation_dock.py',
-                                                      'validation_shell_supervision.py', 'capture.py',
-                                                      'output_observer.py', 'validation.py',
-                                                      'appearance.py', 'typography.py', 'font_profile.py')],
-                    ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
-                    *[ROOT/'remote'/name for name in ('gateway.py', 'input_owner.py', 'transport.py')],
-                    *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
                   input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits, dock_held_key=args.dock_held_key,
                   pointer_menu_held_key=args.pointer_menu_held_key, unfocused=args.unfocused,
                   gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
-                  checks=[], cycles=[], source_sha256=hashes)
+                  checks=[], cycles=[])
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
     if args.remote_input:
         flags.append('--with-remote')
-    product = ROOT
+    product, bundle = ROOT, None
     launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
     if args.installed_bundle:
         from releasectl import Releases
@@ -162,6 +149,22 @@ def main():
                   'launch', '--bundle', name, '--']
         result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         result['bundle_shell_sha256'] = digest(product/'shell/Shell.qml')
+    runtime_sources = [*sorted((product/'shell').glob('*.py')), *sorted((product/'shell').glob('*.qml')),
+                       product/'ui/tokens.json', product/'dependencies/fonts/source.json',
+                       product/'scripts/run-session.py', product/'scripts/run-session.sh',
+                       *[product/'remote'/name for name in ('gateway.py', 'input_owner.py', 'transport.py')],
+                       *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
+    verifier_sources = [Path(__file__), ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
+                        *[ROOT/'scripts'/name for name in ('control_client.py', 'control_frames.py', 'validation_launch.py',
+                                                          'validation_remote.py', 'validation_dock.py',
+                                                          'validation_shell_supervision.py', 'capture.py',
+                                                          'output_observer.py', 'validation.py',
+                                                          'appearance.py', 'typography.py', 'font_profile.py')]]
+    if bundle:
+        verifier_sources.append(ROOT/'scripts/releasectl.py')
+    source_files = {str(path.relative_to(product)): path for path in runtime_sources}
+    source_files.update((str(path.relative_to(ROOT)), path) for path in verifier_sources)
+    hashes = result['source_sha256'] = {name: digest(path) for name, path in source_files.items()}
     launch_env = os.environ | ({'LUMA_SHELL_STARTUP_TRACE': '1'} if args.startup_trace else {})
     process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
                                cwd=product, env=launch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -196,7 +199,7 @@ def main():
         pids = {session[name+'_pid'] for name in ('demo', 'gtk', 'chromium', 'x11') if session.get(name+'_pid')}
         assert len(pids) == (4 if args.toolkits else 1)
         env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
-        palette = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+        palette = json.loads((product/'ui/tokens.json').read_text())['colors']['light']
 
         def native(*keys):
             subprocess.run(['xdotool', *map(str, keys)], check=True, capture_output=True, timeout=5, env=env)
@@ -616,10 +619,15 @@ def main():
                                  and all(not Path('/proc', str(pid)).exists() for pid in owned)
                                  and all(not Path('/tmp/.X11-unix/X'+d).exists()
                                          and not Path('/tmp/.X'+d+'-lock').exists() for d in displays))
-        result['sources_unchanged'] = all(digest(ROOT/name) == sha for name,sha in hashes.items())
+        result['sources_unchanged'] = all(digest(source_files[name]) == sha for name, sha in hashes.items())
+        if bundle:
+            try:
+                result['sealed_after_run'] = releases.validate(name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
         result['reference_display_unchanged'] = tuple(map(path_identity, reference)) == reference_before
         result['passed'] = (result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
-                            and result['reference_display_unchanged'])
+                            and result['reference_display_unchanged'] and result.get('sealed_after_run', True))
         (run/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(run, flush=True)
     return 0 if result['passed'] else 1
