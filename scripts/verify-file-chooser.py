@@ -326,7 +326,10 @@ def main():
                     if (not w or w['layout_pending'] or w['id'] != original_window or w['width'] != 320
                             or (view['width'], view['height']) != (w['width'], w['height'])):
                         return None
-                    area = state()['outputs'][0]['work_area']
+                    output = state()['outputs'][0]
+                    if output['pending_configuration_id'] or (output['physical_width'], output['physical_height']) != (320, 240):
+                        return None
+                    area = output['work_area']
                     fields = {key: view.get(key, {}) for key in ('nameFilterInput', 'nameFilterButton', 'listing',
                                                                 'options', 'requester', 'filename', 'cancel', 'accept')}
                     evidence = result['name_filter_compact'] = dict(
@@ -338,7 +341,8 @@ def main():
                         return None
                     if (view.get('nameFilterText') == 'other' and fields['nameFilterInput'].get('focused')
                             and fields['nameFilterInput']['width'] >= 120
-                            and fields['listing']['height'] >= view['listingRowHeight']
+                            and (row_height := view.get('listingRowHeight'))
+                            and fields['listing']['height'] >= row_height
                             and all(box.get('enabled') and 0 <= box['x'] < box['x']+box['width'] <= w['width']
                                     and 0 <= box['y'] < box['y']+box['height'] <= w['height'] for box in fields.values())):
                         return evidence
