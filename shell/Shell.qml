@@ -4482,11 +4482,13 @@ ApplicationWindow {
                         else drag.accepted = false
                     }
                     onDropped: drop => {
-                        const binding = "application/x-luma-desktop-file-copy+json"
-                        const desktopCopy = drop.formats.indexOf(binding) >= 0
+                        const desktopBinding = "application/x-luma-desktop-file-copy+json"
+                        const filesBinding = "application/x-luma-file-drag-identities+json"
+                        const binding = drop.formats.indexOf(desktopBinding) >= 0 ? desktopBinding : filesBinding
+                        const hasBinding = drop.formats.indexOf(binding) >= 0
                         if (shellWindow.offersDockFiles(drop) && desktop.dockTrash.drop(
-                                drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
-                                desktopCopy ? drop.getDataAsArrayBuffer(binding) : new ArrayBuffer(0)))
+                                drop.getDataAsArrayBuffer("text/uri-list"), hasBinding,
+                                hasBinding ? drop.getDataAsArrayBuffer(binding) : new ArrayBuffer(0)))
                             drop.accept(Qt.CopyAction)
                         else drop.accepted = false
                     }

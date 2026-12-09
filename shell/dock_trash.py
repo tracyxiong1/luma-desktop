@@ -50,13 +50,13 @@ class DockTrash(QObject):
         self.notice.start()
 
     @Slot(QByteArray, bool, QByteArray, result=bool)
-    def drop(self, payload, desktop_copy, binding):
+    def drop(self, payload, has_binding, binding):
         if self.busy or not self.desktop.ready:
             return False
         try:
             paths = parse_local_uri_list(bytes(payload), 'drop', max_bytes=12000, max_items=64)
             items = [dict(source=path) for path in paths]
-            if desktop_copy:
+            if has_binding:
                 items = bind_desktop_item(bytes(binding), 'copy', items, source='drop')
         except ValueError as error:
             self.fail(str(error))

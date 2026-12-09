@@ -476,6 +476,26 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             reconnect_pointer()
             record('retiring an authenticated held drag leaves the files and queue alone')
 
+        if x11_payload is None:
+            previous = drag(paths, TRASH)
+            parked = home/'Original.txt'
+            first.rename(parked)
+            first.write_text('Replacement')
+            desk.send('mouseup', 1)
+            rejected = wait(lambda: (value := shell()['dock_trash']).get('state') == 'failed' and value,
+                            'the worker refuses a replaced drag source before queue admission')
+            check_source(previous, True)
+            assert 'changed' in rejected['message'] and first.read_text() == 'Replacement'
+            assert all(os.path.lexists(path) for path in paths) and parked.lstat().st_ino == inodes[first]
+            parked.replace(first)
+            generation = application.files_state(run)['generation']
+            desk.send('key', 'ctrl+r')
+            wait(lambda: (state := application.files_state(run))['generation'] > generation and not state['busy'],
+                 'Files rescans the restored source identity')
+            desk.send('key', 'ctrl+a')
+            wait(lambda: len(application.files_state(run)['selected_rows']) == len(paths), 'the fresh selection includes every source')
+            record('a same-name replacement invalidates the captured Files drag and leaves the whole batch in place')
+
         count = launches()
         previous = drag(paths, TRASH)
         desk.send('mouseup', 1)

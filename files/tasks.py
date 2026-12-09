@@ -9,7 +9,7 @@ import uuid
 from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
-from file_clipboard_formats import bind_desktop_item
+from file_clipboard_formats import bind_desktop_item, desktop_binding
 from file_names import copy_path
 from file_queue import batch_pending
 from scan import display
@@ -822,20 +822,25 @@ class FileTasks(QObject):
     def dragDistance(self):
         return QGuiApplication.styleHints().startDragDistance()
 
-    @Slot(QObject, bool, result=str)
+    @Slot(QObject, bool, result='QVariantMap')
     def beginFileDrag(self, origin, moving):
         tab = self.browser.current
         if self.closing or tab.loading or not tab.directory_identity or not self.clipboard or origin is None:
-            return ''
+            return {}
         items = self.selected_items()
         if not items:
-            return ''
+            return {}
         try:
-            return self.clipboard.begin_drag(self, origin, tab.directory_identity, items, 'move' if moving else 'copy')
+            offer = {}
+            if len(items) <= 64:
+                offer['application/x-luma-file-drag-identities+json'] = desktop_binding(items).decode('ascii')
+            offer['text/uri-list'] = self.clipboard.begin_drag(
+                self, origin, tab.directory_identity, items, 'move' if moving else 'copy')
+            return offer
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()
-            return ''
+            return {}
 
     @Slot()
     def endFileDrag(self):

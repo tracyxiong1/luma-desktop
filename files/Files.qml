@@ -5888,8 +5888,8 @@ ApplicationWindow {
                     }
                     function startFileDrag(moving) {
                         const payload = fileTasks.beginFileDrag(fileDragSource, moving)
-                        if (!payload.length) return
-                        Drag.mimeData = {"text/uri-list": payload}
+                        if (!payload["text/uri-list"]) return
+                        Drag.mimeData = payload
                         Drag.active = true
                     }
                     Item { id: fileDragSource }
