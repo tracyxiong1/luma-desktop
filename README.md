@@ -120,7 +120,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 保持工作区总览或 Dock 应用总览打开时，新窗口会加入当前视图。窗口提交到另一块显示器后，原卡片会随之迁移。正在按住或拖动卡片时，新卡片和跨屏迁移会在松手后显示。[窗口实时更新验收](docs/verification/2026-12-09-overview-live-windows-0d0f021.md) · [跨显示器迁移验收](docs/verification/2026-12-09-overview-display-transfer-d362122.md)
 
-在 `Super+F9` 工作区总览中，点击底部「＋」或按 Insert 可创建空工作区，继续留在原工作区。拖动缩略图时，顶部出现「＋」目标。拖到该目标并松手，可新建工作区并移入原窗口。按 Esc 可撤销拖放。[总览中新建工作区](docs/verification/2026-12-09-overview-create-workspace-8fc2e14.md) · [新建并移入窗口](docs/verification/2026-12-09-overview-drop-create-workspace-3195b8f.md)
+在 `Super+F9` 工作区总览中，点击底部「＋」或按 `Insert` 可创建空工作区。选中窗口后按 `Shift+Insert`，可新建工作区并移入所选窗口。这两项操作均留在原工作区。拖动缩略图时也可在顶部「＋」目标上松手，或按 Esc 撤销拖放。[新建空工作区](docs/verification/2026-12-09-overview-create-workspace-8fc2e14.md) · [拖放移入窗口](docs/verification/2026-12-09-overview-drop-create-workspace-3195b8f.md) · [键盘移入窗口](docs/verification/2026-12-09-overview-keyboard-create-workspace-47ac975.md)
 
 有多个工作区时，在任一总览中按 `Super+←/→` 可退出总览并切到相邻工作区。在 `Super+F9` 工作区总览中，也可点击顶部编号，或用原生辅助技术操作底部的编号按钮，直接切换到指定工作区。把窗口拖到顶部编号上或按 `Super+Shift+←/→` 会移动所选窗口，并留在当前工作区。[总览中的工作区操作](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 
