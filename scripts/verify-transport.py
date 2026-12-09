@@ -15,6 +15,7 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'remote'), str(ROOT / '.local/remote/usr/lib/python3/dist-packages')]
 from transport import BoundedWebSocket, CHUNK, LIMITS, proxy
+from rfb_capture import KeyEvent, PointerEvent, VERSION
 
 run = ROOT / '.local/verification' / f"transport-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 run.mkdir(parents=True, mode=0o700)
@@ -52,7 +53,7 @@ def read_frame(connection):
 
 
 @contextmanager
-def connection(frontend_buffer=None, *, receipts=False):
+def connection(frontend_buffer=None, *, receipts=False, capture_input=None):
     client, frontend = socket.socketpair()
     target, backend = socket.socketpair()
     client.settimeout(6)
@@ -63,7 +64,7 @@ def connection(frontend_buffer=None, *, receipts=False):
     stats = {}
     def work():
         try:
-            stats.update(proxy(websocket, target, receipts=receipts))
+            stats.update(proxy(websocket, target, receipts=receipts, capture_input=capture_input))
         except Exception as error:
             stats['unexpected'] = repr(error)
         finally:
@@ -98,6 +99,29 @@ def finished(thread, stats, expected):
 def record(name, stats):
     result['checks'].append(dict(name=name, passed=True, **stats))
     print(name, flush=True)
+
+
+def send_capture_bytes(client, backend, expected):
+    backend.sendall(expected)
+    actual = bytearray()
+    while len(actual) < len(expected):
+        opcode, payload = read_frame(client)
+        assert opcode == 2, opcode
+        actual.extend(payload)
+    assert actual == expected
+
+
+def initialize_capture(client, backend, *, hold_name=False):
+    for server, browser in ((VERSION, VERSION), (b'\x01\x01', b'\x01'), (bytes(4), b'\x01')):
+        send_capture_bytes(client, backend, server)
+        client.sendall(frame(browser))
+        assert read_exact(backend, len(browser)) == browser
+    name = b'stock capture'
+    header = struct.pack('!HH16xI', 320, 200, len(name))
+    send_capture_bytes(client, backend, header[:17])
+    send_capture_bytes(client, backend, header[17:])
+    if not hold_name:
+        send_capture_bytes(client, backend, name)
 
 
 try:
@@ -348,6 +372,52 @@ try:
         assert stats['peak_output_bytes'] == LIMITS['output_bytes'], stats
         assert stats['lifetime_s'] < 4.5
         record('non-reading peer reaches output cap and expires without blocking', stats)
+
+    captured = []
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend)
+        key = struct.pack('!BBxxI', 4, 1, ord('a'))
+        pointer = struct.pack('!BBHH', 5, 33, 77, 101)
+        extended_up = struct.pack('!BBHII', 255, 0, 0, ord('a'), 30)
+        clipboard = struct.pack('!Bxxxi', 6, -6) + key[:6]
+        encodings = struct.pack('!BBHi', 2, 0, 1, 0)
+        refresh = struct.pack('!BBHHHH', 3, 0, 0, 0, 320, 200)
+        client.sendall(frame(key[:3]) + frame(key[3:] + pointer + clipboard[:9]))
+        client.sendall(frame(clipboard[9:] + encodings + extended_up + refresh))
+        assert read_exact(backend, len(encodings + refresh)) == encodings + refresh
+        assert captured == [KeyEvent(ord('a'), True), PointerEvent(33, 77, 101),
+                            KeyEvent(ord('a'), False, 30)]
+        client.shutdown(socket.SHUT_RDWR)
+        finished(thread, stats, {'peer_closed'})
+        record('capture transport splits input and discards clipboard across message boundaries', stats)
+
+    for name, data, reason, discarded in (
+        ('unknown client message closes the capture transport', b'\x07', 'rfb_client_message', 1),
+        ('partial RFB key expires at the input deadline', b'\x04\x01\x00', 'input_timeout', 3),
+        ('oversized RFB clipboard closes before its payload', struct.pack('!Bxxxi', 6, -2**31), 'input_limit', 8),
+        ('unknown QEMU input subtype closes the capture transport', b'\xff\x01' + bytes(10), 'rfb_client_message', 12),
+    ):
+        captured = []
+        with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+            initialize_capture(client, backend)
+            client.sendall(frame(data))
+            finished(thread, stats, {reason})
+            assert not captured and backend.recv(1) == b''
+            assert stats['discarded_input_bytes'] == discarded
+            record(name, stats)
+
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        backend.sendall(b'RFB 003.007\n')
+        finished(thread, stats, {'rfb_capture_handshake'})
+        assert not captured
+        record('capture version disagreement closes before accepting input', stats)
+
+    with connection(capture_input=captured.extend) as (client, backend, _, stats, thread):
+        initialize_capture(client, backend, hold_name=True)
+        client.sendall(frame(key))
+        finished(thread, stats, {'rfb_client_handshake'})
+        assert not captured and backend.recv(1) == b''
+        record('input before the full capture initialization closes the stream', stats)
     result['passed'] = True
 except Exception as error:
     result.update(passed=False, error=repr(error))

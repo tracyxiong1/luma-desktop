@@ -16,6 +16,7 @@ import time
 
 from websockify.websockifyserver import CompatibleWebSocket
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
+from rfb_capture import CaptureProtocol, CaptureProtocolError
 
 LIMITS = {
     'heartbeat_interval_s': 1.0,
@@ -199,7 +200,7 @@ def is_key_release(data):
             (len(data) == 12 and data[:4] == b'\xff\0\0\0'))
 
 
-def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
+def proxy(websocket, target, cancelled=lambda: False, *, receipts=False, capture_input=None):
     """Run one connection. Caller owns socket closure and input release."""
     incoming, outgoing = deque(), deque()
     input_size = output_size = 0
@@ -209,7 +210,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
     next_ping = started + LIMITS['heartbeat_interval_s']
     websocket.receipt_window = receipts
     output_budget = LIMITS['receipt_window_bytes'] if receipts else LIMITS['output_bytes']
-    watch_key_releases = receipts and target.family == socket.AF_UNIX
+    capture = CaptureProtocol(LIMITS['input_bytes']) if capture_input is not None else None
+    watch_key_releases = capture is None and receipts and target.family == socket.AF_UNIX
     forwarded_release_waiting = False
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
              'peak_input_chunks': 0, 'peak_output_chunks': 0, 'peak_unconfirmed_bytes': 0}
@@ -226,6 +228,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
         if websocket.expected_pong is not None and now - websocket.ping_started >= LIMITS['pong_timeout_s']:
             raise Expired('pong_timeout')
         if incoming and now - incoming[0][1] >= LIMITS['input_age_s']:
+            raise Expired('input_timeout')
+        if (capture is not None and capture.partial_since is not None
+                and now - capture.partial_since >= LIMITS['input_age_s']):
             raise Expired('input_timeout')
         if receipts:
             if ((outgoing or websocket.sent_bytes > websocket.received_bytes)
@@ -283,6 +288,15 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                     data = websocket.recvmsg()
                     if data is None:
                         raise Expired('peer_closed')
+                    if data and capture is not None:
+                        buffered = input_size + capture.pending_bytes + len(data)
+                        if buffered > LIMITS['input_bytes']:
+                            raise Expired('input_limit')
+                        stats['peak_input_bytes'] = max(stats['peak_input_bytes'], buffered)
+                        data, events = capture.receive_browser(data, time.monotonic())
+                        if events:
+                            check_deadlines(time.monotonic())
+                            capture_input(events)
                     if data:
                         if input_size + len(data) > LIMITS['input_bytes'] or len(incoming) >= LIMITS['queue_chunks']:
                             raise Expired('input_limit')
@@ -341,6 +355,8 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                     data = target.recv(min(CHUNK, output_limit - output_size))
                     if not data:
                         raise Expired('target_closed')
+                    if capture is not None:
+                        capture.observe_capture(data)
                     now = time.monotonic()
                     if receipts and not outgoing and websocket.sent_bytes == websocket.received_bytes:
                         websocket.last_receipt = now
@@ -350,7 +366,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                     stats['peak_output_chunks'] = max(stats['peak_output_chunks'], len(outgoing))
                 except BlockingIOError:
                     pass
-    except Expired as error:
+    except (Expired, CaptureProtocolError) as error:
         stats['reason'] = str(error)
     except OSError:
         stats['reason'] = 'socket_error'
@@ -365,5 +381,6 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                      browser_probe_count=websocket.health_reply_count,
                      browser_receipt_count=websocket.receipt_count,
                      max_pong_rtt_ms=round(websocket.max_pong_rtt_ms, 3),
-                     discarded_input_bytes=input_size, discarded_output_bytes=output_size)
+                     discarded_input_bytes=input_size + (capture.pending_bytes if capture is not None else 0),
+                     discarded_output_bytes=output_size)
     return stats
