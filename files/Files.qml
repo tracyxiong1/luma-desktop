@@ -3822,8 +3822,8 @@ ApplicationWindow {
         regularWidth: Math.min(440, root.contentItem.width - 24)
         regularHeight: Math.min(174, root.contentItem.height - 16)
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
-        onRejected: if (emptyCount > 0) fileTasks.discardEmptyTrash()
         onClosed: {
+            if (emptyCount > 0) fileTasks.discardEmptyTrash()
             if (selectedCount > 0) fileTasks.discardDeleteTrashSelection()
             Qt.callLater(trashBrowser.focusCurrentRow)
         }
