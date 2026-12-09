@@ -683,6 +683,12 @@ def exercise_display_move(desk, a11y, backend, record):
         wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
              'the physical chord releases')
 
+    def leave_dock(focus):
+        if state()['dock_keyboard']['active']:
+            send('key', 'Escape')
+        wait(lambda: window(focus)['active'] and not state()['dock_keyboard']['active'],
+             'leaving the Dock returns focus to the original window')
+
     def moved(identity, destination):
         output = state()['outputs'][destination-1]
         view = wait(lambda: row if (row := selected(identity)) and row['selection']['display'] == destination
@@ -778,14 +784,58 @@ def exercise_display_move(desk, a11y, backend, record):
     wait(lambda: selected(first), 'the application overview opens on the visible window')
     send('key', 'Tab')
     wait(lambda: selected(second), 'the minimized window is selected')
-    wait(lambda: button(False), 'the move control is disabled for the minimized window')
-    before = locations()
+    wait(button, 'the minimized selection can move to another display')
     send('key', shortcut)
     stable()
-    assert locations() == before and window(second)['minimized'] and selected(second)
-    record('a minimized selection is neither moved nor restored by the shortcut')
+    moved(second, 2)
+    assert window(second)['minimized'] and not window(second)['visible'] and not window(second)['layout_pending']
+    record('the shortcut assigns another display without restoring the minimized selection')
     send('key', 'Escape')
     wait(lambda: overview() is None and window(first)['active'], 'the original focus remains active after Escape')
+
+    activate_window_menu(desk.control, desk.run, second, send, operation='move_to_other_display')
+    primary = state()['outputs'][0]
+    wait(lambda: primary['x'] <= window(second)['x'] < primary['x']+primary['width'],
+         'the Dock window menu assigns the original display while minimized')
+    leave_dock(first)
+    assert window(second)['minimized'] and not window(second)['visible'] and window(first)['active']
+    activate_window_menu(desk.control, desk.run, second, send)
+    restored = wait(lambda: row if (row := window(second))['visible'] and row['active'] else None,
+                    'the original window restores only after the explicit activation')
+    assert primary['x'] <= restored['x'] < primary['x']+primary['width']
+    record('the Dock moves a minimized window and explicit restoration uses the assigned display')
+
+    settings = desk.open_app('System Settings', 'org.luma.Settings')['id']
+    secondary = state()['outputs'][1]
+    placement_path = desk.run.parent/'profile/state/window-placements.json'
+    secondary_path = placement_path.with_name('window-secondary-placements.json')
+    activate_window_menu(desk.control, desk.run, settings, send, operation='maximize')
+    wait(lambda: (row := window(settings))['maximized'] and not row['layout_pending'],
+         'Settings commits a filled layout before minimization')
+    activate_window_menu(desk.control, desk.run, settings, send, operation='minimize')
+    wait(lambda: window(settings)['minimized'], 'Settings keeps its filled layout while minimized')
+    activate_window_menu(desk.control, desk.run, settings, send, operation='move_to_other_display')
+    leave_dock(second)
+
+    def saved_destination():
+        base = helpers.read(placement_path).get('windows', {}).get('settings')
+        placement = helpers.read(secondary_path).get('windows', {}).get('settings') or {}
+        offset = placement.get('secondary_offset')
+        if (offset is not None and placement.get('minimized')
+                and {key: value for key, value in placement.items() if key != 'secondary_offset'} == base
+                and state()['window_placement_storage']['status'] == 'saved'):
+            return placement
+        return None
+
+    placement = wait(saved_destination, 'the minimized target display reaches durable window placements')
+    assert placement['layout'] == {'base': 'maximized', 'fullscreen': False} and placement['workspace'] == 1
+    assert not window(settings)['visible'] and window(second)['active']
+    activate_window_menu(desk.control, desk.run, settings, send)
+    shown = wait(lambda: row if (row := window(settings))['visible'] and row['maximized']
+                 and not row['layout_pending'] and row['x'] == secondary['work_area']['x'] else None,
+                 'the filled window restores into the other display work area')
+    assert shown['active'] and shown['workspace'] == '1' and not shown['minimized']
+    record('a minimized filled window saves the destination and restores its filled layout there', placement=placement)
 
 
 def exercise_compact(desk, a11y, limit, record):

@@ -336,13 +336,17 @@ impl Luma {
         self.needs_redraw = true;
     }
 
-    pub fn can_tile(&self, window: &Window) -> bool {
+    pub(crate) fn supports_toplevel_layout(&self, window: &Window) -> bool {
         (window.toplevel().is_some()
             || window
                 .x11_surface()
                 .is_some_and(|window| window.alive() && !window.is_override_redirect()))
             && !self.is_shell(window)
             && !self.window_parents.contains_key(window)
+    }
+
+    pub fn can_tile(&self, window: &Window) -> bool {
+        self.supports_toplevel_layout(window)
             && self.window_is_presented(window)
             && self.modal_target(window) == *window
     }

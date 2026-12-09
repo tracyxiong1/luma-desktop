@@ -630,13 +630,19 @@ impl Luma {
     }
 
     pub(crate) fn can_move_window_to_display(&self, window: &Window, destination: &Output) -> bool {
-        if !self.can_tile(window)
+        if !self.supports_toplevel_layout(window)
             || self.is_trusted_portal_window(window)
+            || !self.mapped_windows.contains(window)
+            || !self.window_workspace_admitted(window)
+            || self.restoring_windows.contains_key(window)
+            || !(self.minimized_windows.contains_key(window)
+                || (self.space.element_location(window).is_some() && self.window_has_buffer(window)))
+            || self.modal_target(window) != *window
             || self
                 .window_output(window)
                 .is_none_or(|source| source == destination)
             || self.window_parents.iter().any(|(child, parent)| {
-                parent == window && self.space.element_location(child).is_some()
+                parent == window && self.mapped_windows.contains(child)
             })
         {
             return false;
@@ -675,9 +681,42 @@ impl Luma {
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
         layout.retain_floating_preference(Some(current));
         layout.floating.get_or_insert(current);
-        layout.save_on_commit = true;
         self.cancel_window_interactions(window);
+        if self.minimized_windows.contains_key(window) {
+            return self.transfer_minimized_window(window, layout, destination);
+        }
+        layout.save_on_commit = true;
         self.begin_display_transfer(window, layout, destination);
+        true
+    }
+
+    fn transfer_minimized_window(
+        &mut self,
+        window: &Window,
+        mut layout: WindowLayout,
+        destination: Output,
+    ) -> bool {
+        let Some(area) = self.output_work_area(&destination) else {
+            return false;
+        };
+        layout.transfer_output = Some(destination);
+        let Some(floating) = self.floating_transfer_target(window, &layout) else {
+            return false;
+        };
+        let location = if layout.fullscreen || layout.maximized == (true, true) {
+            area.loc
+        } else if let Some(tile) = layout.tile {
+            self.tile_rect(window, tile, area).loc
+        } else {
+            floating.rect.loc
+        };
+        // A minimized client can have no live buffer. Move its restore target
+        // now and let the normal unminimize path configure it on that output.
+        layout.save_on_commit = false;
+        self.commit_display_transfer(window, &mut layout);
+        self.minimized_windows.insert(window.clone(), location);
+        self.save_committed_window_layout(window, &layout);
+        self.needs_redraw = true;
         true
     }
 

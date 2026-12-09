@@ -104,6 +104,8 @@ def menu_window_operations(window, tile_restrictions):
         return enabled
     if window['minimized']:
         # Clear the retained layout without bringing the window forward.
+        if not pending and window.get('can_move_to_other_display'):
+            enabled.append('move_to_other_display')
         if mode['fullscreen']:
             enabled.append('unfullscreen')
         elif mode.get('maximized_horizontal') or mode.get('maximized_vertical'):

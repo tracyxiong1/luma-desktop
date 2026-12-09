@@ -77,6 +77,8 @@ class WindowMenuAvailabilityTests(unittest.TestCase):
             ('fullscreen', dict(fullscreen=True, can_move_to_other_display=True),
              {'activate', 'minimize', 'unfullscreen', 'move_to_other_display'}),
             ('minimized', {'minimized': True}, {'activate'}),
+            ('minimized with another display', {'minimized': True, 'can_move_to_other_display': True},
+             {'activate', 'move_to_other_display'}),
             ('minimized with one filled axis', {'minimized': True, 'maximized_vertical': True},
              {'activate', 'unmaximize'}),
             ('minimized fullscreen', {'minimized': True, 'fullscreen': True, 'maximized_horizontal': True},

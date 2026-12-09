@@ -1175,6 +1175,17 @@ def exercise_dual(desk, backend, record):
     activate_window_menu(desk.control, run, second, desk.send)
     desk.send('key', 'Super_L+Shift_L+Right')
     wait(lambda: window(second)['workspace'] == '2', 'the secondary window moves to Desktop 2')
+    activate_window_menu(desk.control, run, first, desk.send)
+    wait(lambda: workspace() == '1' and active() == first and not window(second)['visible'],
+         'the other workspace retains the secondary window invisibly')
+    app_view = open_scope('application')
+    assert slot(app_view, second)['output'] == right and not window(second)['minimized']
+    drop_on_display(app_view, second, left)
+    assert not window(second)['visible'] and not window(second)['minimized']
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None and active() == first, 'Escape preserves focus on Desktop 1')
+    record('a live window on a background desktop moves across displays without appearing on the current desktop')
+
     activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
     wait(lambda: window(second)['minimized'] and window(second)['workspace'] == '2',
          'the secondary window remains minimized on Desktop 2')
@@ -1198,15 +1209,11 @@ def exercise_dual(desk, backend, record):
     activate_window_menu(desk.control, run, second, desk.send, operation='application_overview')
     app_view = wait(overview, 'Dock overview opens for the application on both desktops and displays')
     placements = {row['window']: (row['output'], row['workspace']) for row in app_view['slots']}
-    assert placements == {first: (left, 1), second: (right, 2)}, placements
-    left_output = outputs()[0]
-    drag = drag_to(app_view, second, left, host_point(left, left_output['x']+left_output['width']/2,
-                                                    left_output['y']+left_output['height']/2))
-    assert not drag.get('display_target')
-    ineligible = display_outline('minimized-background-window')
-    release()
-    assert slot(overview(), second)['output'] == right and window(second)['minimized']
-    record('a minimized background window does not arm or highlight a display drop', pixels=ineligible)
+    assert placements == {first: (left, 1), second: (left, 2)}, placements
+    app_view = drop_on_display(app_view, second, right)
+    assert slot(app_view, second)['output'] == right and window(second)['minimized']
+    assert not window(second)['visible'] and not window(second)['layout_pending']
+    record('dragging a minimized background card changes only its restore display', window=second)
     app_view = drop_on_display(app_view, first, right)
     app_view = drop_on_display(app_view, first, left)
     assert slot(app_view, second)['output'] == right and window(second)['minimized']
@@ -1223,7 +1230,7 @@ def exercise_dual(desk, backend, record):
     desk.send('key', 'Return')
     wait(lambda: overview() is None and workspace() == '2' and active() == second
          and not window(second)['minimized'], 'confirmation restores the original secondary window on Desktop 2')
-    assert on_secondary(), 'the restored window stays on its original output'
+    assert on_secondary(), 'the restored window appears on the assigned output'
     desk.send('key', 'Super_L+Shift_L+Left')
     wait(lambda: window(second)['workspace'] == '1', 'the original secondary window returns to Desktop 1')
     activate_window_menu(desk.control, run, first, desk.send)

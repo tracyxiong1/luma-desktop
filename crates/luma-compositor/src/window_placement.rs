@@ -1407,7 +1407,8 @@ impl Luma {
             return;
         };
         if self.window_placements.owners.get(&key) != Some(window)
-            || !self.window_has_buffer(window)
+            || !(self.window_has_buffer(window)
+                || (self.mapped_windows.contains(window) && self.minimized_windows.contains_key(window)))
         {
             return;
         }
