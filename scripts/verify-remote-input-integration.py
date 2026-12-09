@@ -39,6 +39,10 @@ from remote_exporter import default_exporter_build
 from validation import PRIVATE_BROWSER_IME_COMMAND
 
 ROOT = Path(__file__).resolve().parents[1]
+SESSION_IME_COMMANDS = {
+    (b'fcitx5', b'-D', b'--disable=xcb,xim,notificationitem,notifications', b'--ui=classicui'),
+    (b'fcitx5', b'-D', b'--disable=notificationitem,notifications', b'--ui=classicui', b'--enable=xcb,xim'),
+}
 
 
 def digest(path):
@@ -108,7 +112,12 @@ def verification_input_method(pid, directories):
         run = run.resolve()
         if not any(run.is_relative_to(directory) for directory in directories):
             return False
-        session = json.loads((run/'session.json').read_bytes())
+        try:
+            session = json.loads((run/'session.json').read_bytes())
+        except FileNotFoundError:
+            # Fcitx starts before the supervisor publishes the session manifest.
+            command = tuple((process/'cmdline').read_bytes().rstrip(b'\0').split(b'\0'))
+            return b'--with-ime' in args and command in SESSION_IME_COMMANDS
         return (isinstance(session, dict) and session.get('session_pid') == parent_pid
                 and session.get('ime_pid') == pid)
     except (IndexError, OSError, RuntimeError, StopIteration, ValueError):
