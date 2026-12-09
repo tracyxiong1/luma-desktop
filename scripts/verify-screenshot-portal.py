@@ -840,12 +840,20 @@ async def run(args, base, result, record):
     home, directory = base/'home', base/'live'
     home.mkdir(mode=0o700)
     extra = ['--profile', args.profile, '--with-portal', '--session-locker', str(wrapper)]
+    if args.upstream_portal_version:
+        extra += ['--upstream-portal-version', args.upstream_portal_version]
     if args.dual_output:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
     region_mode = args.region or args.compact_region
     color_mode = args.pick_color or args.compact_color
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode or args.compact_consent else None
     with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
+        if args.upstream_portal_version:
+            from portal_upstream_runtime import verify as verify_upstream
+
+            frontend = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
+            assert frontend == verify_upstream()/'libexec/xdg-desktop-portal'
+            result['frontend_sha256'] = sha(frontend)
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, directory, control) if args.remote_input else None
             try:
@@ -864,6 +872,7 @@ async def run(args, base, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--upstream-portal-version', choices=('1.22.1',))
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -889,6 +898,8 @@ def main():
         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/workspaces.rs',
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
+    if args.upstream_portal_version:
+        inputs.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
                   compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,

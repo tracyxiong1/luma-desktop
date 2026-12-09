@@ -390,12 +390,16 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
-    parser.add_argument('--upstream-portal', action='store_true',
-                        help='verify the unmodified frontend in a workspace session')
+    upstream = parser.add_mutually_exclusive_group()
+    upstream.add_argument('--upstream-portal', action='store_true',
+                          help='verify the unmodified 1.18.4 frontend in a workspace session')
+    upstream.add_argument('--upstream-portal-version', choices=('1.22.1',))
     parser.add_argument('--lockdown', action='store_true', help='exercise the session lock with the unmodified frontend')
     parser.add_argument('--activation', action='store_true',
                         help='verify focus from real Wayland input through the unmodified frontend')
     args = parser.parse_args()
+    if args.upstream_portal_version:
+        args.upstream_portal = True
     if args.installed_bundle and (args.upstream_portal or args.profile):
         parser.error('--upstream-portal and --profile require a workspace session')
     if args.lockdown and not args.upstream_portal:
@@ -415,6 +419,8 @@ def main():
         'crates/luma-compositor/src/screenshot.rs', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
+    if args.upstream_portal_version:
+        files.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     if args.activation:
         files.extend(ROOT/name for name in ('scripts/verify-launch-token.py', 'tests/clients/launch_token_probe.c',
                                            'crates/luma-compositor/src/xdg_activation.rs'))
@@ -439,7 +445,9 @@ def main():
         flags = ['--with-document-portal' if args.sandbox else '--with-portal']
         if args.profile:
             flags.extend(('--profile', args.profile))
-        if args.upstream_portal:
+        if args.upstream_portal_version:
+            flags.extend(('--upstream-portal-version', args.upstream_portal_version))
+        elif args.upstream_portal:
             flags.append('--with-upstream-portal')
         lock_commands = None
         if args.lockdown:
@@ -457,9 +465,15 @@ def main():
                 proof['verify_compositor'](session, product, bundle)
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
             else:
-                from portal_frontend_build import verify as verify_frontend
                 frontend = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
-                assert frontend == verify_frontend(upstream=args.upstream_portal).resolve(strict=True)
+                if args.upstream_portal_version:
+                    from portal_upstream_runtime import verify as verify_upstream
+
+                    assert frontend == verify_upstream()/'libexec/xdg-desktop-portal'
+                else:
+                    from portal_frontend_build import verify as verify_frontend
+
+                    assert frontend == verify_frontend(upstream=args.upstream_portal).resolve(strict=True)
                 result['frontend_sha256'] = sha(frontend)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None

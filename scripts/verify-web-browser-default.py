@@ -185,6 +185,9 @@ async def exercise(desk, servers, report, record, default, app_id):
         program = 'chrome' if expected_engine == 'google-chrome' else expected_engine
         assert program in image.name.lower(), image
         assert window['backend'] == 'wayland', (image, window)
+        if report.get('upstream_runtime'):
+            libraries = report['upstream_runtime']+'/lib/'
+            assert libraries not in Path(f'/proc/{pid}/maps').read_text(), (pid, libraries)
         if not report['upstream_portal']:
             desktop_id = FIREFOX if is_firefox else default
             wait(lambda: any(row['desktop_id'] == desktop_id and window['id'] in row['mapped_window_ids']
@@ -287,7 +290,9 @@ def main():
     browser.add_argument('--chromium', type=Path, default=Path('/usr/bin/chromium'))
     browser.add_argument('--chrome', type=Path, help='use the supplied Google Chrome executable in place of Chromium')
     parser.add_argument('--firefox', type=Path, required=True)
-    parser.add_argument('--upstream-portal', action='store_true')
+    upstream = parser.add_mutually_exclusive_group()
+    upstream.add_argument('--upstream-portal', action='store_true')
+    upstream.add_argument('--upstream-portal-version', choices=('1.22.1',))
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     app_id, default = ('google-chrome', CHROME) if args.chrome else ('chromium', CHROMIUM)
@@ -306,13 +311,18 @@ def main():
         'scripts/validation_dock.py', 'scripts/application_model.py',
         'crates/luma-compositor/src/focus.rs', 'shell/Shell.qml',
     ))
-    inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else
-                        'dependencies/portal/0002-openuri-through-luma-worker.patch'))
+    if args.upstream_portal_version:
+        inputs.append(ROOT/'dependencies/portal/modern-source.json')
+    elif args.upstream_portal:
+        inputs.append(ROOT/'dependencies/portal/upstream-source.json')
+    else:
+        inputs.append(ROOT/'dependencies/portal/0002-openuri-through-luma-worker.patch')
 
     def sources():
         return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 
-    report = dict(passed=False, remote_input=args.remote_input, upstream_portal=args.upstream_portal,
+    report = dict(passed=False, remote_input=args.remote_input,
+                  upstream_portal=args.upstream_portal or bool(args.upstream_portal_version),
                   checks=[], navigation=[], sources=sources())
 
     def record(note):
@@ -330,13 +340,25 @@ def main():
             home.mkdir(mode=0o700)
             tls = install(home, profile, fixture, browsers, default, app_id)
             servers = dict(http=stack.enter_context(loopback()), https=stack.enter_context(loopback(tls)))
-            extra = ('--with-upstream-portal',) if args.upstream_portal else ()
+            if args.upstream_portal_version:
+                extra = ('--upstream-portal-version', args.upstream_portal_version)
+            else:
+                extra = ('--with-upstream-portal',) if args.upstream_portal else ()
             with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
                                    extra_args=('--profile', 'release', '--with-portal', *extra)) as (_, session):
                 report['core'] = session['compositor_build']
-                if args.upstream_portal:
+                if report['upstream_portal']:
                     with Path('/proc', str(session['portal_frontend_pid']), 'exe').open('rb') as binary:
                         report['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
+                if args.upstream_portal_version:
+                    from portal_upstream_runtime import verify as verify_upstream
+
+                    runtime = verify_upstream()
+                    process = Path('/proc', str(session['portal_frontend_pid']))
+                    assert (process/'exe').resolve(strict=True) == runtime/'libexec/xdg-desktop-portal'
+                    mappings = (process/'maps').read_text()
+                    assert all(str(runtime/'lib'/name) in mappings for name in ('libgio-2.0.so.0', 'libglib-2.0.so.0'))
+                    report['upstream_runtime'] = str(runtime)
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:

@@ -1082,8 +1082,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     add_bundle_arguments(parser)
-    parser.add_argument('--upstream-portal', action='store_true',
-                        help='verify the locked unmodified portal frontend in a workspace session')
+    upstream = parser.add_mutually_exclusive_group()
+    upstream.add_argument('--upstream-portal', action='store_true',
+                          help='verify the unmodified 1.18.4 frontend in a workspace session')
+    upstream.add_argument('--upstream-portal-version', choices=('1.22.1',))
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--window', action='store_true')
@@ -1091,10 +1093,15 @@ def main():
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     scope.add_argument('--handoff', action='store_true', help='exercise a Start arriving during media teardown')
     options = parser.parse_args()
-    if options.upstream_portal and options.installed_bundle:
+    if (options.upstream_portal or options.upstream_portal_version) and options.installed_bundle:
         parser.error('--upstream-portal is available for workspace sessions')
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
-    frontend = verify_frontend(upstream=options.upstream_portal)
+    if options.upstream_portal_version:
+        from portal_upstream_runtime import verify as verify_upstream
+
+        frontend = verify_upstream()/'libexec/xdg-desktop-portal'
+    else:
+        frontend = verify_frontend(upstream=options.upstream_portal)
     if installed:
         frontend = product_root/frontend.relative_to(ROOT)
     frontend = frontend.resolve(strict=True)
@@ -1143,7 +1150,9 @@ def main():
             locker.chmod(0o700)
             profile = None
             flags = ['--profile', profile_name, '--with-screen-cast', '--session-locker', str(locker)]
-            if options.upstream_portal:
+            if options.upstream_portal_version:
+                flags.extend(('--upstream-portal-version', options.upstream_portal_version))
+            elif options.upstream_portal:
                 flags.append('--with-upstream-portal')
             if options.window:
                 profile = work/'profile'
