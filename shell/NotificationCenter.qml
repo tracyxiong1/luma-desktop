@@ -18,6 +18,8 @@ Popup {
     property string quietAnnouncement: ""
     property var historyFocus: null
     property bool searchOpen: false
+    property var searchOrigin: null
+    property bool clearingSearch: false
     property string today: new Date().toDateString()
     signal diagnosticsChanged()
     onSearchOpenChanged: diagnosticsChanged()
@@ -84,8 +86,12 @@ Popup {
     }
     Connections {
         target: center.controller
-        function onHistoryChanging() { center.historyFocus = center.captureHistoryFocus() }
-        function onHistoryChanged() { center.restoreHistoryFocus() }
+        function onHistoryChanging() {
+            if (!center.clearingSearch) center.historyFocus = center.captureHistoryFocus()
+        }
+        function onHistoryChanged() {
+            if (!center.clearingSearch) center.restoreHistoryFocus()
+        }
         function onCenterChanged() {
             if (center.previousQuiet === center.controller.doNotDisturb) return
             center.previousQuiet = center.controller.doNotDisturb
@@ -113,6 +119,7 @@ Popup {
         quietStatus.visible = false
         initialFocusPending = false
         historyFocus = null
+        searchOrigin = null
         historyMounted = false
         searchOpen = false
         searchField.text = ""
@@ -123,6 +130,7 @@ Popup {
 
     function openSearch() {
         if (!opened || !controller.centerAvailable || !bridge.windowMenuFocused(center)) return
+        if (!searchOpen && !searchOrigin) searchOrigin = captureBrowsePosition()
         searchOpen = true
         searchField.forceActiveFocus(Qt.ShortcutFocusReason)
         searchField.selectAll()
@@ -130,9 +138,69 @@ Popup {
     }
 
     function closeSearch() {
+        const original = searchOrigin
+        const opening = bridge.windowMenuOpening(center)
+        clearingSearch = true
         searchField.text = ""
         searchOpen = false
-        if (quietButton.enabled) quietButton.forceActiveFocus(Qt.ShortcutFocusReason)
+        clearingSearch = false
+        // The unfiltered delegates and the larger header lay out after the
+        // query changes. Restore only in the popup that started the search.
+        Qt.callLater(function() {
+            if (searchOpen || searchOrigin !== original || !opened || !bridge.windowMenuFocused(center)
+                    || bridge.windowMenuOpening(center) !== opening) return
+            searchOrigin = null
+            restoreBrowsePosition(original)
+        })
+    }
+
+    function captureBrowsePosition() {
+        const flick = scroll.contentItem
+        const top = flick.contentY
+        const origin = {offset: Math.max(0, top - flick.originY), row: null,
+                        focus: captureHistoryFocus(), focusOffset: null}
+        if (origin.focus) {
+            const item = nativeMenuWindow.activeFocusItem
+            const y = item.mapToItem(flick.contentItem, 0, 0).y
+            if (y >= top && y + item.height <= top + flick.height) origin.focusOffset = y - top
+        }
+        if (top <= flick.originY + 1 || (scrollHeader && top < scrollingHeader.height)) return origin
+        for (let index = 0; index < history.count; ++index) {
+            const row = history.itemAt(index)
+            if (!row) continue
+            const y = row.mapToItem(flick.contentItem, 0, 0).y
+            if (y + row.height > top) {
+                origin.row = {id: row.notificationInfo.id, index,
+                              group: row.collapsed ? row.notificationInfo.application : "", offset: y - top}
+                break
+            }
+        }
+        return origin
+    }
+
+    function restoreBrowsePosition(origin) {
+        if (!origin) return
+        const flick = scroll.contentItem
+        let top = flick.originY + origin.offset
+        let row = null
+        if (origin.row) {
+            const anchor = origin.row
+            row = findHistoryRow(anchor.id, anchor.group)
+                || historyNeighbor(anchor.index)
+            if (row) top = row.mapToItem(flick.contentItem, 0, 0).y - anchor.offset
+        }
+        const focus = origin.focus
+        const focusRow = focus ? findHistoryRow(focus.id, focus.part.application || "") : null
+        const target = focus ? historyFocusTarget(focus, focusRow)
+            : row && scrollHeader ? row.focusTarget({operation: "summary"})
+            : quietButton.enabled ? quietButton : centerContent
+        // An arrival can move a group header to another row. When the original
+        // control survives, keep its screen position through that layout change.
+        if (focusRow && origin.focusOffset !== null && focusRow.focusPart(target)?.operation === focus.part.operation)
+            top = target.mapToItem(flick.contentItem, 0, 0).y - origin.focusOffset
+        setScrollTop(top)
+        target.forceActiveFocus(Qt.ShortcutFocusReason)
+        if (target !== centerContent && (target !== quietButton || scrollHeader)) Qt.callLater(reveal, target)
     }
 
     function searchShortcut(event) {
@@ -178,6 +246,11 @@ Popup {
         if (position.y < top + margin) top = position.y - margin
         else if (position.y + item.height > top + flick.height - margin)
             top = position.y + item.height + margin - flick.height
+        setScrollTop(top)
+    }
+
+    function setScrollTop(top) {
+        const flick = scroll.contentItem
         flick.cancelFlick()
         flick.contentY = Math.max(flick.originY, Math.min(top,
             flick.originY + Math.max(0, flick.contentHeight - flick.height)))
@@ -212,27 +285,32 @@ Popup {
         return null
     }
 
+    function findHistoryRow(id, group = "") {
+        for (let index = 0; index < history.count; ++index) {
+            const row = history.itemAt(index)
+            if (!row) continue
+            if (group ? row.notificationInfo.heading && row.notificationInfo.application === group
+                      : row.notificationInfo.id === id) return row
+        }
+        return null
+    }
+
+    function historyNeighbor(index) {
+        return history.count ? history.itemAt(Math.min(index, history.count - 1)) : null
+    }
+
+    function historyFocusTarget(anchor, row = findHistoryRow(anchor.id, anchor.part.application || "")) {
+        if (row) return row.focusTarget(anchor.part)
+        const neighbor = historyNeighbor(anchor.index)
+        if (neighbor) return neighbor.focusTarget({operation: "summary"})
+        return quietButton.enabled ? quietButton : centerContent
+    }
+
     function restoreHistoryFocus() {
         const anchor = historyFocus
         historyFocus = null
         if (!anchor || !opened || !bridge.windowMenuFocused(center)) return
-        let target = null
-        const groupControl = ["clear_group", "dismiss_group", "toggle_group"].includes(anchor.part.operation)
-        for (let index = 0; index < history.count; ++index) {
-            const row = history.itemAt(index)
-            if (!row) continue
-            const sameGroup = row.notificationInfo.heading
-                && row.notificationInfo.application === anchor.part.application
-            if (groupControl ? sameGroup : row.notificationInfo.id === anchor.id) {
-                target = row.focusTarget(anchor.part)
-                break
-            }
-        }
-        if (!target && history.count) {
-            const neighbor = history.itemAt(Math.min(anchor.index, history.count - 1))
-            if (neighbor) target = neighbor.focusTarget({operation: "summary"})
-        }
-        if (!target) target = quietButton.enabled ? quietButton : centerContent
+        const target = historyFocusTarget(anchor)
         if (!target.activeFocus) target.forceActiveFocus(Qt.TabFocusReason)
         if (target !== centerContent && (target !== quietButton || scrollHeader))
             Qt.callLater(center.reveal, target)

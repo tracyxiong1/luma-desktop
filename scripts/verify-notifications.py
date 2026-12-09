@@ -683,7 +683,6 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     wait(lambda: center().get('opening') == opening and not center().get('search_open'),
          'first Escape cancels search in the original popup')
     visible_count(3)
-    a11y.node('Do Not Disturb', 'check box', focused=True)
     focus_name(expand, 'push button')
     if height == 240:
         desk.send('key', 'space')
@@ -693,6 +692,92 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
     a11y.node(collapse, 'push button', focused=True)
     focus_name('Accounting. Fresh budget. Spending update')
     record('leaving search restores the fold, and expanding the group reveals notifications received while folded')
+
+    # Build a list longer than either viewport. Keep one transient live row
+    # among the archived rows so leaving search also exercises its removal.
+    app = 'Reading queue'
+    action_name = 'Review the browsing anchor'
+    for index in range(10):
+        title = f'Browse record {index}'
+        if index == 4:
+            anchor = await notify(title, app=app, body='Archive checkpoint',
+                                  hints={'transient': Variant('b', True)}, actions=['review', action_name])
+        else:
+            identity = await notify(title, app=app, body='Archive checkpoint')
+            await close(identity)
+            await event(('NotificationClosed', identity, 3))
+    visible_count(15)
+
+    desk.send('key', 'Home')
+    summary = f'{app}. Browse record 4. Archive checkpoint'
+    for _ in range(16):
+        if a11y.find(summary, focused=True):
+            break
+        desk.send('key', 'Down')
+    a11y.node(summary, focused=True)
+    desk.send('key', 'Tab', 'Tab')
+
+    def offset(name, role=None):
+        focused = a11y.node(name, role, focused=True)
+        nodes = {node['path']: node for node in a11y.last}
+        parents = []
+        parent = focused['parent'][1]
+        while parent in nodes and parent not in parents:
+            parents.append(parent)
+            parent = nodes[parent].get('parent', ('', ''))[1]
+        origin = center()
+        popup = next((nodes[path] for path in parents if nodes[path].get('rect', [])[:2]
+                      == [origin['x'], origin['y']]), None)
+        assert popup, [(nodes[path].get('role'), nodes[path].get('name'), nodes[path].get('rect'))
+                       for path in parents]
+        last = None
+
+        def visible_position():
+            nonlocal last
+            node = a11y.request('node', path=focused['path'])
+            last = (node.get('rect'), node.get('states'), popup['rect'])
+            if node.get('rect') and 'focused' in node.get('states', []):
+                x, y, w, h = node['rect']
+                px, py, pw, ph = popup['rect']
+                if px <= x < x + w <= px + pw and py <= y < y + h <= py + ph:
+                    return y - py,
+
+        try:
+            position, = wait(visible_position, f'{name} is focused inside the actual notification popup')
+        except AssertionError as error:
+            raise AssertionError(f'{error}. Last control rectangle, states and popup: {last}') from error
+        return position
+
+    before_search = offset(action_name, 'push button')
+    search('Rail timetable')
+    visible_count(1)
+    desk.send('key', 'Return')
+    a11y.node('Itinerary. Travel notice. Rail timetable', focused=True)
+    # The preserved row now has a different index in the unfiltered list.
+    await notify('New browse arrival', app=app, body='Arrived during a query')
+    search('Fresh budget')
+    visible_count(1)
+    desk.send('key', 'Return')
+    a11y.node('Accounting. Fresh budget. Spending update', focused=True)
+    desk.send('key', 'Escape')
+    visible_count(16)
+    assert center()['opening'] == opening
+    after_search = offset(action_name, 'push button')
+    assert abs(after_search - before_search) <= 3, (before_search, after_search)
+    record('leaving search restores the original live action and scroll position after an unrelated arrival',
+           before_offset=before_search, after_offset=after_search)
+
+    search('Rail timetable')
+    visible_count(1)
+    await close(anchor)
+    await event(('NotificationClosed', anchor, 3))
+    desk.send('key', 'Escape')
+    visible_count(15)
+    assert not a11y.find(action_name, 'push button')
+    offset(f'{app}. Browse record 3. Archive checkpoint')
+    assert center()['opening'] == opening
+    record('leaving search after the original transient row closes focuses its surviving neighbor')
+
     desk.send('key', 'Escape')
     wait(lambda: not center().get('visible') and panel().get('native_focused'), 'returns to the borrowed bar')
     desk.send('key', 'Escape')
