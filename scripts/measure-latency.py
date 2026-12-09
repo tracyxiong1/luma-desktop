@@ -12,10 +12,12 @@ from pathlib import Path
 import random
 import re
 import runpy
+import shlex
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -510,12 +512,42 @@ def attach_segments(samples, qt_marks, bounds, event):
                         (browser_ns - flip_end_ns - offset) / 1_000_000 for offset in (upper, lower)]
 
 
-def build_host_marker(run, exporter, source):
-    sysroot = Path(exporter['build_manifest']).parent / 'sysroot/usr'
+def build_host_marker(run, source):
     executable = run / 'x11-frame-marker'
-    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(sysroot / 'include'),
-                    str(source), '-L' + str(sysroot / 'lib/x86_64-linux-gnu'),
-                    '-lXdamage', '-lX11', '-o', str(executable)], check=True)
+    compile_marker = ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(source),
+                      '-o', str(executable)]
+    flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'xdamage', 'x11'],
+                           capture_output=True, text=True, check=False)
+    if flags.returncode == 0:
+        subprocess.run([*compile_marker, *shlex.split(flags.stdout)], check=True)
+        return executable
+
+    # Compile the measurement tool on the test host. The sealed capture
+    # runtime doesn't need to contain development headers.
+    lock = ROOT/'dependencies/remote-exporter'
+    build = runpy.run_path(str(lock/'build.py'))
+    packages = {'libx11-dev', 'libxdamage-dev', 'libxfixes-dev', 'x11proto-dev'}
+    records = [record for record in json.loads((lock/'source.json').read_text())['archives']
+               if record.get('package') in packages]
+    assert {record['package'] for record in records} == packages
+    cache = ROOT/'.local/latency-x11-debs'
+    cache.mkdir(exist_ok=True)
+    previous = ROOT/'.local/remote-exporter/downloads'
+    with tempfile.TemporaryDirectory(prefix='.x11-marker-headers-', dir=cache) as temporary:
+        workspace = Path(temporary)
+        sysroot = workspace/'sdk'
+        for record in records:
+            name = record['file']
+            archive = next((directory/name for directory in (cache, previous)
+                            if (directory/name).is_file()), None)
+            if archive is None:
+                build['download'](record, workspace)
+                archive = cache/name
+                os.replace(workspace/name, archive)
+            build['verify'](archive, record)
+            subprocess.run(['dpkg-deb', '-x', str(archive), str(sysroot)], check=True)
+        subprocess.run([*compile_marker, '-I'+str(sysroot/'usr/include'),
+                        '-l:libXdamage.so.1', '-l:libX11.so.6'], check=True)
     return executable
 
 
@@ -822,17 +854,22 @@ def main():
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
         if args.host_timing or args.browser_window_timing:
-            host_marker = build_host_marker(run, session['remote_exporter'], product_root/'tests/clients/x11_frame_marker.c')
+            host_marker = build_host_marker(run, product_root/'tests/clients/x11_frame_marker.c')
             result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
         core = Path('/proc', str(session['compositor_pid']), 'exe')
         assert core.resolve() == product_root/'target'/profile/'luma-compositor'
         assert hashlib.sha256(core.read_bytes()).hexdigest() == result['compositor_build']['sha256']
+        exporter = session['remote_exporter']
+        stock_capture = '-viewonly' in exporter['argv']
         if manifest:
-            exporter = session['remote_exporter']
-            assert Path('/proc', str(exporter['pid']), 'exe').resolve() == product_root/'.local/remote-exporter/bin/x11vnc'
-            assert exporter['binary_sha256'] == manifest['remote']['exporter_sha256']
+            assert stock_capture == (manifest['remote'].get('capture') == 'stock')
+            exporter_path = '.local/remote/usr/bin/x11vnc' if stock_capture else '.local/remote-exporter/bin/x11vnc'
+            exporter_exe = Path('/proc', str(exporter['pid']), 'exe')
+            assert exporter_exe.resolve(strict=True) == product_root/exporter_path
+            with exporter_exe.open('rb') as executable:
+                assert hashlib.file_digest(executable, 'sha256').hexdigest() == manifest['remote']['exporter_sha256']
         timing_path = run / 'fixture-timing.json'
         fixture_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
@@ -992,10 +1029,21 @@ def main():
                     def send_host_input(*keys):
                         subprocess.run(['xdotool', *map(str, keys)], env=host_env, check=True, timeout=5)
 
-                    send_host_input('windowfocus', '--sync', session['host_window'])
+                    def send_viewer_input(*keys):
+                        if keys == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
+                            page.keyboard.press('Meta+F6')
+                        else:
+                            command, key = keys
+                            assert command == 'key', keys
+                            page_key = {'Return': 'Enter', 'space': ' ', 'Right': 'ArrowRight', 'Down': 'ArrowDown'}
+                            page.keyboard.press(page_key[key])
+
+                    if not stock_capture:
+                        send_host_input('windowfocus', '--sync', session['host_window'])
                     for title, destination in zip(reversed(LOAD_TITLES[-3:]), destinations, strict=True):
                         panel = wait(lambda: (w := workload_windows(control)) and w[title], 'all workload windows')
-                        activate_window_menu(control, run, panel['id'], send_host_input)
+                        activate_window_menu(control, run, panel['id'],
+                                             send_viewer_input if stock_capture else send_host_input)
                         move_workload_window(page, control, canvas, outputs, panel, (110, 16), destination, session)
                 page.mouse.click(*browser_position(canvas.bounding_box(), outputs, geom['x'] + 400, geom['y'] + 60))
                 geom, output, outputs = wait(lambda: settled(focused=True, target=target['name']),
