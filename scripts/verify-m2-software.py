@@ -51,6 +51,12 @@ def case_lanes():
              (*remote, '--tasks', '--batch-tasks', '--task-recovery', '--task-history-pagination')),
             (f'{mode}-batch-results', 'verify-files-queue-pages.py', (*remote, '--compact-primary')),
             (f'{mode}-queue-history', 'verify-files-queue-reopen.py', remote),
+            (f'{mode}-trash-empty', 'verify-files-trash.py', (*remote, '--empty')),
+            (f'{mode}-dock-trash-menu', 'verify-files-trash.py',
+             (*remote, '--dock-trash-menu', *(('--dock-compact-edge', 'right') if remote else ()))),
+            (f'{mode}-dock-trash-drop', 'verify-dock-file-drop.py',
+             ('--profile', 'release', '--trash-drop', '--trash-notification-undo', '--trash-presence',
+              *remote, *(('--xwayland-source', '--dock-position', 'right') if remote else ()))),
         ))
         associations.extend((
             (f'{mode}-chooser-accessible', 'verify-file-chooser.py', (*remote, '--accessibility', '--list-navigation')),
