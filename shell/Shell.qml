@@ -127,14 +127,15 @@ ApplicationWindow {
         property point fileOfferPosition: Qt.point(-1, -1)
         readonly property Item fileDropAnchor: {
             if (!desktop.dockGeometry.visible || !dockApplications.visible || dockApplications.moving
-                    || dockFileScrollStart.containsDrag || dockFileScrollEnd.containsDrag
-                    || !minimizedRepeater.count) return null
+                    || dockFileScrollStart.containsDrag || dockFileScrollEnd.containsDrag) return null
             const strip = shellWindow.buttonGeometry(dockApplications, true)
             const x = fileOfferPosition.x - strip.x
             const y = fileOfferPosition.y - strip.y
             if (!dockApplications.insideStrip(Qt.point(x, y))) return null
             const entry = apps.childAt(x + dockApplications.contentX - apps.x, y + dockApplications.contentY - apps.y)
-            return entry?.previewArea && entry.activationButton.enabled ? entry.activationButton : null
+            const button = entry?.activationButton
+            if (!button?.enabled) return null
+            return entry.previewArea || button.rejectsFileDrop ? button : null
         }
         readonly property Item pointerAnchor: anchorItem?.showNameHint ? anchorItem : null
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
@@ -164,13 +165,15 @@ ApplicationWindow {
             Qt.callLater(finishOutputReset)
         }
         readonly property Item hintAnchor: dragAnchor || fileDropAnchor || keyboardAnchor || pointerAnchor
-        readonly property string source: dragAnchor ? "drag" : fileDropAnchor ? "file-drop"
+        readonly property string source: dragAnchor ? "drag" : fileDropAnchor
+            ? (fileDropAnchor.rejectsFileDrop ? "file-rejected" : "file-drop")
             : keyboardAnchor ? "keyboard" : "pointer"
         readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
                 || (pointerAnchor !== null && pointerReady))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
-            : fileDropAnchor ? qsTr("Drop files on an application icon") : hintAnchor ? hintAnchor.text : ""
+            : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTr("Choose an app that opens files")
+                : qsTr("Drop files on an application icon")) : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
             interval: 600
             onTriggered: dockHint.pointerReady = true
@@ -2888,6 +2891,7 @@ ApplicationWindow {
                                 property string pendingLaunch: ""
                                 readonly property string launchTarget: applicationInfo.desktop_id || ""
                                 readonly property string launchFingerprint: applicationInfo.entry_fingerprint || ""
+                                readonly property bool rejectsFileDrop: !applicationInfo.supports_file_drop
                                 readonly property string launchOwnerKey: "dock:" + applicationInfo.id + ":" + (applicationInfo.instance || "")
                                 PopupPress { id: applicationPopupPress }
                                 PopupPress { id: rightPopupPress }
@@ -3021,7 +3025,8 @@ ApplicationWindow {
                                 DropArea {
                                     id: applicationDrop
                                     anchors.fill: parent
-                                    enabled: applicationButton.enabled && !shellWindow.switcherState.active
+                                    enabled: applicationButton.enabled && !applicationButton.rejectsFileDrop
+                                        && !shellWindow.switcherState.active
                                     property string dropOwner: ""
                                     onEntered: drag => {
                                         if (!shellWindow.offersDockFiles(drag)) { drag.accepted = false; return }
@@ -3035,7 +3040,7 @@ ApplicationWindow {
                                         dropOwner = ""
                                         const bindingFormat = "application/x-luma-desktop-file-copy+json"
                                         const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
-                                        if (shellWindow.offersDockFiles(drop)
+                                        if (!applicationButton.rejectsFileDrop && shellWindow.offersDockFiles(drop)
                                                 && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
                                                     applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,

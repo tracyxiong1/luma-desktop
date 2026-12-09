@@ -30,11 +30,13 @@ documents = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
 THUMBNAIL_APP = 'org.luma.DockThumbnailProbe'
+NO_FILE_MIME = 'org.luma.DockNoFileMime.desktop'
+NO_FILE_ARGUMENT = 'org.luma.DockNoFileArgument.desktop'
 
 
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
-             card_file_feedback=False, position='bottom'):
+             card_file_feedback=False, unsupported_targets=False, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -245,7 +247,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             assert dock_button(documents.DESKTOP), 'the original file receiver stays visible'
 
     def drag(paths, desktop_id, *, fullscreen=False, edge_only=False, start_at_edge=False,
-             scroll=0, scroll_only=False, card=None):
+             scroll=0, scroll_only=False, card=None, rejected=False):
         if x11_payload is None:
             if fullscreen:
                 origin = wait(lambda: fullscreen_window(files_id), 'the original Files window stays fullscreen')
@@ -309,7 +311,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 assert not application.files_state(run)['ui']['fileDragActive']
             else:
                 desk.send('sleep', .08, 'mousemove', sx+24, sy)
-                if scroll or card:
+                if scroll or card or rejected:
                     wait(lambda: application.files_state(run)['ui']['fileDragActive'],
                          'the original Files drag is active before reaching the Dock')
         else:
@@ -341,7 +343,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         desk.send('sleep', .10, 'mousemove', tx, ty)
         if previous is None:
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
-        if card:
+        if card or rejected:
             return previous
         try:
             wait(lambda: dock_button(desktop_id, active=True)
@@ -427,6 +429,56 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     navigate(folder)
     desk.send('key', 'ctrl+a')
     wait(lambda: len(application.files_state(run)['selected_rows']) == 2, 'both source files selected')
+    if unsupported_targets:
+        def rejection():
+            hint = shell()['switcher_ui'].get('dock_name_hint', {})
+            return hint if hint.get('source') == 'file-rejected' else None
+
+        def full_guidance():
+            hint = rejection()
+            return hint if hint and hint['text'] == 'Choose an app that opens files' and not hint['truncated'] else None
+
+        for target in (NO_FILE_MIME, NO_FILE_ARGUMENT):
+            original = launches()
+            previous = drag([first, second], target, rejected=True)
+            hint = wait(full_guidance, 'an application without a file interface shows guidance while the drag is held')
+            assert not dock_button(target, active=True)
+            if previous is not None:
+                assert not x11_state()['file_drag_accepted']
+            panel = dock_surface()
+            scale = desk.state()['outputs'][0]['scale']
+            x, y = panel['x']+hint['x'], panel['y']+hint['y']
+            region = tuple(round(edge*scale) for edge in (x, y, x+hint['width'], y+hint['height']))
+            pointer = point(panel, drop_box(dock_button(target)))
+            desk.send('mousemove', *point(panel, shell()['switcher_ui']['buttons']['launcher']))
+            wait(lambda: not rejection(), 'leaving the application clears the guidance without ending the drag')
+            before = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            desk.send('mousemove', *pointer)
+            wait(full_guidance, 'returning to the original application shows its guidance again')
+
+            def painted():
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                delta = ImageChops.difference(before.crop(region), image.crop(region)).getbbox()
+                return delta if delta and delta[2] - delta[0] >= (region[2]-region[0])/2 else None
+
+            delta = wait(painted, 'the actual rejection hint is painted')
+            capture(desk.session['display'], desk.session['xauthority'], base/f'{target}.png', desk.session['host_window'])
+            if target == NO_FILE_ARGUMENT:
+                reader_button = wait(lambda: dock_button(documents.DESKTOP), 'the adjacent file handler is visible')
+                desk.send('mousemove', *point(panel, drop_box(reader_button)))
+                wait(lambda: not rejection() and dock_button(documents.DESKTOP, active=True)
+                     and (previous is None or x11_state()['file_drag_accepted']),
+                     'the same held drag can move to a supported app')
+                desk.send('mousemove', *pointer)
+                wait(lambda: full_guidance() and not dock_button(documents.DESKTOP, active=True)
+                     and (previous is None or not x11_state()['file_drag_accepted']),
+                     'returning withdraws the eligible target before the original release')
+            desk.send('mouseup', 1)
+            wait(lambda: not rejection(), 'releasing the file drag clears the rejected indicator')
+            check_source(previous, False)
+            assert not review().get('request') and launches() == original
+            record('a Dock app without a file interface shows guidance and never receives the offered files',
+                   target=target, hint=hint, crop=region, painted_delta=delta)
     fullscreen_id = x11_id if x11_payload is not None else files_id
 
     def fullscreen_window(window_id, desired=True):
@@ -787,6 +839,8 @@ def main():
     parser.add_argument('--minimized-tail', action='store_true', help='add minimized thumbnails beyond the last application')
     parser.add_argument('--card-file-feedback', action='store_true',
                         help='check file drag guidance and rejection on an independent minimized tile')
+    parser.add_argument('--unsupported-targets', action='store_true',
+                        help='check rejection for apps without declared file types or file arguments')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -798,7 +852,7 @@ def main():
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    if args.pinned or args.auto_hide or args.scroll_overflow or args.dock_position != 'bottom':
+    if args.pinned or args.auto_hide or args.scroll_overflow or args.unsupported_targets or args.dock_position != 'bottom':
         SessionProfile(base/'profile').close()
         config = base/'profile/config/luma'
         config.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -811,6 +865,13 @@ def main():
                                    *([THUMBNAIL_APP+'.desktop'] if args.minimized_tail else []), documents.DESKTOP]))
         elif args.pinned:
             write_private_json(config/'dock-pins.json', dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
+        if args.unsupported_targets:
+            install_fixture_entry(base/'profile/data', NO_FILE_MIME, 'No File Types', ['/usr/bin/true'], file_argument=True)
+            install_fixture_entry(base/'profile/data', NO_FILE_ARGUMENT, 'No File Arguments', ['/usr/bin/true'],
+                                  mime_types=['text/plain'])
+            pins = read_private_json(config/'dock-pins.json', 4096) if (config/'dock-pins.json').exists() else dict(version=1, entries=[])
+            pins['entries'][:0] = [NO_FILE_MIME, NO_FILE_ARGUMENT]
+            write_private_json(config/'dock-pins.json', pins)
         if args.auto_hide or args.dock_position != 'bottom' or args.minimized_tail:
             appearance = dict(version=1, scheme='light',
                               dock_auto_hide=args.auto_hide, dock_position=args.dock_position)
@@ -824,7 +885,7 @@ def main():
     (home/'Folders/Open me').mkdir(parents=True)
     (home/'Pictures').mkdir()
     Image.new('RGB',(16,16),'blue').save(home/'Pictures/example.png')
-    paths = ('shell/Shell.qml','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
+    paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
@@ -835,6 +896,7 @@ def main():
                   auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                   scroll_overflow=args.scroll_overflow, dock_position=args.dock_position,
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
+                  unsupported_targets=args.unsupported_targets,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -873,6 +935,7 @@ def main():
                              auto_hide=args.auto_hide, fullscreen_source=args.fullscreen_source,
                              scroll_overflow=args.scroll_overflow, minimized_tail=args.minimized_tail,
                              card_file_feedback=args.card_file_feedback,
+                             unsupported_targets=args.unsupported_targets,
                              position=args.dock_position)
                 finally:
                     if desk.remote:

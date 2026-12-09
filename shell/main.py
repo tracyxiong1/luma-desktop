@@ -2421,6 +2421,7 @@ class Desktop(QObject):
                     launch_state='stopped' if available else 'unavailable',
                     detail='' if available else (entry.get('detail') or 'Application is unavailable'),
                     entry_fingerprint=entry['entry_fingerprint'] if available else '',
+                    supports_file_drop=available and entry.get('supports_file_drop', False),
                     desktop_actions=entry.get('actions', []), icon_url=icon_url(entry.get('icon', '')))
 
     def arrange_dock_pins(self, rows, catalog, preferred):
@@ -2579,6 +2580,8 @@ class Desktop(QObject):
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
             catalog = catalog_by_id.get(application['desktop_id'])
             rows[-1]['entry_fingerprint'] = catalog.get('entry_fingerprint', '') if catalog else ''
+            rows[-1]['supports_file_drop'] = bool(catalog and catalog.get('supports_file_drop')
+                                                and rows[-1]['entry_fingerprint'] and not catalog.get('launch_blocked'))
             rows[-1]['desktop_actions'] = catalog.get('actions', []) if catalog else []
             if display_launch:
                 rows[-1]['name'] = display_launch['name']
