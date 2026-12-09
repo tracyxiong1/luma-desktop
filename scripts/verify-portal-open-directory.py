@@ -402,12 +402,18 @@ def main():
         args.upstream_portal = True
     if args.installed_bundle and (args.upstream_portal or args.profile):
         parser.error('--upstream-portal and --profile require a workspace session')
-    if args.lockdown and not args.upstream_portal:
-        parser.error('--lockdown requires --upstream-portal')
-    if args.activation and (not args.upstream_portal or args.sandbox):
-        parser.error('--activation requires a native Wayland client in an upstream portal session')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
+    bundle, launch = None, HELPERS['launch']
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
+        proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        args.upstream_portal = 'portal' in bundle
+    if args.lockdown and not args.upstream_portal:
+        parser.error('--lockdown requires an upstream Portal session')
+    if args.activation and (not args.upstream_portal or args.sandbox):
+        parser.error('--activation requires a native Wayland client in an upstream portal session')
     base = Path(tempfile.mkdtemp(prefix='portal-open-directory-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'desktop'
@@ -419,7 +425,7 @@ def main():
         'crates/luma-compositor/src/screenshot.rs', 'files/main.py', 'files/Files.qml',
         'files/scan.py', 'files/tab_session.py', 'dependencies/portal/frontend-source.json',
         'dependencies/portal/0004-open-directory-in-files.patch'))]
-    if args.upstream_portal_version:
+    if args.upstream_portal_version or (bundle and 'portal' in bundle):
         files.extend(ROOT/name for name in ('dependencies/portal/modern-source.json', 'scripts/portal_upstream_runtime.py'))
     if args.activation:
         files.extend(ROOT/name for name in ('scripts/verify-launch-token.py', 'tests/clients/launch_token_probe.c',
@@ -436,18 +442,14 @@ def main():
         print(note, flush=True)
 
     try:
-        bundle, launch = None, HELPERS['launch']
-        if args.installed_bundle:
-            store, bundle_name = args.installed_bundle
-            product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
-            proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        if bundle:
             result['installed_bundle'] = bundle
         flags = ['--with-document-portal' if args.sandbox else '--with-portal']
         if args.profile:
             flags.extend(('--profile', args.profile))
         if args.upstream_portal_version:
             flags.extend(('--upstream-portal-version', args.upstream_portal_version))
-        elif args.upstream_portal:
+        elif args.upstream_portal and not bundle:
             flags.append('--with-upstream-portal')
         lock_commands = None
         if args.lockdown:

@@ -1096,14 +1096,15 @@ def main():
     if (options.upstream_portal or options.upstream_portal_version) and options.installed_bundle:
         parser.error('--upstream-portal is available for workspace sessions')
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
-    if options.upstream_portal_version:
+    if installed:
+        proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        frontend, _ = proof['portal_frontend_path'](product_root)
+    elif options.upstream_portal_version:
         from portal_upstream_runtime import verify as verify_upstream
 
         frontend = verify_upstream()/'libexec/xdg-desktop-portal'
     else:
         frontend = verify_frontend(upstream=options.upstream_portal)
-    if installed:
-        frontend = product_root/frontend.relative_to(ROOT)
     frontend = frontend.resolve(strict=True)
     if installed:
         runtime = Path(subprocess.check_output(

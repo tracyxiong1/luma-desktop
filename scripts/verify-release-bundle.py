@@ -37,10 +37,14 @@ def stage_options(manifest):
     options = ['--profile', manifest['profile']]
     if 'remote' in manifest:
         options.append('--with-remote')
+        if manifest['remote'].get('capture') == 'stock':
+            options.append('--with-stock-capture')
         if 'video' in manifest['remote']:
             options.append('--with-remote-video')
     if 'screencast' in manifest:
         options.append('--with-screen-cast')
+    if 'portal' in manifest:
+        options.extend(('--upstream-portal-version', manifest['portal']['version']))
     if 'gtk3' not in manifest:
         options.append('--without-gtk3')
     return options
@@ -97,13 +101,22 @@ def verify_compositor(session, root, manifest):
     assert executable_digest(exe) == session['compositor_build']['sha256'] == executable_digest(compositor)
 
 
-def verify_portal_frontend(session, root):
+def portal_frontend_path(root):
+    manifest = json.loads((root/'bundle.json').read_text())
+    if portal := manifest.get('portal'):
+        return (root/'.local/portal-upstream-builds'/portal['lock_sha256']/'libexec/xdg-desktop-portal',
+                portal['frontend_sha256'])
     lock = root/'dependencies/portal/frontend-source.json'
     binary = root/'.local/portal-builds'/('source-'+executable_digest(lock))/'xdg-desktop-portal'
+    return binary, json.loads(lock.read_text())['binaries'][binary.name]
+
+
+def verify_portal_frontend(session, root):
+    binary, checksum = portal_frontend_path(root)
     running = Path('/proc', str(session['portal_frontend_pid']), 'exe')
     assert running.resolve(strict=True) == binary
     actual = executable_digest(running)
-    assert actual == json.loads(lock.read_text())['binaries'][binary.name]
+    assert actual == checksum
     return actual
 
 
