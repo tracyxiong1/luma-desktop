@@ -877,7 +877,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         record('a single drop opens both folders in the original Files window and preserves both existing tab lists')
 
         if x11_payload is not None and pinned:
-            from application_content import MAX_FILES_TABS
+            from application_content import ContentIntent, MAX_FILES_TABS
 
             too_many = [home/'Capacity'/str(number) for number in range(MAX_FILES_TABS-3)]
             for path in too_many:
@@ -887,16 +887,32 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             window, value = visible_review(FOLDER_HANDLER, False)
             check_source(previous, True)
             assert 'could not open the selection' in value['message']
+            rejected = desk.state()['dock_folder_drop']
+            assert rejected['status'] == 'rejected' and rejected['window'] == files_id
             application.expect_tabs(run, [home/'Folders', home/'Pictures', *folders], 3)
             application.expect_tabs(run, [home/'Folders'], 0, slot=2)
             assert launches() == original_count+1
             close_review(window, value)
             record('an oversized drop leaves the original window unchanged when there are too few free tab slots')
 
-            for window_id in (sibling['id'], files_id):
-                window_menu(window_id, operation='close')
-                wait(lambda: all(w['id'] != window_id for w in application.windows(control, application.FILES)),
-                     'the original Files window closes')
+            at_capacity = too_many[:-1]
+            content = ContentIntent.parse(dict(version=2, sources=[folder_source(path) for path in at_capacity],
+                                               dock_drop_capability='a'*64))
+            wire_bytes = len(content.encoded())
+            assert 4096 < wire_bytes <= 6144
+            previous = drag(at_capacity, FOLDER_HANDLER)
+            desk.send('mouseup', 1)
+            receipt = wait(lambda: opened_folder(rejected['action_id']), 'Files acknowledges an intent beyond 4 KiB')
+            assert receipt['window'] == files_id
+            check_source(previous, True)
+            application.expect_tabs(run, [home/'Folders', home/'Pictures', *folders, *at_capacity], MAX_FILES_TABS-1)
+            application.expect_tabs(run, [home/'Folders'], 0, slot=2)
+            assert launches() == original_count+1
+            record('a long intent fills the remaining slots in the same Files window via a descriptor', wire_bytes=wire_bytes)
+
+            activate_source()
+            desk.send('key', 'ctrl+q')
+            wait(lambda: not application.windows(control, application.FILES), 'both windows of the original Files app close')
             window_menu(x11_id)
             previous = drag(folders, FOLDER_HANDLER)
             desk.send('mouseup', 1)
@@ -914,13 +930,17 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             record('the pinned Files entry with no window opens both reviewed folders in one new window')
 
 
-def check_folder_identity(home, record, product, *, multiple_folders):
+def folder_source(path):
     from application_content import FIELDS, current_identity
 
+    identity = dict(zip(FIELDS, current_identity(path.stat())))
+    return dict(uri=path.as_uri(), identity=identity, target_identity=identity)
+
+
+def check_folder_identity(home, record, product, *, multiple_folders):
     folder = home/'Replaceable folder'
     folder.mkdir()
-    identity = dict(zip(FIELDS, current_identity(folder.stat())))
-    intent = dict(version=2, sources=[dict(uri=folder.as_uri(), identity=identity, target_identity=identity)])
+    intent = dict(version=2, sources=[folder_source(folder)])
     command = [sys.executable, str(product/'scripts/content_open_worker.py'), '--validate-folder']
 
     def validate():
@@ -937,10 +957,7 @@ def check_folder_identity(home, record, product, *, multiple_folders):
     if multiple_folders:
         stable = home/'Stable folder'
         stable.mkdir()
-        def source(path):
-            identity = dict(zip(FIELDS, current_identity(path.stat())))
-            return dict(uri=path.as_uri(), identity=identity, target_identity=identity)
-        intent.update(sources=[source(stable), source(folder)], dock_drop_capability='a'*64)
+        intent.update(sources=[folder_source(stable), folder_source(folder)], dock_drop_capability='a'*64)
         assert validate()['paths'] == [str(stable), str(folder)]
         folder.rename(home/'Removed folder')
         folder.mkdir()

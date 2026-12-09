@@ -1,9 +1,13 @@
 //! Deliver confirmed Dock requests to the exact managed Files surface.
 use std::{
+    fs::File,
+    io::Write,
+    os::fd::AsFd,
     sync::Mutex,
     time::{Duration, Instant},
 };
 
+use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
 use serde_json::{json, Value};
 use smithay::{
     desktop::Window,
@@ -39,6 +43,8 @@ use protocol::{
 const FILES: &str = "org.luma.Files.desktop";
 const RELEASE_TTL: Duration = Duration::from_secs(2);
 const REQUEST_TTL: Duration = Duration::from_secs(12);
+// Leave room in the 4096-byte Wayland message for headers and the request ID.
+const INLINE_INTENT_BYTES: usize = 4000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilesWindowView {
@@ -83,7 +89,7 @@ struct PendingDrop {
 type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaFolderOpenV1, _>(3, ());
+    display.create_global::<Luma, LumaFolderOpenV1, _>(4, ());
 }
 
 impl Luma {
@@ -286,9 +292,31 @@ impl Luma {
             return Err("folder_drop_target_unavailable");
         }
         let reveal = (self.active_window == pending.previous_focus).then(|| pending.window.clone());
-        pending
-            .target
-            .open_folder(action.to_owned(), content.to_owned());
+        if content.len() <= INLINE_INTENT_BYTES {
+            pending
+                .target
+                .open_folder(action.to_owned(), content.to_owned());
+        } else if pending.target.version() >= 4 {
+            const FD_ERROR: &str = "folder_drop_content_unavailable";
+            let mut file = File::from(
+                memfd_create(
+                    "luma-folder-intent",
+                    MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+                )
+                .map_err(|_| FD_ERROR)?,
+            );
+            file.write_all(content.as_bytes()).map_err(|_| FD_ERROR)?;
+            fcntl_add_seals(
+                &file,
+                SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+            )
+            .map_err(|_| FD_ERROR)?;
+            pending
+                .target
+                .open_folder_fd(action.to_owned(), file.as_fd(), content.len() as u32);
+        } else {
+            return Err("folder_drop_requires_updated_files");
+        }
         self.dock_folder_drop.pending.as_mut().unwrap().delivery = Delivery::Sent;
         if let Some(window) = reveal {
             self.activate(&window);

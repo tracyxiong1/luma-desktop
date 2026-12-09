@@ -237,6 +237,10 @@ class ContentOpen(QObject):
         elif command == 'dock_folder_deliver' and self.folder_stage == 'deliver':
             if accepted:
                 self.observe()
+            elif reason == 'folder_drop_requires_updated_files':
+                self.folder_stage = ''
+                self.timer.stop()
+                self.publish('')
             else:
                 self.refuse_folder_drop('The original Files window or drop is no longer available.')
 

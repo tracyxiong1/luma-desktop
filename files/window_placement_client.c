@@ -1,8 +1,10 @@
 /* Wayland protocol helpers on Qt's owning Wayland connection. */
+#include <errno.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <wayland-client.h>
 
 #include "luma-window-placement-v1-client.h"
@@ -155,7 +157,28 @@ static void open_trash(void *data, struct luma_folder_target_v1 *target, const c
     receiver->receive(receiver->slot, request, NULL, 1);
 }
 
-static const struct luma_folder_target_v1_listener folder_events = { open_folder, new_window, open_trash };
+static void open_folder_fd(void *data, struct luma_folder_target_v1 *target,
+                           const char *request, int fd, uint32_t size)
+{
+    char content[6144 + 1];
+    ssize_t count = -1;
+    if (size > 0 && size < sizeof content) {
+        do {
+            count = pread(fd, content, size, 0);
+        } while (count < 0 && errno == EINTR);
+    }
+    close(fd);
+    if (count != (ssize_t)size) {
+        luma_folder_target_v1_finished(target, request, 0);
+        return;
+    }
+    content[count] = '\0';
+    open_folder(data, target, request, content);
+}
+
+static const struct luma_folder_target_v1_listener folder_events = {
+    open_folder, new_window, open_trash, open_folder_fd,
+};
 
 struct luma_folder_open_v1 *files_folder_connect(struct wl_display *display)
 {
