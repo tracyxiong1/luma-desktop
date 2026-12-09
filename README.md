@@ -274,29 +274,7 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 并发启动与清理证据见 [显示号预留](docs/verification/2026-11-06-m0-display-leases.md)。
 每次创建私有运行目录和 D-Bus 会话。按 Ctrl-C 停止并清理本次会话进程；再次执行启动脚本可重建。
 
-带补丁的 Chromium 也可以直接从 Launcher 打开。启动时传入已编译的浏览器可执行文件，进入会话后搜索 **Luma Chromium**。
-
-```bash
-scripts/run-session.sh --profile release --with-portal \
-  --chromium-executable /绝对路径/到/chromium/out/luma-paste/chrome
-```
-
-Chromium 使用当前 Luma 配置目录下的 `luma-chromium` 浏览器配置。通过 `--session-profile` 选定的桌面配置会保留这份浏览器数据。启用门户后，可在 System Settings 的默认应用中选择 Luma Chromium 接收 Web 链接。[Chromium 补丁与验证](docs/verification/2026-12-04-m1-chromium-empty-plain-paste.md)
-
-也可把支持的 Chromium 构建随一个 Luma 版本封存。装配器只拷贝 Chromium 的运行依赖，核对源码、补丁和运行时摘要。启动该版本后，Launcher 自动提供 **Luma Chromium**。已有的默认浏览器设置继续优先；会话没有其他有效默认设置时会优先提供包内浏览器。
-
-```bash
-scripts/releasectl.py stage desktop-chromium --chromium-build "$chromium_src/out/luma-paste"
-scripts/releasectl.py launch --bundle desktop-chromium -- --with-portal
-```
-
-如果新版本沿用同一份 Chromium 运行时锁，可直接从已安装的封存包复用经过校验的浏览器运行时。同一文件系统上的只读运行时文件使用硬链接，文件系统不支持时复制。每个版本保留完整的文件路径和内容校验，可以独立启动、导出和回退。导出的归档包含全部运行时文件。这个入口无需 Chromium 源码、GN 输出目录或再次精简符号。[Chromium 运行时复用验证](docs/verification/2026-12-09-shared-chromium-runtime-ccc07ae.md)
-
-用 `--chromium-from` 装配时，构建结束后还会核对其余运行时文件。与来源包内容和封存权限相同的只读文件共享存储，更新过的文件按新版本封存。[桌面运行时复用验证](docs/verification/2026-12-09-shared-release-runtime-ad7d926.md)
-
-```bash
-scripts/releasectl.py stage desktop-next --revision HEAD --chromium-from desktop-chromium
-```
+从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。[历史兼容验证](docs/verification/2026-12-04-m1-chromium-bundled-runtime.md)
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 

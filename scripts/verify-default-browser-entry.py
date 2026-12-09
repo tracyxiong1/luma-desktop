@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify both browser entry points against the current default desktop bundle."""
+"""Verify the system Chrome entry and any browser sealed with the selected release."""
 import argparse
 import json
 from pathlib import Path
@@ -36,7 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', type=Path, default=ROOT/'.local/releases')
     parser.add_argument('--expected-bundle', help='require this name to be the active selection')
-    parser.add_argument('--report', type=Path, help='new directory for both browser reports')
+    parser.add_argument('--report', type=Path, help='new directory for the browser reports')
     args = parser.parse_args()
     if args.report:
         report = args.report.absolute()
@@ -59,18 +59,18 @@ def main():
         with releases.use_bundle(active) as (_, directory, manifest, _):
             if releases.state() != selection:
                 raise ValueError('The active selection changed before the browser checks began')
-            if 'chromium' not in manifest:
-                raise ValueError(f'The active bundle has no bundled Chromium runtime: {active}')
             result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
+            result['bundled_chromium'] = 'chromium' in manifest
             store = str(releases.store)
-            browser = str(directory/'.local/chromium/chrome')
-            cases = (
+            cases = [
                 ('chrome', 'verify-floating-window-fit.py',
                  ('--active-bundle', store, '--report', str(report/'chrome'))),
-                ('chromium', 'verify-chromium-launcher.py',
-                 (browser, '--installed-bundle', store, active, '--bundled-browser', '--use-active-bundle',
-                  '--report', str(report/'chromium'))),
-            )
+            ]
+            if result['bundled_chromium']:
+                browser = str(directory/'.local/chromium/chrome')
+                cases.append(('chromium', 'verify-chromium-launcher.py',
+                              (browser, '--installed-bundle', store, active, '--bundled-browser',
+                               '--use-active-bundle', '--report', str(report/'chromium'))))
             result['cases'] = run_bundle_cases(report, (), cases)
             for case in result['cases']:
                 case['passed'] = read_case_result(report, case, manifest, selection)
