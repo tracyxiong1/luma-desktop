@@ -27,6 +27,11 @@ VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
                       'libunwind8', 'libvpx7', 'libx11-6', 'libxdamage1', 'libxext6', 'libxfixes3',
                       'libxml2', 'zlib1g')
 SCREENCAST_HOST_RUNTIME = ('libsystemd0',)
+UPSTREAM_PORTAL_HOST_RUNTIME = (
+    'libbz2-1.0', 'libcap2', 'libdw1', 'libffi8', 'libgcrypt20', 'libgpg-error0',
+    'libjpeg62-turbo', 'liblz4-1', 'liblzma5', 'libogg0', 'libopus0', 'libpng16-16',
+    'libudev1', 'libunwind8', 'libvorbis0a', 'libvorbisenc2', 'libzstd1',
+)
 LAUNCHER = '''#!/bin/sh
 set -eu
 script=$(readlink -f "$0")
@@ -109,6 +114,7 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
     media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ('libglib2.0-0',)
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
+    portal = UPSTREAM_PORTAL_HOST_RUNTIME if 'portal' in manifest else ()
     gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
 
     def populate(stage):
@@ -144,6 +150,6 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         destination.chmod(0o555)
         return dict(package=f'luma-desktop-release-{slot}', bundle=f'system:{slot}')
 
-    return build_deb(output, version, 'Luma Desktop sealed release bundle',
-                     (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                      *locker, *remote, *media, *video, *screencast, *gtk3), populate)
+    dependencies = dict.fromkeys((f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
+                                 *locker, *remote, *media, *video, *screencast, *gtk3, *portal))
+    return build_deb(output, version, 'Luma Desktop sealed release bundle', dependencies, populate)

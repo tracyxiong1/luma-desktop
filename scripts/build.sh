@@ -7,7 +7,11 @@ cd "$LUMA_ROOT"
 /usr/bin/python3 scripts/bootstrap-fonts.py
 /usr/bin/python3 scripts/bootstrap-preview.py --check
 /usr/bin/python3 scripts/bootstrap-portal.py --check
-/usr/bin/python3 scripts/portal_frontend.py
+if [[ -n ${LUMA_RELEASE_PORTAL_VERSION:-} ]]; then
+    /usr/bin/python3 scripts/portal_frontend.py --check --upstream-version "$LUMA_RELEASE_PORTAL_VERSION"
+else
+    /usr/bin/python3 scripts/portal_frontend.py
+fi
 /usr/bin/python3 scripts/portal_sandbox.py --check
 if [[ -n ${LUMA_RELEASE_CARGO_CACHE:-} ]]; then
     /usr/bin/python3 -B scripts/build_release_cargo.py --cache "$LUMA_RELEASE_CARGO_CACHE" "$@"

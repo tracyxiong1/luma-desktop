@@ -20,6 +20,14 @@ def lock():
 def location():return ROOT/'.local/portal-builds'/digest(LOCK)
 
 
+def bundled_version(root=ROOT):
+    try:
+        value = json.loads((root/'bundle.json').read_text())
+    except FileNotFoundError:
+        return None
+    return value.get('portal', {}).get('version')
+
+
 def verify(directory=None):
     directory=Path(directory)if directory else location()
     for name,expected in lock()['files'].items():
@@ -76,6 +84,8 @@ def main():
     upstream.add_argument('--upstream-version', choices=('1.22.1',),
                           help='use the selected newer upstream release')
     args = parser.parse_args()
+    if not args.upstream and args.upstream_version is None:
+        args.upstream_version = bundled_version()
     directory=verify()if args.check else prepare()
     if args.upstream_version:
         import portal_upstream_runtime as modern

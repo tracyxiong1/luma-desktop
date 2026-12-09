@@ -555,6 +555,16 @@ def launch_generation(parser, args, core_recovery=None):
         from portal_documents import namespace as document_namespace
         document_namespace()
         args.with_portal=True
+    if args.with_portal or args.with_upstream_portal or args.upstream_portal_version:
+        from portal_frontend import bundled_version
+
+        staged_portal = bundled_version()
+        if staged_portal:
+            if args.with_upstream_portal:
+                parser.error(f'This bundle contains Portal {staged_portal}; use --with-portal to select it')
+            if args.upstream_portal_version not in (None, staged_portal):
+                parser.error(f'This bundle contains Portal {staged_portal}')
+            args.upstream_portal_version = staged_portal
     modern_portal = None
     if args.upstream_portal_version:
         from portal_upstream_runtime import verify as verify_modern_portal

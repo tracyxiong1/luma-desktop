@@ -36,6 +36,9 @@ REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
                     'document-ocr', 'document-ocr-runtimes')
 TERMINAL_PACKAGES = 'dependencies/terminal-packages.sha256'
+PORTAL_BASE_LOCK = 'dependencies/portal/frontend.json'
+PORTAL_UPSTREAM_LOCK = 'dependencies/portal/modern-source.json'
+RELEASE_PORTAL_ENV = 'LUMA_RELEASE_PORTAL_VERSION'
 BUILD_CACHE = ('cargo', 'rustup', 'downloads')
 QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 PYTHON_EXCLUSIONS = 'dependencies/desktop-python-exclusions.txt'
@@ -307,6 +310,7 @@ def bundle_environment():
                 else:
                     env.pop(key)
     env.pop(QT_RUNTIME_ENV, None)
+    env.pop(RELEASE_PORTAL_ENV, None)
     return env
 
 
@@ -399,7 +403,7 @@ def python_runtime_ignore(source, exclusions, python_cache):
     return ignore
 
 
-def prepare_runtime(candidate, work, *, stock_terminal=False, stock_ime=False):
+def prepare_runtime(candidate, work, *, stock_terminal=False, stock_ime=False, upstream_portal_version=None):
     local = candidate/'.local'
     local.mkdir()
     runtime = ROOT/'.local'
@@ -407,6 +411,12 @@ def prepare_runtime(candidate, work, *, stock_terminal=False, stock_ime=False):
     qt_override = os.environ.get(QT_RUNTIME_ENV)
     for name in REQUIRED_RUNTIME + OPTIONAL_RUNTIME:
         if stock_terminal and name in ('terminal', 'terminal-ime'):
+            continue
+        if upstream_portal_version and name == 'portal-builds':
+            # ScreenCast and FUSE share the base Debian libraries and tools.
+            # The selected frontend comes from its separately locked runtime.
+            pin = hashlib.sha256((candidate/PORTAL_BASE_LOCK).read_bytes()).hexdigest()
+            shutil.copytree(runtime/name/pin, local/name/pin, symlinks=True)
             continue
         directory = Path(qt_override).expanduser() if name == 'qt-wayland' and qt_override else runtime/name
         if name in REQUIRED_RUNTIME or directory.is_dir():
@@ -533,7 +543,35 @@ def prepare_video(candidate, work):
     return dict(package_lock_sha256=hashlib.sha256(lock).hexdigest())
 
 
-def prepare_screencast(candidate, work):
+def upstream_portal_metadata(directory):
+    source = (directory/PORTAL_UPSTREAM_LOCK).read_bytes()
+    lock = json.loads(source)
+    if lock.get('schema') != 'luma.portal-modern-source.v1' or lock.get('version') != '1.22.1':
+        raise ValueError('Unsupported upstream Portal bundle lock')
+    checksum = lock['files'].get('libexec/xdg-desktop-portal')
+    if not isinstance(checksum, str) or not re.fullmatch(r'[0-9a-f]{64}', checksum):
+        raise ValueError('Invalid upstream Portal frontend checksum')
+    return dict(version=lock['version'], lock_sha256=hashlib.sha256(source).hexdigest(),
+                frontend_sha256=checksum)
+
+
+def prepare_upstream_portal(candidate, work, version):
+    if not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
+        raise ValueError('This revision does not support the selected upstream Portal runtime')
+    metadata = upstream_portal_metadata(candidate)
+    if metadata['version'] != version:
+        raise ValueError('The selected revision locks a different upstream Portal runtime')
+    relative = Path('.local/portal-upstream-builds')/metadata['lock_sha256']
+    source = ROOT/relative
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f'Prepare the selected Portal with python3 scripts/portal_frontend.py --upstream-version {version}')
+    shutil.copytree(source, candidate/relative, symlinks=True)
+    work.run(['/usr/bin/python3', '-EBs', 'scripts/portal_frontend.py', '--check', '--upstream-version', version],
+             cwd=candidate, env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
+    return metadata
+
+
+def prepare_screencast(candidate, work, upstream_portal_version=None):
     python = ['/usr/bin/python3', '-EBs']
     env = bundle_environment()
     scripts = candidate/'scripts'
@@ -550,18 +588,22 @@ def prepare_screencast(candidate, work):
     if any(path.is_symlink() for path in destination.rglob('*')):
         raise ValueError('The ScreenCast runtime must contain only bundled files')
     for checker in ('portal_runtime.py', 'portal_frontend.py', 'screencast_runtime.py'):
-        work.run([*python, str(scripts/checker), '--check'], cwd=candidate, env=env,
+        flags = (['--upstream-version', upstream_portal_version]
+                 if checker == 'portal_frontend.py' and upstream_portal_version else [])
+        work.run([*python, str(scripts/checker), '--check', *flags], cwd=candidate, env=env,
                  check=True, stdout=subprocess.DEVNULL)
     return dict(runtime=destination.name,
                 manifest_sha256=hashlib.sha256((destination/'manifest.json').read_bytes()).hexdigest())
 
 
-def build(candidate, profile, work):
+def build(candidate, profile, work, upstream_portal_version=None):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
     for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'LUMA_RELEASE_CARGO_CACHE'):
         env.pop(name, None)
     if (candidate/'scripts/build_release_cargo.py').is_file():
         env['LUMA_RELEASE_CARGO_CACHE'] = str(ROOT/'.local/release-cargo')
+    if upstream_portal_version:
+        env[RELEASE_PORTAL_ENV] = upstream_portal_version
     args = ['--release'] if profile == 'release' else []
     work.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
     target = candidate/'target'
@@ -735,7 +777,7 @@ class Releases:
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False,
-              with_stock_ime=False, with_ime_backports=False, work=None):
+              with_stock_ime=False, with_ime_backports=False, upstream_portal_version=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -763,6 +805,7 @@ class Releases:
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
                     or (remote.get('capture') == 'stock') != with_stock_capture
                     or ('screencast' in manifest) != with_screen_cast
+                    or manifest.get('portal', {}).get('version') != upstream_portal_version
                     or ('terminal' in manifest) != with_stock_terminal
                     or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
@@ -791,7 +834,10 @@ class Releases:
                     raise ValueError('This revision does not support the original Debian Fcitx runtime')
                 if with_ime_backports and not (candidate/'scripts/bootstrap-fcitx-backports.sh').is_file():
                     raise ValueError('This revision does not support Debian Backports Fcitx')
-                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=bool(ime_runtime))
+                if upstream_portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
+                    raise ValueError('This revision does not support an upstream Portal bundle')
+                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=bool(ime_runtime),
+                                upstream_portal_version=upstream_portal_version)
                 if with_ime_backports:
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
@@ -801,8 +847,10 @@ class Releases:
                           if with_remote else None)
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
-                screencast = prepare_screencast(candidate, work) if with_screen_cast else None
-                build(candidate, profile, work)
+                portal = (prepare_upstream_portal(candidate, work, upstream_portal_version)
+                          if upstream_portal_version else None)
+                screencast = prepare_screencast(candidate, work, upstream_portal_version) if with_screen_cast else None
+                build(candidate, profile, work, upstream_portal_version)
                 if os.path.lexists(candidate/CHROMIUM_RUNTIME):
                     raise ValueError('New desktop bundles use the system browser')
                 self._reuse_local_runtime(candidate, work)
@@ -818,6 +866,8 @@ class Releases:
                     manifest['remote'] = remote
                 if screencast is not None:
                     manifest['screencast'] = screencast
+                if portal is not None:
+                    manifest['portal'] = portal
                 with (candidate/MANIFEST).open('x') as file:
                     json.dump(manifest, file, indent=2)
                     file.write('\n')
@@ -889,6 +939,23 @@ class Releases:
                     or ime != stock_ime_metadata(directory, runtime=ime['runtime'])
                     or any(os.path.lexists(directory/'.local'/module) for module in ('fcitx-classicui', 'fcitx-gtk4'))):
                 raise ValueError(f'Invalid bundled Debian Fcitx runtime: {name}')
+        upstream = directory/'.local/portal-upstream-builds'
+        if os.path.lexists(upstream) != ('portal' in manifest):
+            raise ValueError(f'Invalid bundled upstream Portal declaration: {name}')
+        if 'portal' in manifest:
+            metadata = upstream_portal_metadata(directory)
+            base = directory/'.local/portal-builds'
+            base_pin = hashlib.sha256((directory/PORTAL_BASE_LOCK).read_bytes()).hexdigest()
+            runtime = upstream/metadata['lock_sha256']
+            frontend = runtime/'libexec/xdg-desktop-portal'
+            if (manifest['portal'] != metadata or upstream.is_symlink() or not upstream.is_dir()
+                    or set(upstream.iterdir()) != {runtime} or runtime.is_symlink()
+                    or base.is_symlink() or not base.is_dir() or set(base.iterdir()) != {base/base_pin}
+                    or frontend.is_symlink() or not frontend.is_file() or not os.access(frontend, os.X_OK)):
+                raise ValueError(f'Invalid bundled upstream Portal runtime: {name}')
+            with frontend.open('rb') as source:
+                if hashlib.file_digest(source, 'sha256').hexdigest() != metadata['frontend_sha256']:
+                    raise ValueError(f'Invalid bundled upstream Portal executable: {name}')
         return manifest
 
     def bundle_directory(self, name):
@@ -1305,6 +1372,8 @@ def main():
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
+    stage.add_argument('--upstream-portal-version', choices=('1.22.1',),
+                       help='seal the selected original frontend in place of the historical frontend')
     stage.add_argument('--without-gtk3', action='store_true', help='keep the system GTK3 runtime in this release')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
@@ -1349,7 +1418,8 @@ def main():
                                         with_stock_capture=args.with_stock_capture,
                                         with_stock_terminal=args.with_stock_terminal,
                                         with_stock_ime=args.with_stock_ime,
-                                        with_ime_backports=args.with_ime_backports, work=work)
+                                        with_ime_backports=args.with_ime_backports,
+                                        upstream_portal_version=args.upstream_portal_version, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():
