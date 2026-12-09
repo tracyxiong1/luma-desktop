@@ -172,22 +172,21 @@ def main():
         launch = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                   'launch', '--bundle', bundle_name, '--']
     run = ROOT/'.local/verification'/f'files-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), *sorted((ROOT/'files').glob('*.*')), *sorted((ROOT/'settings').glob('*.*')),
-        *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json', ROOT/'dependencies/fonts/source.json',
-        *sorted((ROOT/'ui/Luma').glob('*')),
-        *[ROOT/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
+    sources = [product_root/Path(__file__).relative_to(ROOT), *sorted((product_root/'files').glob('*.*')), *sorted((product_root/'settings').glob('*.*')),
+        *sorted((product_root/'shell').glob('*.py')), *sorted((product_root/'shell').glob('*.qml')), product_root/'ui/tokens.json', product_root/'dependencies/fonts/source.json',
+        *sorted((product_root/'ui/Luma').glob('*')),
+        *[product_root/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'profile_record.py', 'preview_runtime.py',
           'preview_fixtures.py', 'pdf_search_extract.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
-    sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
+    sources.extend((product_root/'dependencies/preview/source.json', product_root/'tests/clients/atspi_probe.py'))
     if args.preview_password:
-        sources.append(ROOT/'tests/fixtures/preview-protected.pdf')
+        sources.append(product_root/'tests/fixtures/preview-protected.pdf')
     if args.orca_runtime:
-        sources.append(ROOT/'scripts/validation_orca.py')
+        sources.append(product_root/'scripts/validation_orca.py')
     from qt_runtime import BUILD_INPUTS
-    sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
-    sources = [product_root/p.relative_to(ROOT) for p in sources]
+    sources=list(dict.fromkeys([*sources,*(product_root/name for name in BUILD_INPUTS),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
     for name in ('filename_jump.py', 'file_locations.py'):
         path = product_root/'scripts'/name
         if path.is_file():

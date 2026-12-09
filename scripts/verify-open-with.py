@@ -107,17 +107,16 @@ w=QLabel('Original managed document application');w.resize(420,200);w.setWindowT
 shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit)
 raise SystemExit(app.exec())
 '''.replace('ROOT_SCRIPTS',repr(str(product_root/'scripts'))))
-    sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
-    sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
-                    ROOT/'scripts/filename_jump.py', ROOT/'scripts/validation_dock.py',
-                    ROOT/'scripts/validation_shell_supervision.py'])
+    sources=[product_root/Path(__file__).relative_to(ROOT),*[p for folder in ('shell','files')for p in (product_root/folder).glob('*')if p.is_file()],*[product_root/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],product_root/'crates/luma-compositor/src/control.rs',product_root/'crates/luma-compositor/src/window_layout.rs']
+    sources.extend([product_root/'ui/tokens.json', *sorted((product_root/'ui/Luma').glob('*')),
+                    product_root/'scripts/filename_jump.py', product_root/'scripts/validation_dock.py',
+                    product_root/'scripts/validation_shell_supervision.py'])
     if args.context_menu or args.chooser_keyboard or args.default_resize:
-        sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
+        sources.extend((product_root/'scripts/verify-shell-accessibility.py', product_root/'tests/clients/atspi_probe.py'))
     if args.orca_runtime:
-        sources.extend((ROOT/'scripts/validation_orca.py', ROOT/'scripts/orca_runtime.py'))
-    if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
-    sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
-    sources = [product_root/path.relative_to(ROOT) for path in sources]
+        sources.extend((product_root/'scripts/validation_orca.py', product_root/'scripts/orca_runtime.py'))
+    if args.settings_defaults:sources.extend([*(p for p in (product_root/'settings').glob('*')if p.is_file()),*(product_root/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
+    sources=list(dict.fromkeys([*sources,*(product_root/name for name in BUILD_INPUTS),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(product_root)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults,context_default=args.context_default)
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
