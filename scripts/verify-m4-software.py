@@ -198,10 +198,15 @@ def main():
             seal_error = str(error)
 
     passed = sealed and all(case['exit_code'] == 0 for case in cases) and all(run.get('valid') for run in latency)
+    # null means the budget could not be assessed for both browsers in this run.
+    baseline_budgets = [run.get('devbox_budget_met') for run in latency if not run['tcp_loss_percent']]
+    budget_met = (all(baseline_budgets)
+                  if len(baseline_budgets) == 2 and None not in baseline_budgets else None)
     result = dict(passed=passed, scope='M4 browser software regression and X11 window-pixel observations',
                   complete_software_matrix=full, bundle=manifest, inputs=inputs, cases=cases,
                   matrix_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-                  latency=latency, devbox_budget_ms=LATENCY_BUDGET_MS, sealed_after_run=sealed)
+                  latency=latency, devbox_budget_ms=LATENCY_BUDGET_MS, devbox_budget_met=budget_met,
+                  sealed_after_run=sealed)
     if seal_error:
         result['seal_error'] = seal_error
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
