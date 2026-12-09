@@ -1928,7 +1928,7 @@ impl Luma {
                 let mut value = old_windows.next().unwrap_or_else(|| json!({}));
                 let modal_target = self.modal_target(window);
                 let can_center = self.can_center_window(window);
-                let files_receiver_version = self.files_window_receiver_version(window);
+                let (files_receiver_version, showing_trash) = self.files_window_receiver(window);
                 let visible = self.window_is_presented(window);
                 let presentation = visible.then(|| self.presentation_fit(window)).flatten().map(|fit| {
                     let origin = fit.project(location.to_f64());
@@ -1968,7 +1968,7 @@ impl Luma {
                 "can_move_to_other_display": self.other_display(window).is_some(),
                 "can_close": self.can_request_window_close(window),
                 "can_open_files_window": files_receiver_version >= 2,
-                "can_open_files_trash": files_receiver_version >= 3,
+                "can_open_files_trash": files_receiver_version >= 3, "showing_trash": showing_trash,
                 "tile_left_refusal": tile_refusals["left"],
                 "tile_right_refusal": tile_refusals["right"],
                 "layout_pending":pending_layout.is_some(),

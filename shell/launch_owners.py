@@ -7,6 +7,7 @@ from PySide6.QtQuick import QQuickItem
 import shiboken6
 
 from launch_actions import LaunchOwner, hexadecimal
+from application_content import FOLDER_HANDLER
 
 
 ITEM_ID = '_luma_launch_item_identity'
@@ -48,8 +49,11 @@ class LaunchOwners(QObject):
         elif item.property('launchContentRequest'):return None
         desktop_action = item.property('launchDesktopAction') or ''
         if desktop_action:
-            if (popup is None or content_payload is not None or entry is None
-                    or not self.action_app_matches(popup, desktop_id)):
+            dock_trash = (popup is None and item.property('launchDockTrash') is True
+                          and desktop_id == FOLDER_HANDLER and desktop_action == 'OpenTrash'
+                          and not desktop.dockTrashTarget)
+            if (content_payload is not None or entry is None or
+                    not (dock_trash or (popup is not None and self.action_app_matches(popup, desktop_id)))):
                 return None
             entry = next((action for action in entry.get('actions', [])
                           if action['desktop_action'] == desktop_action), None)

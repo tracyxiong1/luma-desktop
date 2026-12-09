@@ -33,6 +33,7 @@ class FolderDrop(QObject):
                 ('target', Pointer, (Pointer, Pointer, ctypes.c_uint32, FolderCallback)),
                 ('finished', None, (Pointer, ctypes.c_char_p, ctypes.c_uint32)),
                 ('reuse_trash', ctypes.c_int, (Pointer, ctypes.c_char_p, Pointer)),
+                ('set_trash_visible', None, (Pointer, ctypes.c_uint32)),
                 ('release', None, (Pointer,)),
                 ('disconnect', None, (Pointer,)),
             ):
@@ -56,6 +57,14 @@ class FolderDrop(QObject):
             target = self.library.files_folder_target(self.manager, surface, self.generation, self.callback)
             if target:
                 self.targets[self.generation] = (browser, target)
+                if browser.window.property('showingTrash'):
+                    self.library.files_folder_set_trash_visible(target, 1)
+
+    def set_trash_visible(self, browser, visible):
+        for owner, target in self.targets.values():
+            if owner is browser:
+                self.library.files_folder_set_trash_visible(target, int(visible))
+                break
 
     def release(self, browser):
         key = next((key for key, (owner, _) in self.targets.items() if owner is browser), None)

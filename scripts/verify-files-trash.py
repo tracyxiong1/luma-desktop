@@ -341,6 +341,75 @@ def pin_files_for_dock_action(profile, compact_edge=None):
         write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=compact_edge))
 
 
+def exercise_dock_trash_tile(desk, home, profile, record, *, compact_edge=None):
+    trash = profile/'data/Trash'
+    fixture(home, trash)
+    trashed = trash/'files/first'
+    previous_contents = trashed.read_bytes()
+    if compact_edge:
+        width, height = (320, 240) if compact_edge == 'bottom' else (400, 300)
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: desk.state()['dock_position'] == compact_edge and desk.state()['outputs'][0]['width'] == width,
+             'the compact Dock follows the smaller output')
+
+    def switcher():
+        return HELPERS.read(desk.run/'shell-state.json')['switcher_ui']
+
+    def tile():
+        return next((row for row in switcher()['dock_controls'] if row['key'] == 'trash' and row['in_view']), None)
+
+    def invoke():
+        button = wait(tile, 'the independent Trash control is visible')
+        assert button['name'] == 'Trash'
+        if desk.remote:
+            desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+            wait(lambda: desk.state()['dock_keyboard']['active'] and switcher()['dock_focus'] == 'launcher',
+                 'the Dock accepts keyboard focus')
+            for _ in range(16):
+                old = switcher()['dock_focus']
+                desk.send('key', 'Tab')
+                if wait(lambda: (focus := switcher()['dock_focus']) and focus != old and focus,
+                        'focus advances to the next Dock control') == 'trash':
+                    break
+            else:
+                raise AssertionError('the dedicated Trash tile is unreachable from the end of the Dock')
+            desk.send('key', 'space')
+        else:
+            dock = next(window for window in desk.state()['windows'] if window['shell_panel'] == 'dock')
+            desk.click(dock, button['geometry'])
+
+    assert not any(row['desktop_id'] == FILES+'.desktop' for row in switcher()['dock_buttons'])
+    invoke()
+
+    def showing_trash(state):
+        return next((window for window in state['windows'] if window['app_id'] == FILES
+                     and window['showing_trash'] and window['active']), None)
+
+    original = wait(lambda: showing_trash(desk.state()), 'the dedicated control starts Files in Trash')
+    assert original['workspace'] == '1'
+    assert (view := APP['files_state'](desk.run)['ui'])['trashVisible'] and view['rootActive']
+    record('the independent Trash tile starts Files with the Trash view open while Files is unpinned')
+
+    desk.send('key', 'ctrl+f')
+    wait(lambda: APP['files_state'](desk.run)['ui']['trashFilter'].get('focused'), 'the Trash filter is ready')
+    desk.send('type', '--clearmodifiers', '--', 'report')
+    wait(lambda: APP['files_state'](desk.run)['ui']['trashAppliedFilter'] == 'report', 'the search is applied')
+
+    APP['choose_desktop'](desk, 'New Desktop')
+    wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
+    before = desk.state()['launch_intents']['total_accepted']
+    invoke()
+    reused = wait(lambda: showing_trash(desk.state()), 'the dedicated tile focuses the original Trash window')
+    assert reused['id'] == original['id'] and reused['workspace'] == '1'
+    state = desk.state()
+    assert state['workspaces']['active'] == '1' and state['launch_intents']['total_accepted'] == before
+    assert sum(row['app_id'] == FILES and row['mapped'] for row in state['windows']) == 1
+    assert APP['files_state'](desk.run)['ui']['trashAppliedFilter'] == 'report'
+    assert trashed.read_bytes() == previous_contents
+    record('the Trash tile returns to the original workspace and preserves the existing search without launching')
+
+
 def exercise(desk, home, trash, record, screenshot, undo_restore, volume=None, purge=False, empty=False,
              restore_to=False, browse_restore=False, batch_restore=False, keyboard=False, speech=None,
              resize_actions=False, name_filter=False, delete_selection=False, *, menu_clicks):
@@ -1462,6 +1531,7 @@ def main():
     parser.add_argument('--delete-selection', action='store_true', help='verify permanent deletion of a confirmed selection')
     parser.add_argument('--dock-open-trash', action='store_true', help='open the populated Trash from the Files Dock action')
     parser.add_argument('--dock-new-window', action='store_true', help='open a new Home window from the Files Dock action')
+    parser.add_argument('--dock-trash-tile', action='store_true', help='open and reuse Trash from the dedicated Dock control')
     parser.add_argument('--dock-compact-edge', choices=('bottom', 'left', 'right'),
                         help='invoke the running Files Dock action directly by pointer on a compact output')
     parser.add_argument('--cross-volume', type=Path, help='isolated mounted test volume for original paths')
@@ -1471,7 +1541,7 @@ def main():
         parser.error('--purge uses a separate Trash fixture')
     if sum((args.empty, args.purge, args.undo_restore, args.restore_to, args.browse_restore,
             args.batch_restore, args.keyboard, args.resize_actions, args.name_filter, args.delete_selection,
-            args.dock_open_trash, args.dock_new_window)) > 1:
+            args.dock_open_trash, args.dock_new_window, args.dock_trash_tile)) > 1:
         parser.error('each specialized workflow uses a separate Trash fixture')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
@@ -1479,21 +1549,26 @@ def main():
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
     dock_action = args.dock_open_trash or args.dock_new_window
-    if args.dock_compact_edge and not dock_action:
+    if args.dock_compact_edge and not (dock_action or args.dock_trash_tile):
         parser.error('--dock-compact-edge requires a Files Dock action')
     if dock_action:
         pin_files_for_dock_action(profile, args.dock_compact_edge)
+    elif args.dock_trash_tile and args.dock_compact_edge:
+        SessionProfile(profile).close()
+        config = profile/'config/luma'
+        config.mkdir(mode=0o700, exist_ok=True, parents=True)
+        write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_position=args.dock_compact_edge))
     product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, cross_volume=args.cross_volume is not None,
                   purge=args.purge, empty=args.empty, restore_to=args.restore_to, browse_restore=args.browse_restore,
                   batch_restore=args.batch_restore, keyboard=args.keyboard, orca=bool(args.orca_runtime),
                   resize_actions=args.resize_actions, name_filter=args.name_filter, delete_selection=args.delete_selection,
-                  dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window,
+                  dock_open_trash=args.dock_open_trash, dock_new_window=args.dock_new_window, dock_trash_tile=args.dock_trash_tile,
                   dock_compact_edge=args.dock_compact_edge,
                   checks=[], bundle={
         'name': bundle['name'], 'commit': bundle['commit'], 'payload_sha256': bundle['payload']['sha256'],
     })
-    if dock_action:
+    if dock_action or args.dock_trash_tile:
         result['source_sha256'] = {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in (Path(__file__), ROOT/'files/main.py', ROOT/'files/Files.qml',
@@ -1525,7 +1600,9 @@ def main():
                     from validation_orca import OrcaSpeech
                     speech = OrcaSpeech(args.orca_runtime.resolve(), session, run)
                     result['speech_start'] = speech.start(key_echo=False)
-                if dock_action:
+                if args.dock_trash_tile:
+                    exercise_dock_trash_tile(desk, home, profile, record, compact_edge=args.dock_compact_edge)
+                elif dock_action:
                     exercise_dock_action(desk, home, profile, record, open_trash=args.dock_open_trash,
                                          compact_edge=args.dock_compact_edge)
                 else:

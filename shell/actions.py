@@ -40,6 +40,7 @@ class DockPress:
     receipt: str
     started: float
     window: str = ''
+    open_trash: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,10 +54,13 @@ class DockAction:
     release: str = ''
     invocation: str = ''
     window: str = ''
+    open_trash: bool = False
 
     def message(self):
-        action = (dict(type='restore_minimized_window', window=self.window) if self.window
-                  else dict(type='activate_application', application=self.application))
+        if self.window:
+            action = dict(type='open_dock_trash' if self.open_trash else 'restore_minimized_window', window=self.window)
+        else:
+            action = dict(type='activate_application', application=self.application)
         result = dict(command='shell_action', epoch=self.epoch,
                       action_id=self.action_id, shell_generation=self.generation,
                       actor=self.actor, action=action)
@@ -109,7 +113,7 @@ class DockActions:
         if len(self.inflight) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
 
-    def begin(self, application, receipt, *, window=''):
+    def begin(self, application, receipt, *, window='', open_trash=False):
         self.prune()
         self._ready(application, window)
         if not canonical_u64(receipt):
@@ -118,7 +122,7 @@ class DockActions:
             raise ActionError('action_capacity')
         handle = uuid.uuid4().hex
         self.presses[handle] = DockPress(handle, self.epoch, self.generation,
-                                        application, receipt, self.clock(), window)
+                                        application, receipt, self.clock(), window, open_trash)
         return handle
 
     def cancel(self, handle):
@@ -135,9 +139,10 @@ class DockActions:
         if not canonical_u64(release):
             raise ActionError('receipt_unavailable')
         return DockAction(press.action_id, press.epoch, press.generation,
-                          press.application, 'input', press.receipt, release, window=press.window)
+                          press.application, 'input', press.receipt, release, window=press.window,
+                          open_trash=press.open_trash)
 
-    def accessible(self, application, *, window=''):
+    def accessible(self, application, *, window='', open_trash=False):
         self._ready(application, window)
         if not self.native_accessibility:
             raise ActionError('native_accessibility_unavailable')
@@ -145,7 +150,8 @@ class DockActions:
             raise ActionError('invocation_exhausted')
         self.invocation += 1
         return DockAction(uuid.uuid4().hex, self.epoch, self.generation,
-                          application, 'native_accessibility', invocation=str(self.invocation), window=window)
+                          application, 'native_accessibility', invocation=str(self.invocation), window=window,
+                          open_trash=open_trash)
 
     def submitted(self, request_id, action):
         self._ready(action.application, action.window)

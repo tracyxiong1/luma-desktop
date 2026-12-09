@@ -32,6 +32,7 @@ from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, PROVIDER, icon_url
+from application_content import FOLDER_HANDLER
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
 from window_actions import (ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
@@ -272,6 +273,12 @@ class ApplicationDirectory(QObject):
     @Property(bool, notify=changed)
     def ready(self):
         return self._ready
+
+    @Property(str, notify=changed)
+    def dockTrashFingerprint(self):
+        entry = next((row for row in self.entries if row['desktop_id'] == FOLDER_HANDLER), {})
+        return next((action['entry_fingerprint'] for action in entry.get('actions', ())
+                     if action['desktop_action'] == 'OpenTrash' and not action.get('launch_blocked')), '')
 
     @Property(str, notify=changed)
     def message(self):
@@ -768,6 +775,15 @@ class Desktop(QObject):
     @Property(QObject, constant=True)
     def directory(self):
         return self._directory
+
+    @Property(str, notify=changed)
+    def dockTrashTarget(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        active_workspace = state.get('workspaces', {}).get('active')
+        target = max((window for window in state.get('windows', ()) if window.get('can_open_files_trash')),
+                     key=lambda window: (bool(window.get('showing_trash')), bool(window.get('active')),
+                                         window.get('workspace') == active_workspace), default=None)
+        return identity_string(target['id']) if target else ''
 
     @Property(bool, notify=rootFocusChanged)
     def rootFocused(self):
@@ -1609,6 +1625,18 @@ class Desktop(QObject):
             self.reject_dock_action(error)
             return ''
 
+    @Slot(str, str, result=str)
+    def beginDockTrash(self, window, receipt):
+        try:
+            if window != self.dockTrashTarget or not window:
+                raise ActionError('target_unavailable')
+            handle = self._dock_actions.begin('', receipt, window=window, open_trash=True)
+            self.record_state()
+            return handle
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return ''
+
     def check_minimized_dock_window(self, window):
         if not self.ready:
             raise ActionError('shell_unavailable')
@@ -1639,7 +1667,10 @@ class Desktop(QObject):
     def completeDockActivation(self, handle, receipt):
         try:
             action = self._dock_actions.finish(handle, receipt)
-            if action.window:
+            if action.open_trash:
+                if action.window != self.dockTrashTarget:
+                    raise ActionError('target_unavailable')
+            elif action.window:
                 self.check_minimized_dock_window(action.window)
             return self.send_dock_action(action)
         except ActionError as error:
@@ -1661,6 +1692,16 @@ class Desktop(QObject):
         try:
             self.check_minimized_dock_window(window)
             return self.send_dock_action(self._dock_actions.accessible('', window=window))
+        except ActionError as error:
+            self.reject_dock_action(error)
+            return False
+
+    @Slot(str, result=bool)
+    def openDockTrashAccessible(self, window):
+        try:
+            if window != self.dockTrashTarget or not window:
+                raise ActionError('target_unavailable')
+            return self.send_dock_action(self._dock_actions.accessible('', window=window, open_trash=True))
         except ActionError as error:
             self.reject_dock_action(error)
             return False

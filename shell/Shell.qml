@@ -285,10 +285,12 @@ ApplicationWindow {
     function dockControls() {
         const controls = [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
         for (const entry of dockEntries()) controls.push(entry.activationButton, entry.chooserButton)
+        controls.push(trashButton)
         return controls.filter(control => control && control.visible && control.enabled)
     }
     function cancelDockPresses() {
         launcherButton.cancelPopupPress()
+        trashButton.cancelAction()
         for (const entry of dockEntries()) {
             entry.activationButton.cancelActivation()
             entry.chooserButton?.cancelPopupPress()
@@ -338,7 +340,8 @@ ApplicationWindow {
         // Tab and the horizontal keys also reach each app's inline menu
         // button. Vertical arrows visit the primary control in each row.
         const controls = dockControls().filter(control =>
-            !betweenRows || !control.dockEntry || control === control.parent.activationButton)
+            (!betweenRows || !control.dockEntry || control === control.parent.activationButton)
+            && (current !== null || !betweenRows || control !== trashButton))
         if (!controls.length) return false
         const row = betweenRows && current?.dockEntry ? current.parent.activationButton : current
         const index = controls.indexOf(row)
@@ -4426,6 +4429,83 @@ ApplicationWindow {
                         onCountChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     }
                 }
+            }
+            DockButton {
+                id: trashButton
+                dockKey: "trash"
+                visible: !shellWindow.switcherState.active
+                enabled: windowTarget.length > 0 || launchFingerprint.length > 0
+                Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                Layout.preferredWidth: shellWindow.dockMetric(shellWindow.compactBottom ? 34 : 42)
+                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
+                padding: 0
+                Accessible.name: qsTr("Trash")
+                ToolTip.text: Accessible.name
+                ToolTip.visible: hovered && enabled
+                ToolTip.delay: 500
+                readonly property string windowTarget: desktop.dockTrashTarget
+                readonly property string launchTarget: "org.luma.Files.desktop"
+                readonly property string launchDesktopAction: "OpenTrash"
+                readonly property string launchFingerprint: desktop.directory.dockTrashFingerprint
+                readonly property string launchOwnerKey: "dock-trash"
+                readonly property bool launchDockTrash: true
+                property string actionHandle: ""
+                property string launchHandle: ""
+                cancelDockPress: function() { cancelAction() }
+                function cancelAction() {
+                    if (actionHandle.length) desktop.cancelDockActivation(actionHandle)
+                    if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
+                    actionHandle = ""
+                    launchHandle = ""
+                }
+                contentItem: Item {
+                    Item {
+                        anchors.centerIn: parent
+                        width: shellWindow.dockMetric(18)
+                        height: shellWindow.dockMetric(21)
+                        readonly property color ink: trashButton.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                        Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: parent.width * 0.4;
+                            height: parent.height * 0.17; radius: 1; color: parent.ink }
+                        Rectangle { y: parent.height * 0.22; width: parent.width; height: 2; radius: 1; color: parent.ink }
+                        Rectangle { x: parent.width * 0.14; y: parent.height * 0.42; width: parent.width * 0.72;
+                            height: parent.height * 0.58; radius: 2; color: "transparent"; border.width: 1.5; border.color: parent.ink }
+                    }
+                }
+                onPressed: {
+                    cancelAction()
+                    if (windowTarget.length) actionHandle = desktop.beginDockTrash(windowTarget, desktop.captureInput())
+                    else launchHandle = desktop.beginLaunchActivation(null, trashButton, launchTarget, desktop.captureInput())
+                }
+                onClicked: {
+                    const action = actionHandle
+                    const launch = launchHandle
+                    actionHandle = ""
+                    launchHandle = ""
+                    if (action.length) desktop.completeDockActivation(action, desktop.captureInput())
+                    else if (launch.length) desktop.completeLaunchActivation(launch, desktop.captureInput())
+                }
+                Accessible.onPressAction: {
+                    cancelAction()
+                    if (windowTarget.length) desktop.openDockTrashAccessible(windowTarget)
+                    else desktop.launchAccessible(null, trashButton, launchTarget)
+                }
+                onCanceled: cancelAction()
+                onWindowTargetChanged: cancelAction()
+                onLaunchFingerprintChanged: cancelAction()
+                onActiveFocusChanged: {
+                    if (!activeFocus) cancelAction()
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                onVisibleChanged: {
+                    if (!visible) cancelAction()
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                onEnabledChanged: {
+                    if (!enabled) cancelAction()
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                onXChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                onYChanged: Qt.callLater(shellWindow.recordSwitcherUi)
             }
             Loader {
                 id: switcherLoader

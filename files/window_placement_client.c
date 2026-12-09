@@ -223,6 +223,13 @@ int files_folder_reuse_trash(struct folder_receiver *receiver, const char *reque
     return 1;
 }
 
+void files_folder_set_trash_visible(struct folder_receiver *receiver, uint32_t visible)
+{
+    if (luma_folder_target_v1_get_version(receiver->target)
+        >= LUMA_FOLDER_TARGET_V1_SET_TRASH_VISIBLE_SINCE_VERSION)
+        luma_folder_target_v1_set_trash_visible(receiver->target, visible);
+}
+
 void files_folder_release(struct folder_receiver *receiver)
 {
     luma_folder_target_v1_destroy(receiver->target);

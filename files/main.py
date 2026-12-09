@@ -2239,6 +2239,10 @@ class FilesWindows(QObject):
         if slot is None:
             created(target, request, None)
 
+    @Slot(QObject, bool)
+    def setTrashVisible(self, browser, visible):
+        self.folder_drop.set_trash_visible(browser, visible)
+
     def open_new_window(self, source, path, *, initial_tab=None, start_in_trash=False, before_show=None):
         if source.window_slot in self.closing or source._closing:
             return

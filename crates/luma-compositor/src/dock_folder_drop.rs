@@ -3,7 +3,10 @@ use std::{
     fs::File,
     io::Write,
     os::fd::AsFd,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -90,7 +93,7 @@ struct PendingDrop {
 type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaFolderOpenV1, _>(5, ());
+    display.create_global::<Luma, LumaFolderOpenV1, _>(6, ());
 }
 
 impl Luma {
@@ -149,9 +152,16 @@ impl Luma {
         self.folder_target(window, application)
     }
 
-    pub(crate) fn files_window_receiver_version(&self, window: &Window) -> u32 {
+    pub(crate) fn files_window_receiver(&self, window: &Window) -> (u32, bool) {
         self.new_files_window_target(window)
-            .map_or(0, |target| target.version())
+            .map_or((0, false), |target| {
+                (
+                    target.version(),
+                    target
+                        .data::<AtomicBool>()
+                        .is_some_and(|visible| visible.load(Ordering::Relaxed)),
+                )
+            })
     }
 
     pub(crate) fn request_files_window(
@@ -407,7 +417,7 @@ impl Dispatch<LumaFolderOpenV1, ()> for Luma {
         data: &mut DataInit<'_, Self>,
     ) {
         if let OpenRequest::GetTarget { target, surface } = request {
-            let target = data.init(target, ());
+            let target = data.init(target, AtomicBool::default());
             with_states(&surface, |states| {
                 states
                     .data_map
@@ -426,13 +436,13 @@ impl Dispatch<LumaFolderOpenV1, ()> for Luma {
     }
 }
 
-impl Dispatch<LumaFolderTargetV1, ()> for Luma {
+impl Dispatch<LumaFolderTargetV1, AtomicBool> for Luma {
     fn request(
         state: &mut Self,
         _: &Client,
         target: &LumaFolderTargetV1,
         request: TargetRequest,
-        _: &(),
+        trash_visible: &AtomicBool,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -469,6 +479,9 @@ impl Dispatch<LumaFolderTargetV1, ()> for Luma {
             }
             TargetRequest::ReuseTrashWindow { request, surface } => {
                 state.reuse_trash_window(target, &request, &surface);
+            }
+            TargetRequest::SetTrashVisible { visible } => {
+                trash_visible.store(visible == 1, Ordering::Relaxed);
             }
             _ => {}
         }
