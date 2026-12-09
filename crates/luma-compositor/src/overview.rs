@@ -25,6 +25,7 @@ const WORKSPACE_STRIP_TOP: i32 = 12;
 const WORKSPACE_STRIP_BOTTOM: i32 = 5;
 const WORKSPACE_TARGET_MIN_WIDTH: i32 = 28;
 const WORKSPACE_TARGET_MIN_HEIGHT: i32 = 22;
+const CREATE_WORKSPACE_GLYPH: usize = 10;
 
 struct StatusLayout {
     size: Size<i32, Logical>,
@@ -124,25 +125,34 @@ struct Press {
 }
 
 pub(crate) struct WorkspaceTarget {
-    pub workspace: u64,
+    pub destination: WorkspaceDestination,
     pub border: Id,
     pub active: Id,
     pub highlighted: Id,
     pub backdrop: Id,
     pub label: Id,
-    pub digits: Vec<usize>,
+    pub glyphs: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkspaceDestination {
+    Existing(u64),
+    Create,
 }
 
 impl WorkspaceTarget {
-    fn new(workspace: u64) -> Self {
+    fn new(destination: WorkspaceDestination) -> Self {
         Self {
-            workspace,
+            destination,
             border: Id::new(),
             active: Id::new(),
             highlighted: Id::new(),
             backdrop: Id::new(),
             label: Id::new(),
-            digits: workspace_digits(workspace),
+            glyphs: match destination {
+                WorkspaceDestination::Existing(id) => workspace_digits(id),
+                WorkspaceDestination::Create => vec![CREATE_WORKSPACE_GLYPH],
+            },
         }
     }
 }
@@ -182,19 +192,37 @@ impl WorkspaceStrip {
 }
 
 impl Board {
-    fn new(output: Output, viewport: Viewport, workspaces: &[u64]) -> Self {
-        Self {
+    fn new(output: Output, viewport: Viewport, workspaces: &[u64], can_create: bool) -> Self {
+        let mut board = Self {
             output,
             viewport,
             background: Id::new(),
             slots: Vec::new(),
-            targets: workspaces
-                .iter()
-                .copied()
-                .map(WorkspaceTarget::new)
-                .collect(),
+            targets: Vec::new(),
             ghost_border: Id::new(),
             ghost_backdrop: Id::new(),
+        };
+        board.update_targets(workspaces, can_create);
+        board
+    }
+
+    fn update_targets(&mut self, workspaces: &[u64], can_create: bool) {
+        let create = self
+            .targets
+            .last()
+            .is_some_and(|target| target.destination == WorkspaceDestination::Create);
+        let previous_create = if create { self.targets.pop() } else { None };
+        self.targets.extend(
+            workspaces[self.targets.len()..]
+                .iter()
+                .copied()
+                .map(WorkspaceDestination::Existing)
+                .map(WorkspaceTarget::new),
+        );
+        if can_create {
+            self.targets.push(previous_create.unwrap_or_else(|| {
+                WorkspaceTarget::new(WorkspaceDestination::Create)
+            }));
         }
     }
 
@@ -229,7 +257,12 @@ impl Board {
         let mut area = self.area();
         let strip = self.workspace_strip().map_or(0, |strip| strip.height());
         let status = if self.viewport.primary {
-            status_layout(area.size, self.targets.len()).size.h + crate::window_layout::DOCK_MARGIN
+            let workspace_count = self
+                .targets
+                .iter()
+                .filter(|target| target.destination != WorkspaceDestination::Create)
+                .count();
+            status_layout(area.size, workspace_count).size.h + crate::window_layout::DOCK_MARGIN
         } else {
             0
         };
@@ -251,13 +284,21 @@ impl Board {
         Rectangle::new(area.loc + Point::from((x, y)), strip.tile)
     }
 
-    fn workspace_at(&self, position: Point<f64, Logical>) -> Option<u64> {
-        self.targets.iter().enumerate().find_map(|(index, target)| {
-            self.workspace_rect(index)
-                .to_f64()
-                .contains(position)
-                .then_some(target.workspace)
-        })
+    fn workspace_at(
+        &self,
+        position: Point<f64, Logical>,
+        dragging: bool,
+    ) -> Option<WorkspaceDestination> {
+        self.targets
+            .iter()
+            .enumerate()
+            .filter(|(_, target)| dragging || target.destination != WorkspaceDestination::Create)
+            .find_map(|(index, target)| {
+                self.workspace_rect(index)
+                    .to_f64()
+                    .contains(position)
+                    .then_some(target.destination)
+            })
     }
 
     fn dimensions(&self, area: Rectangle<i32, Logical>) -> (usize, usize) {
@@ -299,6 +340,7 @@ pub(crate) struct Scene {
     pub selected: usize,
     pub(super) shortcut_prefix: Option<KeyEvent>,
     workspace_ids: Vec<u64>,
+    can_create_workspace: bool,
     scope: Scope,
     application: Option<u64>,
     press: Option<Press>,
@@ -335,7 +377,11 @@ impl Scene {
     pub(crate) fn dragged_slot(&self) -> Option<usize> {
         let press = self.press.as_ref()?;
         match press.target {
-            PressTarget::Card(slot) if press.moved && !self.workspace_ids.is_empty() => Some(slot),
+            PressTarget::Card(slot)
+                if press.moved && (!self.workspace_ids.is_empty() || self.can_create_workspace) =>
+            {
+                Some(slot)
+            }
             _ => None,
         }
     }
@@ -344,7 +390,7 @@ impl Scene {
         &self,
         board: &Board,
         active_workspace: u64,
-    ) -> Option<(usize, Rectangle<i32, Logical>, Option<u64>)> {
+    ) -> Option<(usize, Rectangle<i32, Logical>, Option<WorkspaceDestination>)> {
         let slot = self.dragged_slot()?;
         let position = self.press.as_ref()?.hover?;
         let area = board.area();
@@ -361,8 +407,8 @@ impl Scene {
         let y =
             (position.y.round() as i32 + 16).clamp(grid.loc.y, grid.loc.y + grid.size.h - height);
         let target = board
-            .workspace_at(position)
-            .filter(|target| *target != active_workspace);
+            .workspace_at(position, true)
+            .filter(|target| *target != WorkspaceDestination::Existing(active_workspace));
         Some((
             slot,
             Rectangle::new((x, y).into(), (width, height).into()),
@@ -638,9 +684,12 @@ impl Luma {
         } else {
             Vec::new()
         };
+        let can_create_workspace = scope == Scope::Workspace && self.workspaces.can_create();
         let mut boards: Vec<_> = self
             .overview_viewports()
-            .map(|(output, viewport)| Board::new(output.clone(), viewport, &workspace_ids))
+            .map(|(output, viewport)| {
+                Board::new(output.clone(), viewport, &workspace_ids, can_create_workspace)
+            })
             .collect();
         if boards.is_empty() {
             return false;
@@ -672,6 +721,7 @@ impl Luma {
             selected,
             shortcut_prefix: None,
             workspace_ids,
+            can_create_workspace,
             scope,
             application: active_app,
             press: None,
@@ -851,7 +901,12 @@ impl Luma {
                     board.viewport = viewport;
                     board
                 } else {
-                    Board::new(output.clone(), viewport, &scene.workspace_ids)
+                    Board::new(
+                        output.clone(),
+                        viewport,
+                        &scene.workspace_ids,
+                        scene.can_create_workspace,
+                    )
                 }
             })
             .collect();
@@ -923,7 +978,7 @@ impl Luma {
                 self.step_overview(23, operation == OverviewAction::Previous);
             }
             OverviewAction::Cancel => self.cancel_overview(),
-            OverviewAction::CreateWorkspace => return self.create_overview_workspace(),
+            OverviewAction::CreateWorkspace => return self.create_overview_workspace().is_some(),
             OverviewAction::SwitchWorkspace(id) => return self.select_workspace(id),
             OverviewAction::Activate => {
                 unreachable!("activation uses the common focus authority path")
@@ -933,31 +988,22 @@ impl Luma {
         true
     }
 
-    fn create_overview_workspace(&mut self) -> bool {
-        let Some(scene) = self
+    fn create_overview_workspace(&mut self) -> Option<u64> {
+        let scene = self
             .overview
             .scene
             .as_mut()
-            .filter(|scene| scene.scope == Scope::Workspace && scene.press.is_none())
-        else {
-            return false;
-        };
-        if self.workspaces.create_in_background().is_none() {
-            return false;
-        }
+            .filter(|scene| scene.scope == Scope::Workspace && scene.press.is_none())?;
+        let id = self.workspaces.create_in_background()?;
         scene.workspace_ids = self.workspaces.ids().to_vec();
+        scene.can_create_workspace = self.workspaces.can_create();
         for board in &mut scene.boards {
-            board.targets.extend(
-                scene.workspace_ids[board.targets.len()..]
-                    .iter()
-                    .copied()
-                    .map(WorkspaceTarget::new),
-            );
+            board.update_targets(&scene.workspace_ids, scene.can_create_workspace);
         }
         self.overview_changed();
         self.layout_shell();
         self.refresh_modal_pointer();
-        true
+        Some(id)
     }
 
     fn step_overview(&mut self, code: u32, backwards: bool) {
@@ -985,12 +1031,23 @@ impl Luma {
         }
     }
 
-    fn move_overview_window(&mut self, slot: usize, destination: u64) {
+    fn move_overview_window(&mut self, slot: usize, destination: WorkspaceDestination) {
         let Some(window) = self
             .overview_window(slot)
-            .filter(|window| self.window_group_root(window) == *window)
+            .filter(|window| {
+                self.window_group_root(window) == *window && self.can_relocate_window_group(window)
+            })
         else {
             return;
+        };
+        let destination = match destination {
+            WorkspaceDestination::Existing(id) => id,
+            WorkspaceDestination::Create => {
+                let Some(id) = self.create_overview_workspace() else {
+                    return;
+                };
+                id
+            }
         };
         if destination != self.workspaces.active && self.relocate_window_group(&window, destination)
         {
@@ -1058,7 +1115,10 @@ impl Luma {
         let selected = scene.selected;
         match code {
             113 | 114 if logo && shift && !scene.workspace_ids.is_empty() => {
-                self.move_overview_window(selected, self.workspaces.neighbor(code == 113));
+                self.move_overview_window(
+                    selected,
+                    WorkspaceDestination::Existing(self.workspaces.neighbor(code == 113)),
+                );
             }
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
@@ -1113,17 +1173,18 @@ impl Luma {
             return true;
         };
         let board = scene.board_at(position);
-        let target = board.and_then(|board| board.workspace_at(position));
+        let dragging = state == ButtonState::Released && scene.dragged_slot().is_some();
+        let target = board.and_then(|board| board.workspace_at(position, dragging));
         let hit = board.and_then(|board| scene.card_at(board, position));
         if state == ButtonState::Pressed {
             if scene.press.is_some() {
                 return true;
             }
             scene.press = Some(Press {
-                target: target
-                    .map(PressTarget::Workspace)
-                    .or(hit.map(PressTarget::Card))
-                    .unwrap_or(PressTarget::Background),
+                target: match target {
+                    Some(WorkspaceDestination::Existing(id)) => PressTarget::Workspace(id),
+                    _ => hit.map(PressTarget::Card).unwrap_or(PressTarget::Background),
+                },
                 start: position,
                 hover: Some(position),
                 moved: false,
@@ -1133,7 +1194,9 @@ impl Luma {
             let moved = press.moved || delta.x.hypot(delta.y) >= DRAG_DISTANCE;
             match press.target {
                 PressTarget::Card(slot) if moved => {
-                    if let Some(workspace) = target.filter(|id| *id != self.workspaces.active) {
+                    if let Some(workspace) = target.filter(|target| {
+                        *target != WorkspaceDestination::Existing(self.workspaces.active)
+                    }) {
                         self.note_host_pointer_focus_choice();
                         self.move_overview_window(slot, workspace);
                     }
@@ -1142,7 +1205,9 @@ impl Luma {
                     self.note_host_pointer_focus_choice();
                     self.accept_overview(slot);
                 }
-                PressTarget::Workspace(workspace) if !moved && target == Some(workspace) => {
+                PressTarget::Workspace(workspace)
+                    if !moved && target == Some(WorkspaceDestination::Existing(workspace)) =>
+                {
                     self.note_host_pointer_focus_choice();
                     self.cancel_overview();
                     self.select_workspace(workspace);
@@ -1162,6 +1227,7 @@ impl Luma {
         };
         let mut slots = vec![json!({"window": null, "output": null}); scene.slots.len()];
         let mut targets = Vec::new();
+        let mut create_targets = Vec::new();
         let mut drag = None;
         let mut outputs = Vec::new();
         for board in &scene.boards {
@@ -1179,13 +1245,26 @@ impl Luma {
             }
             for (index, target) in board.targets.iter().enumerate() {
                 let rect = board.workspace_rect(index);
-                targets.push(json!({"workspace": target.workspace, "active": target.workspace == self.workspaces.active,
-                    "output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h}));
+                let mut geometry = json!({"output": output, "x":rect.loc.x, "y":rect.loc.y, "width":rect.size.w, "height":rect.size.h});
+                match target.destination {
+                    WorkspaceDestination::Existing(id) => {
+                        geometry["workspace"] = json!(id);
+                        geometry["active"] = json!(id == self.workspaces.active);
+                        targets.push(geometry);
+                    }
+                    WorkspaceDestination::Create if scene.dragged_slot().is_some() => create_targets.push(geometry),
+                    WorkspaceDestination::Create => {}
+                }
             }
             if let Some((slot, rect, target)) = scene.drag_preview(board, self.workspaces.active) {
+                let workspace = match target {
+                    Some(WorkspaceDestination::Existing(id)) => Some(id),
+                    _ => None,
+                };
                 drag = Some(
                     json!({"window":scene.slots[slot].as_ref().and_then(|card|self.window_ids.get(&card.window)),
-                    "target":target,"output":output,"x":rect.loc.x,"y":rect.loc.y,"width":rect.size.w,"height":rect.size.h}),
+                    "target":workspace,"create_workspace":target == Some(WorkspaceDestination::Create),
+                    "output":output,"x":rect.loc.x,"y":rect.loc.y,"width":rect.size.w,"height":rect.size.h}),
                 );
             }
         }
@@ -1196,7 +1275,7 @@ impl Luma {
             .then_some(scene.selected);
         json!({"scope": if scene.scope == Scope::Workspace { "workspace" } else { "application" },
             "outputs":outputs, "selected_slot":selected, "slots":slots,
-            "workspace_targets":targets,"drag":drag})
+            "workspace_targets":targets,"create_workspace_targets":create_targets,"drag":drag})
     }
 
     pub(crate) fn overview_summary(&self, windows: &[Value]) -> Option<Value> {

@@ -677,6 +677,74 @@ def exercise(desk, backend, record):
     record('keyboard relocation preserves minimization, and the empty workspace strip remains usable')
 
 
+def exercise_workspace_drop_creation(desk, backend, record):
+    first, moved = (row['id'] for row in launch_probe(desk, backend))
+    activate_window_menu(desk.control, desk.run, first, desk.send)
+    scale = desk.state()['outputs'][0]['scale']
+
+    def overview():
+        return desk.control.request('metrics')['overview']
+
+    def point(rect):
+        return (round((rect['x'] + rect['width']/2) * scale),
+                round((rect['y'] + rect['height']/2) * scale))
+
+    def workspaces():
+        return desk.state()['workspaces']
+
+    def lift():
+        desk.send('key', 'Super_L+F9')
+        original = wait(overview, 'workspace overview opens with a single desktop')
+        assert not original['workspace_targets'] and not original.get('create_workspace_targets')
+        x, y = point(next(card for card in original['slots'] if card['window'] == moved))
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+             'the original card receives a physical press')
+        desk.send('mousemove', x + 20, y)
+        lifted = wait(lambda: view if (view := overview()) and view.get('create_workspace_targets') else None,
+                      'lifting a card reveals a new workspace drop target')
+        assert lifted['slots'] == original['slots']
+        target, = lifted['create_workspace_targets']
+        desk.send('mousemove', *point(target))
+        preview = wait(lambda: drag if (drag := overview()['drag']) and drag['create_workspace'] else None,
+                       'the hovered drop target offers to create a workspace')
+        assert preview['window'] == moved and len(workspaces()['entries']) == 1
+        return target
+
+    target = lift()
+    desk.send('key', 'Escape', 'mouseup', 1)
+    wait(lambda: overview() is None and desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+         'Escape retires the held drop and its release')
+    assert len(workspaces()['entries']) == 1
+    assert next(row['workspace'] for row in desk.state()['windows'] if row['id'] == moved) == '1'
+    record('Escape and the old release preserve the source workspace and window', target=target)
+
+    target = lift()
+    x, y = point(target)
+    edge = round((target['x'] + 1) * scale)
+
+    def highlighted_frame():
+        image = capture(desk.session['display'], desk.session['xauthority'],
+                        desk.run/'create-workspace-drop.png', desk.session['host_window'])
+        border, mark = image.getpixel((edge, y)), image.getpixel((x, y))
+        return (border, mark) if border[1] > 210 and mark[0] > 210 else None
+
+    pixels = wait(highlighted_frame, 'the new workspace target renders its plus and drop highlight')
+    desk.send('mouseup', 1)
+    created = wait(lambda: view if (view := overview()) and
+                   any(row['workspace'] == 2 for row in view['workspace_targets']) else None,
+                   'dropping creates one new workspace in the running overview')
+    assert workspaces()['active'] == '1' and len(workspaces()['entries']) == 2
+    assert next(row['workspace'] for row in desk.state()['windows'] if row['id'] == moved) == '2'
+    desk.send('mousemove', *point(next(row for row in created['workspace_targets'] if row['workspace'] == 2)),
+              'click', 1)
+    wait(lambda: overview() is None and workspaces()['active'] == '2'
+         and any(row['id'] == moved and row['active'] for row in desk.state()['windows']),
+         'the created workspace focuses the original moved window')
+    record('dropping on plus creates the destination and moves the original window in one gesture',
+           target=target, pixels=pixels)
+
+
 def exercise_dual(desk, backend, record):
     run = desk.run
     state = desk.state
@@ -1077,7 +1145,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
-    parser.add_argument('--dual-output', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--dual-output', action='store_true')
+    scope.add_argument('--drag-create-workspace', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1092,6 +1162,7 @@ def main():
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
                   window_backend='x11' if args.xwayland else 'wayland',
                   dual_output=args.dual_output,
+                  drag_create_workspace=args.drag_create_workspace,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
 
@@ -1125,6 +1196,8 @@ def main():
                 try:
                     if args.dual_output:
                         exercise_dual(desk, result['window_backend'], record)
+                    elif args.drag_create_workspace:
+                        exercise_workspace_drop_creation(desk, result['window_backend'], record)
                     else:
                         exercise(desk, result['window_backend'], record)
                 finally:

@@ -580,14 +580,14 @@ impl Luma {
         self.restore_workspace_focus();
         true
     }
+    pub(crate) fn can_relocate_window_group(&self, window: &Window) -> bool {
+        !self.is_shell(window)
+            && self.mapped_windows.contains(window)
+            && !window.x11_surface().is_some_and(|w| w.is_override_redirect())
+    }
+
     pub(crate) fn relocate_window_group(&mut self, window: &Window, id: u64) -> bool {
-        if !self.workspaces.contains(id)
-            || self.is_shell(window)
-            || !self.mapped_windows.contains(window)
-            || window
-                .x11_surface()
-                .is_some_and(|w| w.is_override_redirect())
-        {
+        if !self.workspaces.contains(id) || !self.can_relocate_window_group(window) {
             return false;
         }
         self.claim_window_workspace(window);

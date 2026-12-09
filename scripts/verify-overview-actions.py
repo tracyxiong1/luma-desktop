@@ -420,6 +420,7 @@ def exercise_compact(desk, a11y, limit, record):
     desk.send('mousemove', *center(target))
     drag = wait(lambda: drag if (drag := overview()['drag']) and drag['window'] == moved
                 and drag['target'] == limit else None, 'the dragged window acquires workspace 16')
+    assert overview()['create_workspace_targets'] == []
     desk.send('mouseup', 1)
     wait(lambda: any(row['id'] == moved and row['workspace'] == str(limit)
                      for row in desk.state()['windows']), 'dropping moves the original window to workspace 16')

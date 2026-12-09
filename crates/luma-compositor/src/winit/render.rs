@@ -904,11 +904,15 @@ fn overview_elements(
             fill(elements, &board.ghost_border, rect, [0.45, 0.73, 1.0, 1.0]);
         }
     }
+    use crate::overview::WorkspaceDestination;
     for (index, target) in board.targets.iter().enumerate() {
+        if target.destination == WorkspaceDestination::Create && scene.dragged_slot().is_none() {
+            continue;
+        }
         let logical_rect = board.workspace_rect(index);
         let pixels = physical(logical_rect);
-        let hovered = drag.and_then(|(_, _, destination)| destination) == Some(target.workspace);
-        let current = target.workspace == state.workspaces.active;
+        let hovered = drag.and_then(|(_, _, destination)| destination) == Some(target.destination);
+        let current = target.destination == WorkspaceDestination::Existing(state.workspaces.active);
         let (id, color) = if hovered {
             (&target.highlighted, [0.38, 0.92, 0.72, 1.0])
         } else if current {
@@ -916,7 +920,7 @@ fn overview_elements(
         } else {
             (&target.border, [0.26, 0.30, 0.37, 1.0])
         };
-        overview_label(&target.digits, logical_rect, |segment| {
+        overview_label(&target.glyphs, logical_rect, |segment| {
             fill(
                 elements,
                 &target.label,
@@ -1018,11 +1022,11 @@ fn overview_workspace_badge(
 /// Workspace numbers fit into the compositor's compact drop targets. Each
 /// matrix row uses three low bits and is drawn at the output's logical scale.
 fn overview_label(
-    digits: &[usize],
+    glyphs: &[usize],
     area: Rectangle<i32, Logical>,
     mut draw: impl FnMut(Rectangle<i32, Logical>),
 ) {
-    const GLYPHS: [[u8; 5]; 10] = [
+    const GLYPHS: [[u8; 5]; 11] = [
         [7, 5, 5, 5, 7],
         [2, 6, 2, 2, 7],
         [7, 1, 7, 4, 7],
@@ -1033,16 +1037,17 @@ fn overview_label(
         [7, 1, 1, 1, 1],
         [7, 5, 7, 5, 7],
         [7, 5, 7, 1, 7],
+        [0, 2, 7, 2, 0],
     ];
-    let width = digits.len() as i32 * 4 - 1;
+    let width = glyphs.len() as i32 * 4 - 1;
     let unit = ((area.size.w - 8) / width).clamp(1, 3);
     let origin = area.loc
         + Point::from((
             (area.size.w - width * unit) / 2,
             (area.size.h - 5 * unit) / 2,
         ));
-    for (index, digit) in digits.iter().enumerate() {
-        for (row, bits) in GLYPHS[*digit].iter().enumerate() {
+    for (index, glyph) in glyphs.iter().enumerate() {
+        for (row, bits) in GLYPHS[*glyph].iter().enumerate() {
             for column in 0..3 {
                 if bits & (4 >> column) != 0 {
                     let offset = ((index as i32 * 4 + column) * unit, row as i32 * unit);
