@@ -1,4 +1,5 @@
 """Submit trusted Dock drops to the Files task queue."""
+from collections import deque
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,8 @@ class DockTrash(QObject):
         self.desktop = desktop
         self.pending = None
         self.worker = None
+        self.undo_requests = deque()
+        self.stopping = False
         self.last = {}
         self._message = ''
         self.deadline = QTimer(self, singleShot=True, interval=5000)
@@ -30,6 +33,7 @@ class DockTrash(QObject):
         self.notice = QTimer(self, singleShot=True, interval=5000)
         self.notice.timeout.connect(lambda: self.publish(''))
         self.changed.connect(desktop.record_state)
+        desktop.notifications.trashUndo.connect(self.request_undo)
         QCoreApplication.instance().aboutToQuit.connect(self.shutdown)
 
     @Property(str, notify=changed)
@@ -75,6 +79,7 @@ class DockTrash(QObject):
             self.pending = None
             self.deadline.stop()
             self.fail(self.tr('The Trash drop was interrupted. Drag the items again.'))
+            self.start_undo()
 
     def reply(self, message):
         if self.pending is None or message.get('action_id') != self.pending[0]:
@@ -84,9 +89,27 @@ class DockTrash(QObject):
         self.deadline.stop()
         if message.get('status') != 'accepted':
             self.fail(self.tr('The Trash drop expired. Drag the items again.'))
+            self.start_undo()
             return
         batch_id = str(uuid.uuid4())
-        request = dict(id=batch_id, operation='dock_trash', parent_pid=os.getpid(), items=items)
+        request = dict(id=batch_id, operation='dock_trash', items=items)
+        self.run(request, batch_id, self.drop_finished)
+        self.publish(self.tr('Moving to Trash…'))
+
+    def request_undo(self, batch_id):
+        self.undo_requests.append(batch_id)
+        self.start_undo()
+
+    def start_undo(self):
+        if self.busy or self.stopping or not self.undo_requests:
+            return
+        batch_id = self.undo_requests.popleft()
+        request = dict(id=str(uuid.uuid4()), operation='undo_batch', target_id=batch_id)
+        self.run(request, batch_id, self.undo_finished)
+        self.publish(self.tr('Restoring items from Trash…'))
+
+    def run(self, request, batch_id, done):
+        request['parent_pid'] = os.getpid()
         self.worker = worker = QProcess(self)
         worker.setProgram(sys.executable)
         worker.setArguments([str(WORKER)])
@@ -112,19 +135,9 @@ class DockTrash(QObject):
             read()
             self.worker = None
             worker.deleteLater()
-            if code or status != QProcess.NormalExit or not batch:
-                self.fail(error or self.tr('The Trash task stopped. Check Files → Queue.'))
-                return
-            moved = batch['counts'].get('completed', 0)
-            self.last = dict(state=batch['state'], batch=batch_id, moved=moved, total=batch['total'])
-            if batch['state'] == 'completed':
-                message = self.tr('Moved to Trash. Undo in Files → Queue.')
-            elif moved:
-                message = self.tr('Some items could not be moved. Check Files → Queue.')
-            else:
-                message = error or self.tr('Could not move the items. Check Files → Queue.')
-            self.publish(message)
-            self.notice.start()
+            if not self.stopping:
+                done(batch if code == 0 and status == QProcess.NormalExit else None, batch_id, error)
+                self.start_undo()
 
         worker.readyReadStandardOutput.connect(read)
         worker.finished.connect(finished)
@@ -132,9 +145,45 @@ class DockTrash(QObject):
                                      if failure == QProcess.FailedToStart else None)
         worker.started.connect(lambda: worker.write(json.dumps(request, ensure_ascii=True).encode()+b'\n'))
         worker.start()
-        self.publish(self.tr('Moving to Trash…'))
+
+    def notify(self, title, body='', batch_id=None):
+        self.desktop.notifications.send('dock_trash_notice', title=title, body=body, batch=batch_id,
+                                        label=self.tr('Undo') if batch_id else None)
+
+    def drop_finished(self, batch, batch_id, error):
+        if not batch:
+            self.fail(error or self.tr('The Trash task stopped. Check Files → Queue.'))
+            return
+        moved = batch['counts'].get('completed', 0)
+        self.last = dict(state=batch['state'], batch=batch_id, moved=moved, total=batch['total'])
+        if batch['state'] == 'completed':
+            message = self.tr('Moved to Trash. Undo in Files → Queue.')
+        elif moved:
+            message = self.tr('Some items could not be moved. Check Files → Queue.')
+        else:
+            message = error or self.tr('Could not move the items. Check Files → Queue.')
+        if batch['can_undo_completed']:
+            title = self.tr('Item moved to Trash') if moved == 1 else self.tr('Items moved to Trash')
+            body = message if batch['state'] != 'completed' else ''
+            self.notify(title, body, batch_id)
+        self.publish(message)
+        self.notice.start()
+
+    def undo_finished(self, batch, batch_id, _error):
+        counts = batch['counts'] if batch else {}
+        restored = bool(counts.get('undone') and not counts.get('completed') and not counts.get('needs_attention'))
+        self.last = dict(state='undone' if restored else 'undo_incomplete', batch=batch_id)
+        if restored:
+            message = self.tr('Items restored from Trash')
+            self.notify(message)
+        else:
+            message = self.tr('Could not finish undo. Check Files → Queue.')
+            self.notify(self.tr('Trash undo incomplete'), message)
+        self.publish(message)
+        self.notice.start()
 
     def shutdown(self):
+        self.stopping = True
         if self.worker:
             self.worker.terminate()
             self.worker.waitForFinished(1000)

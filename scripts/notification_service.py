@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 from time import time_ns
+from uuid import UUID
 
 from portal_runtime import verify
 
@@ -66,7 +67,7 @@ def save_quiet(path, enabled, until_ms):
 
 @dataclass(frozen=True)
 class Notice:
-    sender: str
+    sender: str | None
     identity: int
     ticket: str
     application: str
@@ -79,6 +80,7 @@ class Notice:
     resident: bool
     critical: bool
     retained: bool = False
+    trash_batch: str | None = None
 
     def view(self):
         return dict(ticket=self.ticket, application=self.application, title=self.title, body=self.body,
@@ -158,13 +160,9 @@ class NotificationService:
             self.cancel_timeout(identity)
             received_at_ms = existing.received_at_ms
         else:
-            if (len(self.active) >= MAX_QUEUE
-                    or sum(n.sender == message.sender for n in self.active.values()) >= MAX_PER_SENDER):
+            identity = self.allocate(message.sender)
+            if identity is None:
                 return self.error(message, 'LimitsExceeded')
-            while self.next_id in self.recent:
-                self.next_id = self.next_id % (2**32 - 1) + 1
-            identity = self.next_id
-            self.next_id = self.next_id % (2**32 - 1) + 1
             received_at_ms = time_ns() // 1_000_000
         transient = hints.get('transient')
         resident_hint = hints.get('resident')
@@ -180,6 +178,40 @@ class NotificationService:
                         tuple(zip(keys, actions[1::2])), timeout,
                         bool(transient and transient.signature == 'b' and transient.value),
                         resident, critical, retained=bool(resident and existing and existing.retained))
+        self.post(notice, replacing=replacing)
+        return self.dbus.Message.new_method_return(message, 'u', [identity])
+
+    def allocate(self, sender):
+        if (len(self.active) >= MAX_QUEUE
+                or sum(n.sender == sender for n in self.active.values()) >= MAX_PER_SENDER):
+            return None
+        while self.next_id in self.recent:
+            self.next_id = self.next_id % (2**32 - 1) + 1
+        identity = self.next_id
+        self.next_id = self.next_id % (2**32 - 1) + 1
+        return identity
+
+    def post_trash_notice(self, message):
+        title, body, batch, label = (message.get(field) for field in ('title', 'body', 'batch', 'label'))
+        if not (isinstance(title, str) and 0 < len(title) <= 512 and isinstance(body, str) and len(body) <= 512):
+            return
+        actions = ()
+        if batch is not None:
+            if not (isinstance(batch, str) and len(batch) == 36 and isinstance(label, str) and 0 < len(label) <= 128):
+                return
+            try:
+                if str(UUID(batch)) != batch:
+                    return
+            except ValueError:
+                return
+            actions = (('undo', label),)
+        identity = self.allocate(None)
+        if identity is not None:
+            self.post(Notice(None, identity, secrets.token_hex(16), 'Files', title, body, time_ns() // 1_000_000,
+                             actions, 8000 if actions else 5000, False, False, False, trash_batch=batch))
+
+    def post(self, notice, *, replacing=False):
+        identity = notice.identity
         self.active[identity] = notice
         # An update keeps its place in the banner queue. A suppressed ID
         # remains suppressed even if the sender updates it after Quiet ends.
@@ -190,7 +222,6 @@ class NotificationService:
         self.recent.pop(identity, None)
         self.recent[identity] = notice
         self.update_view()
-        return self.dbus.Message.new_method_return(message, 'u', [identity])
 
     def current(self):
         return self.active.get(next(iter(self.pending), None))
@@ -299,14 +330,14 @@ class NotificationService:
     def invoke(self, ticket, key):
         notice = self.current()
         if notice and notice.ticket == ticket:
-            self.act(notice, key)
+            return self.act(notice, key)
 
     def act_from_center(self, ticket, key):
         notice = next((row for row in self.recent.values() if row.ticket == ticket), None)
         if notice:
             if key is not None:
                 if self.active.get(notice.identity) is notice:
-                    self.act(notice, key)
+                    return self.act(notice, key)
             else:
                 del self.recent[notice.identity]
                 if self.active.get(notice.identity) is notice:
@@ -318,6 +349,9 @@ class NotificationService:
         if key is not None:
             if not any(key == action for action, _ in notice.actions):
                 return
+            if notice.trash_batch is not None:
+                self.remove(notice, 2)
+                return dict(event='dock_trash_undo', id=notice.trash_batch)
             self.signal(notice, 'ActionInvoked', 'us', [notice.identity, key])
             if notice.resident:
                 identity = notice.identity
@@ -348,9 +382,10 @@ class NotificationService:
             self.update_view()
 
     def signal(self, notice, member, signature, body):
-        self.bus.send(self.dbus.Message(destination=notice.sender, path=PATH, interface=INTERFACE,
-                                       member=member, message_type=self.dbus.MessageType.SIGNAL,
-                                       signature=signature, body=body))
+        if notice.sender is not None:
+            self.bus.send(self.dbus.Message(destination=notice.sender, path=PATH, interface=INTERFACE,
+                                           member=member, message_type=self.dbus.MessageType.SIGNAL,
+                                           signature=signature, body=body))
 
 
 class NotificationBroker:
@@ -511,10 +546,12 @@ class NotificationBroker:
             self.service.clear_group_history(ticket)
         elif operation == 'dismiss_group' and isinstance(ticket, str) and len(ticket) == 64:
             self.service.dismiss_group(ticket)
+        elif operation == 'dock_trash_notice':
+            self.service.post_trash_notice(message)
         elif isinstance(ticket, str) and len(ticket) == 32 and (key is None or isinstance(key, str)):
             if operation == 'presented':
                 self.service.presented(ticket)
             elif operation == 'banner_action':
-                self.service.invoke(ticket, key)
+                return self.service.invoke(ticket, key)
             elif operation == 'center_action':
-                self.service.act_from_center(ticket, key)
+                return self.service.act_from_center(ticket, key)

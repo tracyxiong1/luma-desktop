@@ -16,6 +16,7 @@ class Notifications(QObject):
     centerChanged = Signal()
     quietChanged = Signal()
     quietResult = Signal(str, str, dict)
+    trashUndo = Signal(str)
     historyChanging = Signal()
     historyChanged = Signal()
     filterChanged = Signal()
@@ -68,6 +69,8 @@ class Notifications(QObject):
             if message.get('event') == 'quiet_result':
                 if self.pending_quiet and message.get('id') == self.pending_quiet:
                     reply = message
+            elif message.get('event') == 'dock_trash_undo' and isinstance(message.get('id'), str):
+                self.trashUndo.emit(message['id'])
             elif 'event' not in message:
                 snapshot = message
         if self.socket.bytesAvailable() >= MAX_SNAPSHOT:
