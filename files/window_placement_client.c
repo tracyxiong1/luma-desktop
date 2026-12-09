@@ -124,7 +124,8 @@ void files_placement_disconnect(struct luma_window_placement_v1 *manager)
     luma_window_placement_v1_destroy(manager);
 }
 
-typedef void (*folder_callback)(uint32_t slot, const char *request, const char *content);
+typedef void (*folder_callback)(uint32_t slot, const char *request, const char *content,
+                                uint32_t start_in_trash);
 
 struct folder_receiver {
     struct luma_folder_target_v1 *target;
@@ -137,17 +138,24 @@ static void open_folder(void *data, struct luma_folder_target_v1 *target,
 {
     (void)target;
     struct folder_receiver *receiver = data;
-    receiver->receive(receiver->slot, request, content);
+    receiver->receive(receiver->slot, request, content, 0);
 }
 
 static void new_window(void *data, struct luma_folder_target_v1 *target, const char *request)
 {
     (void)target;
     struct folder_receiver *receiver = data;
-    receiver->receive(receiver->slot, request, NULL);
+    receiver->receive(receiver->slot, request, NULL, 0);
 }
 
-static const struct luma_folder_target_v1_listener folder_events = { open_folder, new_window };
+static void open_trash(void *data, struct luma_folder_target_v1 *target, const char *request)
+{
+    (void)target;
+    struct folder_receiver *receiver = data;
+    receiver->receive(receiver->slot, request, NULL, 1);
+}
+
+static const struct luma_folder_target_v1_listener folder_events = { open_folder, new_window, open_trash };
 
 struct luma_folder_open_v1 *files_folder_connect(struct wl_display *display)
 {

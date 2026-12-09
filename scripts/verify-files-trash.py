@@ -17,7 +17,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu, open_window_menu
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 
@@ -54,6 +54,8 @@ def fixture(home, trash, volume=None):
 
 def exercise_dock_action(desk, home, profile, record, *, open_trash):
     action_id, label = ('OpenTrash', 'Open Trash') if open_trash else ('NewWindow', 'New Window')
+    operation, capability = ('open_files_trash', 'can_open_files_trash') if open_trash else (
+        'new_files_window', 'can_open_files_window')
     trash = profile/'data/Trash'
     original, _, _ = fixture(home, trash)
     tabs_path = profile/'state/files-tabs.json'
@@ -79,7 +81,7 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
         y = round((dock['y'] - offset['y'] + box['y'] + box['height']/2)*scale)
         return x, y
 
-    def invoke(menu, opening, *, pointer):
+    def invoke_pinned(menu, opening):
         def current_action():
             current = menu()
             if current and current['opening'] == opening:
@@ -89,27 +91,28 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
                              and item['in_view']), None)
 
         action = wait(current_action, f'the original Files popup offers {label}')
-        if pointer:
-            desk.send('mousemove', *dock_point(action['geometry']))
-            wait(lambda: (item := current_action()) and item['hovered'], 'the pointer reaches the original action')
-            press, release = ('mousedown', 1), ('mouseup', 1)
-        else:
-            desk.send('key', 'End' if open_trash else 'Home')
-            wait(lambda: (item := current_action()) and item['focused'], f'{label} receives keyboard focus')
-            press, release = ('keydown', 'Return'), ('keyup', 'Return')
-        desk.send(*press)
+        desk.send('mousemove', *dock_point(action['geometry']))
+        wait(lambda: (item := current_action()) and item['hovered'], 'the pointer reaches the original action')
+        desk.send('mousedown', 1)
         try:
             wait(lambda: shell()['launch_actions']['presses'] == 1,
                  f'the original menu captures the real {label} press')
         finally:
-            desk.send(*release)
+            desk.send('mouseup', 1)
 
-    def opened_window(slot=1, exclude=()):
+    def diagnostic_mtime(slot):
+        path = desk.run / ('files-state.json' if slot == 1 else f'files-state-{slot}.json')
+        try:
+            return path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return 0
+
+    def opened_window(slot=1, *, exclude=(), after=0):
         window = next((row for row in desk.state()['windows'] if row['app_id'] == FILES
                        and row['id'] != original_window['id'] and row['id'] not in exclude
                        and row['visible'] and row['active']
                        and row['mapped'] and row['buffer']), None)
-        if not window:
+        if not window or diagnostic_mtime(slot) <= after:
             return None
         state = APP['files_state'](desk.run, slot)
         view = state.get('ui', {})
@@ -122,46 +125,47 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
               and [tab['path'] for tab in state['tabs']] == [str(home)]):
             return window
 
-    if open_trash:
-        menu, opened, _ = open_window_menu(desk.control, desk.run, original_window['id'], desk.send)
-        assert opened['desktop_action_toggle']['visible']
-        desk.send('key', 'Down')
-        wait(lambda: menu()['desktop_action_toggle']['focused'], 'Actions receives the Dock menu focus')
-        desk.send('key', 'Return')
-        invoke(menu, opened['opening'], pointer=bool(desk.remote))
-        window = wait(opened_window, f'{label} opens the requested view')
-        assert window['pid'] != original_window['pid'] and menu() is None
-        assert tabs_path.read_bytes() == tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
-        record('the authenticated Dock action opens the populated Trash view without changing its contents or the original saved tabs')
-    else:
-        receiver = wait(lambda: next((row for row in desk.state()['windows']
-                                     if row['id'] == original_window['id'] and row.get('can_open_files_window')), None),
-                        'the original Files surface accepts a New Window action')
-        APP['choose_desktop'](desk, 'New Desktop')
-        wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
-        activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
-                             operation='new_files_window', pointer=bool(desk.remote))
-        window = wait(lambda: opened_window(2), f'{label} opens the requested view')
+    def receiver_for(window_id):
+        return wait(lambda: next((row for row in desk.state()['windows']
+                                 if row['id'] == window_id and row.get(capability)), None),
+                    f'the original Files surface accepts {label}')
+
+    def assert_grouped(window, receiver):
         assert window['pid'] == receiver['pid']
         wait(lambda: any(row['id'] == window['id'] and row['application'] == receiver['application']
                          for row in desk.state()['windows']), 'the new window joins the original Files application')
         wait(lambda: [row['window_count'] for row in shell()['switcher_ui']['dock_buttons']
                       if row['pin_id'] == FILES+'.desktop' and row['window_count']] == [2],
              'one Files Dock entry lists both windows')
-        assert window['workspace'] == desk.state()['workspaces']['active'] == '2'
-        assert next(row for row in desk.state()['windows'] if row['id'] == original_window['id'])['workspace'] == '1'
-        def saved_windows():
-            saved = json.loads(tabs_path.read_bytes())['windows']
-            return saved if len(saved) == 2 else None
-        saved = wait(saved_windows, 'both managed windows are recorded')
-        assert saved[0] == json.loads(tabs)['windows'][0]
-        assert saved[1]['tabs'] == [APP['tab_history'](home)]
-        record('New Window opens a fresh Home view in the current workspace under the existing Files Dock group')
 
-    if open_trash:
-        desk.send('key', 'Escape')
-        wait(lambda: not APP['files_state'](desk.run)['ui']['trashVisible'], 'Escape closes the Trash view')
-    desk.send('key', 'ctrl+q' if open_trash else 'ctrl+w')
+    def dismiss_trash(slot):
+        if open_trash:
+            desk.send('key', 'Escape')
+            wait(lambda: not APP['files_state'](desk.run, slot)['ui']['trashVisible'], 'Escape closes the Trash view')
+
+    receiver = receiver_for(original_window['id'])
+    APP['choose_desktop'](desk, 'New Desktop')
+    wait(lambda: desk.state()['workspaces']['active'] == '2', 'the second desktop is active')
+    previous_view = diagnostic_mtime(2)
+    activate_window_menu(desk.control, desk.run, receiver['id'], desk.send,
+                         operation=operation, pointer=bool(desk.remote))
+    window = wait(lambda: opened_window(2, after=previous_view), f'{label} opens the requested view')
+    assert_grouped(window, receiver)
+    assert window['workspace'] == desk.state()['workspaces']['active'] == '2'
+    assert next(row for row in desk.state()['windows'] if row['id'] == original_window['id'])['workspace'] == '1'
+
+    def saved_windows():
+        saved = json.loads(tabs_path.read_bytes())['windows']
+        return saved if len(saved) == 2 else None
+
+    saved = wait(saved_windows, 'both managed windows are recorded')
+    assert saved[0] == json.loads(tabs)['windows'][0]
+    assert saved[1]['tabs'] == [APP['tab_history'](home)]
+    assert (item.read_bytes(), metadata.read_bytes()) == original_trash
+    record(f'{label} opens the requested view in the current workspace under the existing Files Dock group')
+
+    dismiss_trash(2)
+    desk.send('key', 'ctrl+w')
     wait(lambda: all(row['id'] != window['id'] for row in desk.state()['windows']), 'only the action window closes')
     activate_window_menu(desk.control, desk.run, original_window['id'], desk.send)
     APP['expect_tabs'](desk.run, [home, original.parent], 1)
@@ -185,23 +189,22 @@ def exercise_dock_action(desk, home, profile, record, *, open_trash):
 
     opened = wait(pinned_menu, 'the stopped Files pin opens its own native menu')
     assert not opened['items']
-    invoke(pinned_menu, opened['opening'], pointer=True)
-    pinned_window = wait(opened_window, f'the pinned action starts Files with {label}')
+    previous_view = diagnostic_mtime(1)
+    invoke_pinned(pinned_menu, opened['opening'])
+    pinned_window = wait(lambda: opened_window(after=previous_view), f'the pinned action starts Files with {label}')
     assert sum(row['app_id'] == FILES for row in desk.state()['windows']) == 1
     assert tabs_path.read_bytes() == closed_tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
     record(f'a stopped pinned Files entry offers {label} directly without replacing the saved normal session')
-    if not open_trash:
-        pinned_window = wait(lambda: next((row for row in desk.state()['windows']
-                                           if row['id'] == pinned_window['id'] and row.get('can_open_files_window')), None),
-                             'the cold-launched Files window accepts a second New Window action')
-        activate_window_menu(desk.control, desk.run, pinned_window['id'], desk.send,
-                             operation='new_files_window', pointer=not bool(desk.remote))
-        next_window = wait(lambda: opened_window(2, (pinned_window['id'],)), 'New Window reuses the process launched by the pin')
-        assert next_window['pid'] == pinned_window['pid']
-        wait(lambda: any(row['id'] == next_window['id'] and row['application'] == pinned_window['application']
-                         for row in desk.state()['windows']), 'the second window joins the cold-launched Files application')
-        assert tabs_path.read_bytes() == closed_tabs
-        record('repeating New Window from a cold-launched Files instance keeps a single Dock group')
+    dismiss_trash(1)
+    pinned_window = receiver_for(pinned_window['id'])
+    previous_view = diagnostic_mtime(2)
+    activate_window_menu(desk.control, desk.run, pinned_window['id'], desk.send,
+                         operation=operation, pointer=not bool(desk.remote))
+    next_window = wait(lambda: opened_window(2, exclude=(pinned_window['id'],), after=previous_view),
+                       f'{label} reuses the process launched by the pin')
+    assert_grouped(next_window, pinned_window)
+    assert tabs_path.read_bytes() == closed_tabs and (item.read_bytes(), metadata.read_bytes()) == original_trash
+    record(f'repeating {label} from a cold-launched Files instance keeps a single Dock group')
 
 
 def pin_files_for_dock_action(profile):

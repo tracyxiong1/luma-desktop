@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_folder_open_v1">
-  <interface name="luma_folder_open_v1" version="2">
+  <interface name="luma_folder_open_v1" version="3">
     <description summary="open folders and windows in Files">
       Bind a receiver to a surface on the owning connection. Only a managed
       Files window selected by an authorized Dock action receives an open event.
@@ -11,7 +11,7 @@
       <arg name="surface" type="object" interface="wl_surface"/>
     </request>
   </interface>
-  <interface name="luma_folder_target_v1" version="2">
+  <interface name="luma_folder_target_v1" version="3">
     <request name="destroy" type="destructor"/>
     <request name="finished">
       <arg name="request" type="string"/>
@@ -26,6 +26,9 @@
       <arg name="surface" type="object" interface="wl_surface" allow-null="true"/>
     </request>
     <event name="new_window" since="2">
+      <arg name="request" type="string"/>
+    </event>
+    <event name="open_trash" since="3">
       <arg name="request" type="string"/>
     </event>
   </interface>

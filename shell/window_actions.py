@@ -29,7 +29,7 @@ ARRANGEMENTS = {
 }
 OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
               'center', 'move_to_other_display', 'close', 'application_overview',
-              'new_files_window') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
+              'new_files_window', 'open_files_trash') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',

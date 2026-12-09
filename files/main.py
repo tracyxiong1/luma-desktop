@@ -2214,20 +2214,20 @@ class FilesWindows(QObject):
             self.session.update_windows({source.window_slot: source.tab_state(),
                                          destination.window_slot: destination.tab_state()})
 
-    def open_dock_window(self, source, target, request):
+    def open_dock_window(self, source, target, request, *, start_in_trash=False):
         created = self.folder_drop.library.files_window_created
-        slot = self.open_new_window(source, str(Path.home()),
+        slot = self.open_new_window(source, str(Path.home()), start_in_trash=start_in_trash,
                                     before_show=lambda window: created(target, request, window.winId()))
         if slot is None:
             created(target, request, None)
 
-    def open_new_window(self, source, path, *, initial_tab=None, before_show=None):
+    def open_new_window(self, source, path, *, initial_tab=None, start_in_trash=False, before_show=None):
         if source.window_slot in self.closing or source._closing:
             return
         slot = next((n for n in range(1, MAX_WINDOWS + 1) if n not in self.opened), None)
         if slot is None:
             source.current.error = f'You can have up to {MAX_WINDOWS} Files windows.'
-        elif self.open(path, slot, initial_tab=initial_tab, before_show=before_show):
+        elif self.open(path, slot, initial_tab=initial_tab, start_in_trash=start_in_trash, before_show=before_show):
             return slot
         else:
             source.current.error = 'Could not open a new Files window.'

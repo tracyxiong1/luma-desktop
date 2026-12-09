@@ -10,12 +10,12 @@ from PySide6.QtGui import QGuiApplication, QNativeInterface
 
 
 ROOT = Path(__file__).resolve().parents[1]
-FolderCallback = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p)
+FolderCallback = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32)
 Pointer = ctypes.c_void_p
 
 
 class FolderDrop(QObject):
-    received = Signal(int, object, object)
+    received = Signal(int, object, object, int)
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -69,13 +69,13 @@ class FolderDrop(QObject):
             self.library.files_folder_disconnect(self.manager)
             self.manager = None
 
-    def open(self, key, request, content):
+    def open(self, key, request, content, start_in_trash):
         entry = self.targets.get(key)
         if not entry:
             return
         browser, target = entry
         if content is None:
-            self.parent().open_dock_window(browser, target, request)
+            self.parent().open_dock_window(browser, target, request, start_in_trash=bool(start_in_trash))
             return
         if key in self.workers or browser._closing:
             self.library.files_folder_finished(target, request, 0)

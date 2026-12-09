@@ -3279,6 +3279,14 @@ ApplicationWindow {
                                 property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
                                 property var windowInfo: ({available: false})
+                                readonly property var applicationActions: {
+                                    const actions = applicationEntry.desktopActions
+                                    if (!windowItems.count || dockActionDesktop !== "org.luma.Files.desktop") return actions
+                                    const operations = windowInfo.enabled_operations || []
+                                    return Array.from(actions).filter(action =>
+                                        !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
+                                        && !(action.desktop_action === "OpenTrash" && operations.includes("open_files_trash")))
+                                }
                                 function focusedStateControl() {
                                     for (let i = 0; i < windowStateItems.count; ++i) {
                                         const control = windowStateItems.itemAt(i)
@@ -3528,7 +3536,7 @@ ApplicationWindow {
                                 }
                                 function focusEmptyMenu() {
                                     if (dockRetry.visible && dockRetry.enabled) focusMenuControl(dockRetry)
-                                    else if (applicationEntry.desktopActions.length) showDesktopActions(true)
+                                    else if (applicationActions.length) showDesktopActions(true)
                                     else {
                                         const control = footerControls().find(item => item.enabled)
                                         if (control) focusMenuControl(control)
@@ -3562,7 +3570,7 @@ ApplicationWindow {
                                 }
                                 function showDesktopActions(show) {
                                     if (pendingAction.length) return
-                                    if (show && !applicationEntry.desktopActions.length) return
+                                    if (show && !applicationActions.length) return
                                     if (!show && !windowItems.count) return
                                     cancelPresses()
                                     cancelPendingLaunch()
@@ -3717,7 +3725,7 @@ ApplicationWindow {
                                     dockPinRight = applicationInfo.pin_right || ""
                                     dockPinStart = applicationInfo.pin_start || ""
                                     dockPinEnd = applicationInfo.pin_end || ""
-                                    showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
+                                    showingDesktopActions = !windowItems.count && applicationActions.length > 0
                                     refreshWindowInfo()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
                                     Qt.callLater(refreshThumbnail)
@@ -4049,6 +4057,7 @@ ApplicationWindow {
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
                                                     {operation: "new_files_window", label: qsTr("New Window")},
+                                                    {operation: "open_files_trash", label: qsTr("Open Trash")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockMenuButton {
@@ -4061,19 +4070,20 @@ ApplicationWindow {
                                                 property int stateKey: 0
                                                 readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
                                                 readonly property bool arranging: operation.startsWith("arrange_")
+                                                readonly property bool filesAction: operation === "new_files_window" || operation === "open_files_trash"
                                                 readonly property var companion: windowsMenu.windowInfo.companion
                                                 readonly property var tileState: windowsMenu.windowInfo.window
                                                 readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
                                                 Layout.columnSpan: arranging || operation === "move_to_other_display"
                                                     || operation === "close" || operation === "application_overview"
-                                                    || operation === "new_files_window" ? 2 : 1
+                                                    || filesAction ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
                                                 visible: operation === "move_to_other_display"
                                                     ? !!(tileState && tileState.can_move_to_other_display)
-                                                    : operation === "application_overview" || operation === "new_files_window"
+                                                    : operation === "application_overview" || filesAction
                                                     ? !!tileState && windowsMenu.windowInfo.enabled_operations.includes(operation)
                                                     : arranging ? !!companion
                                                     : !tiling || !!(tileState && tileState.can_tile)
@@ -4085,6 +4095,7 @@ ApplicationWindow {
                                                       || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
                                                     : operation === "application_overview" ? qsTr("Open the selected application's window overview")
                                                     : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
+                                                    : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
                                                     : tileRestriction || "Apply to the selected window"
                                                 function cancelState() {
                                                     if (stateHandle.length) desktop.cancelWindowActivation(stateHandle)
@@ -4175,9 +4186,7 @@ ApplicationWindow {
                                             Repeater {
                                                 id: desktopActionItems
                                                 model: windowsMenu.visible && windowsMenu.showingDesktopActions
-                                                    ? Array.from(applicationEntry.desktopActions).filter(action =>
-                                                        !(windowItems.count > 0 && windowsMenu.dockActionDesktop === "org.luma.Files.desktop"
-                                                            && action.desktop_action === "NewWindow")) : []
+                                                    ? windowsMenu.applicationActions : []
                                                 delegate: DockMenuLaunchItem {
                                                     required property var modelData
                                                     menu: windowsMenu
@@ -4226,7 +4235,7 @@ ApplicationWindow {
                                         id: dockActionToggle
                                         Layout.fillWidth: true
                                         visible: windowsMenu.showingDesktopActions ? windowItems.count > 0
-                                            : applicationEntry.desktopActions.length > 0
+                                            : windowsMenu.applicationActions.length > 0
                                         text: windowsMenu.showingDesktopActions ? "Back" : "Actions"
                                         Accessible.name: windowsMenu.showingDesktopActions ? "Back to windows" : "Application actions"
                                         onClicked: windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)

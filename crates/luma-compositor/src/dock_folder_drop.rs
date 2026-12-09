@@ -40,6 +40,12 @@ const FILES: &str = "org.luma.Files.desktop";
 const RELEASE_TTL: Duration = Duration::from_secs(2);
 const REQUEST_TTL: Duration = Duration::from_secs(12);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilesWindowView {
+    Home,
+    Trash,
+}
+
 #[derive(Default)]
 pub(crate) struct FolderDrop {
     release: Option<(InputOrigin, Instant)>,
@@ -77,7 +83,7 @@ struct PendingDrop {
 type FolderTarget = Mutex<Option<LumaFolderTargetV1>>;
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaFolderOpenV1, _>(2, ());
+    display.create_global::<Luma, LumaFolderOpenV1, _>(3, ());
 }
 
 impl Luma {
@@ -134,17 +140,18 @@ impl Luma {
             .applications
             .application_for(*self.window_ids.get(window)?)?;
         self.folder_target(window, application)
-            .filter(|target| target.version() >= 2)
     }
 
-    pub(crate) fn can_open_files_window(&self, window: &Window) -> bool {
-        self.new_files_window_target(window).is_some()
+    pub(crate) fn files_window_receiver_version(&self, window: &Window) -> u32 {
+        self.new_files_window_target(window)
+            .map_or(0, |target| target.version())
     }
 
     pub(crate) fn request_files_window(
         &mut self,
         window: &Window,
         authority: ActivationAuthority,
+        view: FilesWindowView,
     ) -> bool {
         let Some((target, instance)) = self
             .new_files_window_target(window)
@@ -152,8 +159,13 @@ impl Luma {
         else {
             return false;
         };
+        let request = authority.action_id.clone();
+        match view {
+            FilesWindowView::Home if target.version() >= 2 => target.new_window(request),
+            FilesWindowView::Trash if target.version() >= 3 => target.open_trash(request),
+            _ => return false,
+        }
         self.cancel_expired_files_window();
-        target.new_window(authority.action_id.clone());
         self.dock_folder_drop.new_window = Some(PendingFilesWindow {
             target,
             instance,

@@ -1072,6 +1072,8 @@ class Desktop(QObject):
                 operations = menu_window_operations(window, restrictions)
                 if window.get('can_open_files_window'):
                     operations.append('new_files_window')
+                if window.get('can_open_files_trash'):
+                    operations.append('open_files_trash')
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
                 roots = set(app['root_window_ids']) if app else set()

@@ -1057,7 +1057,7 @@ Files 的 **Icons** 按钮或 **Ctrl+1** 切换到图标网格，**List** 按钮
 
 Files 将文件操作集中在同一排。宽窗口可直接使用 **New Folder…**、**Undo**、**Queue** 和 **History**。复制、移动、重命名、废纸篓和打开方式可从 **Actions** 进入。菜单支持方向键、**Home**、**End** 和 **Enter**，短窗口可从地址栏旁打开。[工具栏验收](docs/verification/2026-12-07-m2-files-toolbar-5b9c3f2.md)
 
-在 Dock 右键点击 Files，从 **Actions → Open Trash** 直接打开废纸篓。Files 已固定但尚未运行时，可从同一菜单直接选 **Open Trash**。该操作打开一个独立的 Files 窗口，关闭后可继续使用原窗口中的标签。[Dock 废纸篓验收](docs/verification/2026-12-09-dock-trash-action-d7bc9ba.md)
+在 Files 的 Dock 菜单选择 **Open Trash**，可在当前工作区打开废纸篓。运行中的 Files 用同一进程打开新窗口，Dock 图标和原窗口的标签保留。固定但尚未运行的 Files 也能从同一菜单打开废纸篓。
 
 文件列表的右键菜单支持方向键、**Home** 和 **End**。窗口高度不足时可以滚动菜单，缩小窗口也会让当前键盘焦点项保持可见。
 

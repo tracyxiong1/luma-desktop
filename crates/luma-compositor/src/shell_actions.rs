@@ -8,6 +8,7 @@ use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 
 use crate::{
+    dock_folder_drop::FilesWindowView,
     overview::OverviewAction,
     remote_input::InputSource,
     shell_gestures::{GestureEdge, HOST_TTL},
@@ -98,7 +99,7 @@ enum Action {
 enum WindowOperation {
     Close,
     ApplicationOverview,
-    NewFilesWindow,
+    OpenFiles(FilesWindowView),
     Minimize,
     Maximize,
     Unmaximize,
@@ -137,7 +138,8 @@ impl WindowOperation {
         match name {
             Some("close") => Ok(Self::Close),
             Some("application_overview") => Ok(Self::ApplicationOverview),
-            Some("new_files_window") => Ok(Self::NewFilesWindow),
+            Some("new_files_window") => Ok(Self::OpenFiles(FilesWindowView::Home)),
+            Some("open_files_trash") => Ok(Self::OpenFiles(FilesWindowView::Trash)),
             Some("minimize") => Ok(Self::Minimize),
             Some("maximize") => Ok(Self::Maximize),
             Some("unmaximize") => Ok(Self::Unmaximize),
@@ -157,7 +159,8 @@ impl WindowOperation {
         match self {
             Self::Close => "close",
             Self::ApplicationOverview => "application_overview",
-            Self::NewFilesWindow => "new_files_window",
+            Self::OpenFiles(FilesWindowView::Home) => "new_files_window",
+            Self::OpenFiles(FilesWindowView::Trash) => "open_files_trash",
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Unmaximize => "unmaximize",
@@ -1337,7 +1340,7 @@ impl Luma {
                 }
                 operation => {
                     let submitted = match *operation {
-                        WindowOperation::NewFilesWindow => self.request_files_window(
+                        WindowOperation::OpenFiles(view) => self.request_files_window(
                             window,
                             ActivationAuthority {
                                 origin,
@@ -1347,6 +1350,7 @@ impl Luma {
                                 choice: self.launch_intents.choice,
                                 launch_id: None,
                             },
+                            view,
                         ),
                         WindowOperation::ArrangePair {
                             first,
