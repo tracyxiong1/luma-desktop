@@ -62,11 +62,8 @@ class Client:
     not install Flatpak or claim its complete confinement/identity guarantees.
     """
     def __init__(self,session,workspace,app_id):
-        from portal_runtime import verify as runtime
         if not re.fullmatch(r'org\.luma\.[A-Za-z][A-Za-z0-9.]*',app_id):raise ValueError('Invalid fixture application ID')
         self.session=session;self.path=Path(workspace).resolve();self.path.mkdir(mode=0o700);self.app_id=app_id;self.processes=[];self.namespace_fds=[];self.sequence=0
-        self.tool=verify();self.runtime=runtime()
-        (self.path/'flatpak-info').write_text('[Application]\nname='+app_id+'\n[Instance]\ninstance-id='+app_id+'\n')
         pid=session['session_pid'];birth=lambda:Path('/proc',str(pid),'stat').read_text().rsplit(') ',1)[1].split()[19]
         if birth()!=session['session_start_ticks']:raise RuntimeError('The original document session exited')
         try:
@@ -84,19 +81,26 @@ class Client:
             '--setenv','HOME','/home/sandbox','--setenv','LANG','C.UTF-8','--setenv','PATH','/usr/bin:/bin']
         return args
 
+    def in_session_namespace(self, args):
+        enter = [f'--{option}=/proc/self/fd/{fd}' for (name, option), fd in
+                 zip((('user', 'user'), ('mnt', 'mount')), self.namespace_fds)
+                 if os.fstat(fd).st_ino != os.stat('/proc/self/ns/'+name).st_ino]
+        return ['/usr/bin/nsenter', '--preserve-credentials', *enter, '--', *args] if enter else args
+
     def spawn(self,args,label,pipe=False):
         with (self.path/(label+'-info.json')).open('wb')as info,(self.path/(label+'.log')).open('wb')as log,(self.path/(label+'-stderr.log')).open('wb')as error:
             marker=args.index('--');args=args[:marker]+['--info-fd',str(info.fileno())]+args[marker:]
-            enter=[]
-            for option,name,fd in [('user','user',self.namespace_fds[0]),('mount','mnt',self.namespace_fds[1])]:
-                if os.fstat(fd).st_ino!=os.stat('/proc/self/ns/'+name).st_ino:enter+=['--'+option+'=/proc/self/fd/'+str(fd)]
-            command=['/usr/bin/nsenter','--preserve-credentials',*enter,'--',*args]if enter else args
-            process=subprocess.Popen(command,
+            process=subprocess.Popen(self.in_session_namespace(args),
                 stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,stdout=log,stderr=error,
                 pass_fds=(*self.namespace_fds,info.fileno()),start_new_session=True)
         self.processes.append(process);return process
 
     def start(self):
+        from portal_runtime import verify as runtime
+
+        self.tool = verify()
+        self.runtime = runtime()
+        (self.path/'flatpak-info').write_text('[Application]\nname='+self.app_id+'\n[Instance]\ninstance-id='+self.app_id+'\n')
         address=self.session['dbus_address']
         if not address.startswith('unix:path='):raise ValueError('The fixture requires a filesystem bus socket')
         upstream=address[len('unix:path='):].split(',',1)[0]

@@ -6,10 +6,9 @@ import os
 from pathlib import Path
 import signal
 import sys
-from urllib.parse import urlsplit,unquote_to_bytes
+from urllib.parse import quote_from_bytes, urlsplit,unquote_to_bytes
 from portal_sandbox import Client
 from document_portal_control import documents,sender_pid
-from portal_documents import mount_at
 from validation import wait
 from validation_remote import _transport
 from capture import capture
@@ -73,16 +72,26 @@ def descendants(roots):
 class SandboxValidation:
     def __init__(self,**context):
         self.__dict__.update(context);self.clients=[];self.result['documents']=dict(calls=[],access=[],clients={})
+        self.flatpak_fixture = context.get('flatpak_fixture')
+        self.proxies = {}
+        def client(suffix, app_id):
+            if self.flatpak_fixture:
+                from flatpak_document_client import FlatpakDocumentClient
+
+                return FlatpakDocumentClient(self.session, self.run/suffix, app_id, self.flatpak_fixture)
+            return Client(self.session, self.run/suffix, app_id)
+
         try:
-            self.a=Client(self.session,self.run/'sandbox-a','org.luma.SandboxProbeA');self.clients.append(self.a)
-            self.b=Client(self.session,self.run/'sandbox-b','org.luma.SandboxProbeB');self.clients.append(self.b)
+            self.a=client('sandbox-a','org.luma.SandboxProbeA');self.clients.append(self.a)
+            self.b=client('sandbox-b','org.luma.SandboxProbeB');self.clients.append(self.b)
         except BaseException:self.close();raise
 
     def event(self,client,kind,identifier=None,handle=None):
         def ready():
             events=client.events()
             if client.app.poll()is not None:raise RuntimeError((client.path/'app-stderr.log').read_text())
-            errors=[e for e in events if e['event']=='error'and e.get('id')==identifier]
+            errors=[e for e in events if e['event'] in ('error', 'request-error')
+                    and e['event'] != kind and e.get('id') == identifier]
             if errors:raise RuntimeError(errors[-1])
             return next((e for e in events if e['event']==kind and(identifier is None or e.get('id')==identifier)and(handle is None or e.get('handle')==handle)),None)
         return wait(ready,'actual sandbox '+kind,20)
@@ -98,7 +107,8 @@ class SandboxValidation:
 
     def doc_id(self,uri):
         path=Path(os.fsdecode(unquote_to_bytes(urlsplit(uri).path)))
-        relative=path.relative_to(Path(self.session['runtime'])/'doc');assert len(relative.parts)==2,uri
+        runtime = self.session.get('xdg_runtime_dir', self.session['runtime'])
+        relative=path.relative_to(Path(runtime)/'doc');assert len(relative.parts)==2,uri
         return relative.parts[0]
 
     def check_identities(self):
@@ -106,9 +116,25 @@ class SandboxValidation:
             ready=self.event(client,'ready');assert ready['permission_store_error']=='org.freedesktop.DBus.Error.ServiceUnknown',ready
             assert int(ready['capabilities'].split(':')[1],16)==0,ready
             assert ready['no_new_privileges'].split(':')[1].strip()=='1',ready
-            pid=sender_pid(self.session,ready['sender']);tree=descendants([client.proxy.pid]);assert pid in tree,(pid,tree)
-            metadata=Path('/proc',str(pid),'root/.flatpak-info').read_text();assert metadata==(client.path/'flatpak-info').read_text()
-            self.result['documents']['clients'][client.app_id]=dict(ready=ready,proxy_pid=pid,proxy_process=tree[pid],proxy_metadata=metadata)
+            pid = sender_pid(self.session, ready['sender'])
+            proxy = Path('/proc', str(pid))
+            metadata = (proxy/'root/.flatpak-info').read_text()
+            evidence = dict(ready=ready, proxy_pid=pid, proxy_metadata=metadata)
+            if self.flatpak_fixture:
+                assert (proxy/'exe').samefile(client.proxy_binary)
+                instance = client.instance(metadata)
+                assert client.instance(ready['metadata']) == instance
+                assert instance['pid'] in descendants([client.app.pid])
+                evidence['flatpak_instance'] = instance
+                process = _transport.identity(pid)
+                assert process is not None
+                evidence['proxy_process'] = process
+                self.proxies[pid] = process['start_ticks']
+            else:
+                tree = descendants([client.proxy.pid])
+                assert pid in tree and metadata == (client.path/'flatpak-info').read_text()
+                evidence['proxy_process'] = tree[pid]
+            self.result['documents']['clients'][client.app_id] = evidence
             assert not self.access(client,'writable','/.flatpak-info')['allowed']
 
     def replacement(self, session_directory):
@@ -121,10 +147,11 @@ class SandboxValidation:
             return None
 
         current = wait(current_session, 'the new document mount and portal backend are ready', 25)
-        new_mount = mount_at(Path(original['runtime'])/'doc')
-        assert new_mount and new_mount['filesystem'] == 'fuse.portal'
+        new_mount = current['portal_document_state']['mount']
+        mounts = Path('/proc', str(current['session_pid']), 'mountinfo').read_text().splitlines()
+        assert new_mount['filesystem'] == 'fuse.portal' and new_mount['raw'] in mounts
+        assert new_mount['path'] == str(Path(original['runtime'])/'doc')
         assert new_mount != original['portal_document_state']['mount']
-        assert new_mount == current['portal_document_state']['mount']
         assert current['portal_documents_pid'] == sender_pid(original, 'org.freedesktop.portal.Documents')
         assert current['portal_backend_pid'] != original['portal_backend_pid']
         assert current['portal_last_documents_exit'] == -signal.SIGKILL
@@ -133,7 +160,9 @@ class SandboxValidation:
         return current
 
     def close(self):
-        original=descendants([p.pid for c in self.clients for p in c.processes])
+        proxies = [pid for pid, start in self.proxies.items()
+                   if (process := _transport.identity(pid)) and process['start_ticks'] == start]
+        original=descendants([*(p.pid for c in self.clients for p in c.processes), *proxies])
         for client in reversed(self.clients):client.close()
         def retired():
             for pid,before in original.items():
@@ -236,27 +265,54 @@ class Validation(SandboxValidation):
         self.click('currentFolder')
         [directory_uri] = self.response(self.a, handle, 0)['uris']
         directory_id = self.doc_id(directory_uri)
-        hint = list(unquote_to_bytes(urlsplit(directory_uri).path) + b'\0')
 
-        def directory_start(client, method, expected, **options):
+        def observed_start(client, method, expected, selector, uri, expected_name=None, **options):
             before = self.call('List', 's', [client.app_id])
-            handle = self.request(client, method, current_folder=hint, observe_start=True, **options)
-            actual = self.ui()['path']
+            hint = list(unquote_to_bytes(urlsplit(uri).path) + b'\0')
+            handle = self.request(client, method, observe_start=True, **{selector: hint}, **options)
+            view = self.ui()
+            actual = view['path']
+            actual_name = view['file_name']
             self.click('cancel')
             self.response(client, handle, 1)
             assert self.call('List', 's', [client.app_id]) == before
             self.result['documents'].setdefault('directory_hints', []).append(
-                dict(app_id=client.app_id, method=method, expected=str(expected), actual=actual))
-            return actual == str(expected)
+                dict(app_id=client.app_id, method=method, expected=str(expected), actual=actual,
+                     selector=selector, expected_name=expected_name, actual_name=actual_name))
+            return actual == str(expected) and (expected_name is None or actual_name == expected_name)
 
-        granted_open = directory_start(self.a, 'OpenFile', self.folder)
-        unrelated_open = directory_start(self.b, 'OpenFile', self.folder.parent)
+        granted_open = observed_start(self.a, 'OpenFile', self.folder, 'current_folder', directory_uri)
+        unrelated_open = observed_start(self.b, 'OpenFile', self.folder.parent, 'current_folder', directory_uri)
         saves = []
         for method, options in (('SaveFile', {'current_name': 'draft.txt'}),
                                 ('SaveFiles', {'files': [list(b'draft.txt\0')]})):
-            saves.append(directory_start(self.a, method, self.folder, **options))
+            saves.append(observed_start(self.a, method, self.folder, 'current_folder', directory_uri, **options))
         self.record('single and batch saves start in an already granted directory without acquiring another grant', all(saves))
+
+        nested = self.folder/'Nested'/'Shared documents'
+        nested.mkdir()
+        name = '笔记.txt'
+        (nested/name).write_text('existing document inside the granted directory')
+        nested_uri = directory_uri+'/'+quote_from_bytes(os.fsencode(nested.relative_to(self.folder)))
+        file_uri = nested_uri+'/'+quote_from_bytes(os.fsencode(name))
+        assert self.access(self.a, 'read', file_uri)['allowed']
+        assert not self.access(self.b, 'read', file_uri)['allowed']
+        # The historical frontend discards suffixes of a document-view path.
+        # Its explicit host hints still exercise the backend's grant check.
+        folder_hint = nested_uri if self.flatpak_fixture else nested.as_uri()
+        existing_hint = file_uri if self.flatpak_fixture else (nested/name).as_uri()
+        opened = observed_start(self.a, 'OpenFile', nested, 'current_folder', folder_hint+'/')
+        self.record('opening with a preserved nested folder hint starts inside the granted directory', opened)
+        saved = observed_start(self.a, 'SaveFile', nested, 'current_file', existing_hint,
+                               expected_name=name, current_name='Untitled')
+        self.record('saving an existing document under a directory grant preserves its parent and file name', saved)
+        batch = dict(files=[list(b'draft.txt\0')])
+        inside = observed_start(self.a, 'SaveFiles', nested, 'current_folder', folder_hint, **batch)
+        outside = observed_start(self.b, 'SaveFiles', self.folder.parent, 'current_folder', folder_hint, **batch)
         self.call('RevokePermissions', 'ssas', [directory_id, self.a.app_id, ['read']])
+        revoked = observed_start(self.a, 'SaveFiles', self.folder.parent, 'current_folder', folder_hint, **batch)
+        self.record('batch save honors a nested folder only while the requesting application has its directory grant',
+                    inside and outside and revoked)
         self.record('the same directory hint opens the granted app’s host folder and leaves the unrelated app at Home without granting either app new access',
                     granted_open and unrelated_open)
         self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth
@@ -295,7 +351,7 @@ class Validation(SandboxValidation):
         replacement = self.replacement(self.run/'desktop')
         fresh_run = self.run/'replacement'
         fresh_run.mkdir(mode=0o700)
-        fresh = SandboxValidation(session=replacement, run=fresh_run, result={})
+        fresh = SandboxValidation(session=replacement, run=fresh_run, result={}, flatpak_fixture=self.flatpak_fixture)
         try:
             fresh.check_identities()
             assert fresh.access(fresh.a, 'read', self.saved_uri)['allowed']

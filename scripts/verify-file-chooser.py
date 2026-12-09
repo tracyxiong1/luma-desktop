@@ -84,7 +84,15 @@ def main():
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     runtime.add_argument('--upstream-portal', action='store_true',
                          help='use the locked original upstream frontend in a workspace session')
+    runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='run the document checks through the prepared original Flatpak test installation')
     args=parser.parse_args()
+    if args.flatpak_fixture:
+        if args.installed_bundle:
+            parser.error('--flatpak-fixture requires a workspace session')
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
+        args.document_portal = True
     if args.selection_speech:
         args.list_navigation = True
         args.accessibility = True
@@ -104,6 +112,10 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py','output_observer.py')]]
     if args.upstream_portal:
         sources.append(ROOT/'scripts/portal_frontend_build.py')
+    if args.upstream_portal_version:
+        sources.append(ROOT/'scripts/portal_upstream_runtime.py')
+    if args.flatpak_fixture:
+        sources.append(ROOT/'scripts/flatpak_document_client.py')
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.selection_speech:
@@ -120,6 +132,11 @@ def main():
         contrast=args.contrast, accent=args.accent, x11_parent=args.x11_parent, checks=[],sources={},references=_transport.reference_processes(),gpu_validation=False)
     if args.trace_chooser_protocol:
         result['chooser_protocol_log'] = 'desktop/portal-backend.log'
+    if args.flatpak_fixture:
+        result['flatpak_fixture'] = {
+            name: sha(args.flatpak_fixture/name) for name in ('flatpak-tools.json', 'flatpak-tools/usr/bin/flatpak',
+                'flatpak-tools/usr/bin/xdg-dbus-proxy', 'flatpak-drop-capabilities.py', 'flatpak-fixture/environment.json')
+        }
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     actor = None
     display_pins=ExitStack()
@@ -147,8 +164,12 @@ def main():
         result['sources'] = {name: sha(path) for name, path in source_paths.items()}
         command += ['--with-portal', '--output-dir', str(desktop)]
         if args.upstream_portal:command.append('--with-upstream-portal')
+        if args.upstream_portal_version:command.extend(('--upstream-portal-version', args.upstream_portal_version))
         if args.x11_parent:command.append('--with-x11')
-        if args.document_portal:command.append('--with-document-portal')
+        if args.flatpak_fixture:
+            command.append('--with-flatpak-document-portal')
+        elif args.document_portal:
+            command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
         environment = dict(os.environ, HOME=str(home))
         if args.initial_layout or args.trace_chooser_protocol:
@@ -166,6 +187,10 @@ def main():
         if args.upstream_portal:
             from portal_frontend_build import verify as verify_frontend
             assert result['frontend_sha256'] == sha(verify_frontend(upstream=True))
+        if args.upstream_portal_version:
+            from portal_upstream_runtime import verify as verify_upstream
+
+            assert result['frontend_sha256'] == sha(verify_upstream()/'libexec/xdg-desktop-portal')
         display_paths=display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
         if args.x11_parent:
             display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(session['xwayland_display']))))
@@ -1469,7 +1494,8 @@ asyncio.run(probe())
             record('a direct arbitrary bus client cannot bypass the standard frontend to open a chooser')
             if args.document_portal:
                 from document_portal_validation import Validation as DocumentValidation
-                document_suite=DocumentValidation(session=session,run=run,folder=folder,adopt=adopt,navigate=navigate,choose=choose,click=click,ui=ui,window=window,result=result,record=record,control=control)
+                document_suite=DocumentValidation(session=session,run=run,folder=folder,adopt=adopt,navigate=navigate,choose=choose,click=click,ui=ui,window=window,result=result,record=record,control=control,
+                                                  flatpak_fixture=args.flatpak_fixture)
                 document_suite.checks()
             request('SaveFile', current_file=list(b'../unavailable\0'), current_folder=hint_path,
                     current_name='fresh draft.txt')
