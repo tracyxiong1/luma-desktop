@@ -149,14 +149,15 @@ class SandboxValidation:
 
 
 class Validation(SandboxValidation):
-    def request(self,client,method='OpenFile',*, start_at=None, **options):
+    def request(self,client,method='OpenFile',*, start_at=None, observe_start=False, **options):
         n=client.send('request',method=method,options=options)
         handle=self.event(client,'request',n)['handle'];self.adopt(handle)
-        if start_at is None:
+        if start_at is None and not observe_start:
             self.navigate(self.folder)
         else:
-            wait(lambda: (view := self.ui())['path'] == str(start_at) and not view['browser_busy'],
-                 'the sandbox folder hint resolves to the expected initial location')
+            wait(lambda: (view := self.ui())['path'] and not view['browser_busy']
+                 and (start_at is None or view['path'] == str(start_at)),
+                 'the sandbox chooser initial location settles')
         assert self.ui()['app_id']==client.app_id,self.ui()
         return handle
 
@@ -236,22 +237,28 @@ class Validation(SandboxValidation):
         [directory_uri] = self.response(self.a, handle, 0)['uris']
         directory_id = self.doc_id(directory_uri)
         hint = list(unquote_to_bytes(urlsplit(directory_uri).path) + b'\0')
-        for client, expected in ((self.a, self.folder), (self.b, self.folder.parent)):
+
+        def directory_start(client, method, expected, **options):
             before = self.call('List', 's', [client.app_id])
-            handle = self.request(client, current_folder=hint, start_at=expected)
+            handle = self.request(client, method, current_folder=hint, observe_start=True, **options)
+            actual = self.ui()['path']
             self.click('cancel')
             self.response(client, handle, 1)
             assert self.call('List', 's', [client.app_id]) == before
-        before = self.call('List', 's', [self.a.app_id])
+            self.result['documents'].setdefault('directory_hints', []).append(
+                dict(app_id=client.app_id, method=method, expected=str(expected), actual=actual))
+            return actual == str(expected)
+
+        granted_open = directory_start(self.a, 'OpenFile', self.folder)
+        unrelated_open = directory_start(self.b, 'OpenFile', self.folder.parent)
+        saves = []
         for method, options in (('SaveFile', {'current_name': 'draft.txt'}),
                                 ('SaveFiles', {'files': [list(b'draft.txt\0')]})):
-            handle = self.request(self.a, method, start_at=self.folder, current_folder=hint, **options)
-            self.click('cancel')
-            self.response(self.a, handle, 1)
-            assert self.call('List', 's', [self.a.app_id]) == before
-        self.record('single and batch saves start in an already granted directory without acquiring another grant')
+            saves.append(directory_start(self.a, method, self.folder, **options))
+        self.record('single and batch saves start in an already granted directory without acquiring another grant', all(saves))
         self.call('RevokePermissions', 'ssas', [directory_id, self.a.app_id, ['read']])
-        self.record('the same directory hint opens the granted app’s host folder and leaves the unrelated app at Home without granting either app new access')
+        self.record('the same directory hint opens the granted app’s host folder and leaves the unrelated app at Home without granting either app new access',
+                    granted_open and unrelated_open)
         self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth
 
     def fault(self):
