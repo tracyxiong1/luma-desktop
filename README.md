@@ -962,6 +962,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 `releasectl.py list` 列出本机版本和保护状态。用 `remove <版本名>` 回收指定的空闲版本。当前版本、回退版本和正在使用的版本受保护。[版本清单与回收](docs/verification/2026-11-20-m3-desktop-release-bundles.md#版本清单与回收)
 
+新版本包使用系统安装的浏览器。封存前，`stage` 查找本地最近可校验的版本，复用文件内容、权限和属主属组一致的运行时文件。回收被复用的旧版本后，新版仍可独立启动和导出。
+
 `releasectl.py prune-candidates` 预览超过 72 小时的空闲 Git 候选包，加 `--apply` 执行。仍要复验的旧候选可用 `--keep <版本名>` 保留。当前版、回退版、在用版和其他命名的版本包受到保护。[批量回收候选](docs/verification/2026-11-20-m3-desktop-release-bundles.md#批量回收候选)
 
 版本包带有验证说明和参考图片。原始验证日志和证据归档可按 `bundle.json` 中的 Git 提交从源码仓库查阅。

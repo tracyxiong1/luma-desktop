@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,6 +12,46 @@ import releasectl
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
+    def test_stage_reuses_only_a_valid_sealed_runtime(self):
+        def prepare(candidate, work):
+            runtime = candidate/'.local'
+            runtime.mkdir()
+            (runtime/'library').write_bytes(b'same library')
+            (runtime/'alias').symlink_to('library')
+
+        def build(candidate, profile, work):
+            executable = candidate/'target'/profile/'luma-compositor'
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(b'compositor')
+            executable.chmod(0o755)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            releases = releasectl.Releases(Path(temporary)/'releases')
+            with (patch.object(releasectl, 'resolve_revision', return_value='1'*40),
+                  patch.object(releasectl, 'archive_revision'),
+                  patch.object(releasectl, 'prepare_runtime', side_effect=prepare),
+                  patch.object(releasectl, 'build', side_effect=build)):
+                first = releases.stage('first', 'HEAD', 'release', without_gtk3=True)
+                first_path, _ = releases.validate('first')
+                broken = releases.versions/'invalid'
+                broken.mkdir()
+                (broken/'.local').mkdir()
+                (broken/'.local/library').write_bytes(b'same library')
+                (broken/'.local/library').chmod(0o444)
+                newer = first_path.stat().st_mtime_ns + 1_000_000_000
+                os.utime(broken, ns=(newer, newer))
+
+                second = releases.stage('second', 'HEAD', 'release', without_gtk3=True)
+                second_path, _ = releases.validate('second')
+                self.assertNotIn('chromium', second)
+                self.assertEqual(first['payload'], second['payload'])
+                self.assertTrue((second_path/'.local/library').samefile(first_path/'.local/library'))
+                self.assertTrue((second_path/'.local/alias').is_symlink())
+                self.assertEqual(releases.stage('second', 'HEAD', 'release', without_gtk3=True), second)
+
+            self.assertTrue(releases.remove('first')['removed'])
+            self.assertEqual(releases.validate('second')[1], second)
+
     def test_stage_source_omits_machine_evidence_only_below_verification(self):
         included = (
             'docs/verification/guide.md',

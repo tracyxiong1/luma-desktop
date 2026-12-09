@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import shutil
 import stat
 import subprocess
 import tarfile
@@ -18,7 +17,7 @@ import tempfile
 from unittest.mock import patch
 
 from release_archive import pack, unpack
-from releasectl import copy_sealed_chromium_file, fingerprint, remove_worktree, reuse_sealed_runtime
+from releasectl import fingerprint, remove_worktree, reuse_sealed_runtime
 from validation import wait
 
 
@@ -58,40 +57,14 @@ def fixture(path, entries):
     return sha(path)
 
 
-def verify_shared_chromium_files(base):
-    source, target, restored = (base/name for name in ('chromium-source', 'chromium-target', 'chromium-restored'))
-    source.mkdir()
-    chrome = source/'chrome'
-    chrome.write_bytes(b'locked executable')
-    chrome.chmod(0o755)
-    (source/'helper').symlink_to('chrome')
-    expected = fingerprint(source, seal=True)
-    shutil.copytree(source, target, symlinks=True, copy_function=copy_sealed_chromium_file)
-    assert (target/'chrome').samefile(chrome) and (target/'helper').is_symlink()
-    assert fingerprint(target, seal=True) == fingerprint(source) == expected
-
-    with patch('releasectl.os.link', side_effect=OSError(errno.EXDEV, 'different device')):
-        copied = Path(copy_sealed_chromium_file(chrome, base/'cross-device'))
-    assert not copied.samefile(chrome) and sha(copied) == sha(chrome)
-    assert copied.stat().st_mode == chrome.stat().st_mode
-
-    archive = base/'linked-chromium.tar.gz'
-    with archive.open('wb') as output:
-        pack(target, output)
-    remove_worktree(source)
-    assert fingerprint(target) == expected and os.access(target/'chrome', os.X_OK)
-    restored.mkdir()
-    unpack(archive, sha(archive), restored)
-    assert fingerprint(restored) == expected and not (restored/'chrome').samefile(target/'chrome')
-
-
 def verify_matching_runtime_files(base):
-    source, target = base/'runtime-source', base/'runtime-target'
+    source, target, restored = (base/name for name in ('runtime-source', 'runtime-target', 'runtime-restored'))
     for bundle in (source, target):
         local = bundle/'.local'
         local.mkdir(parents=True)
         for name in ('matching', 'changed', 'mode', 'fallback'):
             (local/name).write_bytes(b'abc')
+        (local/'matching').chmod(0o755)
         (local/'alias').symlink_to('matching')
     original, runtime = source/'.local', target/'.local'
     (runtime/'changed').write_bytes(b'xyz')
@@ -108,7 +81,13 @@ def verify_matching_runtime_files(base):
         assert not (runtime/name).samefile(original/name)
     assert fingerprint(target) == expected and fingerprint(source) == old_payload
     remove_worktree(source)
-    assert fingerprint(target) == expected
+    assert fingerprint(target) == expected and os.access(runtime/'matching', os.X_OK)
+    archive = base/'shared-runtime.tar.gz'
+    with archive.open('wb') as output:
+        pack(target, output)
+    restored.mkdir()
+    unpack(archive, sha(archive), restored)
+    assert fingerprint(restored) == expected and not (restored/'.local/matching').samefile(runtime/'matching')
 
 
 def verify_install_recovery(archive):
@@ -313,10 +292,9 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **detail))
 
     try:
-        verify_shared_chromium_files(base)
-        record('readonly runtime files share storage, survive source removal and unpack as independent files')
         verify_matching_runtime_files(base)
         record('runtime sharing requires equal sealed modes and contents and leaves symlinks intact')
+        record('shared runtime files survive source removal and unpack as independent files')
         prior = command(source, 'status')
         blank = command(target, 'status')
         packages = {}

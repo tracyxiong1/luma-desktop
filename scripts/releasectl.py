@@ -42,8 +42,6 @@ REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
 CHROMIUM_LOCK = 'dependencies/chromium/runtime-lock.json'
 CHROMIUM_RUNTIME = '.local/chromium'
-CHROMIUM_PATCH = 'dependencies/chromium/0001-preserve-selection-when-plain-paste-is-empty.patch'
-CHROMIUM_STRIP = 'third_party/llvm-build/Release+Asserts/bin/llvm-strip'
 STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
 INSTALL_PREFIX = '.install-'
@@ -603,89 +601,6 @@ def fingerprint(directory, *, seal=False):
     return dict(entries=count, sha256=digest.hexdigest())
 
 
-def strip_chromium_runtime(runtime, strip, work):
-    binaries = []
-    for path in sorted(runtime.rglob('*')):
-        if not path.is_file():
-            continue
-        with path.open('rb') as stream:
-            header = stream.read(18)
-        if header.startswith(b'\x7fELF') and len(header) == 18:
-            byte_order = {1: 'little', 2: 'big'}.get(header[5])
-            # ET_EXEC and ET_DYN are loaded at runtime. Keep relocatable
-            # objects and every non-ELF resource exactly as built.
-            if byte_order and int.from_bytes(header[16:18], byte_order) in (2, 3):
-                binaries.append(str(path.relative_to(runtime)))
-    work.run([str(strip), '--strip-unneeded', '--', *binaries], cwd=runtime, check=True)
-
-
-def chromium_lock(candidate):
-    lock = json.loads((candidate/CHROMIUM_LOCK).read_text())
-    if hashlib.sha256((candidate/CHROMIUM_PATCH).read_bytes()).hexdigest() != lock['patch_sha256']:
-        raise ValueError('Chromium runtime lock does not match the selected clipboard patch')
-    return lock
-
-
-def chromium_build_source(build, revision, patch, work):
-    source = Path(work.output(['git', 'rev-parse', '--show-toplevel'], cwd=build, text=True).strip())
-    actual = work.output(['git', 'rev-parse', 'HEAD'], cwd=source, text=True).strip()
-    if actual != revision or not build.is_relative_to(source):
-        raise ValueError('Chromium build must come from the locked source checkout')
-    work.run(['git', 'apply', '--reverse', '--check', str(patch)], cwd=source, check=True)
-    return source
-
-
-def copy_chromium_runtime(source, build, runtime, work):
-    gn = source/'buildtools/linux64/gn'
-    dependencies = work.output([str(gn), 'desc', str(build.relative_to(source)), '//chrome:chrome', 'runtime_deps'],
-                               cwd=source, text=True)
-
-    runtime.mkdir(mode=0o755)
-    runtime.chmod(0o755)
-    for relative in sorted({Path(row) for row in dependencies.splitlines() if row}):
-        file = build/relative
-        if (relative.is_absolute() or '..' in relative.parts or file.resolve() != file
-                or not file.is_file()):
-            raise ValueError(f'Chromium runtime dependency must be a regular build output: {relative}')
-        output = runtime/relative
-        output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(file, output)
-        output.chmod(0o755 if file.stat().st_mode & 0o111 else 0o644)
-    for directory in (path for path in runtime.rglob('*') if path.is_dir()):
-        directory.chmod(0o755)
-    shutil.copyfile(source/'LICENSE', runtime/'LICENSE')
-    (runtime/'LICENSE').chmod(0o644)
-
-
-def prepare_chromium(candidate, build, lock, work):
-    source = chromium_build_source(build, lock['source_commit'], candidate/CHROMIUM_PATCH, work)
-    runtime = candidate/CHROMIUM_RUNTIME
-    copy_chromium_runtime(source, build, runtime, work)
-    if 'elf_strip' in lock:
-        strip_lock = lock['elf_strip']
-        strip = source/CHROMIUM_STRIP
-        with strip.open('rb') as tool:
-            if hashlib.file_digest(tool, 'sha256').hexdigest() != strip_lock['tool_sha256']:
-                raise ValueError('Chromium strip tool differs from the selected revision lock')
-        if fingerprint(runtime) != strip_lock['input_payload']:
-            raise ValueError('Unstripped Chromium contents differ from the selected revision lock')
-        strip_chromium_runtime(runtime, strip, work)
-    if fingerprint(runtime, seal=True) != lock['payload']:
-        raise ValueError('Chromium runtime contents differ from the selected revision lock')
-
-
-def copy_sealed_chromium_file(source, destination):
-    mode = os.stat(source, follow_symlinks=False).st_mode
-    if stat.S_ISREG(mode) and not mode & 0o222:
-        try:
-            os.link(source, destination, follow_symlinks=False)
-            return destination
-        except OSError as error:
-            if error.errno not in LINK_UNAVAILABLE:
-                raise
-    return shutil.copy2(source, destination, follow_symlinks=False)
-
-
 def reuse_sealed_runtime(candidate, source):
     runtime = candidate/'.local'
     previous = source/'.local'
@@ -766,8 +681,29 @@ class Releases:
                 release_reference(value[name])
         return value
 
+    def _reuse_local_runtime(self, candidate, work):
+        device = candidate.stat().st_dev
+        recent = []
+        for directory in self.versions.iterdir():
+            try:
+                name = version_name(directory.name)
+                info = directory.lstat()
+            except (OSError, ValueError):
+                continue
+            if stat.S_ISDIR(info.st_mode) and info.st_dev == device:
+                recent.append((info.st_mtime_ns, name))
+        for _, name in sorted(recent, reverse=True):
+            work.check()
+            with ExitStack() as reader:
+                try:
+                    directory, _, _ = reader.enter_context(self._inspect_bundle(name))
+                except (OSError, ValueError):
+                    continue
+                reuse_sealed_runtime(candidate, directory)
+                return
+
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
-              with_screen_cast=False, without_gtk3=False, chromium_build=None, chromium_from=None,
+              with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
@@ -778,17 +714,9 @@ class Releases:
             from remote_exporter import ExporterBuild
 
             exporter = ExporterBuild(remote_exporter_build)
-        if chromium_build is not None and chromium_from is not None:
-            raise ValueError('Use one of --chromium-build and --chromium-from')
-        with_chromium = chromium_build is not None or chromium_from is not None
         work = work if work is not None else BundleWork()
-        if chromium_build is not None:
-            chromium_build = chromium_build.expanduser().resolve(strict=True)
-            if not (chromium_build/'chrome').is_file():
-                raise ValueError('--chromium-build requires an existing Chromium build directory')
         target = self.versions/name
         commit = resolve_revision(revision, work)
-        runtime_source = source_lock = None
 
         def reuse():
             directory, manifest = self.validate(name)
@@ -798,11 +726,9 @@ class Releases:
                     or ('remote' in manifest) != with_remote
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
                     or ('screencast' in manifest) != with_screen_cast
-                    or ('chromium' in manifest) != with_chromium
+                    or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
                 raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
-            if runtime_source is not None and manifest['chromium'] != source_lock:
-                raise ValueError(f'Chromium lock differs between {chromium_from} and {name}')
             if exporter is not None and (
                     remote.get('exporter_sha256') != exporter.binary_sha256
                     or remote.get('build_manifest_sha256') != exporter.manifest_sha256):
@@ -816,37 +742,22 @@ class Releases:
 
         # A concurrent retry shares the sealed result without repeating the build.
         # Keep activation and launch independent of the build duration.
-        with self.locked('.stage.lock'), ExitStack() as reader:
+        with self.locked('.stage.lock'):
             work.recover(self.versions, STAGE_PREFIX, STAGE_LEASE)
-            if chromium_from is not None:
-                directory, _, source_manifest = reader.enter_context(self._inspect_bundle(chromium_from))
-                if 'chromium' not in source_manifest:
-                    raise ValueError(f'Source bundle has no bundled Chromium: {chromium_from}')
-                runtime_source = directory/CHROMIUM_RUNTIME
-                source_lock = source_manifest['chromium']
             if os.path.lexists(target):
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
-                chromium = chromium_lock(candidate) if with_chromium else None
-                if runtime_source is not None and chromium != source_lock:
-                    raise ValueError(f'Chromium lock in {chromium_from} differs from the selected Git revision')
                 prepare_runtime(candidate, work)
-                if runtime_source is not None:
-                    runtime = candidate/CHROMIUM_RUNTIME
-                    shutil.copytree(runtime_source, runtime, symlinks=True, copy_function=copy_sealed_chromium_file)
-                    if fingerprint(runtime, seal=True) != chromium['payload']:
-                        raise ValueError(f'Chromium contents copied from {chromium_from} differ from the runtime lock')
-                elif chromium_build is not None:
-                    prepare_chromium(candidate, chromium_build, chromium, work)
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
                 screencast = prepare_screencast(candidate, work) if with_screen_cast else None
                 build(candidate, profile, work)
-                if runtime_source is not None:
-                    reuse_sealed_runtime(candidate, directory)
+                if os.path.lexists(candidate/CHROMIUM_RUNTIME):
+                    raise ValueError('New desktop bundles use the system browser')
+                self._reuse_local_runtime(candidate, work)
                 payload = fingerprint(candidate, seal=True)
                 manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
                 if gtk3 is not None:
@@ -855,8 +766,6 @@ class Releases:
                     manifest['remote'] = remote
                 if screencast is not None:
                     manifest['screencast'] = screencast
-                if chromium is not None:
-                    manifest['chromium'] = chromium
                 with (candidate/MANIFEST).open('x') as file:
                     json.dump(manifest, file, indent=2)
                     file.write('\n')
@@ -1302,11 +1211,6 @@ def main():
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
-    chromium = stage.add_mutually_exclusive_group()
-    chromium.add_argument('--chromium-build', type=Path, metavar='DIR',
-                          help='include the locked patched Chromium runtime from this GN output directory')
-    chromium.add_argument('--chromium-from', type=release_reference, metavar='BUNDLE',
-                          help='copy the locked Chromium runtime from a verified installed bundle')
     stage.add_argument('--without-gtk3', action='store_true', help='keep the system GTK3 runtime in this release')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
@@ -1346,8 +1250,7 @@ def main():
                 result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
                                         with_remote_video=args.with_remote_video,
                                         with_screen_cast=args.with_screen_cast,
-                                        without_gtk3=args.without_gtk3, chromium_build=args.chromium_build,
-                                        chromium_from=args.chromium_from,
+                                        without_gtk3=args.without_gtk3,
                                         remote_exporter_build=args.remote_exporter_build, work=work)
         elif args.command == 'export':
             work = BundleWork()
