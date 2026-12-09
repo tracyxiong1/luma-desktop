@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -40,7 +41,7 @@ TRASH = 'trash'
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
-             trash_drop=False, a11y=None, position='bottom'):
+             trash_drop=False, trash_presence=False, a11y=None, position='bottom'):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -438,6 +439,27 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
     first = folder/'01-文档.txt'
     second = folder/'02-file.txt'
     if trash_drop:
+        trash = base/'profile/data/Trash'
+
+        def presence(expected):
+            return wait(lambda: (value := shell()['dock_trash']).get('contents') == expected and value,
+                        'Dock detects the real Trash is '+expected)
+
+        def trash_glyph():
+            dock = dock_surface()
+            control = wait(lambda: dock_button(TRASH), 'Trash icon is in view')
+            x, y = point(dock, drop_box(control))
+            scale = desk.state()['outputs'][0]['scale']
+            size = round(4*scale)
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return image.crop((x-size, y+1, x+size+1, y+2*size))
+
+        def filled_glyph():
+            glyph = trash_glyph()
+            change = ImageChops.difference(empty_glyph, glyph).getbbox()
+            if change and change[2]-change[0] >= 4:
+                return glyph
+
         directory = folder/'03-folder'
         link = folder/'04-link'
         original = home/'Outside.txt'
@@ -456,6 +478,51 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             desk.send('key', 'ctrl+q')
             wait(lambda: not application.windows(control, application.FILES), 'Files is stopped before the XDND offer')
             window_menu(x11_id)
+
+        if trash_presence:
+            observe = presence('empty')
+            assert not trash.exists() and observe['monitor_pid'] > 0
+            desk.send('mousemove', 60, 160)
+            empty_glyph = trash_glyph()
+            empty_glyph.save(base/'trash-empty.png')
+            record('the uncreated Trash is detected as empty without creating any directories')
+            if x11_payload is not None:
+                stored = trash/'files'
+                metadata = trash/'info'
+                trash.mkdir(mode=0o700)
+                stored.mkdir(mode=0o700)
+                metadata.mkdir(mode=0o700)
+                (metadata/'fixture.trashinfo').write_text('[Trash Info]\nPath=/tmp/fixture\nDeletionDate=2026-12-09T21:00:00\n')
+                item = stored/'fixture'
+                item.write_text('Added outside Luma Files')
+                observer = presence('full')['monitor_pid']
+                glyph = wait(filled_glyph, 'the actual icon fills after an external Trash change')
+                glyph.save(base/'trash-full.png')
+
+                command = Path(f'/proc/{observer}/cmdline').read_bytes().split(b'\0')
+                parent = next(line.split()[1] for line in Path(f'/proc/{observer}/status').read_text().splitlines()
+                              if line.startswith('PPid:'))
+                assert command[1].endswith(b'/files/trash_monitor.py') and int(parent) == desk.session['shell_pid']
+                os.kill(observer, signal.SIGKILL)
+                wait(lambda: (value := shell()['dock_trash']).get('contents') == 'full'
+                     and value['monitor_pid'] > 0 and value['monitor_pid'] != observer,
+                     'the replacement Trash observer rediscovers the existing item')
+                parked = trash/'kept-files'
+                stored.rename(parked)
+                stored.symlink_to(parked, target_is_directory=True)
+                presence('empty')
+                assert (parked/'fixture').read_text() == 'Added outside Luma Files'
+                stored.unlink()
+                parked.rename(stored)
+                presence('full')
+                item.unlink()
+                presence('empty')
+                wait(lambda: not ImageChops.difference(empty_glyph, trash_glyph()).getbbox(),
+                     'orphan metadata leaves the actual Trash icon empty')
+                assert (metadata/'fixture.trashinfo').is_file() and not application.windows(control, application.FILES)
+                (metadata/'fixture.trashinfo').unlink()
+                record('with Files closed, external writes and replacement of the files directory update the pixels; '
+                       'the restarted observer recovers, and metadata or a directory symlink does not count as an item')
 
         reply = control.request('dock_trash_accept', action_id='f'*32)
         assert reply['status'] == 'rejected' and reply['reason'] == 'shell_not_registered'
@@ -507,7 +574,6 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         if x11_payload is not None:
             assert not application.windows(control, application.FILES)
         assert all(not os.path.lexists(path) for path in paths) and original.is_file()
-        trash = base/'profile/data/Trash'
         moved = {}
         for info in (trash/'info').glob('*.trashinfo'):
             original_path = next(unquote(line[5:]) for line in info.read_text().splitlines() if line.startswith('Path='))
@@ -516,6 +582,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert {path: moved[path].lstat().st_ino for path in paths} == inodes
         assert moved[link].is_symlink() and (moved[directory]/'Contents.txt').read_text() == 'Nested payload'
         record('the real drop moves the mixed selection to Trash with original paths, inodes and link target preserved')
+        if trash_presence:
+            desk.send('mousemove', 60, 160)
+            presence('full')
+            glyph = wait(filled_glyph, 'the actual glyph changes after the Dock drop')
+            glyph.save(base/'trash-full.png')
+            record('a successful real Dock drop switches the painted icon to full')
 
         undo_target, undo_paths = result['batch'], paths
         if a11y is not None:
@@ -593,10 +665,30 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             dismiss_notification('Items restored from Trash')
 
         files = activate_source() if x11_payload is None else desk.open_app('Files', application.FILES)
-        files = wait(lambda: next((window for window in desk.state()['windows']
-                                   if window['id'] == files['id'] and window['active']), None),
-                     'Files has focus before opening Queue')
-        desk.control_click('files-state.json', application.FILES, 'queueButton')
+        files_id = files['id']
+        moved_to = None
+
+        def queue_presented():
+            nonlocal moved_to
+            window = next((w for w in desk.state()['windows'] if w['id'] == files_id and w['active']
+                           and w['buffer'] and not w['layout_pending']), None)
+            ui = application.files_state(run).get('ui', {})
+            box = ui.get('queueButton', {})
+            if not (window and ui.get('nativeFocused') and box.get('enabled') and box.get('width', 0) > 0):
+                return None
+            position = point(window, box)
+            if position != moved_to:
+                desk.send('mousemove', *position)
+                moved_to = position
+                return None
+            metrics = control.request('metrics')
+            return window if metrics['pointer_window'] == files_id and files_id in metrics['presented_windows'] else None
+
+        files = wait(queue_presented, 'Files presents Queue beneath the actual pointer')
+        desk.send('mousedown', 1)
+        wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
+             'the Queue button receives its press before release')
+        desk.send('mouseup', 1)
         undo = wait(lambda: next((row['geometry'] for row in application.files_state(run).get('ui', {}).get('batchButtons', ())
                                   if row['name'] == 'undo-batch-'+undo_target), None),
                     'Files Queue offers Undo completed for the Dock batch')
@@ -607,6 +699,12 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert {path: path.lstat().st_ino for path in paths} == inodes and not list((trash/'info').iterdir())
         assert link.is_symlink() and original.read_text() == 'Link target stays in its original location'
         record('Undo completed restores the entire Dock batch to its original paths and retires Trash metadata')
+        if trash_presence:
+            desk.send('mousemove', 60, 160)
+            presence('empty')
+            wait(lambda: not ImageChops.difference(empty_glyph, trash_glyph()).getbbox(),
+                 'the restored Trash icon renders the original empty glyph')
+            record('undoing the last batch returns the painted icon to empty')
         return
 
     navigate(folder)
@@ -1166,6 +1264,7 @@ def main():
     parser.add_argument('--multiple-folders', action='store_true', help='offer several folders in one Dock drag')
     parser.add_argument('--trash-drop', action='store_true', help='move local files to Trash from the dedicated Dock tile and undo the batch')
     parser.add_argument('--trash-notification-undo', action='store_true', help='use a real Trash notification action after the drop')
+    parser.add_argument('--trash-presence', action='store_true', help='check the painted empty and full Trash icon')
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -1176,6 +1275,8 @@ def main():
         parser.error('--card-file-feedback requires --minimized-tail')
     if args.trash_notification_undo and not args.trash_drop:
         parser.error('--trash-notification-undo requires --trash-drop')
+    if args.trash_presence and not args.trash_drop:
+        parser.error('--trash-presence requires --trash-drop')
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1218,7 +1319,8 @@ def main():
     paths = ('shell/Shell.qml','shell/main.py','shell/ContentOpenWindow.qml','shell/content_open.py','scripts/application_model.py',
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
-             'shell/dock_trash.py', 'files/file_queue.py', 'shell/NotificationBanner.qml', 'shell/notifications.py',
+             'shell/dock_trash.py', 'files/file_queue.py', 'files/trash_monitor.py', 'files/trash_entries.py',
+             'shell/NotificationBanner.qml', 'shell/notifications.py',
              'scripts/notification_service.py', 'scripts/verify-shell-accessibility.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
@@ -1230,7 +1332,7 @@ def main():
                   minimized_tail=args.minimized_tail, card_file_feedback=args.card_file_feedback,
                   unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                   multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
-                  trash_notification_undo=args.trash_notification_undo,
+                  trash_notification_undo=args.trash_notification_undo, trash_presence=args.trash_presence,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -1281,7 +1383,7 @@ def main():
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                              multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
-                             a11y=a11y, position=args.dock_position)
+                             trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
