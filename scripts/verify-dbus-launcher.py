@@ -879,48 +879,48 @@ def exercise_dock_actions(desk, base, record, owners):
     assert opened['desktop_action_toggle']['visible']
     menu = lambda: menu_for(target)
 
-    def presented_toggle():
+    def toggle_layout():
         current = menu()
         if not current or current['opening'] != opened['opening'] or not current['native_focused']:
             return None
         box = current['desktop_action_toggle']
         popup = desk.control.request('metrics')['shell_popup_geometry']
-        x, y, _ = position_on_dock(box)
-        if (box['visible'] and popup and popup['x'] <= x < popup['x'] + popup['width']
-                and popup['y'] <= y < popup['y'] + popup['height']):
-            return box
+        if box['visible'] and box['enabled'] and popup:
+            return box, popup
+
+    def presented_toggle():
+        if layout := toggle_layout():
+            box, popup = layout
+            x, y, _ = position_on_dock(box)
+            if (popup['x'] <= x < popup['x'] + popup['width']
+                    and popup['y'] <= y < popup['y'] + popup['height']):
+                return box
+
+    position, changed = None, time.monotonic()
+    def settled_layout():
+        nonlocal position, changed
+        layout = toggle_layout()
+        if layout != position:
+            position, changed = layout, time.monotonic()
+        return layout if layout and time.monotonic() - changed >= .6 else None
 
     scroll_steps = 0
-    while not presented_toggle() and scroll_steps < 12:
-        current = menu()
-        assert current and current['opening'] == opened['opening'] and current['native_focused']
-        box = current['desktop_action_toggle']
-        popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'],
-                     'the original menu has a presented viewport')
-        _, y, scale = position_on_dock(box)
-        if popup['y'] <= y < popup['y'] + popup['height']:
+    for _ in range(12):
+        # Finish each wheel animation before making the next visibility or
+        # direction decision. An intermediate position can cross the edge.
+        box, popup = wait(settled_layout, 'the original menu scroll position settles')
+        if button := presented_toggle():
+            move_on_dock(button)
             break
-        # The menu's footer can start below the clipped window actions.
-        # Scroll inside the original menu before clicking the Actions button.
+        _, y, scale = position_on_dock(box)
         x = round((popup['x'] + popup['width'] / 2) * scale)
         viewport_y = round((popup['y'] + popup['height'] * .75) * scale)
         desk.send('mousemove', x, viewport_y, 'click', 4 if y < popup['y'] else 5)
         scroll_steps += 1
-        wait(lambda: (current := menu()) and current['opening'] == opened['opening']
-             and current['desktop_action_toggle']['y'] != box['y'], 'the original menu scrolls toward Actions')
-    position, changed = None, time.monotonic()
-
-    def settled_toggle():
-        nonlocal position, changed
-        box = presented_toggle()
-        current = position_on_dock(box) if box else None
-        if current != position:
-            position, changed = current, time.monotonic()
-        # A wheel animation can keep moving after the first geometry sample
-        # enters the popup. Let the target settle before the pointer press.
-        return box if box and time.monotonic() - changed >= .6 else None
-
-    move_on_dock(wait(settled_toggle, 'the original Actions button settles inside the native popup'))
+        wait(lambda: (layout := toggle_layout()) and layout[0]['y'] != box['y'],
+             'the original menu scrolls toward Actions')
+    else:
+        raise AssertionError('The Actions button did not scroll into the original native popup')
     desk.send('mousedown', 1)
     try:
         wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1
