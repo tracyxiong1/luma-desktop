@@ -1105,7 +1105,8 @@ impl Luma {
         }
     }
 
-    pub(crate) fn overview_key(&mut self, code: u32, logo: bool, shift: bool) {
+    pub(crate) fn overview_key(&mut self, event: KeyEvent, logo: bool, shift: bool) {
+        let code = event.code.raw();
         let Some(scene) = self.overview.scene.as_mut() else {
             return;
         };
@@ -1122,6 +1123,13 @@ impl Luma {
             }
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
+            KEY_INSERT
+                if !logo && shift && scene.can_create_workspace
+                    && scene.slots.get(selected).is_some_and(Option::is_some) =>
+            {
+                self.note_input_focus_choice(event.gesture);
+                self.move_overview_window(selected, WorkspaceDestination::Create);
+            }
             KEY_INSERT if !logo && !shift => {
                 self.create_overview_workspace();
             }

@@ -745,6 +745,74 @@ def exercise_workspace_drop_creation(desk, backend, record):
            target=target, pixels=pixels)
 
 
+def exercise_workspace_keyboard_creation(desk, backend, record):
+    first, moved = (row['id'] for row in launch_probe(desk, backend))
+    activate_window_menu(desk.control, desk.run, moved, desk.send, operation='minimize')
+    activate_window_menu(desk.control, desk.run, first, desk.send)
+
+    def overview():
+        return desk.control.request('metrics')['overview']
+
+    def window(identity):
+        return next(row for row in desk.state()['windows'] if row['id'] == identity)
+
+    def workspace_ids():
+        return [row['id'] for row in desk.state()['workspaces']['entries']]
+
+    def open_selected():
+        desk.send('key', 'Super_L+F9')
+        view = wait(overview, 'workspace overview opens for keyboard selection')
+        for _ in range(len(view['slots'])):
+            previous = view['selected_slot']
+            selected = view['slots'][previous]
+            if selected['window'] == moved:
+                return selected
+            desk.send('key', 'Tab')
+            view = wait(lambda: scene if (scene := overview()) and scene['selected_slot'] != previous else None,
+                        'Tab selects the next live window')
+        raise AssertionError('The original minimized window is missing from overview')
+
+    desk.send('key', 'Super_L+F10')
+    app = wait(overview, 'application overview opens for the focused application')
+    assert app['scope'] == 'application'
+    desk.send('key', 'Shift_L+Insert', 'key', 'Tab')
+    wait(lambda: overview()['selected_slot'] != app['selected_slot'], 'application overview accepts navigation')
+    assert workspace_ids() == ['1'] and window(moved)['workspace'] == '1'
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'application overview closes')
+
+    selected = open_selected()
+    scale = desk.state()['outputs'][0]['scale']
+    desk.send('mousemove', round((selected['x'] + selected['width']/2)*scale),
+              round((selected['y'] + selected['height']/2)*scale), 'mousedown', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+         'the selected window receives a real press')
+    desk.send('key', 'Shift_L+Insert')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'the creation chord releases while the original press is held')
+    assert workspace_ids() == ['1'] and window(moved)['workspace'] == '1'
+    desk.send('key', 'Escape', 'mouseup', 1)
+    wait(lambda: overview() is None and desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+         'Escape consumes the original press without creating a workspace')
+    record('the shortcut preserves workspace membership in application overview and during a held card press')
+
+    open_selected()
+    assert window(moved)['minimized'] and window(first)['active']
+    desk.send('key', 'Shift_L+Insert')
+    wait(lambda: overview() and workspace_ids() == ['1','2'] and window(moved)['workspace'] == '2',
+         'Shift+Insert creates a workspace and moves the selected window')
+    assert desk.state()['workspaces']['active'] == '1' and window(first)['active']
+    assert window(first)['workspace'] == '1' and window(moved)['minimized']
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: overview() is None and desk.state()['workspaces']['active'] == '2',
+         'the new workspace can be reached by keyboard')
+    open_selected()
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and window(moved)['active'] and not window(moved)['minimized'],
+         'keyboard confirmation restores the same minimized window on the new desktop')
+    record('Shift+Insert creates a workspace for the selected minimized window and preserves the source focus')
+
+
 def exercise_dual(desk, backend, record):
     run = desk.run
     state = desk.state
@@ -1148,6 +1216,7 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--drag-create-workspace', action='store_true')
+    scope.add_argument('--keyboard-create-workspace', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -1163,6 +1232,7 @@ def main():
                   window_backend='x11' if args.xwayland else 'wayland',
                   dual_output=args.dual_output,
                   drag_create_workspace=args.drag_create_workspace,
+                  keyboard_create_workspace=args.keyboard_create_workspace,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
 
@@ -1198,6 +1268,8 @@ def main():
                         exercise_dual(desk, result['window_backend'], record)
                     elif args.drag_create_workspace:
                         exercise_workspace_drop_creation(desk, result['window_backend'], record)
+                    elif args.keyboard_create_workspace:
+                        exercise_workspace_keyboard_creation(desk, result['window_backend'], record)
                     else:
                         exercise(desk, result['window_backend'], record)
                 finally:

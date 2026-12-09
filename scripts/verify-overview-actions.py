@@ -317,6 +317,7 @@ def exercise_compact(desk, a11y, limit, record):
     assert 'enabled' not in control['states']
     at_capacity = desk.state()['overview']['revision']
     desk.send('key', 'Insert')
+    desk.send('key', 'Shift_L+Insert')
     wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'Insert releases at capacity')
     assert desk.state()['overview']['revision'] == at_capacity
     assert len(desk.state()['workspaces']['entries']) == limit

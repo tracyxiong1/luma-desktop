@@ -509,7 +509,7 @@ impl Luma {
                     if matches!(event.code.raw(), 36 | 104) || workspace_arrow {
                         self.note_input_focus_choice(event.gesture);
                     }
-                    self.overview_key(event.code.raw(), logo_down, reverse);
+                    self.overview_key(event, logo_down, reverse);
                 }
                 self.system_keys.consumed.insert(event.code);
                 if self.overview.scene.is_none() {

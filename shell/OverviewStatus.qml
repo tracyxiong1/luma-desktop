@@ -223,7 +223,8 @@ Window {
                     enabled: status.publishedRevision.length > 0 && !!status.model.can_create_workspace
                     Accessible.name: qsTr("Create workspace")
                     Accessible.description: status.model.can_create_workspace
-                        ? qsTr("Shortcut: Insert") : qsTr("Workspace limit reached")
+                        ? qsTr("Insert creates a workspace. Shift+Insert moves the selected window to a new workspace.")
+                        : qsTr("Workspace limit reached")
                 }
                 OverviewButton {
                     text: "×"
