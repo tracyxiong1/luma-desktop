@@ -17,6 +17,7 @@ import threading
 import time
 
 from control_frames import ControlFrames
+from rfb_capture import KeyEvent
 
 
 CONTROL_TIMEOUT = 3.0
@@ -55,7 +56,7 @@ class Lease:
 
 
 class InputOwner:
-    def __init__(self, runtime, source_epoch, exporter_pid, exporter_start_ticks, event=None):
+    def __init__(self, runtime, source_epoch, exporter_pid, exporter_start_ticks, event=None, *, delivery='host'):
         if not re.fullmatch(r'[0-9a-fA-F]{32}', source_epoch):
             raise ValueError('Invalid remote source epoch')
         if exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', exporter_start_ticks):
@@ -63,6 +64,7 @@ class InputOwner:
         self.source_epoch = source_epoch
         self.exporter_pid = exporter_pid
         self.exporter_start_ticks = exporter_start_ticks
+        self.delivery = delivery
         self._event = event or (lambda *_args, **_values: None)
         self._request_lock, self._state_lock = threading.Lock(), threading.Lock()
         self._socket = None
@@ -187,6 +189,7 @@ class InputOwner:
         value = reply.get('remote_input')
         if (not isinstance(value, dict) or value.get('enabled') is not True or
                 value.get('source_epoch') != self.source_epoch or
+                value.get('delivery', 'host') != self.delivery or
                 value.get('phase') not in ('active', 'draining', 'fenced', 'blocked') or
                 any(type(value.get(key)) is not int or value[key] < 0 for key in
                     ('terminal_count', 'owner_generation', 'lease_generation'))):
@@ -349,6 +352,20 @@ class InputOwner:
                      self._remote.get('phase') == 'active' and lease.matches(self._remote))
         if not valid:
             raise OwnerError('stale_connection', 409)
+
+    def seat_input(self, lease, events):
+        if len(events) > 64:
+            raise OwnerError('remote_seat_batch_limit', 400)
+        wire = [
+            dict(kind='keysym', keysym=event.keysym, pressed=event.pressed)
+            if isinstance(event, KeyEvent) else dict(kind='pointer', x=event.x, y=event.y, mask=event.mask)
+            for event in events
+        ]
+        with self._serial() as deadline:
+            self._active(lease)
+            reply = self._rpc('remote_seat_input', deadline, **lease.command_fields(), events=wire)
+            if reply.get('status') != 'accepted':
+                raise OwnerError(reply.get('reason', 'remote_seat_input_rejected'), 409)
 
     def configure_output(self, lease, sequence, width, height, scale):
         return self._change_output(lease, sequence, 'configure_output', width=width, height=height, scale=scale)

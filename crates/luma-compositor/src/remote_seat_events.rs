@@ -7,7 +7,7 @@ use smithay::{
         DeviceCapability, Event, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
         PointerAxisEvent, PointerButtonEvent, PointerMotionAbsoluteEvent, UnusedEvent,
     },
-    input::keyboard::Keycode,
+    input::keyboard::{keysyms, Keycode, Keysym},
 };
 use std::path::PathBuf;
 
@@ -19,6 +19,7 @@ const MAX_EVENTS: usize = 64;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum RemoteEvent {
     Key { keycode: u8, pressed: bool },
+    Keysym { keysym: u32, pressed: bool },
     Pointer { x: u16, y: u16, mask: u8 },
 }
 
@@ -176,8 +177,10 @@ impl Luma {
             .map(|value| serde_json::from_value(value.clone()))
             .collect::<Result<_, _>>()
             .map_err(|_| "invalid_remote_seat_event")?;
-        if events.iter().any(|event| {
-            matches!(event, RemoteEvent::Key { keycode, .. } if *keycode < 8 || u32::from(*keycode) == TERMINAL_KEY)
+        if events.iter().any(|event| match event {
+            RemoteEvent::Key { keycode, .. } => *keycode < 8 || u32::from(*keycode) == TERMINAL_KEY,
+            RemoteEvent::Keysym { keysym, .. } => *keysym == keysyms::KEY_F23,
+            RemoteEvent::Pointer { .. } => false,
         }) {
             return Err("invalid_remote_seat_keycode");
         }
@@ -185,29 +188,103 @@ impl Luma {
             let at = self.start_time.elapsed().as_micros() as u64;
             match event {
                 RemoteEvent::Key { keycode, pressed } => {
-                    let code = Keycode::new(u32::from(keycode));
-                    let keys = self.seat.get_keyboard().unwrap().pressed_keys();
-                    let count =
-                        keys.len() - usize::from(keys.contains(&code)) + usize::from(pressed);
-                    let state = if pressed {
-                        KeyState::Pressed
-                    } else {
-                        KeyState::Released
-                    };
-                    self.process_input_event::<RemoteBackend>(
-                        InputEvent::Keyboard {
-                            event: Timed {
-                                at,
-                                data: (code, state, count as u32),
-                            },
-                        },
-                        1.0,
-                    );
+                    self.deliver_remote_key(keycode, pressed, at);
+                }
+                RemoteEvent::Keysym { keysym, pressed } => {
+                    if let Some(keycode) = self.remote_keysym_code(keysym, pressed) {
+                        self.deliver_remote_key(keycode, pressed, at);
+                    }
                 }
                 RemoteEvent::Pointer { x, y, mask } => self.deliver_remote_pointer(x, y, mask, at),
             }
         }
         Ok(())
+    }
+
+    fn deliver_remote_key(&mut self, keycode: u8, pressed: bool, at: u64) {
+        let code = Keycode::new(u32::from(keycode));
+        let keys = self.seat.get_keyboard().unwrap().pressed_keys();
+        let count = keys.len() - usize::from(keys.contains(&code)) + usize::from(pressed);
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        self.process_input_event::<RemoteBackend>(
+            InputEvent::Keyboard {
+                event: Timed {
+                    at,
+                    data: (code, state, count as u32),
+                },
+            },
+            1.0,
+        );
+    }
+
+    fn remote_keysym_code(&mut self, symbol: u32, pressed: bool) -> Option<u8> {
+        // The browser's cleanup markers use the same core keycodes as the
+        // legacy private XKB mapping, independent of the guest layout.
+        match symbol {
+            keysyms::KEY_F22 => return Some(200),
+            keysyms::KEY_F24 => return Some(202),
+            _ => {}
+        }
+        let tracked = self.remote_input.control_keycodes();
+        if !pressed {
+            // The modifier state may have changed between the two edges.
+            return tracked.remove(&symbol);
+        }
+        if symbol == 0 || tracked.contains_key(&symbol) {
+            return None;
+        }
+        let keyboard = self.seat.get_keyboard()?;
+        let wanted = Keysym::new(symbol);
+        let keycode = keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            let layout = xkb.active_layout();
+            // Borrow while the XKB lock and callback's keyboard state are live.
+            let state = unsafe { xkb.state() };
+            let keymap = unsafe { xkb.keymap() };
+            let mut unshifted = None;
+            let mut other_level = None;
+            for code in 8..=u8::MAX {
+                if matches!(code, 200..=202) {
+                    continue;
+                }
+                let key = Keycode::new(u32::from(code));
+                if state.key_get_syms(key).contains(&wanted) {
+                    return Some(code);
+                }
+                // A normalized RFB Tab can still mean the physical Tab key
+                // when Shift is held and XKB reports ISO_Left_Tab.
+                if unshifted.is_none()
+                    && xkb
+                        .raw_syms_for_key_in_layout(key, layout)
+                        .contains(&wanted)
+                {
+                    unshifted = Some(code);
+                }
+                // The IME gate can still hold a preceding modifier. Resolve
+                // its physical key now and let the seat deliver both in order.
+                let group = state.key_get_layout(key);
+                if other_level.is_none()
+                    && (1..keymap.num_levels_for_key(key, group)).any(|level| {
+                        keymap
+                            .key_get_syms_by_level(key, group, level)
+                            .contains(&wanted)
+                    })
+                {
+                    other_level = Some(code);
+                }
+            }
+            unshifted.or(other_level)
+        })?;
+        let tracked = self.remote_input.control_keycodes();
+        if tracked.values().any(|code| *code == keycode) {
+            return None;
+        }
+        tracked.insert(symbol, keycode);
+        Some(keycode)
     }
 
     fn deliver_remote_pointer(&mut self, x: u16, y: u16, mask: u8, at: u64) {

@@ -54,7 +54,49 @@ class SourceFailure(RuntimeError):
         self.reason = reason
 
 
-class ExporterBuild:
+class ExporterRuntime:
+    def _inside(self, name):
+        path = (self.directory / name).resolve(strict=True)
+        if not path.is_relative_to(self.directory):
+            raise RuntimeError('Remote exporter artifact escapes its build directory')
+        return path
+
+    def verify_process(self, process, endpoint, source_epoch):
+        """Check the executable and VNC libraries actually mapped by our child."""
+        try:
+            return self._verify_process(process, endpoint, source_epoch)
+        except (OSError, ValueError, KeyError, IndexError) as error:
+            reason = 'exporter_exited' if process.poll() is not None else 'source_configuration_changed'
+            raise SourceFailure(reason, f'Cannot verify the current exporter: {error}') from error
+
+    def _verify_process(self, process, endpoint, source_epoch):
+        if process.poll() is not None:
+            raise SourceFailure('exporter_exited', 'Remote exporter exited before identity verification')
+        ticks = start_ticks(process.pid)
+        actual = digest(f'/proc/{process.pid}/exe')
+        if actual != self.binary_sha256:
+            raise SourceFailure('source_identity_mismatch', 'Running exporter ELF differs from the selected build')
+        maps = Path(f'/proc/{process.pid}/maps').read_text()
+        loaded = {str(Path(line.split()[-1]).resolve()) for line in maps.splitlines()
+                  if '/' in line and 'libvnc' in line}
+        if loaded != set(self.libraries):
+            raise SourceFailure('source_identity_mismatch', 'Running exporter loaded unexpected VNC libraries')
+        if any(digest(path) != expected for path, expected in self.libraries.items()):
+            raise SourceFailure('source_configuration_changed', 'Running exporter VNC libraries changed')
+        if digest(self.manifest_path) != self.manifest_sha256:
+            raise SourceFailure('source_configuration_changed', 'Remote exporter manifest changed during launch')
+        if process.poll() is not None or start_ticks(process.pid) != ticks:
+            raise SourceFailure('source_identity_mismatch', 'Remote exporter identity changed during verification')
+        stat = endpoint.stat()
+        return dict(pid=process.pid, start_ticks=ticks, source_epoch=source_epoch,
+                    rfb_socket=str(endpoint), rfb_socket_dev=stat.st_dev, rfb_socket_inode=stat.st_ino,
+                    binary=str(self.binary), binary_sha256=actual,
+                    build_manifest=str(self.manifest_path), build_manifest_sha256=self.manifest_sha256,
+                    source_inputs=self.inputs, loaded_libraries=self.libraries,
+                    argv=[str(value) for value in process.args])
+
+
+class ExporterBuild(ExporterRuntime):
     """Check local build records against this checkout's locked source inputs."""
 
     def __init__(self, directory):
@@ -135,45 +177,26 @@ class ExporterBuild:
             raise RuntimeError('Remote exporter requires both locked VNC libraries')
         self.inputs = expected_inputs
 
-    def _inside(self, name):
-        path = (self.directory / name).resolve(strict=True)
-        if not path.is_relative_to(self.directory):
-            raise RuntimeError('Remote exporter artifact escapes its build directory')
-        return path
 
-    def verify_process(self, process, endpoint, source_epoch):
-        """Check the executable and VNC libraries actually mapped by our child."""
-        try:
-            return self._verify_process(process, endpoint, source_epoch)
-        except (OSError, ValueError, KeyError, IndexError) as error:
-            reason = 'exporter_exited' if process.poll() is not None else 'source_configuration_changed'
-            raise SourceFailure(reason, f'Cannot verify the current exporter: {error}') from error
+class StockCapture(ExporterRuntime):
+    """Use the checked Debian executable and VNC libraries as a read-only source."""
 
-    def _verify_process(self, process, endpoint, source_epoch):
-        if process.poll() is not None:
-            raise SourceFailure('exporter_exited', 'Remote exporter exited before identity verification')
-        ticks = start_ticks(process.pid)
-        actual = digest(f'/proc/{process.pid}/exe')
-        if actual != self.binary_sha256:
-            raise SourceFailure('source_identity_mismatch', 'Running exporter ELF differs from the selected build')
-        maps = Path(f'/proc/{process.pid}/maps').read_text()
-        loaded = {str(Path(line.split()[-1]).resolve()) for line in maps.splitlines()
-                  if '/' in line and 'libvnc' in line}
-        if loaded != set(self.libraries):
-            raise SourceFailure('source_identity_mismatch', 'Running exporter loaded unexpected VNC libraries')
-        if any(digest(path) != expected for path, expected in self.libraries.items()):
-            raise SourceFailure('source_configuration_changed', 'Running exporter VNC libraries changed')
-        if digest(self.manifest_path) != self.manifest_sha256:
-            raise SourceFailure('source_configuration_changed', 'Remote exporter manifest changed during launch')
-        if process.poll() is not None or start_ticks(process.pid) != ticks:
-            raise SourceFailure('source_identity_mismatch', 'Remote exporter identity changed during verification')
-        stat = endpoint.stat()
-        return dict(pid=process.pid, start_ticks=ticks, source_epoch=source_epoch,
-                    rfb_socket=str(endpoint), rfb_socket_dev=stat.st_dev, rfb_socket_inode=stat.st_ino,
-                    binary=str(self.binary), binary_sha256=actual,
-                    build_manifest=str(self.manifest_path), build_manifest_sha256=self.manifest_sha256,
-                    source_inputs=self.inputs, loaded_libraries=self.libraries,
-                    argv=[str(value) for value in process.args])
+    def __init__(self):
+        self.directory = (ROOT/'.local/remote').resolve(strict=True)
+        self.manifest_path = DEPENDENCY/'source.json'
+        self.manifest_sha256 = digest(self.manifest_path)
+        locked = json.loads(self.manifest_path.read_text())['runtime_packages']
+        binary, *libraries = locked
+        self.binary = self._inside(binary['member'].removeprefix('./'))
+        self.binary_sha256 = binary['member_sha256']
+        self.libdir = self._inside('usr/lib/x86_64-linux-gnu')
+        self.libraries = {str(self._inside(item['member'].removeprefix('./'))): item['member_sha256']
+                          for item in libraries}
+        self.inputs = {str(self.manifest_path.relative_to(ROOT)): self.manifest_sha256}
+        if (self.binary.name != 'x11vnc' or len(self.libraries) != 2 or
+                any(digest(path) != checksum for path, checksum in
+                    {str(self.binary): self.binary_sha256, **self.libraries}.items())):
+            raise RuntimeError('Stock capture does not match the Debian package lock')
 
 
 class RemoteSupervisor:
@@ -276,9 +299,10 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--activate-build', type=Path)
     mode.add_argument('--check-build', type=Path)
+    mode.add_argument('--check-stock-capture', action='store_true')
     arguments = parser.parse_args()
     if arguments.activate_build is None:
-        build = ExporterBuild(arguments.check_build)
+        build = StockCapture() if arguments.check_stock_capture else ExporterBuild(arguments.check_build)
         result = dict(directory=str(build.directory), binary_sha256=build.binary_sha256,
                       build_manifest_sha256=build.manifest_sha256, libraries=build.libraries)
     else:

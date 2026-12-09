@@ -451,22 +451,7 @@ def relocate_remote_audio(remote):
             link.unlink()
 
 
-def prepare_remote(candidate, work, source=None):
-    from remote_exporter import ExporterBuild, default_exporter_build
-
-    # Validate the producer before copying, then validate the copy using the
-    # selected revision's launcher and its own dependency lock.
-    if source is None:
-        source = ExporterBuild(default_exporter_build())
-    exporter = candidate/'.local/remote-exporter'
-    shutil.copytree(source.directory, exporter, symlinks=True)
-    checked = json.loads(work.output(
-        ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py'), '--check-build', str(exporter)],
-        cwd=candidate, text=True))
-    if (checked['binary_sha256'] != source.binary_sha256
-            or checked['build_manifest_sha256'] != source.manifest_sha256):
-        raise ValueError('The selected remote exporter changed while staging')
-
+def prepare_remote(candidate, work, source=None, *, stock_capture=False):
     depot = ROOT/'.local/remote-debs'
     remote = candidate/'.local/remote'
     remote.mkdir()
@@ -482,6 +467,24 @@ def prepare_remote(candidate, work, source=None):
                     raise ValueError(f'Remote package differs from the selected revision lock: {name}')
             work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
     relocate_remote_audio(remote)
+    checker = ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py')]
+    if stock_capture:
+        checked = json.loads(work.output([*checker, '--check-stock-capture'], cwd=candidate, text=True))
+        return dict(capture='stock', exporter_sha256=checked['binary_sha256'],
+                    build_manifest_sha256=checked['build_manifest_sha256'])
+
+    from remote_exporter import ExporterBuild, default_exporter_build
+
+    # Validate the producer before copying, then validate the selected copy
+    # against its own revision's dependency lock.
+    if source is None:
+        source = ExporterBuild(default_exporter_build())
+    exporter = candidate/'.local/remote-exporter'
+    shutil.copytree(source.directory, exporter, symlinks=True)
+    checked = json.loads(work.output([*checker, '--check-build', str(exporter)], cwd=candidate, text=True))
+    if (checked['binary_sha256'] != source.binary_sha256
+            or checked['build_manifest_sha256'] != source.manifest_sha256):
+        raise ValueError('The selected remote exporter changed while staging')
     return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 
 
@@ -701,9 +704,11 @@ class Releases:
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
-              remote_exporter_build=None, work=None):
+              remote_exporter_build=None, with_stock_capture=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
+        if with_stock_capture and (not with_remote or remote_exporter_build is not None):
+            raise ValueError('--with-stock-capture requires --with-remote with the Debian capture runtime')
         exporter = None
         if remote_exporter_build is not None:
             if not with_remote:
@@ -722,6 +727,7 @@ class Releases:
             if (manifest['commit'] != commit or manifest['profile'] != profile
                     or ('remote' in manifest) != with_remote
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
+                    or (remote.get('capture') == 'stock') != with_stock_capture
                     or ('screencast' in manifest) != with_screen_cast
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
@@ -747,7 +753,8 @@ class Releases:
                 archive_revision(commit, candidate, work)
                 prepare_runtime(candidate, work)
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
-                remote = prepare_remote(candidate, work, exporter) if with_remote else None
+                remote = (prepare_remote(candidate, work, exporter, stock_capture=with_stock_capture)
+                          if with_remote else None)
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
                 screencast = prepare_screencast(candidate, work) if with_screen_cast else None
@@ -1180,7 +1187,13 @@ class Releases:
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
-            arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
+            if manifest['remote'].get('capture') == 'stock':
+                if '--remote-stock-capture' not in arguments:
+                    arguments = [*arguments, '--remote-stock-capture']
+            else:
+                if '--remote-stock-capture' in arguments:
+                    raise ValueError('Stage this version with --with-stock-capture before selecting stock capture')
+                arguments = [*arguments, '--remote-exporter-build', str(directory/'.local/remote-exporter')]
         if 'gtk3' in manifest and not any(option.split('=', 1)[0]=='--gtk3' for option in arguments):
             arguments = [*arguments, '--gtk3', 'luma']
         if 'chromium' in manifest and not any(option.split('=', 1)[0] == '--chromium-executable'
@@ -1205,6 +1218,8 @@ def main():
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
+    stage.add_argument('--with-stock-capture', action='store_true',
+                       help='stage Debian capture with Luma input instead of the legacy exporter')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
                        help='stage with a specific checked exporter build')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
@@ -1249,7 +1264,8 @@ def main():
                                         with_remote_video=args.with_remote_video,
                                         with_screen_cast=args.with_screen_cast,
                                         without_gtk3=args.without_gtk3,
-                                        remote_exporter_build=args.remote_exporter_build, work=work)
+                                        remote_exporter_build=args.remote_exporter_build,
+                                        with_stock_capture=args.with_stock_capture, work=work)
         elif args.command == 'export':
             work = BundleWork()
             with work.signals():

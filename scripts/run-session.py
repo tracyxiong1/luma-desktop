@@ -34,7 +34,7 @@ from orca_runtime import OrcaRuntime, ScreenReader
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
-from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
+from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, StockCapture, default_exporter_build
 from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
@@ -377,6 +377,8 @@ def session_options():
                              help="test-only 32-hex source with a parent supervisor, without exporter/gateway")
     parser.add_argument("--remote-exporter-build", type=Path,
                         help="locked exporter build; default: selected .local/remote-exporter-current, else .local/remote-exporter")
+    parser.add_argument("--remote-stock-capture", action="store_true",
+                        help="use upstream x11vnc for capture and the Luma controller for input")
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     parser.add_argument("--with-virtual-dual-output", action="store_true",
@@ -540,6 +542,8 @@ def launch_generation(parser, args, core_recovery=None):
         parser.error('--remote-input-source must be exactly 32 hexadecimal characters')
     if args.remote_exporter_build is not None and not args.with_remote:
         parser.error('--remote-exporter-build requires --with-remote')
+    if args.remote_stock_capture and (not args.with_remote or args.remote_exporter_build is not None):
+        parser.error('--remote-stock-capture requires --with-remote with the Debian capture runtime')
     if args.max_output_size is not None and args.with_remote:
         parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
     if args.with_virtual_dual_output and args.remote_input_source:
@@ -565,7 +569,8 @@ def launch_generation(parser, args, core_recovery=None):
                          'usr/lib/python3/dist-packages/websockify/__init__.py'):
             if not (ROOT / '.local/remote' / required).is_file():
                 raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
-        exporter_build = ExporterBuild(args.remote_exporter_build or default_exporter_build())
+        exporter_build = (StockCapture() if args.remote_stock_capture
+                          else ExporterBuild(args.remote_exporter_build or default_exporter_build()))
     ime_versions = {}
     if args.with_ime:
         expected = dict(line.split('\t') for line in (ROOT / 'dependencies/ime-host-packages.tsv').read_text().splitlines())
@@ -961,6 +966,10 @@ def launch_generation(parser, args, core_recovery=None):
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if args.remote_stock_capture:
+            compositor_env['LUMA_REMOTE_INPUT_DELIVERY'] = 'control'
+        elif args.remote_input_source is None:
+            compositor_env.pop('LUMA_REMOTE_INPUT_DELIVERY', None)
         if 'LUMA_COMPOSITOR_LOG' in os.environ:
             compositor_env['RUST_LOG'] = os.environ['LUMA_COMPOSITOR_LOG']
         if args.with_remote:
@@ -1453,8 +1462,15 @@ def launch_generation(parser, args, core_recovery=None):
                                       'MAX_KEYREPEAT', 'MODTWEAK_LOWEST', 'SET_DEFER',
                                       'LUMA_REMOTE_RECONNECT_TOKEN')}
             remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
-                                      LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1',
                                       LUMA_REMOTE_INPUT_SOURCE=next_source or source_epoch)
+            if args.remote_stock_capture:
+                capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos']
+            else:
+                remote_environment.update(LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
+                # Send updates immediately during recent input and retain the
+                # idle cadence. Keep the legacy exporter on its checked XKB path.
+                capture_options = ['-setdefer', '-1', '-clear_all',
+                                   '-xkb', '-noadd_keysyms', '-cursor_drag']
             exporter_generation += 1
             exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
                                '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
@@ -1462,15 +1478,9 @@ def launch_generation(parser, args, core_recovery=None):
                                '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
                                # Scheduling hints only; not measured end-to-end rates.
                                '-speeds', '0,100000,1',
-                               # Send captured updates immediately during x11vnc's
-                               # recent-input window. Keep its normal idle cadence.
-                               '-setdefer', '-1',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
                                # Accept large MIT-SHM changes, including full-window damage.
-                               '-xdamage', '-xd_area', '0', '-clear_all',
-                               # Auto-selection can prefer legacy translation for
-                               # a non-Latin map. The fenced exporter requires XKB.
-                               '-xkb', '-noadd_keysyms', '-cursor_drag', '-noremote'],
+                               '-xdamage', '-xd_area', '0', '-noremote', *capture_options],
                               f'remote-exporter-{exporter_generation}', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
             exporter_identity = exporter_build.verify_process(exporter, rfb_socket, next_source or source_epoch)
@@ -1486,6 +1496,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
+                              *(['--view-only-capture'] if args.remote_stock_capture else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),

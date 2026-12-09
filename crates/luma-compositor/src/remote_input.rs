@@ -6,6 +6,7 @@
 //! next lease by itself. There is deliberately no timeout or reset operation.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 const SOURCE_ENV: &str = "LUMA_REMOTE_INPUT_SOURCE";
 const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
@@ -66,6 +67,7 @@ struct Lease {
     previous_terminal: u64,
     expected_terminal: u64,
     pointer_mask: u8,
+    control_keycodes: HashMap<u32, u8>,
 }
 
 /// Bounded state for one source, at most one owner, and its last lease.
@@ -164,6 +166,14 @@ impl RemoteInput {
             .as_mut()
             .expect("authorized remote pointer event");
         std::mem::replace(&mut lease.pointer_mask, mask)
+    }
+
+    pub(crate) fn control_keycodes(&mut self) -> &mut HashMap<u32, u8> {
+        &mut self
+            .lease
+            .as_mut()
+            .expect("authorized remote key event")
+            .control_keycodes
     }
 
     pub(crate) fn layout_changes_enabled(&self) -> bool {
@@ -497,6 +507,7 @@ impl RemoteInput {
             previous_terminal,
             expected_terminal,
             pointer_mask: 0,
+            control_keycodes: HashMap::new(),
         });
         self.marker_down = false;
         self.phase = Phase::Active;

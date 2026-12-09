@@ -835,6 +835,7 @@ class Handler(ProxyRequestHandler):
                 target.settimeout(1)
                 target.connect(self.server.unix_target)
                 owner.verify_target(target)
+                control_input = owner.delivery == 'control'
                 # RFB starts with the server version. Closing the Unix stream
                 # before x11vnc sends it can abort protocol detection before
                 # the exporter registers the client that emits our terminal.
@@ -848,6 +849,8 @@ class Handler(ProxyRequestHandler):
                     if connection.stop.is_set() and not retirement_started:
                         owner.begin_retire(lease, stats['reason'])
                         retirement_started = True
+                        if control_input:
+                            break
                         poller.unregister(raw_socket)
                     ready = {fd for fd, _ in poller.poll(100)}
                     if raw_socket.fileno() in ready and not connection.stop.is_set():
@@ -861,7 +864,9 @@ class Handler(ProxyRequestHandler):
                             raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                             stats = proxy(self.request, target, lambda: connection.stop.is_set() or
                                           self.server.stopping.is_set() or not owner.pump_allowed(lease),
-                                          receipts=connection.receipts)
+                                          receipts=connection.receipts,
+                                          capture_input=(lambda events: owner.seat_input(lease, events))
+                                          if control_input else None)
                     else:
                         stats = {'reason': 'target_closed'}
                     break
@@ -1033,6 +1038,7 @@ def main():
     parser.add_argument('--source-epoch', required=True)
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
+    parser.add_argument('--view-only-capture', action='store_true')
     parser.add_argument('--listen-port', type=int, default=0)
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
@@ -1124,7 +1130,8 @@ def main():
     # distinct attribute so opening a connection never enables that facility.
     server.record_event = record
     server.input_owner = InputOwner(server.runtime, args.source_epoch, args.exporter_pid,
-                                    args.exporter_start_ticks, record)
+                                    args.exporter_start_ticks, record,
+                                    delivery='control' if args.view_only_capture else 'host')
     server.video = (RemoteVideo(ROOT, args.video_runtime, args.run / 'remote-video-registry.bin',
                                 args.video_address, args.video_client_address, turn, os.environ['DISPLAY'], args.video_window,
                                 server.input_owner, server.stopping, record)
