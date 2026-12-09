@@ -48,6 +48,23 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
 
 
+def chooser_entries(choices, content, file_identity, environment):
+    rows, fingerprints = [], {}
+    for choice in dict.fromkeys(choices):
+        desktop_id = choice+'.desktop'
+        try:
+            path = resolve_entry_path(desktop_id, environment)
+            entry = read_entry(desktop_id, path, environment, for_handlers=True) if path else None
+            if entry is None or (file_identity and entry.isolated):
+                continue
+            fingerprint, _, _ = entry_plan(entry, environment, content)
+        except (OSError, ValueError, ConfigError):
+            continue
+        rows.append(dict(name=entry.name, choice=choice))
+        fingerprints[choice] = fingerprint
+    return rows, fingerprints
+
+
 def scheme_handlers(scheme, environment):
     if scheme not in MANAGED_SCHEMES:
         raise ValueError('Unsupported managed link scheme')
@@ -165,11 +182,28 @@ class OpenURI:
         if message.member == 'UpdateChoices':
             handle, choices = message.body
             value = self.backend.active.get(handle)
-            if value and value['sender'] == message.sender and value.get('uri_choices') not in (None, choices):
-                # A pending selection is tied to the choices originally painted.
-                await self.backend.stop_request(value)
+            if value and value['sender'] == message.sender and not value['cancelled'] and 'offer' in value:
+                await self.update_choices(value, choices)
             return Message.new_method_return(message)
         return await self.choose(message)
+
+    async def update_choices(self, value, choices):
+        if len(choices) > MAX_CHOICES:
+            await self.backend.stop_request(value)
+            return
+        rows, fingerprints = chooser_entries(choices, value['content'], value['file_identity'], self.backend.environment)
+        previous = value['offer']
+        if rows == previous['choices'] and fingerprints == value['fingerprints']:
+            return
+        offer = dict(generation=previous['generation']+1, choices=rows)
+        value.update(offer=offer, fingerprints=fingerprints)
+        packet = json.dumps(offer).encode()
+        try:
+            if value['updates'].send(packet) == len(packet):
+                return
+        except OSError:
+            pass
+        await self.backend.stop_request(value)
 
     async def launch(self, sender, handle, desktop_id, uri, chosen, identities, reader):
         if len(identities) > 1:
@@ -294,60 +328,67 @@ class OpenURI:
         if identity is not None and identity.signature != FILE_IDENTITY:
             return Message.new_method_return(message, 'ua{sv}', [response, results])
         content = portal_content(uri.value, identity.value if identity is not None else None)
-        rows, fingerprints = [], {}
-        for choice in dict.fromkeys(choices):
-            desktop_id = choice+'.desktop'
-            try:
-                path = resolve_entry_path(desktop_id, backend.environment)
-                entry = read_entry(desktop_id, path, backend.environment, for_handlers=True) if path else None
-                if entry is None or (identity is not None and entry.isolated):
-                    continue
-                fingerprint, _, _ = entry_plan(entry, backend.environment, content)
-            except (OSError, ValueError, ConfigError):
-                continue
-            rows.append(dict(name=entry.name, choice=choice))
-            fingerprints[choice] = fingerprint
+        rows, fingerprints = chooser_entries(choices, content, identity is not None, backend.environment)
         if not rows:
             return Message.new_method_return(message, 'ua{sv}', [response, results])
 
-        value = dict(sender=message.sender, cancelled=False, uri_choices=choices)
+        updates, update_reader = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        updates.setblocking(False)
+        offer = dict(generation=0, choices=rows)
+        value = dict(sender=message.sender, cancelled=False, offer=offer, fingerprints=fingerprints,
+                     content=content, file_identity=identity is not None, updates=updates)
         backend.active[handle] = value
         backend.record()
         try:
             initial = options.get('last_choice')
-            request = dict(uri=uri.value, app_id=app_id, choices=rows, local_file=identity is not None,
+            request = dict(offer, uri=uri.value, app_id=app_id, local_file=identity is not None,
                            last_choice=initial.value if initial and initial.signature == 's' else '')
             server, wayland = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-            with server, wayland:
+            with server, wayland, update_reader:
                 await backend.screenshot.attach_application_chooser(server)
                 if value['cancelled']:
                     return Message.new_method_return(message, 'ua{sv}', [1, {}])
-                environment = dict(backend.environment, WAYLAND_SOCKET=str(wayland.fileno()))
+                environment = dict(backend.environment, WAYLAND_SOCKET=str(wayland.fileno()),
+                                   LUMA_CHOOSER_UPDATE_FD=str(update_reader.fileno()))
                 child = await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),
                     str(ROOT/'scripts/portal_uri_chooser.py'), stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE, env=environment, pass_fds=(wayland.fileno(),))
+                    stdout=asyncio.subprocess.PIPE, env=environment,
+                    pass_fds=(wayland.fileno(), update_reader.fileno()))
             value['process'] = child
             backend.record()
             if not value['cancelled']:
                 output, _ = await asyncio.wait_for(child.communicate(json.dumps(request).encode()+b'\n'), 90)
                 if not value['cancelled'] and child.returncode == 0:
-                    choice = json.loads(output)
+                    submitted = json.loads(output)
+                    choice = submitted['choice']
                     if choice is None:
                         response = 1
-                    elif choice in fingerprints and await backend.authorized(message) and not value['cancelled']:
-                        self.reap_approvals()
-                        if len(self.approved) < MAX_CHOICES:
-                            self.approved[(message.sender, handle)] = (
-                                time.monotonic()+8, choice+'.desktop', content, fingerprints[choice])
-                            response, results = 0, {'choice': Variant('s', choice)}
+                    elif await backend.authorized(message) and not value['cancelled']:
+                        response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:
                 response = 1
         finally:
+            updates.close()
+            update_reader.close()
             if (process := value.get('process')) is not None and process.returncode is None:
                 await backend.stop_request(value)
             backend.active.pop(handle, None)
             backend.record()
         return Message.new_method_return(message, 'ua{sv}', [response, results])
+
+    def confirm_choice(self, sender, handle, submitted, value):
+        choice = submitted['choice']
+        expected = value['fingerprints'].get(choice)
+        if submitted['generation'] != value['offer']['generation'] or expected is None:
+            return 1, {}
+        _, current = chooser_entries([choice], value['content'], value['file_identity'], self.backend.environment)
+        if current.get(choice) != expected:
+            return 1, {}
+        self.reap_approvals()
+        if len(self.approved) >= MAX_CHOICES:
+            return 2, {}
+        self.approved[(sender, handle)] = (time.monotonic()+8, choice+'.desktop', value['content'], expected)
+        return 0, {'choice': Variant('s', choice)}
 
     def close(self):
         self.channel.close()

@@ -3,6 +3,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 
 from filename_jump import find_name_prefix
@@ -19,7 +20,7 @@ def main():
     request = json.loads(raw)
     preload_python_gui()
 
-    from PySide6.QtCore import QObject, QUrl, Slot
+    from PySide6.QtCore import QObject, Property, QSocketNotifier, QUrl, Signal, Slot
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from appearance import Appearance
@@ -28,21 +29,49 @@ def main():
     app = QGuiApplication(sys.argv)
     app.setApplicationName('Luma Open Link')
     app.setDesktopFileName('org.luma.OpenLink')
-    choices = request['choices']
+    updates = socket.socket(fileno=int(os.environ.pop('LUMA_CHOOSER_UPDATE_FD')))
+    updates.setblocking(False)
 
     class Review(QObject):
+        offerChanged = Signal()
+        offer = request
         choice = None
+
+        @Property(int, notify=offerChanged)
+        def generation(self):
+            return self.offer['generation']
+
+        @Slot(result='QVariantList')
+        def rows(self):
+            return self.offer['choices']
+
+        @Slot()
+        def updateOffer(self):
+            try:
+                packet = updates.recv(262145)
+            except BlockingIOError:
+                return
+            if not packet or len(packet) > 262144:
+                app.exit(2)
+                return
+            offer = json.loads(packet)
+            if offer['generation'] > self.generation:
+                self.offer = offer
+                self.offerChanged.emit()
 
         @Slot(str, int, bool, result=int)
         def findChoice(self, prefix, current, include_current):
-            return find_name_prefix(choices, prefix, current, include_current)
+            return find_name_prefix(self.offer['choices'], prefix, current, include_current)
 
         @Slot(int)
         def finish(self, index):
+            choices = self.offer['choices']
             self.choice = choices[index]['choice'] if 0 <= index < len(choices) else None
             app.quit()
 
     review, appearance = Review(), Appearance(app)
+    notifier = QSocketNotifier(updates.fileno(), QSocketNotifier.Type.Read, review)
+    notifier.activated.connect(review.updateOffer)
     outputs = OutputObserver(app)
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
@@ -52,15 +81,16 @@ def main():
     context.setContextProperty('targetUri', request['uri'])
     context.setContextProperty('localFile', request['local_file'])
     context.setContextProperty('requestingApplication', request['app_id'])
-    context.setContextProperty('applications', choices)
-    context.setContextProperty('initialChoice', next((i for i, row in enumerate(choices)
+    context.setContextProperty('initialChoice', next((i for i, row in enumerate(request['choices'])
                                                        if row['choice'] == request['last_choice']), 0))
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal/OpenLink.qml')))
     if not engine.rootObjects():
         return 2
     outputs.show_fitted_window(engine.rootObjects()[0])
     status = app.exec()
-    print(json.dumps(review.choice), flush=True)
+    notifier.setEnabled(False)
+    updates.close()
+    print(json.dumps(dict(choice=review.choice, generation=review.generation)), flush=True)
     return status
 
 

@@ -35,22 +35,28 @@ PROBE = ROOT/'tests/clients/portal_uri_probe.py'
 INTERFACE = 'org.freedesktop.portal.OpenURI'
 CHOOSER = 'org.luma.OpenLink'
 MAILTO = 'x-scheme-handler/mailto'
+HTTPS = 'x-scheme-handler/https'
+
+
+def install_handler(profile, base, app_id, supported, product=ROOT):
+    entry = install_fixture_entry(profile/'data', app_id+'.desktop', 'URI Handler '+app_id[-1],
+        [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, base/'opened.jsonl'],
+        visible=True, app_ids=(app_id,), mime_types=supported)
+    lines = entry.read_text().splitlines()
+    entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
+    return entry
 
 
 def install(profile, base, web_default=False, *, product=ROOT):
     SessionProfile(profile).close()
     data = profile/'data'
     members = (APP_A, APP_B, APP_C) if web_default else (APP_A, APP_B)
-    https = 'x-scheme-handler/https'
+    https = HTTPS
     http = 'x-scheme-handler/http'
     schemes = (http, https) if web_default else (https,)
     for app_id in members:
         supported = (*schemes, MAILTO) if web_default and app_id != APP_B else schemes
-        entry = install_fixture_entry(data, app_id+'.desktop', 'URI Handler '+app_id[-1],
-            [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, base/'opened.jsonl'],
-            visible=True, app_ids=(app_id,), mime_types=supported)
-        lines = entry.read_text().splitlines()
-        entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
+        install_handler(profile, base, app_id, supported, product)
     broken = base/'broken-handler'
     broken.write_text('#!/no-such-interpreter\n')
     broken.chmod(0o700)
@@ -262,7 +268,7 @@ def clear_link_defaults(settings, base, opened, record):
 
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
-                   scheme_lookup=False, upstream_evidence=None):
+                   scheme_lookup=False, upstream_evidence=None, live_choices=False):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -327,6 +333,103 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         finally:
             access.close()
 
+    def open_bounds(access, window):
+        dialog_x, dialog_y, _, _ = access.node('Open Link With')['rect']
+        x, y, width, height = access.node('Open', 'push button')['rect']
+        return (x - dialog_x + window['x'] - window['geometry_offset']['x'],
+                y - dialog_y + window['y'] - window['geometry_offset']['y'], width, height)
+
+    @contextmanager
+    def held_open(access, window):
+        def pixel(point):
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return frame.getpixel(point)
+
+        bounds = open_bounds(access, window)
+        x, y, width, height = bounds
+        point = x + width // 4, y + height - 6
+        idle = pixel(point)
+        desk.send('mousemove', *point, 'mousedown', 1)
+        try:
+            pressed = wait(lambda: current if (current := pixel(point)) != idle else None,
+                           'the original Open button shows its pressed color')
+            yield dict(before=bounds, point=point, idle=idle, pressed=pressed)
+        finally:
+            desk.send('mouseup', 1)
+
+    async def refresh_choices():
+        profile = base/'profile'
+        applications = profile/'data/applications'
+
+        def associate(mime, *members):
+            for path, section in ((applications/'mimeinfo.cache', 'MIME Cache'),
+                                  (profile/'config/mimeapps.list', 'Added Associations')):
+                config = ConfigParser()
+                config.read(path)
+                config[section][mime] = ''.join(f'{app}.desktop;' for app in members)
+                temporary = path.with_suffix('.new')
+                with temporary.open('w') as stream:
+                    config.write(stream, space_around_delimiters=False)
+                temporary.replace(path)
+
+        uri = 'https://example.invalid/live-choices?q=first%20and%20last#keep'
+        handle = await open_uri(uri, ask=True)
+        window = wait(lambda: desk.window(CHOOSER), 'original chooser mapped')
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            pid = chooser_pid(handle)
+            access.request('retarget', pid=pid)
+            access.press('URI Handler B', 'list item')
+            access.node('URI Handler B', 'list item', selected=True)
+            assert not access.find('URI Handler C', 'list item') and not opened()
+            with held_open(access, window):
+                associate(HTTPS, APP_A, APP_B, APP_C)
+                install_handler(profile, base, APP_C, (HTTPS,))
+                access.node('URI Handler C', 'list item')
+                access.node('URI Handler B', 'list item', selected=True)
+            await asyncio.sleep(.35)
+            assert desk.window(CHOOSER)['id'] == window['id'] and chooser_pid(handle) == pid and not opened()
+            record('addition refreshes the original chooser, preserves selection by desktop ID and withdraws a held click')
+
+            associate(HTTPS, APP_A, APP_C)
+            (applications/(APP_B+'.desktop')).unlink()
+            wait(lambda: access.find('URI Handler B', 'list item') is None, 'removed handler no longer shown')
+            access.node('Cancel', 'push button', focused=True)
+            assert 'enabled' not in access.node('Open', 'push button')['states']
+            assert desk.window(CHOOSER)['id'] == window['id'] and chooser_pid(handle) == pid and not opened()
+            record('removal clears only the retired selection and keeps the same chooser open with Open disabled')
+        finally:
+            access.close()
+        choose(handle, window, 'URI Handler C')
+        assert await response(handle) == [0, {}]
+        recipient(APP_C, uri)
+        assert len(opened()) == 1
+        record('a fresh confirmation opens the exact URI once in the newly registered Wayland application')
+
+        # A fixture-only scheme has no installed browser as a fallback.
+        fixture_mime = 'x-scheme-handler/luma-live-choices'
+        associate(fixture_mime, APP_A, APP_C)
+        for app_id in (APP_A, APP_C):
+            install_handler(profile, base, app_id, (HTTPS, fixture_mime))
+        handle = await open_uri('luma-live-choices://fixture/no-current-handlers', ask=True)
+        window = wait(lambda: desk.window(CHOOSER), 'second chooser mapped')
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            access.request('retarget', pid=chooser_pid(handle))
+            access.node('URI Handler C', 'list item')
+            associate(fixture_mime)
+            for app_id in (APP_A, APP_C):
+                (applications/(app_id+'.desktop')).unlink()
+            access.node('No applications available')
+            assert 'enabled' not in access.node('Open', 'push button')['states']
+            assert desk.window(CHOOSER)['id'] == window['id']
+            desk.send('key', 'Escape')
+            assert await response(handle) == [1, {}]
+            assert len(opened()) == 1
+            record('an empty offer explains the missing applications and can still be dismissed normally')
+        finally:
+            access.close()
+
     async def compact():
         def resize(width, height):
             # Resize only the private Xvfb host window. The remote viewer's minimum is wider.
@@ -354,30 +457,6 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             for axis, size in (('x', 'width'), ('y', 'height')):
                 assert area[axis] <= window[axis] < window[axis]+window[size] <= area[axis]+area[size], value
             return window
-
-        @contextmanager
-        def held_open(access, window):
-            def pixel(point):
-                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                return frame.getpixel(point)
-
-            bounds = open_bounds(access, window)
-            x, y, width, height = bounds
-            point = x + width // 4, y + height - 6
-            idle = pixel(point)
-            desk.send('mousemove', *point, 'mousedown', 1)
-            try:
-                pressed = wait(lambda: current if (current := pixel(point)) != idle else None,
-                               'the original Open button shows its pressed color')
-                yield dict(before=bounds, point=point, idle=idle, pressed=pressed)
-            finally:
-                desk.send('mouseup', 1)
-
-        def open_bounds(access, window):
-            dialog_x, dialog_y, _, _ = access.node('Open Link With')['rect']
-            x, y, width, height = access.node('Open', 'push button')['rect']
-            return (x - dialog_x + window['x'] - window['geometry_offset']['x'],
-                    y - dialog_y + window['y'] - window['geometry_offset']['y'], width, height)
 
         guarded_uri = 'https://example.invalid/moved-open'
         handle = await open_uri(guarded_uri, ask=True)
@@ -508,6 +587,9 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         record('Space on the initially focused Cancel button closes the compact chooser without opening the link')
 
     try:
+        if live_choices:
+            await refresh_choices()
+            return
         if compact_geometry is not None:
             await compact()
             return
@@ -641,16 +723,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--sandbox', action='store_true')
-    parser.add_argument('--upstream-portal', action='store_true',
-                        help='run stock Portal and record launch ownership and failure-response differences')
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--upstream-portal', action='store_true',
+                         help='run stock Portal and record launch ownership and failure-response differences')
+    runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
+    scope.add_argument('--live-choices', action='store_true',
+                       help='check live handler registration with the stock Portal 1.22.1')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.upstream_portal and (args.installed_bundle or args.compact):
         parser.error('--upstream-portal requires a workspace run outside the compact chooser check')
+    if args.live_choices and not args.upstream_portal_version:
+        parser.error('--live-choices requires --upstream-portal-version')
+    if args.upstream_portal_version and (not args.live_choices or args.installed_bundle or args.sandbox):
+        parser.error('--upstream-portal-version requires a workspace run with --live-choices and without --sandbox')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
@@ -666,10 +756,16 @@ def main():
              'portal/ConsentButton.qml', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
-             'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py',
-             'dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
+             'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py')
+    if not args.upstream_portal_version:
+        names += ('dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
     inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
-    inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
+    if args.upstream_portal_version:
+        from portal_upstream_runtime import LOCK
+
+        inputs.append(LOCK)
+    else:
+        inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
     if args.web_default:
         inputs.extend(ROOT/name for name in (
             'settings/Displays.qml', 'settings/DefaultApplications.qml', 'settings/default_applications.py',
@@ -679,7 +775,7 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
     compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
-    upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal else None
+    upstream = result.setdefault('upstream', dict(deliveries=[])) if args.upstream_portal or args.upstream_portal_version else None
     def record(note):
         result['checks'].append(note)
         print(note, flush=True)
@@ -700,7 +796,9 @@ def main():
             }
         else:
             extra_args.extend(('--profile', args.profile))
-        if upstream is not None:
+        if args.upstream_portal_version:
+            extra_args.extend(('--upstream-portal-version', args.upstream_portal_version))
+        elif args.upstream_portal:
             extra_args.append('--with-upstream-portal')
         install(profile, base, args.web_default, product=product)
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
@@ -710,7 +808,12 @@ def main():
                 proof['verify_compositor'](session, product, bundle)
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
             elif upstream is not None:
-                executable = Path('/proc', str(session['portal_frontend_pid']), 'exe')
+                executable = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
+                if args.upstream_portal_version:
+                    from portal_upstream_runtime import verify as verify_upstream
+
+                    assert executable == verify_upstream()/'libexec/xdg-desktop-portal'
+                    upstream['version'] = args.upstream_portal_version
                 with executable.open('rb') as binary:
                     result['frontend_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
             with ControlClient(session['runtime']) as control:
@@ -724,7 +827,7 @@ def main():
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
                                              args.web_default, compact_geometry,
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
-                                             upstream_evidence=upstream))
+                                             upstream_evidence=upstream, live_choices=args.live_choices))
                     finally:
                         if sandbox:
                             sandbox.close()
@@ -739,7 +842,7 @@ def main():
             assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
             result['sealed_after_run'] = True
             record('the real OpenURI frontend and compositor use the selected sealed bundle')
-        if upstream is None:
+        if upstream is None or args.live_choices:
             result['passed'] = True
         else:
             upstream['behavior_checks_completed'] = True

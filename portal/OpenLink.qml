@@ -23,7 +23,23 @@ ApplicationWindow {
         canFullscreen: false
     }
 
-    Component.onCompleted: cancelButton.forceActiveFocus()
+    Component.onCompleted: {
+        choices.model = review.rows()
+        choices.currentIndex = initialChoice
+        cancelButton.forceActiveFocus()
+    }
+    Connections {
+        target: review
+        function onOfferChanged() {
+            const row = choices.model[choices.currentIndex]
+            const selected = row ? row.choice : ""
+            const updated = review.rows()
+            choices.model = updated
+            choices.currentIndex = updated.findIndex(item => item.choice === selected)
+            if (choices.currentIndex < 0)
+                cancelButton.forceActiveFocus()
+        }
+    }
     Shortcut { sequence: "Escape"; onActivated: review.finish(-1) }
 
     function buttonBounds(button) {
@@ -78,14 +94,19 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.preferredWidth: root.shortWindow ? body.width / 2 : -1
             clip: true
-            model: applications
-            currentIndex: initialChoice
+            model: []
             focus: true
             activeFocusOnTab: true
             keyNavigationEnabled: true
             Accessible.role: Accessible.List
             Accessible.name: qsTr("Applications")
             Accessible.description: qsTr("Type an application name to select it. Move to Open to confirm.")
+            Label {
+                anchors.centerIn: parent
+                visible: choices.count === 0
+                text: qsTr("No applications available")
+                color: theme.tokens.colors.muted
+            }
             Luma.NameJump {
                 id: choiceJump
                 available: root.active && choices.activeFocus && choices.count > 0
@@ -165,6 +186,7 @@ ApplicationWindow {
                 enabled: choices.currentIndex >= 0
                 pointerBounds: root.buttonBounds(openButton)
                 pointerChoice: choices.currentIndex
+                decisionRevision: review ? review.generation : 0
                 onActivated: review.finish(choices.currentIndex)
             }
         }

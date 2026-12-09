@@ -8,6 +8,7 @@ Item {
     property int pressedKey: 0
     property rect pointerBounds: Qt.rect(x, y, width, height)
     property int pointerChoice: -1
+    property int decisionRevision: 0
     property bool pointerArmed: false
     signal activated()
     implicitWidth: caption.implicitWidth + 26
@@ -20,6 +21,10 @@ Item {
     onActiveFocusChanged: { if (!activeFocus) pressedKey = 0 }
     onPointerBoundsChanged: pointerArmed = false
     onPointerChoiceChanged: pointerArmed = false
+    onDecisionRevisionChanged: {
+        pointerArmed = false
+        pressedKey = 0
+    }
     onEnabledChanged: if (!enabled) pointerArmed = false
     Keys.onPressed: event => {
         if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
