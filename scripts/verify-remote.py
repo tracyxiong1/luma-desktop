@@ -30,7 +30,8 @@ from PIL import Image, ImageChops
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 from browser_fixture import (
-    apply_short_preview_size, focus_window_menu_action, return_from_window_menu, scroll_toolbar_with_wheel,
+    apply_short_preview_size, chromium_profile, focus_window_menu_action, return_from_window_menu,
+    scroll_toolbar_with_wheel,
 )
 from capture import capture
 from control_client import ControlClient
@@ -128,6 +129,7 @@ session = browser = None
 browser_display_process = None
 browser_display_lease = None
 browser_processes = []
+browser_profiles = ExitStack()
 fault_proxy = None
 suspended_exporter = None
 lease_watchers = []
@@ -459,8 +461,8 @@ try:
         # Playwright's normal launch enables focus emulation on its own CDP
         # session, hiding real blur even from a second CDP session. Attach to
         # our own new Chromium with no_defaults to test actual browser focus.
-        profile = run / f'browser-profile-{len(browser_processes)}'
         with acquire_owned_resource(), (run / f'browser-{len(browser_processes)}.log').open('wb') as log:
+            profile = browser_profiles.enter_context(chromium_profile(run / f'browser-profile-{len(browser_processes)}'))
             child = subprocess.Popen([str(viewer_executable), '--ozone-platform=x11', '--disable-gpu',
                                       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                                       '--disable-component-update', '--password-store=basic',
@@ -3445,6 +3447,11 @@ finally:
             result.update(passed=False, proxy_cleanup_error=str(error))
     for child in browser_processes:
         retire_process_group(child)
+    try:
+        browser_profiles.close()
+    except OSError as error:
+        result.update(passed=False, browser_profile_cleanup_error=str(error))
+    result['browser_profiles_removed'] = 'browser_profile_cleanup_error' not in result
     if browser_display_process:
         retire_process_group(browser_display_process)
     if browser_display_lease:
@@ -3474,6 +3481,7 @@ finally:
         owned_pids += current['remote_pids']
         details = {'runtime_removed': not Path(session['runtime']).exists(),
                    'credential_removed': not (run / 'remote-url').exists(), 'port_closed': port_closed,
+                   'browser_profiles_removed': result['browser_profiles_removed'],
                    'owned_processes_gone': all(not Path(f'/proc/{pid}').exists() for pid in owned_pids)}
         result['cleanup_details'] = details
         result['session_exit_code'] = process.returncode
@@ -3483,7 +3491,8 @@ finally:
             result['passed'] = False
     elif interrupted is not None:
         details = {'launcher_exited': process is None or process.poll() is not None,
-                   'credential_removed': not (run / 'remote-url').exists()}
+                   'credential_removed': not (run / 'remote-url').exists(),
+                   'browser_profiles_removed': result['browser_profiles_removed']}
         result.update(cleanup_details=details, cleanup=all(details.values()))
     if interrupted is not None:
         result.update(passed=False, status='interrupted', interrupted=signal.Signals(interrupted).name)

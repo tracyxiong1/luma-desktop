@@ -201,10 +201,11 @@ def main():
                     w = wait(lambda: next((w for w in control.state()['state']['windows']
                                            if w['pid'] == manifest['demo_pid'] and w['buffer']), None),
                              'concurrent Notes mapped')
-                    assert control.request('activate', window=w['id'])['status'] == 'accepted'
                 env = dict(os.environ, DISPLAY=manifest['display'], XAUTHORITY=manifest['xauthority'])
+                host = str(manifest['host_window'])
                 text = f'lease-{iteration}-{index}'
-                subprocess.run(['xdotool', 'windowfocus', '--sync', str(manifest['host_window']),
+                subprocess.run(['xdotool', 'windowfocus', '--sync', host, 'mousemove', '--window', host,
+                                str(w['x'] + 100), str(w['y'] + 180), 'click', '1',
                                 'type', '--delay', '10', text], env=env, check=True, capture_output=True)
                 wait(lambda: json.loads((directory / 'qt-ime.json').read_text())['text'] == text, 'independent native input')
             for item in group:
@@ -215,14 +216,17 @@ def main():
         batch = [start_worker('browser', run / f'browser-{index}') for index in range(2)]
         ready = [read_json(child, timeout=40) for child in batch]
         assert ready[0]['display'] != ready[1]['display']
+        profiles = [run / f'browser-{index}/browser-profile' for index in range(len(batch))]
+        assert all((profile / 'DevToolsActivePort').is_file() for profile in profiles)
         for child in batch:
             child.communicate(b'stop\n', timeout=15)
             assert child.returncode == 0
+        assert all(not profile.exists() for profile in profiles)
         for detail in ready:
             assert all(not Path(f'/proc/{pid}').exists() for pid in detail['pids'])
             with DisplayLease(detail['display'], detail['display'] + 1):
                 pass
-        record('two real Chromium fixtures start concurrently and release display leases', browsers=ready)
+        record('two real Chromium fixtures release their display leases and temporary profiles', browsers=ready)
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=f'{type(error).__name__}: {error}', traceback=traceback.format_exc())

@@ -1,8 +1,10 @@
 """Owned browsers on a separate authenticated Xvfb for measurements."""
+from contextlib import ExitStack, contextmanager
 import ctypes
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import subprocess
 import time
@@ -432,6 +434,25 @@ def scroll_toolbar_with_wheel(page):
     return {'scroll_end': end, 'desktop': viewport}
 
 
+@contextmanager
+def chromium_profile(path):
+    """Create a private disposable profile without adopting an existing directory."""
+    path = path.absolute()
+    path.mkdir(mode=0o700)
+    identity = path.lstat()
+    try:
+        yield path
+    finally:
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            current = None
+        if current is not None:
+            if not os.path.samestat(identity, current):
+                raise OSError(f'Refusing to remove a replaced browser profile: {path}')
+            shutil.rmtree(path)
+
+
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
                  firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1,
@@ -439,6 +460,7 @@ class BrowserFixture:
         self.children = []
         self.browser = None
         self.display_lease = None
+        self.profiles = ExitStack()
         try:
             self.display_lease = DisplayLease(300, 400)
             display = self.display_lease.number
@@ -464,7 +486,7 @@ class BrowserFixture:
                         device_scale_factor=device_scale_factor, accept_downloads=True)
                 self.page = context.new_page()
                 return
-            profile = run / 'browser-profile'
+            profile = self.profiles.enter_context(chromium_profile(run / 'browser-profile'))
             with (run / 'browser.log').open('wb') as log:
                 self.children.append(subprocess.Popen([
                     str(chromium_executable or '/usr/bin/chromium'), '--ozone-platform=x11', '--disable-gpu', '--no-first-run',
@@ -553,3 +575,4 @@ class BrowserFixture:
         if self.display_lease:
             self.display_lease.close()
             self.display_lease = None
+        self.profiles.close()
