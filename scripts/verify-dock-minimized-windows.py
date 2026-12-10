@@ -27,7 +27,7 @@ SETTINGS = 'org.luma.Settings'
 
 
 def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False,
-             minimize_application=False, restore_application=False, move_application_here=False):
+             minimize_application=False, restore_application=False, move_operation=None):
     minimize_application |= restore_application
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
@@ -60,11 +60,12 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     def menu(w, operation):
         return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
 
-    def application_action(w, operation):
+    def scoped_action(w, operation):
         result = activate_window_menu(desk.control, desk.run, w['id'], desk.send,
                                       operation=operation, pointer=not desk.remote)
         reply = result['window_action']
-        assert reply['action_state'] == 'applied' and reply['application'] == str(w['application']), reply
+        assert reply['action_state'] == 'applied', reply
+        assert reply.get('application') == (None if operation == 'move_window_here' else str(w['application'])), reply
         return reply
 
     def minimize(w):
@@ -184,9 +185,10 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
         wait(lambda: window(second['id'])['workspace'] == destination and spaces()['active'] == origin,
              'the second Notes window moves to the other workspace without following it')
-        if not move_application_here:
+        if move_operation is None:
             switch_workspace('Right', destination)
-    if move_application_here:
+    if move_operation:
+        move_one = move_operation == 'move_window_here'
         other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
                                    and w['mapped'] and w['buffer']), None), 'the separate XWayland application')
         menu(second, 'activate')
@@ -210,30 +212,44 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
             originals = [window(w['id']) for w in (first, second, third, other)]
             assert spaces()['active'] == origin and originals[1]['workspace'] == destination
             assert originals[0]['minimized'] and originals[1]['minimized'] == minimized
-            assert originals[2]['minimized'] and originals[2]['workspace'] == (origin if minimized else destination)
-            reply = application_action(originals[1], 'move_application_here')
+            assert originals[2]['minimized'] and originals[2]['workspace'] == (origin if minimized and not move_one else destination)
+            reply = scoped_action(originals[1], move_operation)
             assert reply['workspace'] == origin, reply
-            wait(lambda: all(window(w['id'])['workspace'] == origin for w in (second, third))
-                 and window(other['id'])['active'],
-                 'both windows belong to the current desktop and the previous application keeps focus')
-            for original in originals:
+            expected_workspaces = (origin, origin, destination if move_one else origin, origin)
+            wait(lambda: window(second['id'])['workspace'] == origin and window(other['id'])['active'],
+                 'the selected window moves here and the previous application keeps focus')
+            for original, workspace in zip(originals, expected_workspaces, strict=True):
                 current = window(original['id'])
-                assert current['workspace'] == origin and all(current[key] == original[key] for key in
+                assert current['workspace'] == workspace and all(current[key] == original[key] for key in
                     ('pid', 'window_generation', 'application', 'x', 'y', 'width', 'height', 'minimized'))
             assert window(second['id'])['visible'] == (not minimized)
             assert spaces()['active'] == origin and not any(window(w['id'])['visible'] for w in (first, third))
             NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
             NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
             NOTES.note_state(desk.run, third, 'Third dock draft', dirty=True, slot=3)
-            record('Move All Windows Here preserves original windows, drafts, layout and focus',
-                   moved=[w['id'] for w in originals if w['workspace'] != origin],
+            record('the original move keeps the window layout, drafts and current focus',
+                   moved=[w['id'] for w, t in zip(originals, expected_workspaces, strict=True) if w['workspace'] != t],
                    second_minimized=minimized, destination=origin, reply=reply)
-        read_menu, _, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
-        controls = wait(lambda: (popup := read_menu()) and popup['state_controls'], 'the gathered application menu renders its actions')
+        read_menu, opened, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
+        for _ in opened['items']:
+            selected = wait(lambda: next((item for item in read_menu()['items'] if item['focused']), None),
+                            'a row in the original menu takes focus')['window']
+            if window(int(selected))['workspace'] == origin:
+                break
+            desk.send('key', 'Down')
+            wait(lambda: any(item['focused'] and item['window'] != selected for item in read_menu()['items']),
+                 'focus moves to another original window')
+        else:
+            raise AssertionError('A window on this desktop should be reachable')
+        controls = wait(lambda: (popup := read_menu()) and popup['state_controls']
+                        and all(c['window'] == selected for c in popup['state_controls']) and popup['state_controls'],
+                        'the selected window action grid renders')
         assert any(c['visible'] for c in controls)
-        assert not any(c['operation'] == 'move_application_here' and c['visible'] for c in controls)
+        assert not any(c['operation'] == move_operation and c['visible'] for c in controls)
+        if move_one:
+            assert any(c['operation'] == 'move_application_here' and c['visible'] for c in controls)
         desk.send('key', 'Escape')
-        record('the gather action disappears once all original windows are already on this desktop')
+        record('the completed move disappears for the scope already on this desktop')
         return
     if minimize_application:
         first, second = (window(w['id']) for w in (first, second))
@@ -242,7 +258,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         previous_desktop = spaces()['active']
         assert not other['minimized'] and not first['minimized'] and not second['minimized']
         def minimize_both(anchor):
-            application_action(anchor, 'minimize_application')
+            scoped_action(anchor, 'minimize_application')
             wait(lambda: all((row := window(w['id'])) and row['minimized'] and not row['visible']
                              for w in (first, second)), 'one Dock action minimizes both original Notes windows')
 
@@ -257,7 +273,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
                 switch_workspace('Left', origin)
             menu(other, 'activate')
             desktop = spaces()['active']
-            application_action(first, 'restore_application')
+            scoped_action(first, 'restore_application')
             wait(lambda: all((row := window(w['id'])) and not row['minimized'] and not row['restoring']
                              for w in (first, second)), 'both original windows leave the minimized state')
             for original in (first, second):
@@ -460,13 +476,17 @@ def main():
     parser.add_argument('--minimize-order', action='store_true')
     parser.add_argument('--minimize-application', action='store_true')
     parser.add_argument('--restore-application', action='store_true')
-    parser.add_argument('--move-application-here', action='store_true')
+    move = parser.add_mutually_exclusive_group()
+    move.add_argument('--move-application-here', action='store_true')
+    move.add_argument('--move-window-here', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.move_application_here:
+    move_operation = None
+    if args.move_application_here or args.move_window_here:
         if args.minimize_application or args.restore_application or args.minimize_order or args.card_menu:
-            parser.error('--move-application-here uses a separate cross-desktop scenario')
+            parser.error('workspace moves use a separate cross-desktop scenario')
         args.cross_workspace = True
+        move_operation = 'move_window_here' if args.move_window_here else 'move_application_here'
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
@@ -474,6 +494,7 @@ def main():
                   cross_workspace=args.cross_workspace, minimize_order=args.minimize_order,
                   minimize_application=args.minimize_application, restore_application=args.restore_application,
                   move_application_here=args.move_application_here,
+                  move_window_here=args.move_window_here,
                   checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
@@ -501,7 +522,7 @@ def main():
                 try:
                     exercise(SESSION.Desktop(run, session, control, remote), preference, record,
                              args.card_menu, args.cross_workspace, args.minimize_order,
-                             args.minimize_application, args.restore_application, args.move_application_here)
+                             args.minimize_application, args.restore_application, move_operation)
                 finally:
                     if remote:
                         remote.close(control)

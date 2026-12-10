@@ -104,6 +104,7 @@ enum WindowOperation {
     Minimize,
     MinimizeApplication(u64),
     RestoreApplication(u64),
+    MoveWindowHere(u64),
     MoveApplicationHere {
         application: u64,
         workspace: u64,
@@ -136,6 +137,9 @@ impl WindowOperation {
             }
             (Some("restore_application"), Some(app), None, None) => {
                 return Ok(Self::RestoreApplication(decimal(app)?));
+            }
+            (Some("move_window_here"), None, None, Some(workspace)) => {
+                return Ok(Self::MoveWindowHere(decimal(workspace)?));
             }
             (Some("move_application_here"), Some(app), None, Some(workspace)) => {
                 return Ok(Self::MoveApplicationHere {
@@ -201,8 +205,9 @@ impl WindowOperation {
             Self::ArrangePair { .. }
             | Self::MinimizeApplication(_)
             | Self::RestoreApplication(_)
+            | Self::MoveWindowHere(_)
             | Self::MoveApplicationHere { .. } => {
-                unreachable!("group operations use multiple window targets")
+                unreachable!("window group and workspace operations have their own handlers")
             }
         }
     }
@@ -1094,7 +1099,9 @@ impl Luma {
                     }
                 }
                 if let Action::SetWindowState {
-                    operation: WindowOperation::MoveApplicationHere { workspace, .. },
+                    operation:
+                        WindowOperation::MoveWindowHere(workspace)
+                        | WindowOperation::MoveApplicationHere { workspace, .. },
                     ..
                 } = action
                 {
@@ -1417,6 +1424,15 @@ impl Luma {
                 WindowOperation::RestoreApplication(application) => {
                     self.restore_application_windows(*application)
                 }
+                WindowOperation::MoveWindowHere(workspace) => {
+                    if !self.on_current_workspace(window)
+                        && self.move_window_workspace(window, *workspace)
+                    {
+                        ActionState::Applied
+                    } else {
+                        ActionState::Failed
+                    }
+                }
                 WindowOperation::MoveApplicationHere {
                     application,
                     workspace,
@@ -1640,6 +1656,30 @@ mod tests {
         value["action"] = action;
         value["action"]["operation"] = json!("restore_application");
         assert!(Request::parse(&value).is_err());
+    }
+    #[test]
+    fn move_window_here_requires_the_original_window_and_workspace_only() {
+        let mut value = request();
+        let action = json!({"type":"set_window_state", "window":"2", "operation":"move_window_here",
+                           "workspace":"9007199254740993"});
+        value["action"] = action.clone();
+        assert_eq!(
+            Request::parse(&value).unwrap().action,
+            Action::SetWindowState {
+                window: 2,
+                operation: WindowOperation::MoveWindowHere(9007199254740993),
+            }
+        );
+        for field in ["window", "workspace"] {
+            value["action"].as_object_mut().unwrap().remove(field);
+            assert!(Request::parse(&value).is_err());
+            value["action"] = action.clone();
+        }
+        for field in ["application", "companion"] {
+            value["action"][field] = json!("4");
+            assert!(Request::parse(&value).is_err());
+            value["action"] = action.clone();
+        }
     }
     #[test]
     fn lock_session_requires_a_popup_for_every_supported_actor() {

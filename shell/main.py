@@ -1104,6 +1104,8 @@ class Desktop(QObject):
                     operations.append('new_files_window')
                 if window.get('can_open_files_trash'):
                     operations.append('open_files_trash')
+                if window['mapped'] and workspace and window.get('workspace') not in (None, workspace):
+                    operations.append('move_window_here')
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
                 roots = set(app['root_window_ids']) if app else set()
@@ -1134,12 +1136,14 @@ class Desktop(QObject):
             if operation not in info.get('enabled_operations', ()):
                 raise ActionError('window_arrangement_unavailable')
             return (str(info['companion']['id']), '', '')
-        if operation in APPLICATION_WINDOW_OPERATIONS:
+        single_window_move = operation == 'move_window_here'
+        if single_window_move or operation in APPLICATION_WINDOW_OPERATIONS:
             info = self.menuWindowInfo(window)
             if operation not in info.get('enabled_operations', ()):
-                raise ActionError('application_windows_unavailable')
-            workspace = identity_string(info['workspace']) if operation == 'move_application_here' else ''
-            return ('', identity_string(info['window']['application']), workspace)
+                raise ActionError('move_window_unavailable' if single_window_move else 'application_windows_unavailable')
+            workspace = identity_string(info['workspace']) if operation in ('move_window_here', 'move_application_here') else ''
+            application = '' if single_window_move else identity_string(info['window']['application'])
+            return ('', application, workspace)
         return ('', '', '')
 
     @Slot('QVariantMap')

@@ -1081,21 +1081,22 @@ ApplicationWindow {
         readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
         readonly property bool arranging: operation.startsWith("arrange_")
         readonly property bool applicationWindows: operation === "minimize_application"
-            || operation === "restore_application" || operation === "move_application_here"
+            || operation === "restore_application"
+        readonly property bool workspaceMove: operation === "move_window_here" || operation === "move_application_here"
         readonly property var companion: menu.windowInfo.companion
         readonly property var tileState: menu.windowInfo.window
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
         Layout.fillWidth: true
         Layout.columnSpan: arranging || operation === "move_to_other_display"
             || operation === "close" || operation === "application_overview"
-            || applicationWindows
+            || applicationWindows || workspaceMove
             ? 2 : 1
         Layout.preferredHeight: 30
         text: modelData.label
         focusPolicy: Qt.StrongFocus
         visible: operation === "move_to_other_display"
             ? !!(tileState && tileState.can_move_to_other_display)
-            : operation === "application_overview" || applicationWindows || quick
+            : operation === "application_overview" || applicationWindows || workspaceMove || quick
             ? !!tileState && menu.windowInfo.enabled_operations.includes(operation)
             : arranging ? !!companion
             : !tiling || !!(tileState && tileState.can_tile)
@@ -1108,6 +1109,7 @@ ApplicationWindow {
             : operation === "application_overview" ? qsTr("Open the selected application's window overview")
             : operation === "minimize_application" ? qsTr("Minimize every window in this application instance")
             : operation === "restore_application" ? qsTr("Restore this application's minimized windows on their original desktops")
+            : operation === "move_window_here" ? qsTr("Move the selected window to the current desktop")
             : operation === "move_application_here" ? qsTr("Move this application's windows to the current desktop")
             : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
             : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
@@ -4232,7 +4234,8 @@ ApplicationWindow {
                                                 {operation: "fullscreen", label: "Full Screen"},
                                                 {operation: "unfullscreen", label: "Exit Full Screen"},
                                                 {operation: "center", label: qsTr("Center Window")},
-                                                {operation: "move_to_other_display", label: "Move to Other Display"}]
+                                                {operation: "move_to_other_display", label: "Move to Other Display"},
+                                                {operation: "move_window_here", label: qsTr("Move Window Here")}]
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
                                                     {operation: "minimize_application", label: qsTr("Minimize All Windows")},
