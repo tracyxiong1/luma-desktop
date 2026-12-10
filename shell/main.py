@@ -20,6 +20,7 @@ from qt_runtime import preload_python_gui
 preload_python_gui()
 
 from appearance import Appearance
+from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
@@ -650,6 +651,7 @@ class Desktop(QObject):
 
     def __init__(self, appearance, health_channel=None):
         super().__init__()
+        self._announcement_listeners = announcement_listeners(QGuiApplication.instance())
         self._appearance = appearance
         self._menu_bar_material = None
         self._menu_bar_auto_hide = None
@@ -2825,7 +2827,7 @@ class Desktop(QObject):
 
     @Slot(result=bool)
     def hasAnnouncementListener(self):
-        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+        return self._announcement_listeners.available
 
     @Slot(str, result=bool)
     def canUseOverviewControlsAccessible(self, revision):

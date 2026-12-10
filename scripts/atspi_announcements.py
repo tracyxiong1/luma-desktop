@@ -10,6 +10,16 @@ REGISTRY = 'org.a11y.atspi.Registry'
 REGISTRY_PATH = '/org/a11y/atspi/registry'
 
 
+def announcement_listeners(app):
+    """Share the accessibility connection across the windows in one application."""
+    listeners = getattr(app, '_luma_announcement_listeners', None)
+    if listeners is None:
+        listeners = AnnouncementListeners(app)
+        app._luma_announcement_listeners = listeners
+        app.aboutToQuit.connect(listeners.close)
+    return listeners
+
+
 class AnnouncementListeners(QObject):
     def __init__(self, parent):
         super().__init__(parent)

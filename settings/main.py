@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.append(str(ROOT / 'shell'))
 
 from appearance import Appearance
-from atspi_announcements import AnnouncementListeners
+from atspi_announcements import announcement_listeners
 from control_frames import ControlFrames
 from default_applications import DefaultApplications
 from output_observer import show_window_with_work_area
@@ -68,7 +68,7 @@ class Displays(QObject):
 
     def __init__(self):
         super().__init__()
-        self.announcement_listeners = AnnouncementListeners(self)
+        self.announcement_listeners = announcement_listeners(QGuiApplication.instance())
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
@@ -599,7 +599,6 @@ def main():
     try:
         return app.exec()
     finally:
-        displays.announcement_listeners.close()
         displays.keyboard.close()
         usage.close()
         displays.wallpapers.close()

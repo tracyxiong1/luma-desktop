@@ -26,6 +26,7 @@ from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySe
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
+from atspi_announcements import announcement_listeners
 from desktop_catalog import normalize_uri
 from filename_jump import find_name_prefix, fold_name
 from output_observer import OutputObserver
@@ -271,6 +272,7 @@ class Browser(QAbstractListModel):
     def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
                  favorites=None, initial_tab=None, extra_folders=()):
         super().__init__()
+        self._announcement_listeners = announcement_listeners(QGuiApplication.instance())
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
         self.window = None
@@ -1518,7 +1520,7 @@ class Browser(QAbstractListModel):
 
     @Slot(result=bool)
     def has_announcement_listener(self):
-        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+        return self._announcement_listeners.available
 
     @Slot(int)
     def select(self,index):self.pick(index,0)
