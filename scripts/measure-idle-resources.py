@@ -262,7 +262,12 @@ def main():
             exporter = session['remote_exporter']
             gateway, = set(session['remote_pids']) - {exporter['pid']}
             roots.update(exporter=exporter['pid'], gateway=gateway)
-            result['remote_exporter'] = {'sha256': exporter['binary_sha256'], 'xdamage': '-xdamage' in exporter['argv']}
+            capture_args = exporter['argv']
+            capture_timing = {option: int(capture_args[capture_args.index(option) + 1])
+                              for option in ('-wait', '-defer', '-extra_fbur', '-setdefer')
+                              if option in capture_args}
+            result['remote_exporter'] = {'sha256': exporter['binary_sha256'], 'xdamage': '-xdamage' in capture_args,
+                                         'capture_timing_options': capture_timing}
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             def ready():
                 state = control.state()['state']
