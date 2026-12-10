@@ -17,6 +17,8 @@ class OrcaRuntime:
         self.lib = self.root / 'usr/lib/x86_64-linux-gnu'
         self.modules = self.root / 'usr/lib/speech-dispatcher-modules'
         self.module_config = self.root / 'etc/speech-dispatcher/modules/espeak-ng.conf'
+        self.schemas = self.root / 'usr/share/glib-2.0/schemas'
+        self.uses_gsettings = (self.schemas / 'org.gnome.Orca.gschema.xml').is_file()
         for executable in (self.bin / 'orca', self.bin / 'speech-dispatcher', self.modules / 'sd_espeak-ng'):
             if not executable.is_file():
                 raise ValueError(f'Missing runtime executable: {executable}')
@@ -52,7 +54,7 @@ class OrcaRuntime:
         )
         return environment
 
-    def reader_environment(self, speech_environment):
+    def reader_environment(self, speech_environment, *, preferences=None):
         environment = dict(
             speech_environment, GDK_BACKEND='x11', XDG_SESSION_TYPE='x11',
             PYTHONPATH=str(self.root / 'usr/lib/python3/dist-packages'),
@@ -60,9 +62,11 @@ class OrcaRuntime:
             GST_PLUGIN_PATH_1_0=str(self.lib / 'gstreamer-1.0'),
             PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1',
         )
-        schemas = self.root / 'usr/share/glib-2.0/schemas'
-        if (schemas / 'gschemas.compiled').is_file():
-            environment.setdefault('GSETTINGS_SCHEMA_DIR', str(schemas))
+        if (self.schemas / 'gschemas.compiled').is_file():
+            environment.setdefault('GSETTINGS_SCHEMA_DIR', str(self.schemas))
+        if self.uses_gsettings and preferences is not None:
+            environment.update(GSETTINGS_BACKEND='keyfile', XDG_CONFIG_HOME=str(preferences / 'config'),
+                               XDG_DATA_HOME=str(preferences / 'data'))
         return environment
 
 
@@ -214,10 +218,12 @@ class ScreenReader:
                 if status == 'starting':
                     if self.socket.is_socket():
                         try:
+                            argv = ['setpriv', '--pdeathsig', 'TERM', str(self.bundle.bin / 'orca')]
+                            if not self.bundle.uses_gsettings:
+                                argv += ['--user-prefs', str(self.prefs)]
                             self.reader = self.launch(
-                                ['setpriv', '--pdeathsig', 'TERM', str(self.bundle.bin / 'orca'),
-                                 '--user-prefs', str(self.prefs)], 'orca',
-                                dict(self.bundle.reader_environment(self.speech_env),
+                                argv, 'orca',
+                                dict(self.bundle.reader_environment(self.speech_env, preferences=self.prefs),
                                      LUMA_ORCA_LOCK=str(self.directory / 'reader.lock')),
                             )
                         except OSError:

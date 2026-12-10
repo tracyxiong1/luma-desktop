@@ -2,6 +2,8 @@
 
 将 Debian 原版解包目录交给 `--orca-runtime` 或 `--with-orca-runtime`，Luma 直接从该目录启动 Orca 和 Speech Dispatcher。原版 Orca 遵循同一 Linux 用户单实例限制。
 
+Orca 50 使用 GSettings。运行时目录提供 Orca schema 和编译后的 `gschemas.compiled` 时，Luma 使用当前桌面 profile 内的独立 keyfile 和数据目录。Orca 50 与 Speech Dispatcher 0.12.0 的工作区验收覆盖设置开关、播报和普通退出。[Orca 50 验收](../../docs/verification/2026-12-10-stock-orca-84a78dc.md#orca-50-的原版退出)
+
 ## 复查历史验证
 
 准备工具接受私有解包的 Debian Orca，通过原版入口的 SHA-256 识别版本，并核对待修改模块和生成文件的摘要。输出通过符号链接复用语音依赖与其他模块。原树需保留在准备时的路径。
