@@ -256,7 +256,7 @@ def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
 
 def activate_window_menu(control, run, window_id, send_input, *, expected_window_id=None,
                          operation='activate', pointer=False, inspect_action=None, wait_for_focus=True,
-                         after_submit=None):
+                         after_submit=None, workspace=None):
     """Select the exact live window in the actual keyboard-driven Dock menu.
 
     The selected root can legitimately resolve to its modal descendant; callers
@@ -265,10 +265,17 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     """
     assert operation in ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
                          'center', 'move_to_other_display', 'close', 'application_overview', 'minimize_application',
-                         'restore_application', 'move_window_here', 'move_application_here', 'new_files_window', 'open_files_trash',
+                         'restore_application', 'move_window_here', 'move_window_to_workspace', 'move_application_here',
+                         'new_files_window', 'open_files_trash',
                          'tile_left', 'tile_right', 'tile_top', 'tile_bottom', 'tile_top_left', 'tile_top_right',
                          'tile_bottom_left', 'tile_bottom_right', 'untile',
                          'arrange_left_right', 'arrange_right_left', 'arrange_top_bottom', 'arrange_bottom_top')
+    assert (workspace is not None) == (operation == 'move_window_to_workspace')
+
+    def action_target(control):
+        return control['operation'], control.get('workspace') or None
+
+    requested_control = (operation, workspace)
     expected = window_id if expected_window_id is None else expected_window_id
     menu, opened, visited = open_window_menu(control, run, window_id, send_input)
     application, opening = opened['application'], opened['opening']
@@ -296,7 +303,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         wait(lambda: any(c['focused'] for c in menu()['state_controls']), 'state control focus')
                         continue
                     assert chosen['window']==str(window_id)
-                    if chosen['operation']==operation:
+                    if action_target(chosen) == requested_control:
                         if pointer:
                             def presented_pointer_target():
                                 current_menu = menu()
@@ -304,7 +311,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                                         or not current_menu['native_focused']):
                                     return None
                                 button = next((item for item in current_menu['state_controls']
-                                               if item['operation'] == operation
+                                               if action_target(item) == requested_control
                                                and item['window'] == str(window_id)
                                                and item['focused'] and item['in_view']
                                                and item['geometry']['enabled']), None)
@@ -358,9 +365,9 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         else:
                             send_input('key','Return')
                         break
-                    previous = chosen['operation']
+                    previous = action_target(chosen)
                     send_input('key','Right')
-                    wait(lambda: any(c['focused'] and c['operation']!=previous for c in menu()['state_controls']), 'state control advances')
+                    wait(lambda: any(c['focused'] and action_target(c) != previous for c in menu()['state_controls']), 'state control advances')
                 else:
                     raise AssertionError('Original window operation not reachable')
             if after_submit:
@@ -372,6 +379,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                 parts = opening.split(':')
                 accepted = (last.get('event')=='reply' and last.get('window')==str(window_id)
                     and last.get('operation','activate')==operation and last.get('popup')==parts[0]
+                    and (workspace is None or last.get('workspace') == workspace)
                     and last.get('opening')==parts[-1] and last.get('status')=='accepted'
                     and last.get('consumed') is True and not last.get('replayed'))
                 focus = not wait_for_focus or operation!='activate' or any(w['id']==expected and w['active']

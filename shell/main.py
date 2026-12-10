@@ -1093,7 +1093,8 @@ class Desktop(QObject):
         # input still determine its action. Never choose a replacement window.
         state = self.last_snapshot['state'] if self.last_snapshot else {}
         windows = state.get('windows', [])
-        workspace = state.get('workspaces', {}).get('active')
+        workspaces = state.get('workspaces', {})
+        workspace = workspaces.get('active')
         for window in windows:
             if str(window['id']) == target and window['role'] == 'application':
                 restrictions = tile_action_restrictions(window)
@@ -1106,6 +1107,10 @@ class Desktop(QObject):
                     operations.append('open_files_trash')
                 if window['mapped'] and workspace and window.get('workspace') not in (None, workspace):
                     operations.append('move_window_here')
+                destinations = [w['id'] for w in workspaces.get('entries', ())
+                                if w['id'] not in (workspace, window.get('workspace'))]
+                if window['mapped'] and destinations:
+                    operations.append('move_window_to_workspace')
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
                 roots = set(app['root_window_ids']) if app else set()
@@ -1120,7 +1125,7 @@ class Desktop(QObject):
                         operations.append('move_application_here')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
-                            workspace=workspace,
+                            workspace=workspace, workspace_destinations=destinations,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
                             tile_size_summary=summary)
         return dict(available=False)
@@ -1130,12 +1135,18 @@ class Desktop(QObject):
         return ([dict(operation=operation, label=label) for operation, label in TILE_LABELS.items()]
                 + [dict(operation=operation, label=label) for operation, (label, _, _) in ARRANGEMENTS.items()])
 
-    def _window_operation_targets(self, window, operation):
+    def _window_operation_targets(self, window, operation, item):
         if operation in ARRANGEMENTS:
             info = self.menuWindowInfo(window)
             if operation not in info.get('enabled_operations', ()):
                 raise ActionError('window_arrangement_unavailable')
             return (str(info['companion']['id']), '', '')
+        if operation == 'move_window_to_workspace':
+            destination = identity_string(item.property('destinationWorkspace') if item is not None else None)
+            info = self.menuWindowInfo(window)
+            if not info.get('available') or destination not in info['workspace_destinations']:
+                raise ActionError('workspace_changed')
+            return ('', '', destination)
         single_window_move = operation == 'move_window_here'
         if single_window_move or operation in APPLICATION_WINDOW_OPERATIONS:
             info = self.menuWindowInfo(window)
@@ -2107,7 +2118,7 @@ class Desktop(QObject):
                 raise ActionError('original_release_scope_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             context = self._popups.menu_item_context(popup, item)
-            targets = self._window_operation_targets(window, operation)
+            targets = self._window_operation_targets(window, operation, item)
             return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt,
                                                                                 operation, *targets))
         except ActionError as error:
@@ -2121,7 +2132,7 @@ class Desktop(QObject):
                 raise ActionError('shell_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             handle = self._window_actions.begin(owner, receipt, operation,
-                                                *self._window_operation_targets(window, operation))
+                                                *self._window_operation_targets(window, operation, item))
             self.record_state()
             return handle
         except ActionError as error:
@@ -2146,7 +2157,7 @@ class Desktop(QObject):
             if owner is None:
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
-            targets = self._window_operation_targets(window, operation)
+            targets = self._window_operation_targets(window, operation, item)
             return self.send_window_action(self._window_actions.accessible(owner, context, operation,
                                                                             *targets))
         except ActionError as error:

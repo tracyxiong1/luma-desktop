@@ -1075,6 +1075,7 @@ ApplicationWindow {
         required property var menu
         property bool quick: false
         readonly property string operation: modelData.operation
+        property string destinationWorkspace: ""
         property string windowTarget: menu.selectedWindowTarget
         property string stateHandle: ""
         property int stateKey: 0
@@ -1083,6 +1084,7 @@ ApplicationWindow {
         readonly property bool applicationWindows: operation === "minimize_application"
             || operation === "restore_application"
         readonly property bool workspaceMove: operation === "move_window_here" || operation === "move_application_here"
+            || operation === "move_window_to_workspace"
         readonly property var companion: menu.windowInfo.companion
         readonly property var tileState: menu.windowInfo.window
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
@@ -1149,6 +1151,7 @@ ApplicationWindow {
         onEnabledChanged: if (!enabled) cancelState()
         onWindowTargetChanged: cancelState()
         onOperationChanged: cancelState()
+        onDestinationWorkspaceChanged: cancelState()
         Component.onDestruction: cancelState()
         Accessible.onPressAction: {
             if (!enabled || !visible) return
@@ -3275,6 +3278,7 @@ ApplicationWindow {
                                     if (windowsMenu.visible) {
                                         for (const control of windowStateControls()) {
                                             stateControls.push({window: control.windowTarget,
+                                                workspace: control.destinationWorkspace,
                                                 operation: control.operation, focused: control.activeFocus,
                                                 visible: control.visible, hovered: control.hovered,
                                                 in_view: windowsMenu.actionInView(control),
@@ -3425,7 +3429,7 @@ ApplicationWindow {
                                 }
                                 function windowStateControls() {
                                     const controls = []
-                                    for (const repeater of [quickWindowItems, windowStateItems]) {
+                                    for (const repeater of [quickWindowItems, windowStateItems, windowWorkspaceItems]) {
                                         for (let i = 0; i < (repeater?.count || 0); ++i) {
                                             const control = repeater.itemAt(i)
                                             if (control) controls.push(control)
@@ -3665,7 +3669,8 @@ ApplicationWindow {
                                         .filter(control => control.visible)
                                 }
                                 function clearRememberedFocus() {
-                                    for (const repeater of [windowItems, quickWindowItems, windowStateItems, desktopActionItems]) {
+                                    for (const repeater of [windowItems, quickWindowItems, windowStateItems,
+                                            windowWorkspaceItems, desktopActionItems]) {
                                         for (let i = 0; i < repeater.count; ++i) {
                                             const item = repeater.itemAt(i)
                                             if (item?.focus) item.focus = false
@@ -4244,6 +4249,22 @@ ApplicationWindow {
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockWindowActionButton { menu: windowsMenu }
+                                        }
+                                        Repeater {
+                                            id: windowWorkspaceItems
+                                            model: windowsMenu.visible && !windowsMenu.showingDesktopActions
+                                                ? desktop.workspaceEntries : null
+                                            delegate: DockWindowActionButton {
+                                                required property var workspaceInfo
+                                                required property string workspaceTarget
+                                                menu: windowsMenu
+                                                destinationWorkspace: workspaceTarget
+                                                modelData: ({operation: "move_window_to_workspace",
+                                                    label: qsTr("Move to %1").arg(workspaceInfo.name)})
+                                                visible: menu.windowInfo.available
+                                                    && (menu.windowInfo.workspace_destinations || []).includes(destinationWorkspace)
+                                                Accessible.description: qsTr("Move the selected window to %1").arg(workspaceInfo.name)
+                                            }
                                         }
                                     }
                                     Label {

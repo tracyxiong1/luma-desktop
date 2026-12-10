@@ -105,6 +105,7 @@ enum WindowOperation {
     MinimizeApplication(u64),
     RestoreApplication(u64),
     MoveWindowHere(u64),
+    MoveWindowToWorkspace(u64),
     MoveApplicationHere {
         application: u64,
         workspace: u64,
@@ -140,6 +141,9 @@ impl WindowOperation {
             }
             (Some("move_window_here"), None, None, Some(workspace)) => {
                 return Ok(Self::MoveWindowHere(decimal(workspace)?));
+            }
+            (Some("move_window_to_workspace"), None, None, Some(workspace)) => {
+                return Ok(Self::MoveWindowToWorkspace(decimal(workspace)?));
             }
             (Some("move_application_here"), Some(app), None, Some(workspace)) => {
                 return Ok(Self::MoveApplicationHere {
@@ -206,6 +210,7 @@ impl WindowOperation {
             | Self::MinimizeApplication(_)
             | Self::RestoreApplication(_)
             | Self::MoveWindowHere(_)
+            | Self::MoveWindowToWorkspace(_)
             | Self::MoveApplicationHere { .. } => {
                 unreachable!("window group and workspace operations have their own handlers")
             }
@@ -1109,6 +1114,16 @@ impl Luma {
                         return Err("workspace_changed");
                     }
                 }
+                if let Action::SetWindowState {
+                    operation: WindowOperation::MoveWindowToWorkspace(workspace),
+                    ..
+                } = action
+                {
+                    if !self.workspaces.contains(*workspace) || self.workspaces.active == *workspace
+                    {
+                        return Err("workspace_changed");
+                    }
+                }
                 Some(w)
             }
         };
@@ -1433,6 +1448,15 @@ impl Luma {
                         ActionState::Failed
                     }
                 }
+                WindowOperation::MoveWindowToWorkspace(workspace) => {
+                    if self.window_workspace(window) != Some(*workspace)
+                        && self.move_window_workspace(window, *workspace)
+                    {
+                        ActionState::Applied
+                    } else {
+                        ActionState::Failed
+                    }
+                }
                 WindowOperation::MoveApplicationHere {
                     application,
                     workspace,
@@ -1679,6 +1703,24 @@ mod tests {
             value["action"][field] = json!("4");
             assert!(Request::parse(&value).is_err());
             value["action"] = action.clone();
+        }
+    }
+
+    #[test]
+    fn move_to_workspace_keeps_the_named_destination_separate_from_move_here() {
+        let mut value = request();
+        value["action"] = json!({"type":"set_window_state", "window":"2", "operation":"move_window_to_workspace",
+                                 "workspace":"9007199254740993"});
+        assert_eq!(
+            Request::parse(&value).unwrap().action,
+            Action::SetWindowState {
+                window: 2,
+                operation: WindowOperation::MoveWindowToWorkspace(9007199254740993),
+            }
+        );
+        for invalid in [json!(0), json!("0"), json!("01"), Value::Null] {
+            value["action"]["workspace"] = invalid;
+            assert!(Request::parse(&value).is_err());
         }
     }
     #[test]

@@ -57,6 +57,19 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         desk.send('keydown', 'Super_L', 'key', direction, 'keyup', 'Super_L')
         wait(lambda: spaces()['active'] == destination, 'the real workspace shortcut reaches the expected desktop')
 
+    def new_workspace():
+        origin = spaces()['active']
+        panel = wait(dock_window, 'the workspace menu button is mapped')
+        desk.click(panel, ui()['buttons']['desktops'])
+        wait(lambda: (popup := ui()['workspace_menu'])['native_focused']
+             and popup['focused_action'] == 'New Desktop' and popup['focused_visible'],
+             'the real desktop menu selects New Desktop')
+        desk.send('key', 'Return')
+        destination = wait(lambda: (space := spaces()['active']) != origin and space,
+                           'the desktop menu creates an actual workspace')
+        wait(lambda: not ui()['workspace_menu']['visible'], 'the desktop menu has released its popup grab')
+        return destination
+
     def menu(w, operation):
         return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
 
@@ -168,19 +181,51 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     desk.send('type', '--clearmodifiers', '--', 'Second dock draft')
     NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
 
+    if move_operation == 'move_window_to_workspace':
+        origin = spaces()['active']
+        second_desktop, third_desktop, fourth_desktop = (new_workspace() for _ in range(3))
+        switch_workspace('Right', origin)
+        other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                                   and w['mapped'] and w['buffer']), None), 'the independent foreground application')
+        ids = [entry['id'] for entry in spaces()['entries']]
+
+        def send_to(target, workspace, peer):
+            original, untouched = window(target['id']), window(peer['id'])
+            shown_destinations = [identity for identity in ids if identity not in (origin, original['workspace'])]
+
+            def inspect(button):
+                current = next(popup for popup in ui()['window_menus'] if popup['visible'] and popup['native_focused'])
+                assert [c['workspace'] for c in current['state_controls']
+                        if c['operation'] == move_operation and c['visible']] == shown_destinations
+                assert button['workspace'] == workspace
+
+            reply = activate_window_menu(desk.control, desk.run, target['id'], desk.send, operation=move_operation,
+                                         workspace=workspace, pointer=not desk.remote, inspect_action=inspect)['window_action']
+            assert reply['action_state'] == 'applied'
+            wait(lambda: window(target['id'])['workspace'] == workspace and window(other['id'])['active'],
+                 'the selected window changes membership and the current desktop has focus')
+            keys = ('pid', 'window_generation', 'application', 'x', 'y', 'width', 'height', 'minimized')
+            assert all(window(target['id'])[key] == original[key] for key in keys)
+            assert all(window(peer['id'])[key] == untouched[key] for key in (*keys, 'workspace'))
+            assert spaces()['active'] == origin and not window(target['id'])['visible']
+            NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+            NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+            record('the named destination moves only the original window without following it',
+                   source=original['workspace'], minimized=original['minimized'], choices=shown_destinations, reply=reply)
+
+        menu(other, 'activate')
+        send_to(second, fourth_desktop, first)
+        minimize(second)
+        send_to(second, second_desktop, first)
+        menu(first, 'activate')
+        send_to(first, third_desktop, second)
+        return
+
     if not minimize_application:
         first = minimize(first)
     if cross_workspace:
         origin = spaces()['active']
-        panel = wait(dock_window, 'the workspace menu button is mapped')
-        desk.click(panel, ui()['buttons']['desktops'])
-        wait(lambda: (popup := ui()['workspace_menu'])['native_focused']
-             and popup['focused_action'] == 'New Desktop' and popup['focused_visible'],
-             'the real desktop menu selects New Desktop')
-        desk.send('key', 'Return')
-        destination = wait(lambda: (space := spaces()['active']) != origin and space,
-                           'the desktop menu creates an actual second workspace')
-        wait(lambda: not ui()['workspace_menu']['visible'], 'the desktop menu has released its popup grab')
+        destination = new_workspace()
         switch_workspace('Left', origin)
         menu(second, 'activate')
         desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
@@ -480,6 +525,7 @@ def main():
     move = parser.add_mutually_exclusive_group()
     move.add_argument('--move-application-here', action='store_true')
     move.add_argument('--move-window-here', action='store_true')
+    move.add_argument('--move-window-to-workspace', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     move_operation = None
@@ -488,6 +534,10 @@ def main():
             parser.error('workspace moves use a separate cross-desktop scenario')
         args.cross_workspace = True
         move_operation = 'move_window_here' if args.move_window_here else 'move_application_here'
+    if args.move_window_to_workspace:
+        if args.cross_workspace or args.minimize_application or args.restore_application or args.minimize_order or args.card_menu:
+            parser.error('--move-window-to-workspace runs its own four-desktop scenario')
+        move_operation = 'move_window_to_workspace'
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
@@ -496,6 +546,7 @@ def main():
                   minimize_application=args.minimize_application, restore_application=args.restore_application,
                   move_application_here=args.move_application_here,
                   move_window_here=args.move_window_here,
+                  move_window_to_workspace=args.move_window_to_workspace,
                   checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 

@@ -29,7 +29,8 @@ ARRANGEMENTS = {
 }
 APPLICATION_WINDOW_OPERATIONS = ('minimize_application', 'restore_application', 'move_application_here')
 OPERATIONS = (('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-               'center', 'move_to_other_display', 'move_window_here', 'close', 'application_overview',
+               'center', 'move_to_other_display', 'move_window_here', 'move_window_to_workspace',
+               'close', 'application_overview',
                'new_files_window', 'open_files_trash') + APPLICATION_WINDOW_OPERATIONS + tuple(TILE_LABELS) + tuple(ARRANGEMENTS))
 
 TILE_SIZE_MESSAGES = {
