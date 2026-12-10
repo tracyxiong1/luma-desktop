@@ -1,6 +1,6 @@
 # Orca 运行时与历史验证
 
-`scripts/bootstrap-orca.sh` 用锁定的 Debian 软件包准备 Orca 50.0、Speech Dispatcher 0.12.0 和相关依赖，并编译 Orca 的 GSettings schema。工作区准备后，或装配时传入 `releasectl.py stage --with-orca`，普通的私有 X11 会话会在 **System Settings → Accessibility** 提供 **Screen Reader**。读屏初始关闭，启动参数 `--with-orca` 可直接启用。
+`scripts/bootstrap-orca.sh` 用锁定的 Debian 软件包准备 Orca 50.0、Speech Dispatcher 0.12.0 和相关依赖，并编译 Orca 的 GSettings schema。当前修订的 `releasectl.py stage` 默认装配该运行时。工作区准备后，普通的私有 X11 会话也会在 **System Settings → Accessibility** 提供 **Screen Reader**。读屏初始关闭，启动参数 `--with-orca` 可直接启用。
 
 将 Debian 原版解包目录交给 `--orca-runtime` 或 `--with-orca-runtime`，Luma 直接从该目录启动 Orca 和 Speech Dispatcher。原版 Orca 遵循同一 Linux 用户单实例限制。
 

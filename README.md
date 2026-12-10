@@ -561,7 +561,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 页面下载测速低于 3 Mbit/s 时，浏览器会预选“语音省流”，以 24 kHz 单声道播放读屏和语音。测速较快或缺少测速结果时默认使用 48 kHz 立体声。自动模式下，播放时连续测得立体声吞吐不足会切到语音省流，同一页面记住这次选择。手动勾选或取消优先，切换前先停止声音。每次重连后仍需点击“播放声音”。[语音省流验证](docs/verification/2026-11-20-m4-remote-audio.md#语音省流模式)
 
-含 Debian Orca 的封存版在默认启动后提供 **System Settings → Accessibility → Screen Reader**，读屏初始关闭。可按 Ctrl+F 搜索 **Screen Reader**，在复选框上按空格开关。启动时加 `--with-orca` 可直接启用。工作区可用 `scripts/bootstrap-orca.sh` 准备同一套运行时，封存版通过 `releasectl.py stage --with-orca` 纳入该运行时。[准备与验证](dependencies/orca/README.md)
+当前修订的 `releasectl.py stage` 默认纳入原版 Debian Orca。启动后可在 **System Settings → Accessibility → Screen Reader** 启用读屏，初始状态为关闭。可按 Ctrl+F 搜索 **Screen Reader**，在复选框上按空格开关。启动时加 `--with-orca` 会直接启用。工作区可用 `scripts/bootstrap-orca.sh` 准备同一运行时。需要精简的测试包可用 `stage --without-orca`。[准备与验证](dependencies/orca/README.md)
 
 私有 X11 显示会话可用 `--orca-runtime /path/to/runtime` 登记获选的外部运行时，或用 `--with-orca-runtime /path/to/runtime` 在启动时启用。Orca 遵循同用户单实例限制，偏好随 `--session-profile` 保存。本地可用 `--audio-socket` 指定 PulseAudio 兼容服务，未检测到 PulseAudio 时使用 ALSA。远程会话合用 `--with-remote --with-remote-audio`，连接后通过「播放声音」听取播报。[远程读屏声音验证](docs/verification/2026-11-21-m4-remote-orca.md)
 

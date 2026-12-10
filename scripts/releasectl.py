@@ -24,7 +24,7 @@ if __name__ == '__main__':
 
 from profile_record import write_private_json
 from novnc_assets import LOCK as NOVNC_LOCK, verify as verify_novnc_assets
-from orca_runtime import ORCA_RUNTIME, verify_stock_orca
+from orca_runtime import ORCA_RUNTIME, default_stock_orca, verify_stock_orca
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
@@ -803,7 +803,7 @@ class Releases:
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False, with_vte_terminal=False,
-              with_stock_ime=False, with_ime_backports=False, with_orca=False, upstream_portal_version=None, work=None):
+              with_stock_ime=False, with_ime_backports=False, with_orca=None, upstream_portal_version=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -827,6 +827,7 @@ class Releases:
 
         def reuse():
             directory, manifest = self.validate(name)
+            include_orca = default_stock_orca(directory) if with_orca is None else with_orca
             terminal_backend = requested_terminal or default_terminal_backend(directory)
             ime_runtime = requested_ime or default_ime_runtime(directory)
             with_gtk3 = not without_gtk3 and (directory/GTK3_BOOTSTRAP).is_file()
@@ -840,7 +841,7 @@ class Releases:
                     or manifest.get('portal', {}).get('version') != upstream_portal_version
                     or ('terminal' in manifest) != bool(terminal_backend)
                     or (manifest.get('terminal', {}).get('backend') == 'vte') != (terminal_backend == 'vte')
-                    or ('orca' in manifest) != with_orca
+                    or ('orca' in manifest) != include_orca
                     or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
@@ -864,6 +865,7 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
+                include_orca = default_stock_orca(candidate) if with_orca is None else with_orca
                 terminal_backend = requested_terminal or default_terminal_backend(candidate)
                 ime_runtime = requested_ime or default_ime_runtime(candidate)
                 if ime_runtime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
@@ -874,7 +876,7 @@ class Releases:
                     raise ValueError('This revision does not support an upstream Portal bundle')
                 if terminal_backend == 'vte' and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
                     raise ValueError('This revision does not support the Debian VTE runtime')
-                if with_orca and not (candidate/'scripts/bootstrap-orca.sh').is_file():
+                if include_orca and not (candidate/'scripts/bootstrap-orca.sh').is_file():
                     raise ValueError('This revision does not support the bundled Debian Orca runtime')
                 prepare_runtime(candidate, work, stock_terminal=bool(terminal_backend), stock_ime=bool(ime_runtime),
                                 upstream_portal_version=upstream_portal_version)
@@ -883,7 +885,7 @@ class Releases:
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
                 terminal = (prepare_stock_terminal(candidate, work, vte=terminal_backend == 'vte')
                             if terminal_backend else None)
-                orca = prepare_stock_orca(candidate, work) if with_orca else None
+                orca = prepare_stock_orca(candidate, work) if include_orca else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
@@ -1448,7 +1450,11 @@ def main():
                        help='stage the Debian Foot runtime')
     terminal.add_argument('--with-vte-terminal', action='store_true',
                           help='select Debian VTE explicitly for a supported historical revision')
-    stage.add_argument('--with-orca', action='store_true', help='include the original Debian screen reader runtime')
+    orca = stage.add_mutually_exclusive_group()
+    orca.add_argument('--with-orca', action='store_true', default=None,
+                      help='include Debian Orca explicitly for a supported historical revision')
+    orca.add_argument('--without-orca', dest='with_orca', action='store_false',
+                      help='omit the Debian screen reader runtime from this bundle')
     ime = stage.add_mutually_exclusive_group()
     ime.add_argument('--with-stock-ime', action='store_true',
                      help='use the original Debian Fcitx runtime supplied by the checked host packages')

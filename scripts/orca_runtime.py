@@ -15,6 +15,16 @@ ORCA_RUNTIME = '.local/orca'
 ORCA_PACKAGES = 'dependencies/orca-packages.sha256'
 
 
+def default_stock_orca(root):
+    try:
+        runtime = (root/'dependencies/orca/default-runtime.txt').read_text().strip()
+    except FileNotFoundError:
+        return False  # Historical revisions include Orca only on request.
+    if runtime != 'debian':
+        raise ValueError(f'Invalid default Orca runtime: {runtime}')
+    return True
+
+
 def verify_stock_orca(root):
     runtime = root/ORCA_RUNTIME
     packages = (root/ORCA_PACKAGES).read_bytes()
