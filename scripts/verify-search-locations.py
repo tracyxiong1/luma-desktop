@@ -206,7 +206,8 @@ def exercise(desk, preference, record):
 
     close_launcher()
     location_page(desk)
-    assert 'could not be read' in read_settings(run)['search']['message']
+    wait(lambda: 'could not be read' in read_settings(run)['search']['message'],
+         'the separate Settings process observes the malformed search preference')
     change(desk, preference, 'downloads', ['downloads'])
     query(desk, '? scope')
     search_view(desk, ['downloads'], ['Scope Download.txt'])
