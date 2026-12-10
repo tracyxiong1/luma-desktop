@@ -68,7 +68,7 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
     openuri = 'org.freedesktop.portal.OpenURI'
     documents = 'org.freedesktop.portal.Documents'
     document_path = '/org/freedesktop/portal/documents'
-    runtime = Path(desk.session['runtime'])
+    document_mount = Path(desk.session.get('xdg_runtime_dir', desk.session['runtime']))/'doc'
 
     async def export(path):
         if not sandbox:
@@ -83,8 +83,10 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             os.close(fd)
         await caller.call(documents, document_path, documents, 'GrantPermissions', 'ssas',
                           [document, sandbox.a.app_id, ['read']])
-        caller_path = runtime/'doc'/document/path.name
-        recipient_path = runtime/'doc/by-app'/sandbox.a.app_id/document/path.name
+        caller_path = document_mount/document/path.name
+        # The original Portal resolves the export for an unsandboxed recipient.
+        # The historical launch worker receives the caller-scoped document view.
+        recipient_path = path if result['upstream_portal'] else document_mount/'by-app'/sandbox.a.app_id/document/path.name
         assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
         assert sandbox.access(sandbox.a, 'digest', str(caller_path))['sha256'] == sha(path)
         assert not sandbox.access(sandbox.b, 'digest', str(caller_path))['allowed']
@@ -131,7 +133,9 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
                              and window['title'] == 'Open File With' else None), 'real local file chooser')
 
     def select(handle, window, name, *, by_name=False):
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        namespace = sandbox.a if sandbox and sandbox.flatpak_fixture else None
+        access = accessibility(desk.session, desk.run, namespace=namespace)
         try:
             pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
                                      if row['handle'] == handle and row['pid']), None), 'original chooser process')
@@ -259,7 +263,7 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             arrived(APP_A, raw, sha(raw))
             record('the host handler receives an exact non-UTF-8 Linux filename')
 
-        await response(await request(runtime/'doc' if sandbox else source), 2)
+        await response(await request(document_mount if sandbox else source), 2)
         assert len(rows()) == (2 if sandbox else 3)
         record('directory descriptors are rejected by OpenFile without opening an application')
         await caller.call(frontend, target, openuri, 'OpenFile', 'sha{sv}', ['', 0, {}],
@@ -287,6 +291,8 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='run the sandbox cases through the prepared original Flatpak installation')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     runtime = parser.add_mutually_exclusive_group()
@@ -295,6 +301,9 @@ def main():
     parser.add_argument('--application-choice', action='store_true',
                         help='exercise desktop file handler launch, choice and cancellation')
     args = parser.parse_args()
+    if args.flatpak_fixture:
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
+        args.sandbox = True
     if args.application_choice and args.sandbox:
         parser.error('--application-choice uses a native file caller')
     if args.sandbox:
@@ -322,6 +331,10 @@ def main():
     result = dict(passed=False, checks=[], sandbox=args.sandbox, remote_input=args.remote_input,
                   locker_sha256=sha(locker), lock_protocol_sha256=sha(protocol),
                   sources={str(path.relative_to(ROOT)): sha(path) for path in sources})
+    if args.flatpak_fixture:
+        from flatpak_document_client import fixture_digests
+
+        result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -331,8 +344,11 @@ def main():
 
     try:
         product, bundle, launch = ROOT, None, HELPERS['launch']
-        extra_args = ['--with-document-portal' if args.sandbox else '--with-portal',
-                      '--session-locker', str(wrapper)]
+        extra_args = ['--with-portal', '--session-locker', str(wrapper)]
+        if args.flatpak_fixture:
+            extra_args.append('--with-flatpak-document-portal')
+        elif args.sandbox:
+            extra_args.append('--with-document-portal')
         if args.installed_bundle:
             store, bundle_name = args.installed_bundle
             product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
@@ -344,7 +360,8 @@ def main():
                 extra_args.extend(('--upstream-portal-version', args.upstream_portal_version))
         profile_with_handlers(profile, output, product=product)
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
-                      application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'))
+                      application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
+                      upstream_portal=bool(args.upstream_portal_version or (bundle and 'portal' in bundle)))
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
@@ -356,7 +373,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    sandbox = SandboxValidation(session=session, run=base, result=result,
+                                                flatpak_fixture=args.flatpak_fixture) if args.sandbox else None
                     try:
                         if sandbox:
                             sandbox.check_identities()

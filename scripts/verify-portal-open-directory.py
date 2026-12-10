@@ -227,7 +227,7 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
     await caller.init()
-    runtime = Path(desk.session['runtime'])
+    document_mount = Path(desk.session.get('xdg_runtime_dir', desk.session['runtime']))/'doc'
 
     async def reveal(path=None, *, held=None, code=0, activation_token=''):
         if sandbox:
@@ -270,7 +270,7 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
                                   [document, sandbox.a.app_id, ['read']])
         finally:
             os.close(fd)
-        return runtime/'doc'/document/path.name, document
+        return document_mount/document/path.name, document
 
     def verify_files(path, *, display_name=None, hidden=False, expected_focus=None):
         def selected():
@@ -361,7 +361,7 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
             await caller.call(DOCUMENTS, DOC_PATH, DOCUMENTS, 'RevokePermissions', 'ssas',
                               [document, sandbox.a.app_id, ['read']])
             await reveal(held=held, code=2)
-            await reveal(runtime/'doc', code=2)
+            await reveal(document_mount, code=2)
             record('the original retained descriptor cannot reveal a revoked document and directory descriptors fail')
         else:
             fd = os.open(first, os.O_RDONLY | os.O_CLOEXEC)
@@ -387,6 +387,8 @@ async def exercise(desk, home, sandbox, result, record, *, lock_commands=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='run the sandbox cases through the prepared original Flatpak installation')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -398,6 +400,9 @@ def main():
     parser.add_argument('--activation', action='store_true',
                         help='verify focus from real Wayland input through the unmodified frontend')
     args = parser.parse_args()
+    if args.flatpak_fixture:
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
+        args.sandbox = True
     if args.upstream_portal_version:
         args.upstream_portal = True
     if args.installed_bundle and (args.upstream_portal or args.profile):
@@ -434,6 +439,10 @@ def main():
                   upstream_portal=args.upstream_portal, lockdown=args.lockdown, activation=args.activation,
                   checks=[], revealed=[],
                   sources={str(path.relative_to(ROOT)): sha(path) for path in files})
+    if args.flatpak_fixture:
+        from flatpak_document_client import fixture_digests
+
+        result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -444,7 +453,11 @@ def main():
     try:
         if bundle:
             result['installed_bundle'] = bundle
-        flags = ['--with-document-portal' if args.sandbox else '--with-portal']
+        flags = ['--with-portal']
+        if args.flatpak_fixture:
+            flags.append('--with-flatpak-document-portal')
+        elif args.sandbox:
+            flags.append('--with-document-portal')
         if args.profile:
             flags.extend(('--profile', args.profile))
         if args.upstream_portal_version:
@@ -480,7 +493,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    sandbox = SandboxValidation(session=session, run=base, result=result,
+                                                flatpak_fixture=args.flatpak_fixture) if args.sandbox else None
                     try:
                         if sandbox:
                             sandbox.check_identities()

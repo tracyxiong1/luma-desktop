@@ -115,15 +115,20 @@ def qt_mapping(pid, build):
 
 
 class Accessibility:
-    def __init__(self, session, run):
+    def __init__(self, session, run, *, namespace=None):
         environment = dict(os.environ,
             PYTHONPATH=str(ROOT/'.local/compat/usr/lib/python3/dist-packages'),
             GI_TYPELIB_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu/girepository-1.0'),
             LD_LIBRARY_PATH=str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu'))
+        command = ['/usr/bin/python3', str(ROOT/'tests/clients/atspi_probe.py'),
+                   '--session-bus', session['dbus_address'], '--shell-pid', str(session['shell_pid']),
+                   '--event-log', str(run/'atspi-events.jsonl')]
+        descriptors = ()
+        if namespace is not None:
+            command = namespace.in_session_namespace(command)
+            descriptors = tuple(namespace.namespace_fds)
         with (run/'atspi.log').open('wb') as log:
-            self.process = subprocess.Popen(['/usr/bin/python3', str(ROOT/'tests/clients/atspi_probe.py'),
-                '--session-bus', session['dbus_address'], '--shell-pid', str(session['shell_pid']),
-                '--event-log', str(run/'atspi-events.jsonl')], env=environment,
+            self.process = subprocess.Popen(command, env=environment, pass_fds=descriptors,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
         self.sequence, self.last = 0, []
 

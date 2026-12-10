@@ -1,11 +1,19 @@
 """Exercise local validation probes through an original Flatpak installation."""
 import configparser
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 
 from portal_sandbox import Client, verify
+
+
+def fixture_digests(fixture):
+    files = ('flatpak-tools.json', 'flatpak-tools/usr/bin/flatpak',
+             'flatpak-tools/usr/bin/xdg-dbus-proxy', 'flatpak-drop-capabilities.py',
+             'flatpak-fixture/environment.json')
+    return {name: hashlib.sha256((fixture/name).read_bytes()).hexdigest() for name in files}
 
 
 class FlatpakDocumentClient(Client):

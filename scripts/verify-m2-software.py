@@ -28,7 +28,8 @@ def overview_cases():
     return cases
 
 
-def case_lanes():
+def case_lanes(flatpak_fixture=None):
+    flatpak = ('--flatpak-fixture', str(flatpak_fixture)) if flatpak_fixture else ()
     visuals, files, associations = [], [], []
     for mode in ('native', 'rfb'):
         remote = ('--remote-input',) if mode == 'rfb' else ()
@@ -61,7 +62,7 @@ def case_lanes():
         associations.extend((
             (f'{mode}-chooser-accessible', 'verify-file-chooser.py', (*remote, '--accessibility', '--list-navigation')),
             (f'{mode}-chooser-compact', 'verify-file-chooser.py', (*remote, '--compact')),
-            (f'{mode}-chooser-document-portal', 'verify-file-chooser.py', (*remote, '--document-portal')),
+            (f'{mode}-chooser-document-portal', 'verify-file-chooser.py', (*remote, '--document-portal', *flatpak)),
             (f'{mode}-open-with', 'verify-open-with.py', (*remote, '--context-menu', '--default-applications', '--default-resize')),
             (f'{mode}-settings-associations', 'verify-open-with.py', (*remote, '--direct-default', '--settings-defaults')),
             (f'{mode}-open-uri', 'verify-open-uri-portal.py', remote),
@@ -70,23 +71,25 @@ def case_lanes():
         for method in ('file', 'directory'):
             verifier = f'verify-portal-open-{method}.py'
             associations.append((f'{mode}-open-{method}', verifier, remote))
-            associations.append((f'{mode}-sandbox-open-{method}', verifier, (*remote, '--sandbox')))
+            associations.append((f'{mode}-sandbox-open-{method}', verifier, (*remote, '--sandbox', *flatpak)))
     return visuals, files, associations
 
 
 def main():
-    lanes = case_lanes()
     overview = overview_cases()
-    names = tuple(case[0] for lane in (IDLE_CASES, *lanes, overview) for case in lane)
+    names = tuple(case[0] for lane in (IDLE_CASES, *case_lanes(), overview) for case in lane)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='use the prepared Flatpak installation for the document chooser and sandbox OpenURI checks')
     parser.add_argument('--overview-regressions', action='store_true',
                         help='include window overview and its controls in the full matrix')
     parser.add_argument('--case', action='append', choices=names, metavar='NAME',
                         help='run a named check on the sealed bundle; repeat to select multiple checks')
     parser.epilog = 'Available checks: ' + ', '.join(names)
     args = parser.parse_args()
+    lanes = case_lanes(args.flatpak_fixture.resolve(strict=True) if args.flatpak_fixture else None)
 
     overview_names = {case[0] for case in overview}
     matrix_names = set(names) if args.overview_regressions else set(names) - overview_names

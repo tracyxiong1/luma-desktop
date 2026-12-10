@@ -131,10 +131,9 @@ def main():
     if args.trace_chooser_protocol:
         result['chooser_protocol_log'] = 'desktop/portal-backend.log'
     if args.flatpak_fixture:
-        result['flatpak_fixture'] = {
-            name: sha(args.flatpak_fixture/name) for name in ('flatpak-tools.json', 'flatpak-tools/usr/bin/flatpak',
-                'flatpak-tools/usr/bin/xdg-dbus-proxy', 'flatpak-drop-capabilities.py', 'flatpak-fixture/environment.json')
-        }
+        from flatpak_document_client import fixture_digests
+
+        result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     actor = None
     display_pins=ExitStack()
