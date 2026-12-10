@@ -6,9 +6,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/'scripts'))
-from qt_runtime import preload_python_gui
-
-preload_python_gui()
 
 from appearance import Appearance
 from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, QUrl, Signal, Slot

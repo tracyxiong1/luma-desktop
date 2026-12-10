@@ -1371,12 +1371,7 @@ def launch_generation(parser, args, core_recovery=None):
                                   [*text_command, '--assistant'], visible=True, app_ids=['org.luma.ContextAssistant'],
                                   keywords=['offline assistant', '上下文助手', 'shangxiawenzhushou'])
         if args.with_continuity:
-            transfer_command = ['/usr/bin/env', *[
-                key + '=' + qt_base_environment[key]
-                for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
-                            'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
-                if key in qt_base_environment
-            ], str(ROOT/'.local/venv/bin/python'), str(ROOT/'continuity/main.py')]
+            transfer_command = [str(ROOT/'.local/venv/bin/python'), str(ROOT/'continuity/main.py')]
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Continuity.desktop', 'Luma Transfer',
                                   transfer_command, visible=True, app_ids=['org.luma.Continuity'],
                                   keywords=['pair devices', 'continuity', '跨设备', '传输'])

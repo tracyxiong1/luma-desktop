@@ -51,6 +51,27 @@ def wait(check, description, timeout=15):
     raise AssertionError(f"Timed out: {description}")
 
 
+def upstream_qt_mappings(pid, libraries=None):
+    from qt_runtime import PLUGIN_PATH, runtime_libraries
+
+    if libraries is None:
+        libraries = runtime_libraries()
+    expected = [libraries/'libQt6Gui.so.6', libraries/'libQt6WaylandClient.so.6',
+                libraries.parent/PLUGIN_PATH]
+    mapped = set()
+    for line in Path(f'/proc/{pid}/maps').read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6 and fields[5].startswith('/'):
+            mapped.add(Path(fields[5]))
+    result = {}
+    for path in expected:
+        resolved = path.resolve(strict=True)
+        matches = {item for item in mapped if item.name == path.name or item.name.startswith(path.name + '.')}
+        assert matches == {resolved}, (path.name, matches)
+        result[path.name] = str(resolved)
+    return result
+
+
 def portal_launch_is_queued(backend_pid):
     command = Path('/proc', str(backend_pid), 'cmdline').read_bytes().split(b'\0')
     descriptor = command[command.index(b'--open-uri-fd')+1].decode()

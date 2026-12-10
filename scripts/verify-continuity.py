@@ -14,7 +14,8 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from releasectl import Releases
+from validation import path_identity, upstream_qt_mappings, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -96,18 +97,18 @@ def protocol(base, record):
 
 
 @contextmanager
-def desktop(base, role, remote):
+def desktop(base, role, remote, launch, profile_mode, qt_libraries):
     home, run, profile = (base/f'{role}-{name}' for name in ('home', 'run', 'profile'))
     home.mkdir(mode=0o700)
-    flags = ['--with-continuity']
+    flags = ['--with-continuity', '--profile', profile_mode]
     environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
-    with HELPERS['launch'](run, home, profile, remote=remote, extra_args=flags,
-                           extra_env=environment) as (process, session):
+    with launch(run, home, profile, remote=remote, extra_args=flags,
+                extra_env=environment) as (process, session):
         with ControlClient(session['runtime']) as control:
             device = RemoteInput(session, run, control) if remote else None
             a11y = ACCESS(session, run)
             try:
-                yield Interface(HELPERS['Desktop'](run, session, control, device), a11y, home)
+                yield Interface(HELPERS['Desktop'](run, session, control, device), a11y, home, qt_libraries)
             finally:
                 a11y.close()
                 if device:
@@ -116,12 +117,13 @@ def desktop(base, role, remote):
 
 
 class Interface:
-    def __init__(self, desktop, accessibility, home):
+    def __init__(self, desktop, accessibility, home, qt_libraries):
         self.desk, self.a11y, self.home = desktop, accessibility, home
         self.window = desktop.open_app(TITLE, APP)
         self.note = wait(lambda: desktop.window('org.luma.Probe'), 'test Notes')
         pid = self.window['pid']
         wait(lambda: self.a11y.request('retarget', pid=pid), 'Transfer AT-SPI registration')
+        self.qt_mappings = upstream_qt_mappings(pid, qt_libraries)
         environment = Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
         assert not any(row.startswith(b'LUMA_CONTROL_TOKEN=') for row in environment)
 
@@ -279,11 +281,13 @@ def exchange(a, b, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='continuity-', dir=ROOT/'.local/verification'))
     source = [Path(__file__).resolve(), *(ROOT/name for name in (
         'continuity/worker.py', 'continuity/main.py', 'continuity/Continuity.qml',
-        'scripts/run-session.py', 'scripts/profile_record.py', 'scripts/session_profile.py', 'scripts/remote_files.py'))]
+        'scripts/run-session.py', 'scripts/profile_record.py', 'scripts/session_profile.py',
+        'scripts/remote_files.py', 'scripts/validation.py'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in source})
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -294,10 +298,20 @@ def main():
         print(message, flush=True)
 
     try:
+        launch, profile_mode, qt_libraries = HELPERS['launch'], 'debug', None
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            product, manifest, launch = HELPERS['installed_launch'](store, name)
+            profile_mode = manifest['profile']
+            qt_libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+            result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
         protocol(base/'protocol', record)
-        with desktop(base, 'source', args.remote_input) as a, desktop(base, 'target', args.remote_input) as b:
+        options = (args.remote_input, launch, profile_mode, qt_libraries)
+        with desktop(base, 'source', *options) as a, desktop(base, 'target', *options) as b:
             result['compositor_sha256'] = a.desk.session['compositor_build']['sha256']
             assert b.desk.session['compositor_build']['sha256'] == result['compositor_sha256']
+            result['qt_mappings'] = {'source': a.qt_mappings, 'target': b.qt_mappings}
+            record('both Transfer applications map the wheel Qt Gui, Wayland client and xdg-shell plugin')
             try:
                 exchange(a, b, record)
             except Exception:
@@ -309,6 +323,9 @@ def main():
                 raise
         assert [path_identity(path) for path in refs] == original
         record('two isolated desktops retire with the existing display untouched')
+        if args.installed_bundle:
+            result['sealed_after_run'] = Releases(Path(store)).validate(name) == (product, manifest)
+            assert result['sealed_after_run']
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

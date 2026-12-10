@@ -15,7 +15,7 @@ import tempfile
 from control_client import ControlClient
 from profile_record import read_private_json
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, upstream_qt_mappings, wait
 from validation_remote import RemoteInput
 
 
@@ -38,7 +38,7 @@ class Interface:
         self.desk, self.a11y = desk, a11y
         window = desk.open_app(TITLE, APP)
         self.pid = window['pid']
-        SHARED['upstream_qt_mappings'](self.pid)
+        upstream_qt_mappings(self.pid)
         self.restore()
 
     def target(self, pid):
