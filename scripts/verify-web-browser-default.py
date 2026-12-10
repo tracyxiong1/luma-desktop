@@ -379,7 +379,9 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, HELPERS['launch']
-    portal_version = args.upstream_portal_version
+    from portal_frontend import default_version
+
+    portal_version = args.upstream_portal_version or (None if args.upstream_portal else default_version())
     if args.installed_bundle:
         store, bundle_name = args.installed_bundle
         product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)

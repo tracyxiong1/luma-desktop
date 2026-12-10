@@ -1016,11 +1016,11 @@ read -r luma_video_address
 /usr/bin/python3 scripts/releasectl.py launch --bundle desktop-share -- --with-screen-cast
 ```
 
-需要在独立安装版使用原版 Portal 1.22.1 时，先准备该版本的锁定运行时，再用同一个版本号装配候选包。启动时传入 `--with-portal`，由包清单选择前端。真实 Flatpak 文档会话可使用 `--with-flatpak-document-portal` 启用对应的私有运行路径。[原版 Portal 封存验证](docs/verification/2026-12-10-stock-portal-1.22.1.md#封存包与独立安装)
+普通构建和新安装包使用锁定的原版 Portal 1.22.1。工作区传入 `--with-portal` 启用，安装版从封存清单选择前端。历史封存包保留当时的前端供复验。真实 Flatpak 文档会话可使用 `--with-flatpak-document-portal` 启用对应的私有运行路径。[原版 Portal 封存验证](docs/verification/2026-12-10-stock-portal-1.22.1.md#封存包与独立安装)
 
 ```bash
-/usr/bin/python3 scripts/portal_frontend.py --upstream-version 1.22.1
-/usr/bin/python3 scripts/releasectl.py stage desktop-portal --upstream-portal-version 1.22.1
+/usr/bin/python3 scripts/portal_frontend.py
+/usr/bin/python3 scripts/releasectl.py stage desktop-portal
 /usr/bin/python3 scripts/releasectl.py launch --bundle desktop-portal -- --with-portal
 ```
 

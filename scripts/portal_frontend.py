@@ -28,6 +28,16 @@ def bundled_version(root=ROOT):
     return value.get('portal', {}).get('version')
 
 
+def default_version(root=ROOT):
+    try:
+        version = (root/'dependencies/portal/default-version').read_text().strip()
+    except FileNotFoundError:
+        return None
+    if version != '1.22.1':
+        raise ValueError(f'Unsupported default Portal version: {version!r}')
+    return version
+
+
 def verify(directory=None):
     directory=Path(directory)if directory else location()
     for name,expected in lock()['files'].items():
@@ -85,7 +95,7 @@ def main():
                           help='use the selected newer upstream release')
     args = parser.parse_args()
     if not args.upstream and args.upstream_version is None:
-        args.upstream_version = bundled_version()
+        args.upstream_version = bundled_version() or default_version()
     directory=verify()if args.check else prepare()
     if args.upstream_version:
         import portal_upstream_runtime as modern

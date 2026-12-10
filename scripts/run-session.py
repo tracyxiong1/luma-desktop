@@ -340,7 +340,7 @@ def session_options():
     parser.add_argument("--with-x11-ime", action="store_true",
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
-    parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
+    parser.add_argument("--with-portal", action="store_true", help="start the Luma backends with the locked upstream frontend")
     upstream_portal = parser.add_mutually_exclusive_group()
     upstream_portal.add_argument("--with-upstream-portal", action="store_true",
                                  help="use the locked upstream 1.18.4 frontend")
@@ -594,7 +594,7 @@ def launch_generation(parser, args, core_recovery=None):
         document_namespace()
         args.with_portal=True
     if args.with_portal or args.with_upstream_portal or args.upstream_portal_version:
-        from portal_frontend import bundled_version
+        from portal_frontend import bundled_version, default_version
 
         staged_portal = bundled_version()
         if staged_portal:
@@ -603,6 +603,8 @@ def launch_generation(parser, args, core_recovery=None):
             if args.upstream_portal_version not in (None, staged_portal):
                 parser.error(f'This bundle contains Portal {staged_portal}')
             args.upstream_portal_version = staged_portal
+        elif not args.with_upstream_portal and not args.upstream_portal_version:
+            args.upstream_portal_version = default_version()
     modern_portal = None
     if args.upstream_portal_version:
         from portal_upstream_runtime import verify as verify_modern_portal

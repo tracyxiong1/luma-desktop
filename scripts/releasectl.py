@@ -804,6 +804,8 @@ class Releases:
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False, with_vte_terminal=False,
               with_stock_ime=False, with_ime_backports=False, with_orca=None, upstream_portal_version=None, work=None):
+        from portal_frontend import default_version as default_portal_version
+
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -830,6 +832,7 @@ class Releases:
             include_orca = default_stock_orca(directory) if with_orca is None else with_orca
             terminal_backend = requested_terminal or default_terminal_backend(directory)
             ime_runtime = requested_ime or default_ime_runtime(directory)
+            portal_version = upstream_portal_version or default_portal_version(directory)
             with_gtk3 = not without_gtk3 and (directory/GTK3_BOOTSTRAP).is_file()
             remote = manifest.get('remote', {})
             if (manifest['commit'] != commit or manifest['profile'] != profile
@@ -838,7 +841,7 @@ class Releases:
                     or ((with_stock_capture or exporter is not None)
                         and (remote.get('capture') == 'stock') != with_stock_capture)
                     or ('screencast' in manifest) != with_screen_cast
-                    or manifest.get('portal', {}).get('version') != upstream_portal_version
+                    or manifest.get('portal', {}).get('version') != portal_version
                     or ('terminal' in manifest) != bool(terminal_backend)
                     or (manifest.get('terminal', {}).get('backend') == 'vte') != (terminal_backend == 'vte')
                     or ('orca' in manifest) != include_orca
@@ -868,18 +871,19 @@ class Releases:
                 include_orca = default_stock_orca(candidate) if with_orca is None else with_orca
                 terminal_backend = requested_terminal or default_terminal_backend(candidate)
                 ime_runtime = requested_ime or default_ime_runtime(candidate)
+                portal_version = upstream_portal_version or default_portal_version(candidate)
                 if ime_runtime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
                     raise ValueError('This revision does not support the original Debian Fcitx runtime')
                 if ime_runtime == 'backports' and not (candidate/'scripts/bootstrap-fcitx-backports.sh').is_file():
                     raise ValueError('This revision does not support Debian Backports Fcitx')
-                if upstream_portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
+                if portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
                     raise ValueError('This revision does not support an upstream Portal bundle')
                 if terminal_backend == 'vte' and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
                     raise ValueError('This revision does not support the Debian VTE runtime')
                 if include_orca and not (candidate/'scripts/bootstrap-orca.sh').is_file():
                     raise ValueError('This revision does not support the bundled Debian Orca runtime')
                 prepare_runtime(candidate, work, stock_terminal=bool(terminal_backend), stock_ime=bool(ime_runtime),
-                                upstream_portal_version=upstream_portal_version)
+                                upstream_portal_version=portal_version)
                 if ime_runtime == 'backports':
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
@@ -890,10 +894,9 @@ class Releases:
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
-                portal = (prepare_upstream_portal(candidate, work, upstream_portal_version)
-                          if upstream_portal_version else None)
-                screencast = prepare_screencast(candidate, work, upstream_portal_version) if with_screen_cast else None
-                build(candidate, profile, work, upstream_portal_version)
+                portal = prepare_upstream_portal(candidate, work, portal_version) if portal_version else None
+                screencast = prepare_screencast(candidate, work, portal_version) if with_screen_cast else None
+                build(candidate, profile, work, portal_version)
                 if os.path.lexists(candidate/CHROMIUM_RUNTIME):
                     raise ValueError('New desktop bundles use the system browser')
                 self._reuse_local_runtime(candidate, work)

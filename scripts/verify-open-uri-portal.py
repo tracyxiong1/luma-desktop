@@ -816,13 +816,15 @@ def main():
     if args.live_choices and args.sandbox:
         parser.error('--live-choices needs the native application fixture')
     product, bundle, launch = ROOT, None, HELPERS['launch']
-    portal_version = args.upstream_portal_version
+    from portal_frontend import default_version
+
+    portal_version = args.upstream_portal_version or (None if args.upstream_portal else default_version())
     if args.installed_bundle:
         store, bundle_name = args.installed_bundle
         product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
         portal_version = bundle.get('portal', {}).get('version')
     if args.live_choices and portal_version != '1.22.1':
-        parser.error('--live-choices requires --upstream-portal-version or an installed Portal 1.22.1 bundle')
+        parser.error('--live-choices requires Portal 1.22.1')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
@@ -891,7 +893,7 @@ def main():
                 result['frontend_sha256'] = proof['verify_portal_frontend'](session, product)
             elif upstream is not None:
                 executable = Path('/proc', str(session['portal_frontend_pid']), 'exe').resolve(strict=True)
-                if args.upstream_portal_version:
+                if portal_version:
                     from portal_upstream_runtime import verify as verify_upstream
 
                     assert executable == verify_upstream()/'libexec/xdg-desktop-portal'

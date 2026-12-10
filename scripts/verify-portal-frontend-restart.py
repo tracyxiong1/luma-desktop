@@ -309,6 +309,9 @@ def main():
     if args.profile and args.installed_bundle:
         parser.error('--profile requires a workspace session')
     product, launcher, package = ROOT, None, None
+    from portal_frontend import default_version
+
+    portal_version = None if args.upstream_portal else default_version()
     if args.installed_bundle:
         from releasectl import Releases
         releases = Releases(Path(args.installed_bundle[0]))
@@ -316,7 +319,8 @@ def main():
         product, package = releases.validate(name)
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
-        verify_core = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor']
+        proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        portal_version = package.get('portal', {}).get('version')
     base = Path(tempfile.mkdtemp(prefix='portal-frontend-restart-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run, home = base/'session', base/'home'
@@ -327,12 +331,12 @@ def main():
     if args.backend_recovery:
         profile = base/'profile'
         runpy.run_path(str(ROOT/'scripts/verify-open-uri-portal.py'))['install'](profile, base)
-    if args.upstream_portal:
+    if args.upstream_portal or portal_version:
         from session_profile import SessionProfile
-        profile = base/'profile'
+        profile = profile or base/'profile'
         SessionProfile(profile).close()
         profile_config = profile/'config/xdg-desktop-portal/portals.conf'
-        profile_config.parent.mkdir(mode=0o700)
+        profile_config.parent.mkdir(mode=0o700, exist_ok=True)
         original_config = b'[preferred]\ndefault=none\n'
         profile_config.write_bytes(original_config)
         profile_config.chmod(0o600)
@@ -343,7 +347,7 @@ def main():
                'scripts/application_service.py', 'scripts/application_exec_gate.py', 'scripts/portal_launch_lifetime.py',
                'crates/luma-compositor/src/screenshot.rs')
     result = dict(passed=False, remote=args.remote_input, backend_recovery=args.backend_recovery,
-                  upstream_portal=args.upstream_portal, checks=[],
+                  upstream_portal=args.upstream_portal or bool(portal_version), checks=[],
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
 
     def record(check):
@@ -356,16 +360,23 @@ def main():
         if args.upstream_portal:
             from portal_frontend_build import verify as verify_frontend
             frontend = verify_frontend(upstream=True).resolve(strict=True)
-            result['frontend_sha256'] = hashlib.sha256(frontend.read_bytes()).hexdigest()
             flags.append('--with-upstream-portal')
+        elif portal_version and package:
+            frontend, _ = proof['portal_frontend_path'](product)
+        elif portal_version:
+            from portal_upstream_runtime import verify as verify_upstream
+            frontend = verify_upstream()/'libexec/xdg-desktop-portal'
+        if frontend:
+            result['frontend_sha256'] = hashlib.sha256(frontend.read_bytes()).hexdigest()
         if args.profile:
             flags.extend(('--profile', args.profile))
         with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=flags,
                                session_root=product, launcher=launcher) as (_, session):
             result['compositor'] = session['compositor_build']
             if package:
-                verify_core(session, product, package)
-            if args.upstream_portal:
+                proof['verify_compositor'](session, product, package)
+                proof['verify_portal_frontend'](session, product)
+            if frontend:
                 current_config = Path(session['runtime'])/'portal-descriptors/portals.conf'
                 assert current_config.read_bytes() == b'[preferred]\ndefault=luma\n'
                 assert profile_config.read_bytes() == original_config
@@ -379,7 +390,7 @@ def main():
                         remote.close(control)
         assert before == [path_identity(path) for path in reference]
         record('recovery and normal shutdown leave the reference display intact')
-        if args.upstream_portal:
+        if frontend:
             assert profile_config.read_bytes() == original_config
             record('the private portal selection persists across restarts without changing the profile configuration')
         if package:

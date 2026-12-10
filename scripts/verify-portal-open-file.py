@@ -360,10 +360,14 @@ def main():
             extra_args.extend(('--profile', args.profile))
             if args.upstream_portal_version:
                 extra_args.extend(('--upstream-portal-version', args.upstream_portal_version))
+        from portal_frontend import default_version
+
+        portal_version = (bundle.get('portal', {}).get('version') if bundle
+                          else args.upstream_portal_version or default_version())
         profile_with_handlers(profile, output, product=product)
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
                       application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
-                      upstream_portal=bool(args.upstream_portal_version or (bundle and 'portal' in bundle)))
+                      upstream_portal=bool(portal_version))
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']

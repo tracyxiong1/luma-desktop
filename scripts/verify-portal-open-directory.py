@@ -415,6 +415,11 @@ def main():
         product, bundle, launch = HELPERS['installed_launch'](store, bundle_name)
         proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
         args.upstream_portal = 'portal' in bundle
+    elif not args.upstream_portal:
+        from portal_frontend import default_version
+
+        args.upstream_portal_version = default_version()
+        args.upstream_portal = bool(args.upstream_portal_version)
     if args.lockdown and not args.upstream_portal:
         parser.error('--lockdown requires an upstream Portal session')
     if args.activation and (not args.upstream_portal or args.sandbox):
