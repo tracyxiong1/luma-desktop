@@ -13,7 +13,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -189,6 +189,17 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     if move_application_here:
         other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
                                    and w['mapped'] and w['buffer']), None), 'the separate XWayland application')
+        menu(second, 'activate')
+        NOTES.click_button(desk, second, 'newNoteWindow', slot=2)
+        third = wait(lambda: next((w for w in ROOTS(desk.control) if w['id'] not in (first['id'], second['id'])), None),
+                     'the same Notes application opens a third window on the other desktop')
+        FOCUS_NOTES(desk, third, 3)
+        desk.send('type', '--clearmodifiers', '--', 'Third dock draft')
+        NOTES.note_state(desk.run, third, 'Third dock draft', dirty=True, slot=3)
+        assert window(third['id'])['workspace'] == destination
+        assert window(third['id'])['application'] == window(second['id'])['application']
+        minimize(third)
+        switch_workspace('Left', origin)
         for minimized in (False, True):
             if minimized:
                 menu(second, 'activate')
@@ -196,23 +207,33 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
                 wait(lambda: window(second['id'])['workspace'] == destination, 'the same Notes window returns to its previous desktop')
                 minimize(second)
             menu(other, 'activate')
-            originals = [window(w['id']) for w in (first, second, other)]
+            originals = [window(w['id']) for w in (first, second, third, other)]
             assert spaces()['active'] == origin and originals[1]['workspace'] == destination
             assert originals[0]['minimized'] and originals[1]['minimized'] == minimized
+            assert originals[2]['minimized'] and originals[2]['workspace'] == (origin if minimized else destination)
             reply = application_action(originals[1], 'move_application_here')
             assert reply['workspace'] == origin, reply
-            wait(lambda: window(second['id'])['workspace'] == origin and window(other['id'])['active'],
+            wait(lambda: all(window(w['id'])['workspace'] == origin for w in (second, third))
+                 and window(other['id'])['active'],
                  'both windows belong to the current desktop and the previous application keeps focus')
             for original in originals:
                 current = window(original['id'])
                 assert current['workspace'] == origin and all(current[key] == original[key] for key in
                     ('pid', 'window_generation', 'application', 'x', 'y', 'width', 'height', 'minimized'))
             assert window(second['id'])['visible'] == (not minimized)
-            assert spaces()['active'] == origin and not window(first['id'])['visible']
+            assert spaces()['active'] == origin and not any(window(w['id'])['visible'] for w in (first, third))
             NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
             NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+            NOTES.note_state(desk.run, third, 'Third dock draft', dirty=True, slot=3)
             record('Move All Windows Here preserves original windows, drafts, layout and focus',
-                   moved_minimized=minimized, destination=origin, reply=reply)
+                   moved=[w['id'] for w in originals if w['workspace'] != origin],
+                   second_minimized=minimized, destination=origin, reply=reply)
+        read_menu, _, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
+        controls = wait(lambda: (popup := read_menu()) and popup['state_controls'], 'the gathered application menu renders its actions')
+        assert any(c['visible'] for c in controls)
+        assert not any(c['operation'] == 'move_application_here' and c['visible'] for c in controls)
+        desk.send('key', 'Escape')
+        record('the gather action disappears once all original windows are already on this desktop')
         return
     if minimize_application:
         first, second = (window(w['id']) for w in (first, second))
