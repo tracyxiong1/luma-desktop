@@ -36,7 +36,7 @@ from orca_runtime import OrcaRuntime, ScreenReader
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
-from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, StockCapture, default_exporter_build
+from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, StockCapture
 from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
@@ -387,9 +387,9 @@ def session_options():
     remote_mode.add_argument("--remote-input-source",
                              help="test-only 32-hex source with a parent supervisor, without exporter/gateway")
     parser.add_argument("--remote-exporter-build", type=Path,
-                        help="locked exporter build; default: selected .local/remote-exporter-current, else .local/remote-exporter")
+                        help="use an explicitly selected historical exporter build")
     parser.add_argument("--remote-stock-capture", action="store_true",
-                        help="use upstream x11vnc for capture and the Luma controller for input")
+                        help="explicitly select the default Debian capture with Luma input")
     parser.add_argument("--qt-wayland", choices=("luma", "upstream"), default="luma",
                         help="use upstream only to reproduce the Qt input-order regression")
     parser.add_argument("--with-virtual-dual-output", action="store_true",
@@ -584,6 +584,7 @@ def launch_generation(parser, args, core_recovery=None):
         parser.error('--remote-exporter-build requires --with-remote')
     if args.remote_stock_capture and (not args.with_remote or args.remote_exporter_build is not None):
         parser.error('--remote-stock-capture requires --with-remote with the Debian capture runtime')
+    args.remote_stock_capture = args.with_remote and args.remote_exporter_build is None
     if args.max_output_size is not None and args.with_remote:
         parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
     if args.with_virtual_dual_output and args.remote_input_source:
@@ -610,7 +611,7 @@ def launch_generation(parser, args, core_recovery=None):
             if not (ROOT / '.local/remote' / required).is_file():
                 raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
         exporter_build = (StockCapture() if args.remote_stock_capture
-                          else ExporterBuild(args.remote_exporter_build or default_exporter_build()))
+                          else ExporterBuild(args.remote_exporter_build))
     ime_versions = {}
     stock_gtk4 = None
     ime_backports_root = None

@@ -496,16 +496,14 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 手动重启时，输入法两秒内没有退出，监督器会结束原输入法进程并启动替代进程。[输入法手动恢复验证](docs/verification/2026-12-02-m1-ime-restart.md)
 启用 `--with-x11-ime` 的会话在 XWayland 重建后会重新登记 XIM。重新打开 X11 应用即可继续输入，原生 Wayland 应用当前的拼音组合会保留。[XIM 自动恢复验证](docs/verification/2026-11-23-m1-xwayland-restart.md#xim-自动登记与原生预编辑)
 
-浏览器访问实验入口：
+工作区的浏览器会话使用 Debian 原版 x11vnc、LibVNC 和 noVNC，输入由 Luma 处理。
 
 ```bash
 scripts/bootstrap-remote.sh
-scripts/bootstrap-remote-exporter.sh --output-dir .local/remote-exporter-optimized
-python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-optimized
 scripts/run-session.sh --with-demo --with-ime --with-remote
 ```
 
-更新到 `-O2` 来源锁后，已有 `-O0` 产物的环境也要按以上步骤在新目录构建并选择导出器。
+复验历史导出器时，在启动命令中显式传入 `--remote-exporter-build <历史构建目录>`。
 
 会话目录中的 `remote.json` 记录本次 loopback 端口，`remote-url` 保存权限为 0600 的
 带认证链接。网关仅监听 `127.0.0.1`，一次允许一个控制浏览器；原有 noVNC 服务保持不变。

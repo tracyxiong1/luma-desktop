@@ -22,9 +22,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def verify(run, session, record, firefox):
+def verify(run, session, product, record, firefox):
     exporter = session['remote_exporter']
-    assert Path(exporter['binary']).name == 'x11vnc' and '-viewonly' in exporter['argv'], exporter
+    package_lock = product/'dependencies/remote-exporter/source.json'
+    binary, *libraries = json.loads(package_lock.read_text())['runtime_packages']
+    runtime = product/'.local/remote'
+    expected_binary = (runtime/binary['member'].removeprefix('./')).resolve(strict=True)
+    assert Path('/proc', str(exporter['pid']), 'exe').resolve(strict=True) == expected_binary
+    assert exporter['binary_sha256'] == binary['member_sha256'] and '-viewonly' in exporter['argv'], exporter
+    assert exporter['loaded_libraries'] == {
+        str((runtime/library['member'].removeprefix('./')).resolve(strict=True)): library['member_sha256']
+        for library in libraries
+    }
     record('the real session launches the pinned read-only capture process',
            sha256=exporter['binary_sha256'], libraries=exporter['loaded_libraries'])
     with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
@@ -219,9 +228,9 @@ def main():
 
     try:
         with SESSION['launch'](run, home, None, remote=True, launcher=launcher, session_root=product,
-                               extra_args=['--remote-stock-capture', '--remote-fixed-size', '--with-ime']) as (process, session):
+                               extra_args=['--remote-fixed-size', '--with-ime']) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
-            verify(run, session, record, args.firefox_executable)
+            verify(run, session, product, record, args.firefox_executable)
         result['cleanup'] = process.returncode == 0 and not Path(session['runtime']).exists()
         if bundle:
             assert releases.validate(name)[1] == bundle

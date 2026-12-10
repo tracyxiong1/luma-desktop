@@ -330,7 +330,7 @@ signal.signal(signal.SIGINT, interrupt)
 try:
     result['stage'] = 'session-startup'
     session_environment = os.environ.copy()
-    if args.display and bundle and bundle['remote'].get('capture') == 'stock':
+    if args.display and (bundle is None or bundle['remote'].get('capture') == 'stock'):
         session_environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
     with acquire_owned_resource():
         process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *remote_options,
