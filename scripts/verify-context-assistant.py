@@ -38,6 +38,7 @@ class Interface:
         self.desk, self.a11y = desk, a11y
         window = desk.open_app(TITLE, APP)
         self.pid = window['pid']
+        SHARED['upstream_qt_mappings'](self.pid)
         self.restore()
 
     def target(self, pid):
@@ -452,6 +453,7 @@ def main():
                         capture_context(desk, a11y, commands, record)
                     else:
                         offline(desk, a11y, path, record)
+                    record('Context Assistant maps the official PySide Qt Gui, Wayland client and xdg-shell plugin')
                 finally:
                     a11y.close()
                     if remote:

@@ -1361,12 +1361,7 @@ def launch_generation(parser, args, core_recovery=None):
                 ('ReviewEmptyTrash', 'Empty Trash…', [*files_command, '--review-empty-trash']),
             ])
         if args.with_screen_text or args.with_context_assistant:
-            text_command = ['/usr/bin/env', *[
-                key + '=' + qt_base_environment[key]
-                for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
-                            'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
-                if key in qt_base_environment
-            ], str(ROOT/'.local/venv/bin/python'), str(ROOT/'screen_text/main.py')]
+            text_command = [str(ROOT/'.local/venv/bin/python'), str(ROOT/'screen_text/main.py')]
         if args.with_screen_text:
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.ScreenText.desktop', 'Screen Text',
                                   text_command, visible=True, app_ids=['org.luma.ScreenText'],

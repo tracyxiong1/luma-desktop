@@ -17,6 +17,7 @@ from capture import capture
 from control_client import ControlClient
 from ocr_runtime import verify
 from portal_screen_text import LEASE_SECONDS, SOCKET_NAME
+from qt_runtime import PLUGIN_PATH, runtime_libraries
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -31,6 +32,24 @@ PORTAL = 'org.luma.ScreenshotConsent'
 INCLUDED = 'INCLUDED ALPHA'
 EXCLUDED = 'EXCLUDED SECRET'
 SIZE = (1280, 800)
+
+
+def upstream_qt_mappings(pid):
+    libraries = runtime_libraries()
+    expected = [libraries/'libQt6Gui.so.6', libraries/'libQt6WaylandClient.so.6',
+                libraries.parent/PLUGIN_PATH]
+    mapped = set()
+    for line in Path(f'/proc/{pid}/maps').read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6 and fields[5].startswith('/'):
+            mapped.add(Path(fields[5]))
+    result = {}
+    for path in expected:
+        resolved = path.resolve(strict=True)
+        matches = {item for item in mapped if item.name == path.name or item.name.startswith(path.name + '.')}
+        assert matches == {resolved}, (path.name, matches)
+        result[path.name] = str(resolved)
+    return result
 
 
 def paint(path):
@@ -93,6 +112,8 @@ def exercise(desk, a11y, commands, report, record):
     images = runtime/'screenshots'
     app = desk.open_app('Screen Text', APP)
     app_pid = app['pid']
+    report['qt_mappings'] = upstream_qt_mappings(app_pid)
+    record('Screen Text maps the official PySide Qt Gui, Wayland client and xdg-shell plugin')
 
     def dock_rows():
         diagnostic = HELPERS['read'](desk.run/'shell-state.json')
