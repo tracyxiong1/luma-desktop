@@ -29,6 +29,7 @@ TABLE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*')
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 ERROR = 'org.freedesktop.portal.Error.'
 CHANGED = f"type='signal',sender='{STORE}',path='{PATH}',interface='{STORE}',member='Changed'"
+UNDELIVERED = {BUS+'.Error.NameHasNoOwner', BUS+'.Error.ServiceUnknown'}
 
 
 async def bus_call(bus, member, signature, body):
@@ -46,6 +47,7 @@ class Bridge:
         self.session = session
         self.private = private
         self.worker_owner = worker_owner
+        self.worker_changed = asyncio.Condition()
         self.documents_program = documents_program
         self.supervisor = supervisor
         self.pending = set()
@@ -106,11 +108,26 @@ class Bridge:
         return await self.upstream(message)
 
     async def upstream(self, message):
-        reply = await self.private.call(Message(destination=self.worker_owner, path=PATH, interface=message.interface,
-                                                member=message.member, signature=message.signature, body=message.body))
+        previous = None
+        while True:
+            async with self.worker_changed:
+                await self.worker_changed.wait_for(lambda: self.worker_owner and self.worker_owner != previous)
+                owner = self.worker_owner
+            reply = await self.private.call(Message(destination=owner, path=PATH, interface=message.interface,
+                                                    member=message.member, signature=message.signature, body=message.body))
+            if reply.message_type != MessageType.ERROR or reply.sender != BUS or reply.error_name not in UNDELIVERED:
+                break
+            # Only the broker can prove that a request never reached the old
+            # process. A timeout after delivery is ambiguous and must not retry.
+            previous = owner
         if reply.message_type == MessageType.ERROR:
             return Message.new_error(message, reply.error_name, reply.body[0] if reply.body else '')
         return Message.new_method_return(message, reply.signature, reply.body)
+
+    async def publish_worker(self, owner):
+        async with self.worker_changed:
+            self.worker_owner = owner
+            self.worker_changed.notify_all()
 
 
 async def run(program, runtime):
@@ -128,22 +145,42 @@ async def run(program, runtime):
         children.append(process)
         return process
 
+    async def start_worker():
+        worker = await spawn(str(program), env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+        while not (owner := await name_owner(private, STORE)):
+            if worker.returncode is not None:
+                raise RuntimeError('The original Permission Store exited during startup')
+            await asyncio.sleep(.05)
+        peer = await bus_call(private, 'GetConnectionUnixProcessID', 's', [owner])
+        if peer.message_type != MessageType.METHOD_RETURN or peer.body != [worker.pid]:
+            raise RuntimeError('The private Permission Store name belongs to another process')
+        return worker, owner
+
+    async def watch_worker(worker):
+        restarts = []
+        while True:
+            await worker.wait()
+            children.remove(worker)
+            await bridge.publish_worker(None)
+            now = loop.time()
+            restarts = [when for when in restarts if now - when < 20]
+            if len(restarts) >= 3:
+                raise RuntimeError('The Permission Store worker restarted too often')
+            restarts.append(now)
+            await asyncio.sleep(.25)
+            async with asyncio.timeout(4):
+                worker, owner = await start_worker()
+            await bridge.publish_worker(owner)
+
     with TemporaryDirectory(prefix='permission-', dir=runtime) as directory:
         try:
             async with asyncio.timeout(5):
                 daemon = await spawn('dbus-daemon', '--session', '--nofork', '--print-address=1',
                                      f'--address=unix:path={directory}/bus', stdout=subprocess.PIPE)
                 address = (await daemon.stdout.readline()).decode().strip()
-                worker = await spawn(str(program), env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
                 private = await MessageBus(bus_address=address).connect()
                 connections.append(private)
-                while not (owner := await name_owner(private, STORE)):
-                    if worker.returncode is not None:
-                        raise RuntimeError('The original Permission Store exited during startup')
-                    await asyncio.sleep(.05)
-                peer = await bus_call(private, 'GetConnectionUnixProcessID', 's', [owner])
-                if peer.message_type != MessageType.METHOD_RETURN or peer.body != [worker.pid]:
-                    raise RuntimeError('The private Permission Store name belongs to another process')
+                worker, owner = await start_worker()
                 match = await bus_call(private, 'AddMatch', 's', [CHANGED])
                 if match.message_type != MessageType.METHOD_RETURN:
                     raise RuntimeError('Could not subscribe to Permission Store changes')
@@ -155,9 +192,11 @@ async def run(program, runtime):
                 if await session.request_name(STORE, NameFlag.DO_NOT_QUEUE) != RequestNameReply.PRIMARY_OWNER:
                     raise RuntimeError('Could not own the session Permission Store name')
             tasks = [asyncio.create_task(wait) for wait in
-                     (stop.wait(), daemon.wait(), worker.wait(), session.wait_for_disconnect(), private.wait_for_disconnect())]
-            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                     (stop.wait(), daemon.wait(), watch_worker(worker), session.wait_for_disconnect(), private.wait_for_disconnect())]
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if not stop.is_set():
+                for task in done:
+                    task.result()
                 raise RuntimeError('A Permission Store dependency exited')
         finally:
             if bridge:

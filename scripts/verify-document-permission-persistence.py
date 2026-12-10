@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select
 import signal
 import sys
 import tempfile
@@ -62,7 +63,14 @@ def exported(session, document, path):
     return str(runtime/'doc'/document/path.name)
 
 
-def first_session(desk, actors, home, database, product, portal_bin, record):
+def stock_store_child(bridge_pid, binary):
+    children = Path('/proc', str(bridge_pid), 'task', str(bridge_pid), 'children').read_text().split()
+    matches = [int(pid) for pid in children if Path('/proc', pid, 'exe').resolve() == binary]
+    assert len(matches) <= 1, matches
+    return matches[0] if matches else None
+
+
+def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -85,42 +93,58 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
     assert mount['filesystem'] == 'fuse.portal' and mount['raw'] in mountinfo.read_text().splitlines()
     permission_pid = session['portal_permission_pid']
     store_binary = portal_bin/'xdg-permission-store'
-    verify_permission_store(session, permission_pid, product, store_binary)
-    supervisor = session['session_pid']
+    executable = verify_permission_store(session, permission_pid, product, store_binary)
+    if stock_worker_recovery:
+        assert executable != store_binary, 'Luma must own the public Permission Store name'
+        paused_pid = permission_pid
+        killed_pid = stock_store_child(permission_pid, store_binary)
+        assert killed_pid is not None
+    else:
+        paused_pid = session['session_pid']
+        killed_pid = permission_pid
     with ExitStack() as handles:
-        worker, permission = os.pidfd_open(supervisor), os.pidfd_open(permission_pid)
-        handles.callback(os.close, worker)
-        handles.callback(os.close, permission)
-        signal.pidfd_send_signal(worker, signal.SIGSTOP)
+        paused, killed = os.pidfd_open(paused_pid), os.pidfd_open(killed_pid)
+        handles.callback(os.close, paused)
+        handles.callback(os.close, killed)
+        signal.pidfd_send_signal(paused, signal.SIGSTOP)
         try:
-            wait(lambda: Path('/proc', str(supervisor), 'stat').read_text().rsplit(') ', 1)[1][0] == 'T',
-                 'the owning supervisor is paused', 2)
-            signal.pidfd_send_signal(permission, signal.SIGKILL)
+            wait(lambda: Path('/proc', str(paused_pid), 'stat').read_text().rsplit(') ', 1)[1][0] == 'T',
+                 'the owning process is paused', 2)
+            signal.pidfd_send_signal(killed, signal.SIGKILL)
 
-            def owner_gone():
+            def store_unavailable():
+                if stock_worker_recovery:
+                    return bool(select.select([killed], [], [], 0)[0]) and sender_pid(session, STORE) == permission_pid
                 try:
                     sender_pid(session, STORE)
                 except RuntimeError as error:
                     return error.args[0][0] == 'org.freedesktop.DBus.Error.NameHasNoOwner'
                 return False
 
-            wait(owner_gone, 'the permission store is absent', 2)
+            wait(store_unavailable, 'the selected store process is absent', 2)
             actors.call('RevokePermissions', 'ssas', [original, a.app_id, ['read']])
             actors.call('Delete', 's', [removed])
             new_one, new_two = add(session, [extra_a, extra_b], b.app_id)
             assert not actors.access(a, 'digest', original_uri)['allowed']
             assert not actors.access(a, 'digest', exported(session, removed, deleted))['allowed']
             assert actors.access(b, 'digest', exported(session, new_two, extra_b))['allowed']
-            assert owner_gone()
+            assert store_unavailable()
         finally:
-            signal.pidfd_send_signal(worker, signal.SIGCONT)
+            signal.pidfd_send_signal(paused, signal.SIGCONT)
     record('revocation, deletion and a new batch take effect in the live document mount while the store is absent')
 
     def recovered():
         state = SESSION['read'](desk.run/'session.json')
         return state if state.get('portal_status') == 'running' and state['portal_permission_pid'] != permission_pid else None
 
-    replacement = wait(recovered, 'the original session restores the permission store')
+    if stock_worker_recovery:
+        new_worker = wait(lambda: stock_store_child(permission_pid, store_binary), 'the original bridge starts a new worker')
+        assert new_worker != killed_pid
+        actors.result['stock_worker_pids'] = dict(bridge=permission_pid, before=killed_pid, after=new_worker)
+        replacement = SESSION['read'](desk.run/'session.json')
+        assert replacement['portal_permission_pid'] == permission_pid
+    else:
+        replacement = wait(recovered, 'the original session restores the permission store')
     verify_permission_store(session, replacement['portal_permission_pid'], product, store_binary)
     assert mount['raw'] in mountinfo.read_text().splitlines()
     for field in ('portal_backend_pid', 'portal_documents_pid', 'portal_frontend_pid', 'compositor_pid', 'shell_pid'):
@@ -142,13 +166,28 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
         'new_one': (new_one, {b.app_id: ['read']}),
         'new_two': (new_two, {b.app_id: ['read']}),
     }
-    recovery = {name: dict(expected=expected, actual=persisted_permissions(document))
-                for name, (document, expected) in expected_recovery.items()}
-    actors.result['permission_store_recovery'] = recovery
-    mismatches = [name for name, check in recovery.items() if check['expected'] != check['actual']]
-    assert not mismatches, f'Recovered database differs for: {", ".join(mismatches)}'
+    def mismatches():
+        recovery = {name: dict(expected=expected, actual=persisted_permissions(document))
+                    for name, (document, expected) in expected_recovery.items()}
+        actors.result['permission_store_recovery'] = recovery
+        return [name for name, check in recovery.items() if check['expected'] != check['actual']]
+
+    if stock_worker_recovery:
+        wait(lambda: not mismatches(), 'the original worker commits all queued document updates')
+    else:
+        differing = mismatches()
+        assert not differing, f'Recovered database differs for: {", ".join(differing)}'
     record('the replacement store reads the changes with the original FUSE mount and session still live')
 
+    if not stock_worker_recovery:
+        verify_failed_write(actors, database, session, source, deleted, original, original_uri,
+                            new_two, extra_b, record)
+    return [(original, source, False, False), (removed, deleted, False, False),
+            (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
+
+
+def verify_failed_write(actors, database, session, source, deleted, original, original_uri, new_two, extra_b, record):
+    a, b = actors.a, actors.b
     source_dir = database.parent
     saved_dir = source_dir.with_name(source_dir.name+'.saved')
     old_bytes = database.read_bytes()
@@ -167,8 +206,6 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
         saved_dir.rename(source_dir)
     assert database.read_bytes() == old_bytes
     record('a failed durable write rolls back a grant and every entry in a batch')
-    return [(original, source, False, False), (removed, deleted, False, False),
-            (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
 
 
 def main():
@@ -178,11 +215,15 @@ def main():
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    parser.add_argument('--stock-worker-recovery', action='store_true',
+                        help='test worker replacement behind the live Luma bridge with the original portal')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
     if args.profile and args.installed_bundle:
         parser.error('--profile selects a workspace build')
+    if args.stock_worker_recovery and not args.upstream_portal_version:
+        parser.error('--stock-worker-recovery requires --upstream-portal-version')
     if args.flatpak_fixture:
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
     enter_namespace(Path(__file__).resolve())
@@ -220,11 +261,12 @@ def main():
     before = [path_identity(path) for path in reference]
     sources = ['scripts/run-session.py']
     if args.upstream_portal_version or (package and 'portal' in package):
-        sources.append('dependencies/portal/modern-source.json')
+        sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
     else:
         sources.extend(('dependencies/portal/frontend-source.json',
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
+                  fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
     result['sources']['scripts/verify-document-permission-persistence.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if args.flatpak_fixture:
@@ -253,7 +295,8 @@ def main():
                                                flatpak_fixture=args.flatpak_fixture)
                     try:
                         actors.check_identities()
-                        expected = first_session(desk, actors, home, database, product, portal_bin, record)
+                        expected = first_session(desk, actors, home, database, product, portal_bin, record,
+                                                 stock_worker_recovery=args.stock_worker_recovery)
                     finally:
                         actors.close()
                 finally:
