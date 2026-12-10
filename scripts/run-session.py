@@ -41,7 +41,7 @@ from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
 from stock_ime_runtime import default_runtime as default_ime_runtime
-from terminal_session import install_terminal, verify_vte_terminal
+from terminal_session import default_terminal_backend, install_terminal, verify_vte_terminal
 from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
@@ -326,7 +326,7 @@ def session_options():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true", help="enable Fcitx for this session")
-    parser.add_argument("--terminal-backend", choices=("foot", "vte"), default="foot",
+    parser.add_argument("--terminal-backend", choices=("foot", "vte"),
                         help="select the client behind Luma Terminal")
     parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
     parser.add_argument("--ime-backports", action="store_true", help="use the locked Debian Backports Fcitx with --with-ime")
@@ -448,6 +448,14 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    if args.terminal_backend is None:
+        try:
+            manifest = ROOT/'bundle.json'
+            backend = (json.loads(manifest.read_text()).get('terminal', {}).get('backend')
+                       if manifest.is_file() else default_terminal_backend())
+            args.terminal_backend = backend or 'foot'
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if args.terminal_backend == 'vte':
         try:
             verify_vte_terminal()

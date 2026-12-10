@@ -844,13 +844,13 @@ Orca 已在原生会话中播报四角平铺、还原及两个窗口菜单的窄
 `python3 scripts/verify-popup-focus.py`。
 Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用和打开方式确认。完整 A05 继续开放。[默认打开验证](docs/verification/2026-11-17-m2-direct-default-open.md) · [打开方式验证](docs/verification/2026-11-16-m2-open-with.md)
 
-在启动器中搜索 **Luma Terminal** 或“终端”，即可从用户主目录打开交互式 shell。Debian 12 兼容 x86-64 开发机可运行 `scripts/bootstrap-terminal.sh` 安装项目私有的 foot 版本。会话没有使用项目版本时会在会话 `PATH` 中查找 foot。以 `--with-ime` 启动桌面后，用 `Ctrl+Space` 切换中文输入。[Luma Terminal 验证](docs/verification/2026-11-20-m3-terminal.md)
+在启动器中搜索 **Luma Terminal** 或“终端”，即可用 Debian 原版 VTE 从用户主目录打开交互式 shell。工作区的 `scripts/bootstrap.sh` 和当前修订的 `releasectl.py stage` 自动准备该运行时。已有工作区也可以单独运行 `scripts/bootstrap-terminal.sh`。[VTE 终端验收](docs/verification/2026-12-10-stock-foot-d007ad6.md#vte-终端集成)
 
-使用 Debian 原版 VTE 的终端候选可用下列命令启动。已有的终端条目、Launcher 与 Dock 的 **New Window**、Files 的 **Open in Terminal** 均使用所选终端。VTE 读取当前终端配置里的字体、配色、内边距和初始行列数。封存候选用 `releasectl.py stage --with-vte-terminal` 装配。
+Launcher 与 Dock 的 **New Window**、Files 的 **Open in Terminal** 均使用会话所选终端。VTE 读取现有配置里的字体、配色、内边距和初始行列数。以 `--with-ime` 启动后，用 `Ctrl+Space` 切换中文输入。
 
 ```bash
 scripts/bootstrap-vte-terminal.sh
-scripts/run-session.sh --profile release --with-ime --terminal-backend vte
+scripts/run-session.sh --profile release --with-ime
 ```
 
 在 Terminal 的启动器结果或 Dock 窗口菜单中选择 **Actions → New Window**，可从主目录新开一个独立终端。每个窗口使用自己的 shell 与 PTY。[新窗口验证](docs/verification/2026-11-20-m3-terminal.md#新建独立终端窗口)
@@ -859,7 +859,7 @@ scripts/run-session.sh --profile release --with-ime --terminal-backend vte
 
 「打开方式」窗口随主屏调整宽高。按方向键、Home、End 或翻页键选择应用时，当前项会滚入视野。[窄屏打开方式验证](docs/verification/2026-11-16-m2-open-with.md#窄屏打开方式)
 
-`Terminal=true` 条目使用 foot 原生终端，可从启动器搜索或在 Files 的“打开方式”中启动。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)
+`Terminal=true` 条目也使用会话所选终端。从启动器或 Files 的“打开方式”启动时，传入桌面条目指定的命令、参数和工作目录。[终端应用验证](docs/verification/2026-11-19-m1-terminal-launcher.md)
 
 启动器和 Files 通过私有总线启动 `DBusActivatable=true` 的应用，运行需要 `busctl`。启动器普通启动使用 `Activate`。Files 的默认打开和 Open With 使用 `Open` 交付所选文件，已验证冷启动、复用同一阅读器及失败反馈。固定项和完整目录兼容仍待验收。[D-Bus 应用激活验证](docs/verification/2026-11-19-m1-dbus-launcher.md) · [D-Bus 文档打开验证](docs/verification/2026-11-19-m2-dbus-open.md)
 

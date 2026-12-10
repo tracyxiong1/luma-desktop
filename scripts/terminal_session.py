@@ -20,9 +20,19 @@ VTE_HASHES = (
 )
 
 
-def vte_command(environment):
-    compat = ROOT/'.local/compat/usr'
-    library = ROOT/VTE_LIBRARY.parent
+def default_terminal_backend(root=ROOT):
+    try:
+        backend = (root/'dependencies/terminal-runtime.txt').read_text().strip()
+    except FileNotFoundError:
+        return None  # Historical revisions use the Foot entry point.
+    if backend != 'vte':
+        raise ValueError(f'Invalid default terminal backend: {backend}')
+    return backend
+
+
+def vte_command(environment, root=ROOT):
+    compat = root/'.local/compat/usr'
+    library = root/VTE_LIBRARY.parent
     compat_library = compat/'lib/x86_64-linux-gnu'
     library_search = [str(library), str(compat_library)]
     if inherited := environment.get('LD_LIBRARY_PATH'):
@@ -36,7 +46,7 @@ def vte_command(environment):
         'LD_LIBRARY_PATH=' + os.pathsep.join(library_search),
         f'GI_TYPELIB_PATH={library/"girepository-1.0"}:{compat_library/"girepository-1.0"}',
         f'PYTHONPATH={compat/"lib/python3/dist-packages"}',
-        '/usr/bin/python3', '-B', str(ROOT/'scripts/luma-terminal.py'),
+        '/usr/bin/python3', '-B', str(root/'scripts/luma-terminal.py'),
     ]
 
 
@@ -45,7 +55,7 @@ def verify_vte_terminal(root=ROOT):
     installed = root/VTE_RUNTIME/'packages.sha256'
     if (not (root/VTE_LIBRARY).is_file() or not (root/VTE_TYPELIB).is_file()
             or not installed.is_file() or installed.read_bytes() != lock.read_bytes()):
-        raise ValueError('Prepare the locked VTE runtime with scripts/bootstrap-vte-terminal.sh')
+        raise ValueError('Prepare the terminal runtime with scripts/bootstrap-terminal.sh')
     runtime = root/VTE_RUNTIME
     if runtime.is_symlink():
         raise ValueError('Invalid bundled VTE runtime path')

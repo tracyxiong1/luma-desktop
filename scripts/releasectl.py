@@ -29,7 +29,7 @@ from release_archive import archive_checksum, export_target, pack, unpack, verif
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
 from stock_ime_runtime import default_runtime as default_ime_runtime
-from terminal_session import VTE_RUNTIME, verify_vte_terminal
+from terminal_session import VTE_RUNTIME, default_terminal_backend, verify_vte_terminal, vte_command
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
@@ -461,7 +461,11 @@ def prepare_stock_terminal(candidate, work, *, vte=False):
     finally:
         link.unlink()
     if vte:
-        return verify_vte_terminal(candidate)
+        metadata = verify_vte_terminal(candidate)
+        environment = bundle_environment()
+        work.run([*vte_command(environment, candidate), '--help'], cwd=candidate,
+                 env=environment, check=True, stdout=subprocess.DEVNULL)
+        return metadata
     return dict(package_lock_sha256=hashlib.sha256((candidate/TERMINAL_PACKAGES).read_bytes()).hexdigest())
 
 
@@ -808,7 +812,7 @@ class Releases:
             raise ValueError('Select one Debian Fcitx runtime')
         if with_stock_terminal and with_vte_terminal:
             raise ValueError('Select one terminal runtime')
-        with_terminal = with_stock_terminal or with_vte_terminal
+        requested_terminal = 'vte' if with_vte_terminal else 'foot' if with_stock_terminal else None
         requested_ime = 'backports' if with_ime_backports else 'system' if with_stock_ime else None
         exporter = None
         if remote_exporter_build is not None:
@@ -823,6 +827,7 @@ class Releases:
 
         def reuse():
             directory, manifest = self.validate(name)
+            terminal_backend = requested_terminal or default_terminal_backend(directory)
             ime_runtime = requested_ime or default_ime_runtime(directory)
             with_gtk3 = not without_gtk3 and (directory/GTK3_BOOTSTRAP).is_file()
             remote = manifest.get('remote', {})
@@ -833,8 +838,8 @@ class Releases:
                         and (remote.get('capture') == 'stock') != with_stock_capture)
                     or ('screencast' in manifest) != with_screen_cast
                     or manifest.get('portal', {}).get('version') != upstream_portal_version
-                    or ('terminal' in manifest) != with_terminal
-                    or (manifest.get('terminal', {}).get('backend') == 'vte') != with_vte_terminal
+                    or ('terminal' in manifest) != bool(terminal_backend)
+                    or (manifest.get('terminal', {}).get('backend') == 'vte') != (terminal_backend == 'vte')
                     or ('orca' in manifest) != with_orca
                     or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
@@ -859,6 +864,7 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
+                terminal_backend = requested_terminal or default_terminal_backend(candidate)
                 ime_runtime = requested_ime or default_ime_runtime(candidate)
                 if ime_runtime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
                     raise ValueError('This revision does not support the original Debian Fcitx runtime')
@@ -866,16 +872,17 @@ class Releases:
                     raise ValueError('This revision does not support Debian Backports Fcitx')
                 if upstream_portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
                     raise ValueError('This revision does not support an upstream Portal bundle')
-                if with_vte_terminal and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
+                if terminal_backend == 'vte' and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
                     raise ValueError('This revision does not support the Debian VTE runtime')
                 if with_orca and not (candidate/'scripts/bootstrap-orca.sh').is_file():
                     raise ValueError('This revision does not support the bundled Debian Orca runtime')
-                prepare_runtime(candidate, work, stock_terminal=with_terminal, stock_ime=bool(ime_runtime),
+                prepare_runtime(candidate, work, stock_terminal=bool(terminal_backend), stock_ime=bool(ime_runtime),
                                 upstream_portal_version=upstream_portal_version)
                 if ime_runtime == 'backports':
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
-                terminal = prepare_stock_terminal(candidate, work, vte=with_vte_terminal) if with_terminal else None
+                terminal = (prepare_stock_terminal(candidate, work, vte=terminal_backend == 'vte')
+                            if terminal_backend else None)
                 orca = prepare_stock_orca(candidate, work) if with_orca else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
@@ -1440,7 +1447,7 @@ def main():
     terminal.add_argument('--with-stock-terminal', action='store_true',
                        help='stage the Debian Foot runtime')
     terminal.add_argument('--with-vte-terminal', action='store_true',
-                          help='stage Luma Terminal with the original Debian VTE runtime')
+                          help='select Debian VTE explicitly for a supported historical revision')
     stage.add_argument('--with-orca', action='store_true', help='include the original Debian screen reader runtime')
     ime = stage.add_mutually_exclusive_group()
     ime.add_argument('--with-stock-ime', action='store_true',

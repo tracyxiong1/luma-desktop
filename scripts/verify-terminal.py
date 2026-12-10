@@ -13,7 +13,7 @@ from application_model import process_start
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from terminal_session import APP_ID, VTE_LIBRARY
+from terminal_session import APP_ID, VTE_LIBRARY, default_terminal_backend
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
@@ -404,13 +404,13 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
         flags = ('--with-ime',)
-    bundled_backend = bundle.get('terminal', {}).get('backend', 'foot')
-    backend = args.terminal_backend or bundled_backend
-    if bundle and backend != bundled_backend:
+    selected_backend = (bundle.get('terminal', {}).get('backend') if bundle else default_terminal_backend()) or 'foot'
+    backend = args.terminal_backend or selected_backend
+    if bundle and backend != selected_backend:
         parser.error('--terminal-backend must match the installed bundle')
+    if not bundle and args.terminal_backend:
+        flags += ('--terminal-backend', args.terminal_backend)
     if backend == 'vte':
-        if not bundle:
-            flags += ('--terminal-backend', 'vte')
         artifact = product/VTE_LIBRARY
     else:
         artifact = product/('.local/terminal/usr/bin/foot' if 'terminal' in bundle else '.local/terminal-ime/foot')
