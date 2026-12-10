@@ -15,9 +15,9 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def input_lane(mode, electron, paste_browser):
+def input_lane(mode, electron, paste_browser, *, stock_terminal):
     remote = ('--remote-input',) if mode == 'rfb' else ()
-    return [
+    cases = [
         (f'{mode}-recovery', 'verify-recovery.py',
          ('--profile', 'release', '--toolkits', '--large-snapshot', '--cycles', '100', '--startup-trace',
           '--expect-deferred-workspace-menus', '--expect-deferred-application-menu', *remote,
@@ -33,6 +33,9 @@ def input_lane(mode, electron, paste_browser):
          (*paste_browser, '--sensitive-menu-control', '--require-sensitive-menu-preservation',
           '--sensitive-menu-live-empty', '--sensitive-menu-boundaries', '--sensitive-menu-source-exit', *remote)),
     ]
+    if stock_terminal:
+        cases.append((f'{mode}-terminal-ime', 'verify-terminal.py', ('--ime-cursor-stress', '32', *remote)))
+    return cases
 
 
 def display_regressions():
@@ -128,7 +131,9 @@ def main():
             with chromium.open('rb') as file:
                 inputs['chromium'] = dict(path=str(chromium), sha256=hashlib.file_digest(file, 'sha256').hexdigest())
             paste_browser = ('--desktop-browser', 'chromium.desktop', str(chromium))
-        lanes = (input_lane('native', electron, paste_browser), input_lane('rfb', electron, paste_browser),
+        stock_terminal = 'terminal' in manifest
+        lanes = (input_lane('native', electron, paste_browser, stock_terminal=stock_terminal),
+                 input_lane('rfb', electron, paste_browser, stock_terminal=stock_terminal),
                  browser_lane(chromium, firefox, gesture_host, bundled=bundled))
         for lane, cases in zip(lanes, display_regressions(), strict=True):
             lane.extend(cases)

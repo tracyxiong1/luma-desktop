@@ -28,7 +28,7 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 
 
 def exercise(desk, home, product, foot, record, *, files_folder=False, selected_folder=False,
-             ime_cursor_stress=False):
+             ime_cursor_rounds=None):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
 
@@ -101,14 +101,14 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     capture(desk.session['display'], desk.session['xauthority'], run/'terminal.png', desk.session['host_window'])
     record('Fcitx composes and commits UTF-8 text into the real terminal PTY')
 
-    if ime_cursor_stress:
+    if ime_cursor_rounds is not None:
         enter(r"(while [ ! -e cursor-done ]; do printf '\033[2;1H'; sleep .02; "
               r"printf '\033[3;1H'; sleep .02; done) & cat > ime-moving.txt; "
               "touch cursor-done; wait")
         moving = home/'ime-moving.txt'
         wait(moving.exists, 'the PTY reads input while the terminal cursor changes')
         send('key', 'ctrl+space')
-        for cycle in range(1, 9):
+        for cycle in range(1, ime_cursor_rounds + 1):
             send('type', '--clearmodifiers', '--', 'nihao')
             wait(lambda: (current := active()) and current['input_popups'],
                  'Fcitx displays the candidate with a moving terminal cursor')
@@ -116,11 +116,16 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
             wait(lambda: (current := active()) and not current['input_popups'],
                  'Fcitx finishes the active terminal candidate')
             send('key', 'Return')
-            wait(lambda: moving.read_text() == '你好\n' * cycle,
-                 f'cursor motion preserves terminal IME commit {cycle}')
+            wait(lambda: moving.read_text().count('\n') >= cycle,
+                 f'the terminal PTY returns line {cycle} after candidate confirmation')
         send('key', 'ctrl+d', 'ctrl+space')
         wait((home/'cursor-done').exists, 'the cursor-motion helper exits with the real reader')
-        record('the moving terminal cursor preserves eight consecutive Fcitx commits', rounds=8)
+        observed = moving.read_text().splitlines()
+        mismatches = [cycle for cycle, text in enumerate(observed, start=1) if text != '你好']
+        passed = len(observed) == ime_cursor_rounds and not mismatches
+        record('the moving terminal cursor preserves consecutive Fcitx commits', passed=passed,
+               rounds=ime_cursor_rounds, observed_lines=len(observed), mismatched_rounds=mismatches)
+        assert passed, f'Moving-cursor IME expected {ime_cursor_rounds} lines, got {len(observed)}, mismatches {mismatches}'
 
     activate_window_menu(desk.control, run, window['id'], send, operation='maximize')
     wait(lambda: any(w['id'] == window['id'] and w['maximized'] for w in desk.state()['windows']),
@@ -366,9 +371,11 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--files-folder', action='store_true', help='Exercise the Files folder actions too')
     parser.add_argument('--selected-folder', action='store_true', help='Also exercise the Files folder row and AT-SPI')
-    parser.add_argument('--ime-cursor-stress', action='store_true',
-                        help='verify consecutive Fcitx commits while the PTY moves the terminal cursor')
+    parser.add_argument('--ime-cursor-stress', nargs='?', const=8, type=int, metavar='ROUNDS',
+                        help='verify consecutive Fcitx commits while the PTY moves the terminal cursor (default: 8)')
     args = parser.parse_args()
+    if args.ime_cursor_stress is not None and args.ime_cursor_stress < 1:
+        parser.error('--ime-cursor-stress requires a positive number of rounds')
     files_folder = args.files_folder or args.selected_folder
     product, launcher = ROOT, None
     bundle = {}
@@ -413,9 +420,9 @@ def main():
     if args.installed_bundle:
         result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
 
-    def record(name, **details):
-        result['checks'].append(dict(name=name, passed=True, **details))
-        print(name, flush=True)
+    def record(name, *, passed=True, **details):
+        result['checks'].append(dict(name=name, passed=passed, **details))
+        print(name if passed else f'FAIL: {name}', flush=True)
 
     try:
         assert foot.is_file(), f'Expected the selected Foot executable at {foot}'
@@ -433,7 +440,7 @@ def main():
                 try:
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product, foot, record,
                                        files_folder=files_folder, selected_folder=args.selected_folder,
-                                       ime_cursor_stress=args.ime_cursor_stress)
+                                       ime_cursor_rounds=args.ime_cursor_stress)
                 finally:
                     if remote:
                         remote.close(control)
