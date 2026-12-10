@@ -409,7 +409,8 @@ def main():
     if bundle and backend != bundled_backend:
         parser.error('--terminal-backend must match the installed bundle')
     if backend == 'vte':
-        flags += ('--terminal-backend', 'vte')
+        if not bundle:
+            flags += ('--terminal-backend', 'vte')
         artifact = product/VTE_LIBRARY
     else:
         artifact = product/('.local/terminal/usr/bin/foot' if 'terminal' in bundle else '.local/terminal-ime/foot')
@@ -430,9 +431,9 @@ def main():
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in paths}
     if backend == 'vte':
-        for name in ('scripts/luma-terminal.py', 'scripts/bootstrap-vte-terminal.sh',
-                     'dependencies/terminal-vte-packages.sha256'):
-            source_files[name] = product/name
+        for relative in ('scripts/luma-terminal.py', 'scripts/bootstrap-vte-terminal.sh',
+                         'dependencies/terminal-vte-packages.sha256'):
+            source_files[relative] = product/relative
     fixtures = (Path(__file__), *[ROOT/'scripts'/name for name in
                                  ('verify-session-profile.py', 'validation_remote.py', 'validation_dock.py')])
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
