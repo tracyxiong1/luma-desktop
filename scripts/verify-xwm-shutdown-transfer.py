@@ -25,6 +25,7 @@ from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
 from validation_dock import activate_window
+from validation_xwm_shutdown import observe_xwm_shutdown
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -179,10 +180,13 @@ def case_main(args):
         wait(lambda: Path('/proc', str(session['xwayland_pid']), 'stat').read_text()
              .rsplit(') ', 1)[1].split()[0] == 'T', 'owned XWayland stopped', 3)
         fault_sent = True  # No more Xlib calls, even during error cleanup.
-        started = time.monotonic()
-        signal.pidfd_send_signal(core_pidfd, signal.SIGTERM)
-        exited = bool(select.select([core_pidfd], [], [], 2)[0])
-        elapsed = time.monotonic()-started
+        with observe_xwm_shutdown(session['compositor_pid'], session['xwayland_pid'],
+                                  run/'xwm-shutdown-threads.log') as evidence:
+            started = time.monotonic()
+            signal.pidfd_send_signal(core_pidfd, signal.SIGTERM)
+            exited = bool(select.select([core_pidfd], [], [], 2)[0])
+            elapsed = time.monotonic()-started
+            workers = evidence() if exited else None
         # Core now retires its owned XWayland after joining the XWM workers.
         # A paused process can disappear between the Core exit and this sample.
         try:
@@ -196,11 +200,9 @@ def case_main(args):
                exited and server_state in ('T', 'Z', 'X', 'retired'), seconds=elapsed, server_state=server_state)
         assert exited, 'Compositor did not finish local XWM shutdown within 2 seconds'
         log = (run/'compositor.log').read_text()
-        joined = next((line for line in log.splitlines() if 'XWM_LIFECYCLE_WORKERS_JOINED' in line), '')
-        complete = next((line for line in log.splitlines() if 'LUMA_XWM_SHUTDOWN_COMPLETE' in line), '')
-        ordered = joined and complete and log.index(joined) < log.index(complete)
-        record('both lifecycle workers join and registered transfer cleanup returns before process exit',
-               ordered and 'panicked at' not in log, joined=joined, complete=complete)
+        passed = workers.pop('passed')
+        record('both XWM lifecycle workers are absent at the live Core shutdown breakpoint',
+               passed and 'panicked at' not in log, **workers)
         output, _ = process.communicate(timeout=12)
         (run/'launcher.log').write_bytes(output)
         # Direct SIGTERM to the core is an unexpected child exit for the
@@ -303,6 +305,7 @@ def main():
     build = run/'client-build'
     paths = [Path(__file__), ROOT/'scripts/x11_selection_client.py', ROOT/'scripts/x11_test_client.py',
              ROOT/'scripts/selection_fixture.py', ROOT/'scripts/validation_dock.py',
+             ROOT/'scripts/validation_xwm_shutdown.py',
              ROOT/'tests/clients/selection_protocol.c',
              ROOT/'scripts/run-session.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/application_model.py',

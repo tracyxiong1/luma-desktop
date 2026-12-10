@@ -26,6 +26,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window
+from validation_xwm_shutdown import observe_xwm_shutdown
 from x11_selection_client import Event, X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,7 +106,7 @@ def hashes():
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/display_lease.py', ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
-             ROOT/'scripts/validation_dock.py',
+             ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_xwm_shutdown.py',
              ROOT/'scripts/capture.py', ROOT/'scripts/x11_test_client.py', ROOT/'scripts/x11_selection_client.py',
              ROOT/'scripts/compat-bin/Xwayland', ROOT/'scripts/qt_runtime.py',
              ROOT/'shell/main.py', ROOT/'shell/Probe.qml', ROOT/'shell/Shell.qml',
@@ -414,17 +415,22 @@ def main():
             capture(session['display'], session['xauthority'], run/'randr-recovered.png', session['host_window'])
         elif args.case == 'shutdown':
             current_check = 'graceful compositor shutdown with XWayland indefinitely paused'
-            arm(15)
-            mark('request compositor SIGTERM while server remains stopped')
-            shutdown_started = True
-            started = time.monotonic()
-            send(core_fd, signal.SIGTERM)
-            exited = bool(select.select([core_fd], [], [], SHUTDOWN_LIMIT_SECONDS)[0])
-            elapsed = time.monotonic()-started
-            stopped = proc_state(session['xwayland_pid']) == 'T'
+            with observe_xwm_shutdown(session['compositor_pid'], session['xwayland_pid'],
+                                      run/'xwm-shutdown-threads.log') as evidence:
+                arm(15)
+                mark('request compositor SIGTERM while server remains stopped')
+                shutdown_started = True
+                started = time.monotonic()
+                send(core_fd, signal.SIGTERM)
+                exited = bool(select.select([core_fd], [], [], SHUTDOWN_LIMIT_SECONDS)[0])
+                elapsed = time.monotonic()-started
+                workers = evidence() if exited else None
+            server_state = proc_state(session['xwayland_pid'])
+            retired = bool(select.select([server_fd], [], [], 0)[0])
             record('compositor exits within shutdown budget without resuming XWayland',
-                   passed=exited and stopped and not timer_fired.is_set(), seconds=elapsed,
-                   core_exited=exited, server_still_stopped=stopped, safety_timer_fired=timer_fired.is_set())
+                   passed=exited and (server_state == 'T' or retired) and not timer_fired.is_set(),
+                   seconds=elapsed, core_exited=exited, server_state=server_state, server_retired=retired,
+                   safety_timer_fired=timer_fired.is_set())
             if not exited:
                 stack('shutdown-blocked-stack.txt')
                 result['shutdown_blocked'] = True
@@ -432,16 +438,9 @@ def main():
                 recovered = bool(select.select([core_fd], [], [], 5)[0])
                 mark('server resumed after bounded shutdown failure', core_exited=recovered)
             else:
-                log = (run/'compositor.log').read_text()
-                join_marker = log.find('XWM_LIFECYCLE_WORKERS_JOINED')
-                complete_marker = log.find('LUMA_XWM_SHUTDOWN_COMPLETE')
-                join_line = next((line for line in log.splitlines() if 'XWM_LIFECYCLE_WORKERS_JOINED' in line), '')
-                actual_join = 0 <= join_marker < complete_marker
-                record('core shutdown logs prove both lifecycle workers joined before XWM cleanup returns',
-                       passed=actual_join, join_marker=join_line,
-                       complete_marker=next((line for line in log.splitlines() if 'LUMA_XWM_SHUTDOWN_COMPLETE' in line), ''))
-                # Keep the server stopped. The existing session supervisor must
-                # bound its own waits and reclaim this unresponsive child.
+                record('both XWM lifecycle workers are absent at the live Core shutdown breakpoint', **workers)
+                # The Core may retire the still-stopped server. The supervisor
+                # must finish cleanup without requiring it to resume.
                 output, _ = process.communicate(timeout=12)
                 (run/'launcher.log').write_bytes(output)
                 record('session supervisor reclaims the still-paused XWayland within bounded cleanup',
