@@ -491,7 +491,7 @@ def relocate_remote_audio(remote):
             link.unlink()
 
 
-def prepare_remote(candidate, work, source=None, *, stock_capture=False):
+def prepare_remote(candidate, work, source):
     depot = ROOT/'.local/remote-debs'
     remote = candidate/'.local/remote'
     remote.mkdir()
@@ -508,17 +508,13 @@ def prepare_remote(candidate, work, source=None, *, stock_capture=False):
             work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
     relocate_remote_audio(remote)
     checker = ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py')]
-    if stock_capture:
+    if source is None:
         checked = json.loads(work.output([*checker, '--check-stock-capture'], cwd=candidate, text=True))
         return dict(capture='stock', exporter_sha256=checked['binary_sha256'],
                     build_manifest_sha256=checked['build_manifest_sha256'])
 
-    from remote_exporter import ExporterBuild, default_exporter_build
-
     # Validate the producer before copying, then validate the selected copy
     # against its own revision's dependency lock.
-    if source is None:
-        source = ExporterBuild(default_exporter_build())
     exporter = candidate/'.local/remote-exporter'
     shutil.copytree(source.directory, exporter, symlinks=True)
     checked = json.loads(work.output([*checker, '--check-build', str(exporter)], cwd=candidate, text=True))
@@ -803,7 +799,8 @@ class Releases:
             if (manifest['commit'] != commit or manifest['profile'] != profile
                     or ('remote' in manifest) != with_remote
                     or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
-                    or (remote.get('capture') == 'stock') != with_stock_capture
+                    or ((with_stock_capture or exporter is not None)
+                        and (remote.get('capture') == 'stock') != with_stock_capture)
                     or ('screencast' in manifest) != with_screen_cast
                     or manifest.get('portal', {}).get('version') != upstream_portal_version
                     or ('terminal' in manifest) != with_stock_terminal
@@ -843,8 +840,7 @@ class Releases:
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
                 terminal = prepare_stock_terminal(candidate, work) if with_stock_terminal else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
-                remote = (prepare_remote(candidate, work, exporter, stock_capture=with_stock_capture)
-                          if with_remote else None)
+                remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
                     remote['video'] = prepare_video(candidate, work)
                 portal = (prepare_upstream_portal(candidate, work, upstream_portal_version)
@@ -1368,9 +1364,9 @@ def main():
     stage.add_argument('name', type=version_name)
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
-    stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
+    stage.add_argument('--with-remote', action='store_true', help='include the Debian capture and browser packages')
     stage.add_argument('--with-stock-capture', action='store_true',
-                       help='stage Debian capture with Luma input instead of the legacy exporter')
+                       help='explicitly select the default Debian capture with Luma input')
     stage.add_argument('--with-stock-terminal', action='store_true',
                        help='stage the Debian Foot runtime')
     ime = stage.add_mutually_exclusive_group()
@@ -1379,7 +1375,7 @@ def main():
     ime.add_argument('--with-ime-backports', action='store_true',
                      help='include the original Debian Backports Fcitx runtime')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
-                       help='stage with a specific checked exporter build')
+                       help='stage a specific checked historical exporter for reproduction')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
     stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
     stage.add_argument('--upstream-portal-version', choices=('1.22.1',),

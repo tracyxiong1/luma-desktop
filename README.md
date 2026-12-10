@@ -980,9 +980,9 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 新版本包直接使用系统 GTK3 和 GDK。复建含 GTK3 构建入口的历史提交时，封存工具使用该提交记录的运行库，传入 `stage --without-gtk3` 可生成历史对照包。[历史 GTK3 安装版验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md#默认会话与独立安装版)
 
-完成远程依赖准备后，可用 `stage <名称> --with-remote` 把 exporter、LibVNC、网关与 noVNC 一起封存，再通过 `launch -- --with-remote` 启动浏览器会话。已建立的连接和后续网关重启继续使用原会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
+完成远程依赖准备后，用 `stage <名称> --with-remote` 封存 Debian x11vnc、LibVNC、noVNC 和 Luma 网关，再用 `launch -- --with-remote` 启动浏览器会话。x11vnc 负责采集画面，Luma 合成器交付当前租约内的键鼠输入。工作区可在 `scripts/bootstrap-remote.sh` 完成后使用 `scripts/run-session.sh --with-remote --remote-stock-capture`。[原版 x11vnc 安装版验证](docs/verification/2026-12-10-stock-vnc-candidate-2161671.md)
 
-验证原版 x11vnc 时，可用 `stage <名称> --with-remote --with-stock-capture`。封存包使用 Debian x11vnc 采集画面，由 Luma 合成器交付租约内的键鼠输入。安装后仍通过 `launch -- --with-remote` 启动。工作区可在 `scripts/bootstrap-remote.sh` 完成后使用 `scripts/run-session.sh --with-remote --remote-stock-capture`。[原版 x11vnc 安装版验证](docs/verification/2026-12-10-stock-vnc-candidate-2161671.md)
+已封存的版本可以按名称启动。以同名、同一提交重试打包时，保留既有采集配置。复建需要旧导出器的历史版本时，用 `--remote-exporter-build <目录>` 指定历史构建。网关重启会继续使用该会话选定的版本。[远程版本包验证](docs/verification/2026-11-20-m3-remote-release-bundles.md)
 
 需要在版本包中使用实时画面时，先运行 `scripts/bootstrap-webrtc.sh` 准备锁定的 Debian 12 amd64 媒体依赖，再同时指定 `--with-remote --with-remote-video` 打包。启动时将 `--remote-video-address` 设为运行桌面的主机所拥有的私有 IPv4 地址。媒体进程从选中的版本包加载 GStreamer，插件缓存存入本次会话目录。普通浏览器会话继续使用 `--with-remote` 启动。[实时画面版本包验证](docs/verification/2026-11-23-m0-webrtc-release.md)
 
