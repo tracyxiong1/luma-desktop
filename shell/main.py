@@ -1105,8 +1105,11 @@ class Desktop(QObject):
                 operations.extend(operation for operation, reason in arrangements.items() if not reason)
                 app = next((app for app in state.get('applications', []) if app['id'] == window['application']), None)
                 roots = set(app['root_window_ids']) if app else set()
-                if window['mapped'] and sum(w['id'] in roots and w['mapped'] for w in windows) > 1:
+                mapped_roots = [w for w in windows if w['id'] in roots and w['mapped']]
+                if window['mapped'] and len(mapped_roots) > 1:
                     operations.append('application_overview')
+                    if any(not w['minimized'] or w.get('restoring') for w in mapped_roots):
+                        operations.append('minimize_application')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
@@ -1125,6 +1128,14 @@ class Desktop(QObject):
         if operation not in info.get('enabled_operations', ()):
             raise ActionError('window_arrangement_unavailable')
         return str(info['companion']['id'])
+
+    def _minimize_application_target(self, window, operation):
+        if operation != 'minimize_application':
+            return ''
+        info = self.menuWindowInfo(window)
+        if operation not in info.get('enabled_operations', ()):
+            raise ActionError('application_windows_unavailable')
+        return identity_string(info['window']['application'])
 
     @Slot('QVariantMap')
     def recordTopPanel(self, value):
@@ -2088,8 +2099,9 @@ class Desktop(QObject):
             owner = self._popups.menu_owner(popup, item, window)
             context = self._popups.menu_item_context(popup, item)
             companion = self._arrangement_companion(window, operation)
+            application = self._minimize_application_target(window, operation)
             return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt,
-                                                                                operation, companion))
+                                                                                operation, companion, application))
         except ActionError as error:
             self.reject_window_action(error)
             return ''
@@ -2101,7 +2113,8 @@ class Desktop(QObject):
                 raise ActionError('shell_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             handle = self._window_actions.begin(owner, receipt, operation,
-                                                self._arrangement_companion(window, operation))
+                                                self._arrangement_companion(window, operation),
+                                                self._minimize_application_target(window, operation))
             self.record_state()
             return handle
         except ActionError as error:
@@ -2127,7 +2140,9 @@ class Desktop(QObject):
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
             companion = self._arrangement_companion(window, operation)
-            return self.send_window_action(self._window_actions.accessible(owner, context, operation, companion))
+            application = self._minimize_application_target(window, operation)
+            return self.send_window_action(self._window_actions.accessible(owner, context, operation,
+                                                                            companion, application))
         except ActionError as error:
             self.reject_window_action(error)
             return ''

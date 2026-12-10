@@ -1086,13 +1086,14 @@ ApplicationWindow {
         Layout.fillWidth: true
         Layout.columnSpan: arranging || operation === "move_to_other_display"
             || operation === "close" || operation === "application_overview"
+            || operation === "minimize_application"
             ? 2 : 1
         Layout.preferredHeight: 30
         text: modelData.label
         focusPolicy: Qt.StrongFocus
         visible: operation === "move_to_other_display"
             ? !!(tileState && tileState.can_move_to_other_display)
-            : operation === "application_overview" || quick
+            : operation === "application_overview" || operation === "minimize_application" || quick
             ? !!tileState && menu.windowInfo.enabled_operations.includes(operation)
             : arranging ? !!companion
             : !tiling || !!(tileState && tileState.can_tile)
@@ -1103,6 +1104,7 @@ ApplicationWindow {
             ? (menu.windowInfo.arrangement_restrictions || {})[operation]
               || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
             : operation === "application_overview" ? qsTr("Open the selected application's window overview")
+            : operation === "minimize_application" ? qsTr("Minimize every window in this application instance")
             : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
             : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
             : tileRestriction || "Apply to the selected window"
@@ -4229,6 +4231,7 @@ ApplicationWindow {
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
+                                                    {operation: "minimize_application", label: qsTr("Minimize All Windows")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockWindowActionButton { menu: windowsMenu }

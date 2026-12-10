@@ -69,6 +69,40 @@ impl Luma {
         true
     }
 
+    pub(crate) fn minimize_application_windows(&mut self, application: u64) -> bool {
+        let Some(app) = self
+            .applications
+            .model
+            .iter()
+            .find(|app| app.id == application && app.root_window_ids.len() > 1)
+        else {
+            return false;
+        };
+        let mut roots: Vec<_> = self
+            .window_ids
+            .iter()
+            .filter(|(window, id)| {
+                app.root_window_ids.contains(id)
+                    && self.mapped_windows.contains(*window)
+                    && (!self.minimized_windows.contains_key(*window)
+                        || self.restoring_windows.contains_key(*window))
+            })
+            .map(|(window, id)| (window.clone(), *id))
+            .collect();
+        let active = self
+            .active_window
+            .as_ref()
+            .map(|window| self.window_group_root(window));
+        // Minimize the active group last so focus goes directly to another app.
+        roots.sort_by_key(|(window, id)| (active.as_ref() == Some(window), *id));
+        let mut all_minimized = !roots.is_empty();
+        for (window, _) in roots {
+            all_minimized &=
+                self.minimize_window(&window) && self.minimized_windows.contains_key(&window);
+        }
+        all_minimized
+    }
+
     pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {
         self.mapped_windows.contains(window)
             && !self.is_shell(window)

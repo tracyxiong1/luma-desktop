@@ -102,6 +102,7 @@ enum WindowOperation {
     ApplicationOverview,
     OpenFiles(FilesWindowView),
     Minimize,
+    MinimizeApplication(u64),
     Maximize,
     Unmaximize,
     Fullscreen,
@@ -117,8 +118,20 @@ enum WindowOperation {
     },
 }
 impl WindowOperation {
-    fn parse(value: &Value, companion: Option<&Value>) -> Result<Self, &'static str> {
+    fn parse(
+        value: &Value,
+        companion: Option<&Value>,
+        application: Option<&Value>,
+    ) -> Result<Self, &'static str> {
         let name = value.as_str();
+        if name == Some("minimize_application") && companion.is_none() {
+            return Ok(Self::MinimizeApplication(decimal(
+                application.ok_or("invalid_action_request")?,
+            )?));
+        }
+        if application.is_some() {
+            return Err("invalid_action_request");
+        }
         let pair = match name {
             Some("arrange_left_right") => Some((Tile::Left, Tile::Right)),
             Some("arrange_right_left") => Some((Tile::Right, Tile::Left)),
@@ -171,7 +184,9 @@ impl WindowOperation {
             Self::MoveToOtherDisplay => "move_to_other_display",
             Self::Tile(tile) => tile.command(),
             Self::Untile => "untile",
-            Self::ArrangePair { .. } => unreachable!("pair operations use both window targets"),
+            Self::ArrangePair { .. } | Self::MinimizeApplication(_) => {
+                unreachable!("group operations use multiple window targets")
+            }
         }
     }
 }
@@ -390,13 +405,14 @@ impl Request {
             Some("set_window_state") => {
                 fields(
                     &value["action"],
-                    &["type", "window", "operation", "companion"],
+                    &["type", "window", "operation", "companion", "application"],
                 )?;
                 Action::SetWindowState {
                     window: decimal(&value["action"]["window"])?,
                     operation: WindowOperation::parse(
                         &value["action"]["operation"],
                         value["action"].get("companion"),
+                        value["action"].get("application"),
                     )?,
                 }
             }
@@ -1039,6 +1055,16 @@ impl Luma {
                 {
                     return Err("close_unavailable");
                 }
+                if let Action::SetWindowState {
+                    operation: WindowOperation::MinimizeApplication(application),
+                    ..
+                } = action
+                {
+                    self.control_model();
+                    if self.applications.application_for(id) != Some(*application) {
+                        return Err("target_unavailable");
+                    }
+                }
                 Some(w)
             }
         };
@@ -1344,6 +1370,13 @@ impl Luma {
                 ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
                 WindowOperation::Minimize => ActionState::Failed,
+                WindowOperation::MinimizeApplication(application) => {
+                    if self.minimize_application_windows(*application) {
+                        ActionState::Applied
+                    } else {
+                        ActionState::Failed
+                    }
+                }
                 WindowOperation::ApplicationOverview => {
                     if self.start_application_overview_from_dock(window) {
                         ActionState::Applied

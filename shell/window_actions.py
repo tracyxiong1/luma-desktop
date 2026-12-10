@@ -29,7 +29,7 @@ ARRANGEMENTS = {
 }
 OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
               'center', 'move_to_other_display', 'close', 'application_overview',
-              'new_files_window', 'open_files_trash') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
+              'minimize_application', 'new_files_window', 'open_files_trash') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',
@@ -169,6 +169,7 @@ class WindowPress:
     started: float
     operation: str = 'activate'
     companion: str = ''
+    application: str = ''
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,7 @@ class WindowAction:
     popup_context: str = ''
     operation: str = 'activate'
     companion: str = ''
+    application: str = ''
 
     def message(self):
         value = dict(command='shell_action', epoch=self.epoch, action_id=self.action_id,
@@ -194,6 +196,8 @@ class WindowAction:
             value['action'] = dict(type='set_window_state', window=self.owner.window, operation=self.operation)
             if self.companion:
                 value['action']['companion'] = self.companion
+            if self.application:
+                value['action']['application'] = self.application
         if self.actor == 'input':
             value['trigger'] = dict(press=self.press, release=self.release)
         elif self.actor == 'pointer_menu_release':
@@ -237,7 +241,7 @@ class WindowActions:
         if len(self.inflight) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
 
-    def begin(self, owner, receipt, operation='activate', companion=''):
+    def begin(self, owner, receipt, operation='activate', companion='', application=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -247,7 +251,7 @@ class WindowActions:
             raise ActionError('action_capacity')
         handle = uuid.uuid4().hex
         self.presses[handle] = WindowPress(handle, self.registration.epoch,
-            self.registration.generation, owner, receipt, self.clock(), operation, companion)
+            self.registration.generation, owner, receipt, self.clock(), operation, companion, application)
         return handle
 
     def cancel(self, handle):
@@ -273,9 +277,9 @@ class WindowActions:
             raise ActionError('receipt_unavailable')
         return WindowAction(press.action_id, press.epoch, press.generation, press.owner,
                             'input', press.started, press.receipt, release, operation=press.operation,
-                            companion=press.companion)
+                            companion=press.companion, application=press.application)
 
-    def accessible(self, owner, context, operation='activate', companion=''):
+    def accessible(self, owner, context, operation='activate', companion='', application=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -289,9 +293,9 @@ class WindowActions:
         return WindowAction(uuid.uuid4().hex, self.registration.epoch,
             self.registration.generation, owner, 'native_accessibility', self.clock(),
             invocation=str(self.registration.invocation), popup_context=context, operation=operation,
-            companion=companion)
+            companion=companion, application=application)
 
-    def pointer_release(self, owner, context, receipt, operation, companion=''):
+    def pointer_release(self, owner, context, receipt, operation, companion='', application=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -299,7 +303,7 @@ class WindowActions:
             raise ActionError('pointer_menu_release_unavailable')
         return WindowAction(uuid.uuid4().hex, self.registration.epoch, self.registration.generation,
                             owner, 'pointer_menu_release', self.clock(), release=receipt,
-                            popup_context=context, operation=operation, companion=companion)
+                            popup_context=context, operation=operation, companion=companion, application=application)
 
     def submitted(self, request_id, action):
         self._ready(action.owner)
@@ -326,6 +330,8 @@ class WindowActions:
                          consumed=message.get('consumed'), replayed=message.get('replayed'))
         if action.companion:
             self.last['companion'] = action.companion
+        if action.application:
+            self.last['application'] = action.application
         return action
 
     def snapshot(self):

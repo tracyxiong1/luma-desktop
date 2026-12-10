@@ -26,7 +26,8 @@ SETTING = 'Show minimized windows separately'
 SETTINGS = 'org.luma.Settings'
 
 
-def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False):
+def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False,
+             minimize_application=False):
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
 
@@ -158,7 +159,8 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     desk.send('type', '--clearmodifiers', '--', 'Second dock draft')
     NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
 
-    first = minimize(first)
+    if not minimize_application:
+        first = minimize(first)
     if cross_workspace:
         origin = spaces()['active']
         panel = wait(dock_window, 'the workspace menu button is mapped')
@@ -175,7 +177,25 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         wait(lambda: window(second['id'])['workspace'] == destination and spaces()['active'] == origin,
              'the second Notes window moves to the other workspace without following it')
         switch_workspace('Right', destination)
-    second = minimize(second)
+    if minimize_application:
+        first, second = (window(w['id']) for w in (first, second))
+        other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                                   and w['mapped'] and w['buffer']), None), 'the separate XWayland application')
+        previous_desktop = spaces()['active']
+        assert not other['minimized'] and not first['minimized'] and not second['minimized']
+        result = activate_window_menu(desk.control, desk.run, second['id'], desk.send,
+                                      operation='minimize_application', pointer=not desk.remote)
+        reply = result['window_action']
+        assert reply['action_state'] == 'applied' and reply['application'] == str(second['application']), reply
+        wait(lambda: all((row := window(w['id'])) and row['minimized'] and not row['visible']
+                         for w in (first, second)), 'one Dock action minimizes both original Notes windows')
+        current_other = window(other['id'])
+        assert spaces()['active'] == previous_desktop and not current_other['minimized']
+        assert current_other['window_generation'] == other['window_generation']
+        record('Minimize All Windows applies to both Notes roots while leaving the other application alone',
+               workspaces=[first['workspace'], second['workspace']])
+    else:
+        second = minimize(second)
     if cross_workspace:
         switch_workspace('Left', origin)
     assert not entries()
@@ -356,13 +376,15 @@ def main():
     parser.add_argument('--card-menu', action='store_true')
     parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--minimize-order', action='store_true')
+    parser.add_argument('--minimize-application', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
     result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu,
-                  cross_workspace=args.cross_workspace, minimize_order=args.minimize_order, checks=[],
+                  cross_workspace=args.cross_workspace, minimize_order=args.minimize_order,
+                  minimize_application=args.minimize_application, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
     def record(name, **details):
@@ -388,7 +410,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION.Desktop(run, session, control, remote), preference, record,
-                             args.card_menu, args.cross_workspace, args.minimize_order)
+                             args.card_menu, args.cross_workspace, args.minimize_order, args.minimize_application)
                 finally:
                     if remote:
                         remote.close(control)
