@@ -80,6 +80,8 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 
 补丁 0017 允许 Files 列表自行发布列表级的选区通知。Linux AT-SPI 桥通过列表属性识别此行为，继续公布每条变化行的选中状态。Files 随后对整个选区发布一次 `SelectionWithin`。
 
+迁移核对使用锁定的 Qt 6.11.3 源码。原版 Linux AT-SPI 桥的 `StateChanged` 分支不发送 `selected` 变化。原版 `Selection` 事件会同时为每行发出选中状态和列表通知，`SelectionWithin` 事件只发布列表通知。迁移后仍须以真实 AT-SPI 验证每条变化行的状态事件和全部行变化后的一次列表通知。
+
 ## 文本光标事件
 
 补丁 0018 在 Linux AT-SPI 桥合并 Qt Quick 对同一对象、同一光标位置的重复通知。第一条事件立即发送。队列回调和焦点切换都会清除本轮的匹配记录，移开后返回原位置会再次报告。
