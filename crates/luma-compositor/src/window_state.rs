@@ -69,26 +69,30 @@ impl Luma {
         true
     }
 
-    pub(crate) fn minimize_application_windows(&mut self, application: u64) -> bool {
+    fn application_window_roots(&self, application: u64) -> Vec<(Window, u64)> {
         let Some(app) = self
             .applications
             .model
             .iter()
             .find(|app| app.id == application && app.root_window_ids.len() > 1)
         else {
-            return false;
+            return Vec::new();
         };
-        let mut roots: Vec<_> = self
-            .window_ids
+        self.window_ids
             .iter()
             .filter(|(window, id)| {
-                app.root_window_ids.contains(id)
-                    && self.mapped_windows.contains(*window)
-                    && (!self.minimized_windows.contains_key(*window)
-                        || self.restoring_windows.contains_key(*window))
+                app.root_window_ids.contains(id) && self.mapped_windows.contains(*window)
             })
             .map(|(window, id)| (window.clone(), *id))
-            .collect();
+            .collect()
+    }
+
+    pub(crate) fn minimize_application_windows(&mut self, application: u64) -> bool {
+        let mut roots = self.application_window_roots(application);
+        roots.retain(|(window, _)| {
+            !self.minimized_windows.contains_key(window)
+                || self.restoring_windows.contains_key(window)
+        });
         let active = self
             .active_window
             .as_ref()
@@ -101,6 +105,38 @@ impl Luma {
                 self.minimize_window(&window) && self.minimized_windows.contains_key(&window);
         }
         all_minimized
+    }
+
+    pub(crate) fn restore_application_windows(&mut self, application: u64) -> ActionState {
+        let mut roots = self.application_window_roots(application);
+        roots.retain(|(window, _)| self.minimized_windows.contains_key(window));
+        if roots.is_empty() {
+            return ActionState::Failed;
+        }
+        roots.sort_by_key(|(_, id)| *id);
+        for (window, _) in &roots {
+            self.restore_minimized(window);
+        }
+        // The workspace and keyboard focus stay where they were. In
+        // particular, restoring a window should not cover the active one.
+        if let Some(active) = self.active_window.clone() {
+            self.raise_window_ancestors(&active);
+        }
+        self.refresh_modal_pointer();
+        self.needs_redraw = true;
+        if roots
+            .iter()
+            .any(|(window, _)| self.minimized_windows.contains_key(window))
+        {
+            ActionState::Failed
+        } else if roots
+            .iter()
+            .any(|(window, _)| self.restoring_windows.contains_key(window))
+        {
+            ActionState::Submitted
+        } else {
+            ActionState::Applied
+        }
     }
 
     pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {

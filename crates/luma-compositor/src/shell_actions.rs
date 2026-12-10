@@ -103,6 +103,7 @@ enum WindowOperation {
     OpenFiles(FilesWindowView),
     Minimize,
     MinimizeApplication(u64),
+    RestoreApplication(u64),
     Maximize,
     Unmaximize,
     Fullscreen,
@@ -124,13 +125,15 @@ impl WindowOperation {
         application: Option<&Value>,
     ) -> Result<Self, &'static str> {
         let name = value.as_str();
-        if name == Some("minimize_application") && companion.is_none() {
-            return Ok(Self::MinimizeApplication(decimal(
-                application.ok_or("invalid_action_request")?,
-            )?));
-        }
-        if application.is_some() {
-            return Err("invalid_action_request");
+        match (name, application, companion) {
+            (Some("minimize_application"), Some(app), None) => {
+                return Ok(Self::MinimizeApplication(decimal(app)?));
+            }
+            (Some("restore_application"), Some(app), None) => {
+                return Ok(Self::RestoreApplication(decimal(app)?));
+            }
+            (_, Some(_), _) => return Err("invalid_action_request"),
+            _ => {}
         }
         let pair = match name {
             Some("arrange_left_right") => Some((Tile::Left, Tile::Right)),
@@ -184,7 +187,9 @@ impl WindowOperation {
             Self::MoveToOtherDisplay => "move_to_other_display",
             Self::Tile(tile) => tile.command(),
             Self::Untile => "untile",
-            Self::ArrangePair { .. } | Self::MinimizeApplication(_) => {
+            Self::ArrangePair { .. }
+            | Self::MinimizeApplication(_)
+            | Self::RestoreApplication(_) => {
                 unreachable!("group operations use multiple window targets")
             }
         }
@@ -1056,7 +1061,9 @@ impl Luma {
                     return Err("close_unavailable");
                 }
                 if let Action::SetWindowState {
-                    operation: WindowOperation::MinimizeApplication(application),
+                    operation:
+                        WindowOperation::MinimizeApplication(application)
+                        | WindowOperation::RestoreApplication(application),
                     ..
                 } = action
                 {
@@ -1376,6 +1383,9 @@ impl Luma {
                     } else {
                         ActionState::Failed
                     }
+                }
+                WindowOperation::RestoreApplication(application) => {
+                    self.restore_application_windows(*application)
                 }
                 WindowOperation::ApplicationOverview => {
                     if self.start_application_overview_from_dock(window) {

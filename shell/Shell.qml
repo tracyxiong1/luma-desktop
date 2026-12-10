@@ -1080,20 +1080,21 @@ ApplicationWindow {
         property int stateKey: 0
         readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
         readonly property bool arranging: operation.startsWith("arrange_")
+        readonly property bool applicationWindows: operation === "minimize_application" || operation === "restore_application"
         readonly property var companion: menu.windowInfo.companion
         readonly property var tileState: menu.windowInfo.window
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
         Layout.fillWidth: true
         Layout.columnSpan: arranging || operation === "move_to_other_display"
             || operation === "close" || operation === "application_overview"
-            || operation === "minimize_application"
+            || applicationWindows
             ? 2 : 1
         Layout.preferredHeight: 30
         text: modelData.label
         focusPolicy: Qt.StrongFocus
         visible: operation === "move_to_other_display"
             ? !!(tileState && tileState.can_move_to_other_display)
-            : operation === "application_overview" || operation === "minimize_application" || quick
+            : operation === "application_overview" || applicationWindows || quick
             ? !!tileState && menu.windowInfo.enabled_operations.includes(operation)
             : arranging ? !!companion
             : !tiling || !!(tileState && tileState.can_tile)
@@ -1105,6 +1106,7 @@ ApplicationWindow {
               || qsTr("Arrange with %1").arg(companion?.title || qsTr("Untitled window"))
             : operation === "application_overview" ? qsTr("Open the selected application's window overview")
             : operation === "minimize_application" ? qsTr("Minimize every window in this application instance")
+            : operation === "restore_application" ? qsTr("Restore this application's minimized windows on their original desktops")
             : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
             : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
             : tileRestriction || "Apply to the selected window"
@@ -4232,6 +4234,7 @@ ApplicationWindow {
                                                 .concat(Array.from(desktop.tileMenuActions), [
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
                                                     {operation: "minimize_application", label: qsTr("Minimize All Windows")},
+                                                    {operation: "restore_application", label: qsTr("Restore All Windows")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockWindowActionButton { menu: windowsMenu }

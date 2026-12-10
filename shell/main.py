@@ -1110,6 +1110,8 @@ class Desktop(QObject):
                     operations.append('application_overview')
                     if any(not w['minimized'] or w.get('restoring') for w in mapped_roots):
                         operations.append('minimize_application')
+                    if any(w['minimized'] and not w.get('restoring') for w in mapped_roots):
+                        operations.append('restore_application')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
@@ -1129,8 +1131,8 @@ class Desktop(QObject):
             raise ActionError('window_arrangement_unavailable')
         return str(info['companion']['id'])
 
-    def _minimize_application_target(self, window, operation):
-        if operation != 'minimize_application':
+    def _application_window_action_target(self, window, operation):
+        if operation not in ('minimize_application', 'restore_application'):
             return ''
         info = self.menuWindowInfo(window)
         if operation not in info.get('enabled_operations', ()):
@@ -2099,7 +2101,7 @@ class Desktop(QObject):
             owner = self._popups.menu_owner(popup, item, window)
             context = self._popups.menu_item_context(popup, item)
             companion = self._arrangement_companion(window, operation)
-            application = self._minimize_application_target(window, operation)
+            application = self._application_window_action_target(window, operation)
             return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt,
                                                                                 operation, companion, application))
         except ActionError as error:
@@ -2114,7 +2116,7 @@ class Desktop(QObject):
             owner = self._popups.menu_owner(popup, item, window)
             handle = self._window_actions.begin(owner, receipt, operation,
                                                 self._arrangement_companion(window, operation),
-                                                self._minimize_application_target(window, operation))
+                                                self._application_window_action_target(window, operation))
             self.record_state()
             return handle
         except ActionError as error:
@@ -2140,7 +2142,7 @@ class Desktop(QObject):
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
             companion = self._arrangement_companion(window, operation)
-            application = self._minimize_application_target(window, operation)
+            application = self._application_window_action_target(window, operation)
             return self.send_window_action(self._window_actions.accessible(owner, context, operation,
                                                                             companion, application))
         except ActionError as error:

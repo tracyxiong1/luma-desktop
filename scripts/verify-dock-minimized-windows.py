@@ -27,7 +27,8 @@ SETTINGS = 'org.luma.Settings'
 
 
 def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False,
-             minimize_application=False):
+             minimize_application=False, restore_application=False):
+    minimize_application |= restore_application
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
 
@@ -58,6 +59,12 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
 
     def menu(w, operation):
         return activate_window_menu(desk.control, desk.run, w['id'], desk.send, operation=operation)
+
+    def application_action(w, operation):
+        result = activate_window_menu(desk.control, desk.run, w['id'], desk.send,
+                                      operation=operation, pointer=not desk.remote)
+        reply = result['window_action']
+        assert reply['action_state'] == 'applied' and reply['application'] == str(w['application']), reply
 
     def minimize(w):
         before = window(w['id'])
@@ -183,20 +190,39 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
                                    and w['mapped'] and w['buffer']), None), 'the separate XWayland application')
         previous_desktop = spaces()['active']
         assert not other['minimized'] and not first['minimized'] and not second['minimized']
-        result = activate_window_menu(desk.control, desk.run, second['id'], desk.send,
-                                      operation='minimize_application', pointer=not desk.remote)
-        reply = result['window_action']
-        assert reply['action_state'] == 'applied' and reply['application'] == str(second['application']), reply
-        wait(lambda: all((row := window(w['id'])) and row['minimized'] and not row['visible']
-                         for w in (first, second)), 'one Dock action minimizes both original Notes windows')
+        def minimize_both(anchor):
+            application_action(anchor, 'minimize_application')
+            wait(lambda: all((row := window(w['id'])) and row['minimized'] and not row['visible']
+                             for w in (first, second)), 'one Dock action minimizes both original Notes windows')
+
+        minimize_both(second)
         current_other = window(other['id'])
         assert spaces()['active'] == previous_desktop and not current_other['minimized']
         assert current_other['window_generation'] == other['window_generation']
         record('Minimize All Windows applies to both Notes roots while leaving the other application alone',
                workspaces=[first['workspace'], second['workspace']])
+        if restore_application:
+            if cross_workspace:
+                switch_workspace('Left', origin)
+            menu(other, 'activate')
+            desktop = spaces()['active']
+            application_action(first, 'restore_application')
+            wait(lambda: all((row := window(w['id'])) and not row['minimized'] and not row['restoring']
+                             for w in (first, second)), 'both original windows leave the minimized state')
+            for original in (first, second):
+                restored = window(original['id'])
+                assert all(restored[key] == original[key] for key in
+                           ('pid', 'window_generation', 'application', 'workspace', 'x', 'y', 'width', 'height'))
+                assert restored['visible'] == (original['workspace'] == desktop)
+            assert spaces()['active'] == desktop and window(other['id'])['active']
+            NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+            NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+            record('Restore All Windows preserves both original windows, their drafts and the current desktop focus',
+                   focused=other['id'], desktop=desktop)
+            minimize_both(first)
     else:
         second = minimize(second)
-    if cross_workspace:
+    if cross_workspace and spaces()['active'] != origin:
         switch_workspace('Left', origin)
     assert not entries()
     record('an older profile groups both minimized Notes windows with their application')
@@ -377,6 +403,7 @@ def main():
     parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--minimize-order', action='store_true')
     parser.add_argument('--minimize-application', action='store_true')
+    parser.add_argument('--restore-application', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
@@ -384,7 +411,8 @@ def main():
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
     result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu,
                   cross_workspace=args.cross_workspace, minimize_order=args.minimize_order,
-                  minimize_application=args.minimize_application, checks=[],
+                  minimize_application=args.minimize_application, restore_application=args.restore_application,
+                  checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
     def record(name, **details):
@@ -410,7 +438,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION.Desktop(run, session, control, remote), preference, record,
-                             args.card_menu, args.cross_workspace, args.minimize_order, args.minimize_application)
+                             args.card_menu, args.cross_workspace, args.minimize_order,
+                             args.minimize_application, args.restore_application)
                 finally:
                     if remote:
                         remote.close(control)
