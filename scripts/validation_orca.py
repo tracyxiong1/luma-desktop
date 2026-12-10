@@ -63,9 +63,10 @@ class OrcaSpeech:
 
     def start(self, *, key_echo=True, debug=True):
         directory = self.directory
+        preferences = directory / 'prefs'
         argv = self.runtime.speech_command(directory, self.socket, audio='pulse' if self.pulse else 'alsa',
                                            log_level=5)
-        (directory / 'prefs').mkdir()
+        preferences.mkdir(mode=0o700)
         if not self.pulse:
             sink = json.dumps('|/bin/cat >> ' + shlex.quote(str(self.pcm)))
             (directory / 'alsa.conf').write_text(f'''pcm.sink {{ type null }}
@@ -87,14 +88,24 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
         environment = self.runtime.reader_environment(dict(environment,
             DISPLAY=self.session['display'], XAUTHORITY=self.session['xauthority'],
             DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'],
-            LUMA_ORCA_LOCK=str(directory / 'reader.lock')))
+            LUMA_ORCA_LOCK=str(directory / 'reader.lock')), preferences=preferences)
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
-        arguments = [str(self.runtime.bin / 'orca'), '--user-prefs', str(directory / 'prefs')]
+        arguments = self.runtime.reader_arguments(preferences)
         if debug:
             arguments.extend(['--debug-file', str(directory / 'orca.debug')])
         if not key_echo:
-            arguments.append('--disable=key-echo')
+            if self.runtime.uses_gsettings:
+                subprocess.run(['/usr/bin/python3', '-c', '''
+from gi.repository import Gio
+
+settings = Gio.Settings.new_with_path("org.gnome.Orca.TypingEcho", "/org/gnome/orca/default/typing-echo/")
+if not settings.set_boolean("key-echo", False):
+    raise RuntimeError("Could not disable Orca key echo in the verification profile")
+Gio.Settings.sync()
+'''], env=environment, check=True, timeout=5)
+            else:
+                arguments.append('--disable=key-echo')
         self.reader = self.launch('orca', arguments, environment)
         return self.hear(checkpoint, 'Screen reader on.', timeout=15)
 

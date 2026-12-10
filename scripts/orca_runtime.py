@@ -69,6 +69,12 @@ class OrcaRuntime:
                                XDG_DATA_HOME=str(preferences / 'data'))
         return environment
 
+    def reader_arguments(self, preferences):
+        arguments = [str(self.bin / 'orca')]
+        if not self.uses_gsettings:
+            arguments.extend(['--user-prefs', str(preferences)])
+        return arguments
+
 
 READER_STOP_GRACE = 2
 
@@ -218,9 +224,7 @@ class ScreenReader:
                 if status == 'starting':
                     if self.socket.is_socket():
                         try:
-                            argv = ['setpriv', '--pdeathsig', 'TERM', str(self.bundle.bin / 'orca')]
-                            if not self.bundle.uses_gsettings:
-                                argv += ['--user-prefs', str(self.prefs)]
+                            argv = ['setpriv', '--pdeathsig', 'TERM', *self.bundle.reader_arguments(self.prefs)]
                             self.reader = self.launch(
                                 argv, 'orca',
                                 dict(self.bundle.reader_environment(self.speech_env, preferences=self.prefs),
