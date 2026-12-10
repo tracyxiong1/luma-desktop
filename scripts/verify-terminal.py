@@ -13,7 +13,7 @@ from application_model import process_start
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
-from terminal_session import APP_ID
+from terminal_session import APP_ID, VTE_LIBRARY
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
@@ -27,10 +27,11 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 """
 
 
-def exercise(desk, home, product, foot, record, *, files_folder=False, selected_folder=False,
+def exercise(desk, home, product, backend, artifact, record, *, files_folder=False, selected_folder=False,
              ime_cursor_rounds=None):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
+    terminal_type = 'xterm-256color' if backend == 'vte' else 'foot'
 
     def launch_state(pid=None):
         launches = helpers['read'](run/'application-service-state.json').get('launches', [])
@@ -67,7 +68,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
         pid, parent, cwd, term, tty = wait(lambda: init.read_text().splitlines() if init.exists() else None,
                                            'the interactive shell reports its PTY and starting directory')
         assert int(pid) != int(parent) and int(parent) == slot['pid']
-        assert cwd == str(home) and term == 'foot' and tty.startswith('/dev/pts/')
+        assert cwd == str(home) and term == terminal_type and tty.startswith('/dev/pts/')
         return window, slot, int(pid)
 
     window, slot, shell_pid = open_terminal()
@@ -75,15 +76,25 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     assert initial_size == '26 88', initial_size
     assert window['title'] == 'Luma Terminal'
     mappings = Path(f'/proc/{slot["pid"]}/maps').read_text()
-    assert any(line.endswith(' '+str(foot.resolve())) and 'r-xp' in line for line in mappings.splitlines())
+    assert any(line.endswith(' '+str(artifact.resolve())) and 'r-xp' in line for line in mappings.splitlines())
     log = run/'applications'/slot['instance']/'output.log'
     pinned = Path(desk.session['font_profile']).resolve()
     bundled_font = pinned/'fonts-noto-cjk/NotoSansCJK-Regular.ttc'
-    assert str(bundled_font) in mappings or str(bundled_font) in log.read_text(), log.read_text()
-    assert str(product/'ui/foot/foot.ini') in log.read_text()
-    record('the normal Launcher opens the pinned foot client and CJK font with the user shell on a PTY in HOME',
-           initial_size=initial_size, foot_sha256=hashlib.sha256(foot.read_bytes()).hexdigest(),
-           font_sha256=hashlib.sha256(bundled_font.read_bytes()).hexdigest())
+    accessible = None
+    if backend == 'foot':
+        assert str(bundled_font) in mappings or str(bundled_font) in log.read_text(), log.read_text()
+        assert str(product/'ui/foot/foot.ini') in log.read_text()
+    elif selected_folder:
+        accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        probe = accessibility(dict(desk.session, shell_pid=slot['pid']), run)
+        try:
+            accessible = wait(lambda: any(node.get('role') == 'terminal' and 'showing' in node.get('states', [])
+                                          for node in probe.snapshot()), 'the terminal exposes its AT-SPI role')
+        finally:
+            probe.close()
+    record('the normal Launcher opens the selected terminal with the user shell on a PTY in HOME',
+           initial_size=initial_size, backend=backend, runtime_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest(),
+           font_sha256=hashlib.sha256(bundled_font.read_bytes()).hexdigest(), accessible_terminal=accessible)
 
     enter('printf "%s\\n" input-ok > typed.txt')
     wait(lambda: (home/'typed.txt').exists() and (home/'typed.txt').read_text() == 'input-ok\n',
@@ -94,9 +105,12 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     wait((home/'ime.txt').exists, 'the original PTY is reading in cat')
     send('key', 'ctrl+space')
     send('type', '--clearmodifiers', '--', 'nihao')
-    wait(lambda: (current := active()) and current['input_popups'], 'Fcitx publishes a candidate popup for foot')
+    wait(lambda: (current := active()) and current['input_popups'], 'Fcitx publishes a terminal candidate popup')
     send('key', 'space', 'Return', 'ctrl+d')
     wait(lambda: (home/'ime.txt').read_text() == '你好\n', 'the real Fcitx commit reaches the PTY')
+    if backend == 'vte':
+        wait(lambda: str(bundled_font) in Path(f'/proc/{slot["pid"]}/maps').read_text(),
+             'the terminal renders the committed text with its bundled CJK fallback')
     send('key', 'ctrl+space')
     capture(desk.session['display'], desk.session['xauthority'], run/'terminal.png', desk.session['host_window'])
     record('Fcitx composes and commits UTF-8 text into the real terminal PTY')
@@ -129,7 +143,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
 
     activate_window_menu(desk.control, run, window['id'], send, operation='maximize')
     wait(lambda: any(w['id'] == window['id'] and w['maximized'] for w in desk.state()['windows']),
-         'Fill configures the original foot window')
+         'Fill configures the original terminal window')
     if not active():
         activate_window_menu(desk.control, run, window['id'], send)
     resized = dimensions('resized.txt')
@@ -188,7 +202,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
             return state if len(state) == 5 and int(state[1]) == second['pid'] else None
         child, _parent, cwd, term, tty = wait(new_shell, 'the new shell reports its own PTY')
         assert int(child) != shell_pid and tty.startswith('/dev/pts/') and tty != original_pty
-        assert cwd == str(home) and term == 'foot'
+        assert cwd == str(home) and term == terminal_type
         child_ticks = process_start(int(child))
         assert child_ticks
         enter(f'pwd > "$HOME/{label}-dir.txt"')
@@ -253,7 +267,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
             child, parent, directory, term, tty = wait(
                 lambda: state if (state := init.read_text().splitlines())[1] == str(terminal['pid']) else None,
                 'the Terminal child reports the directory inherited from Files')
-            assert directory == str(expected) and term == 'foot' and tty != original_pty
+            assert directory == str(expected) and term == terminal_type and tty != original_pty
             assert Path(f'/proc/{child}/cwd').resolve() == expected
             owner = wait(lambda: row if (row := launch_state(terminal['pid'])) and row['state'] == 'running'
                          and terminal['id'] in row['window_ids'] else None, 'the Terminal belongs to the application service')
@@ -346,7 +360,7 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     shell_ticks = process_start(shell_pid)
     enter('exit 23')
     wait(lambda: (row := launch_state(window['pid'])) and row['instance'] == slot['instance'] and row['exit_code'] == 23
-         and row['state'] == 'failed' and not desk.window(APP_ID), 'the original shell failure closes foot')
+         and row['state'] == 'failed' and not desk.window(APP_ID), 'the original shell failure closes the terminal')
     assert shell_ticks and process_start(shell_pid) != shell_ticks
     record('shell exit status reaches the Launcher and the original shell is reaped')
 
@@ -357,10 +371,12 @@ def exercise(desk, home, product, foot, record, *, files_folder=False, selected_
     second_window, second, fresh_shell = open_terminal()
     size = dimensions('custom-size.txt')
     assert second_window['id'] != window['id'] and second['instance'] != slot['instance']
-    assert size == '20 64' and str(config) in (run/'applications'/second['instance']/'output.log').read_text(), size
+    assert size == '20 64', size
+    if backend == 'foot':
+        assert str(config) in (run/'applications'/second['instance']/'output.log').read_text()
     enter('printf "%s\\n" retry-ok > retry.txt')
     wait(lambda: (home/'retry.txt').exists() and (home/'retry.txt').read_text() == 'retry-ok\n', 'fresh shell input')
-    record('retry starts a fresh shell and picks up a per-session foot configuration written after launch')
+    record('retry starts a fresh shell and reads a terminal configuration written after launch')
     return {pid: process_start(pid) for pid in (second['pid'], fresh_shell)}
 
 
@@ -369,6 +385,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--terminal-backend', choices=('foot', 'vte'))
     parser.add_argument('--files-folder', action='store_true', help='Exercise the Files folder actions too')
     parser.add_argument('--selected-folder', action='store_true', help='Also exercise the Files folder row and AT-SPI')
     parser.add_argument('--ime-cursor-stress', nargs='?', const=8, type=int, metavar='ROUNDS',
@@ -387,7 +404,15 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
         flags = ('--with-ime',)
-    foot = product/('.local/terminal/usr/bin/foot' if 'terminal' in bundle else '.local/terminal-ime/foot')
+    bundled_backend = bundle.get('terminal', {}).get('backend', 'foot')
+    backend = args.terminal_backend or bundled_backend
+    if bundle and backend != bundled_backend:
+        parser.error('--terminal-backend must match the installed bundle')
+    if backend == 'vte':
+        flags += ('--terminal-backend', 'vte')
+        artifact = product/VTE_LIBRARY
+    else:
+        artifact = product/('.local/terminal/usr/bin/foot' if 'terminal' in bundle else '.local/terminal-ime/foot')
     base = ROOT/'.local/verification'/f'terminal-application-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -404,6 +429,10 @@ def main():
                 'verify-session-profile.py', 'validation_remote.py', 'validation_dock.py', 'launch-ime.py')],
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in paths}
+    if backend == 'vte':
+        for name in ('scripts/luma-terminal.py', 'scripts/bootstrap-vte-terminal.sh',
+                     'dependencies/terminal-vte-packages.sha256'):
+            source_files[name] = product/name
     fixtures = (Path(__file__), *[ROOT/'scripts'/name for name in
                                  ('verify-session-profile.py', 'validation_remote.py', 'validation_dock.py')])
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
@@ -425,7 +454,7 @@ def main():
         print(name if passed else f'FAIL: {name}', flush=True)
 
     try:
-        assert foot.is_file(), f'Expected the selected Foot executable at {foot}'
+        assert artifact.is_file(), f'Missing the selected terminal runtime at {artifact}'
         environment = {'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}
         if args.selected_folder:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
@@ -438,7 +467,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    running = exercise(helpers['Desktop'](run, session, control, remote), home, product, foot, record,
+                    running = exercise(helpers['Desktop'](run, session, control, remote), home, product,
+                                       backend, artifact, record,
                                        files_folder=files_folder, selected_folder=args.selected_folder,
                                        ime_cursor_rounds=args.ime_cursor_stress)
                 finally:
@@ -449,7 +479,7 @@ def main():
         assert [path_identity(path) for path in references] == before
         if args.installed_bundle:
             assert releases.validate(name) == (product, bundle)
-        record('stopping the isolated session reaps its foot and shell without changing the reference display')
+        record('stopping the isolated session reaps its terminal and shell and preserves the reference display')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

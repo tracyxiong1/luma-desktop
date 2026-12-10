@@ -1,0 +1,3 @@
+gir1.2-vte-2.91=0.70.6-2~deb12u1
+libvte-2.91-0=0.70.6-2~deb12u1
+libvte-2.91-common=0.70.6-2~deb12u1

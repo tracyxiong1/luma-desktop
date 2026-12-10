@@ -118,7 +118,10 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
     portal = UPSTREAM_PORTAL_HOST_RUNTIME if with_upstream_portal else ()
-    gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
+    terminal_vte = manifest.get('terminal', {}).get('backend') == 'vte'
+    gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest or terminal_vte else ()
+    vte = ('libgnutls30', 'libicu72', 'libpcre2-8-0', 'libsystemd0',
+           'shared-mime-info', 'gsettings-desktop-schemas') if terminal_vte else ()
 
     def populate(stage):
         payload = stage/'payload'
@@ -154,5 +157,5 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         return dict(package=f'luma-desktop-release-{slot}', bundle=f'system:{slot}')
 
     dependencies = dict.fromkeys((f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                                 *locker, *remote, *media, *libc, *video, *screencast, *gtk3, *portal))
+                                 *locker, *remote, *media, *libc, *video, *screencast, *gtk3, *portal, *vte))
     return build_deb(output, version, 'Luma Desktop sealed release bundle', dependencies, populate)

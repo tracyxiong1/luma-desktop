@@ -197,7 +197,7 @@ def entry_plan(entry,environment,content=None,*,desktop_action='',check_interpre
         if (entry.desktop_id != TERMINAL_HANDLER or entry.dbus_name or desktop_action
                 or not argv or not argv[-1].startswith('--working-directory=')):
             raise EntryError('The installed Terminal cannot open this folder')
-        # foot uses its inherited working directory when no directory is supplied.
+        # The terminal inherits the directory held by the execution gate.
         argv = argv[:-1]
     if content is not None and content.reveal is not None:
         if entry.desktop_id != FOLDER_HANDLER or entry.dbus_name:

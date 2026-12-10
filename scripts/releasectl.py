@@ -27,6 +27,7 @@ from novnc_assets import LOCK as NOVNC_LOCK, verify as verify_novnc_assets
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
+from terminal_session import VTE_RUNTIME, verify_vte_terminal
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
@@ -446,16 +447,19 @@ def prepare_runtime(candidate, work, *, stock_terminal=False, stock_ime=False, u
         (local/name).symlink_to((runtime/name).resolve(strict=True), target_is_directory=True)
 
 
-def prepare_stock_terminal(candidate, work):
+def prepare_stock_terminal(candidate, work, *, vte=False):
     cache = ROOT/'.local/terminal-debs'
     cache.mkdir(parents=True, exist_ok=True)
     link = candidate/'.local/terminal-debs'
     link.symlink_to(cache, target_is_directory=True)
     try:
-        work.run(['bash', 'scripts/bootstrap-stock-terminal.sh'], cwd=candidate,
+        command = 'scripts/bootstrap-vte-terminal.sh' if vte else 'scripts/bootstrap-stock-terminal.sh'
+        work.run(['bash', command], cwd=candidate,
                  env=bundle_environment(), check=True, stdout=sys.stderr)
     finally:
         link.unlink()
+    if vte:
+        return verify_vte_terminal(candidate)
     return dict(package_lock_sha256=hashlib.sha256((candidate/TERMINAL_PACKAGES).read_bytes()).hexdigest())
 
 
@@ -776,7 +780,7 @@ class Releases:
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
-              remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False,
+              remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False, with_vte_terminal=False,
               with_stock_ime=False, with_ime_backports=False, upstream_portal_version=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
@@ -784,6 +788,9 @@ class Releases:
             raise ValueError('--with-stock-capture requires --with-remote with the Debian capture runtime')
         if with_stock_ime and with_ime_backports:
             raise ValueError('Select one Debian Fcitx runtime')
+        if with_stock_terminal and with_vte_terminal:
+            raise ValueError('Select one terminal runtime')
+        with_terminal = with_stock_terminal or with_vte_terminal
         ime_runtime = 'backports' if with_ime_backports else 'system' if with_stock_ime else None
         exporter = None
         if remote_exporter_build is not None:
@@ -807,7 +814,8 @@ class Releases:
                         and (remote.get('capture') == 'stock') != with_stock_capture)
                     or ('screencast' in manifest) != with_screen_cast
                     or manifest.get('portal', {}).get('version') != upstream_portal_version
-                    or ('terminal' in manifest) != with_stock_terminal
+                    or ('terminal' in manifest) != with_terminal
+                    or (manifest.get('terminal', {}).get('backend') == 'vte') != with_vte_terminal
                     or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
@@ -837,12 +845,14 @@ class Releases:
                     raise ValueError('This revision does not support Debian Backports Fcitx')
                 if upstream_portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
                     raise ValueError('This revision does not support an upstream Portal bundle')
-                prepare_runtime(candidate, work, stock_terminal=with_stock_terminal, stock_ime=bool(ime_runtime),
+                if with_vte_terminal and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
+                    raise ValueError('This revision does not support the Debian VTE runtime')
+                prepare_runtime(candidate, work, stock_terminal=with_terminal, stock_ime=bool(ime_runtime),
                                 upstream_portal_version=upstream_portal_version)
                 if with_ime_backports:
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
-                terminal = prepare_stock_terminal(candidate, work) if with_stock_terminal else None
+                terminal = prepare_stock_terminal(candidate, work, vte=with_vte_terminal) if with_terminal else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
@@ -922,7 +932,17 @@ class Releases:
                     or not os.access(browser, os.X_OK)
                     or manifest['chromium'] != json.loads((directory/CHROMIUM_LOCK).read_text())):
                 raise ValueError(f'Invalid bundled Chromium runtime: {name}')
-        if 'terminal' in manifest:
+        terminal = manifest.get('terminal', {})
+        if not isinstance(terminal, dict):
+            raise ValueError(f'Invalid terminal declaration: {name}')
+        vte = terminal.get('backend') == 'vte'
+        if os.path.lexists(directory/VTE_RUNTIME) != vte:
+            raise ValueError(f'Invalid bundled VTE declaration: {name}')
+        if vte:
+            if (terminal != verify_vte_terminal(directory) or os.path.lexists(directory/'.local/terminal')
+                    or os.path.lexists(directory/'.local/terminal-ime')):
+                raise ValueError(f'Invalid bundled Debian VTE runtime: {name}')
+        elif 'terminal' in manifest:
             foot = directory/'.local/terminal/usr/bin/foot'
             wrapper = directory/'.local/terminal/bin/foot'
             package_lock = directory/TERMINAL_PACKAGES
@@ -1332,6 +1352,15 @@ class Releases:
             raise ValueError('Stage this version with --with-remote-video before enabling remote video')
         if '--with-screen-cast' in arguments and 'screencast' not in manifest:
             raise ValueError('Stage this version with --with-screen-cast before enabling screen sharing')
+        if manifest.get('terminal', {}).get('backend') == 'vte':
+            backend_flags = [
+                arg.split('=', 1)[1] if '=' in arg else arguments[index + 1] if index + 1 < len(arguments) else ''
+                for index, arg in enumerate(arguments) if arg.split('=', 1)[0] == '--terminal-backend'
+            ]
+            if any(backend != 'vte' for backend in backend_flags):
+                raise ValueError('This bundle contains the VTE terminal runtime')
+            if not backend_flags:
+                arguments = [*arguments, '--terminal-backend=vte']
         if '--stock-ime' in arguments and 'ime' not in manifest:
             raise ValueError('Stage this version with --with-stock-ime before selecting the Debian IME runtime')
         backports = manifest.get('ime', {}).get('runtime') == 'backports'
@@ -1377,8 +1406,11 @@ def main():
     stage.add_argument('--with-remote', action='store_true', help='include the Debian capture and browser packages')
     stage.add_argument('--with-stock-capture', action='store_true',
                        help='explicitly select the default Debian capture with Luma input')
-    stage.add_argument('--with-stock-terminal', action='store_true',
+    terminal = stage.add_mutually_exclusive_group()
+    terminal.add_argument('--with-stock-terminal', action='store_true',
                        help='stage the Debian Foot runtime')
+    terminal.add_argument('--with-vte-terminal', action='store_true',
+                          help='stage Luma Terminal with the original Debian VTE runtime')
     ime = stage.add_mutually_exclusive_group()
     ime.add_argument('--with-stock-ime', action='store_true',
                      help='use the original Debian Fcitx runtime supplied by the checked host packages')
@@ -1433,6 +1465,7 @@ def main():
                                         remote_exporter_build=args.remote_exporter_build,
                                         with_stock_capture=args.with_stock_capture,
                                         with_stock_terminal=args.with_stock_terminal,
+                                        with_vte_terminal=args.with_vte_terminal,
                                         with_stock_ime=args.with_stock_ime,
                                         with_ime_backports=args.with_ime_backports,
                                         upstream_portal_version=args.upstream_portal_version, work=work)

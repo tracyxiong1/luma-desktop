@@ -846,6 +846,13 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 在启动器中搜索 **Luma Terminal** 或“终端”，即可从用户主目录打开交互式 shell。Debian 12 兼容 x86-64 开发机可运行 `scripts/bootstrap-terminal.sh` 安装项目私有的 foot 版本。会话没有使用项目版本时会在会话 `PATH` 中查找 foot。以 `--with-ime` 启动桌面后，用 `Ctrl+Space` 切换中文输入。[Luma Terminal 验证](docs/verification/2026-11-20-m3-terminal.md)
 
+使用 Debian 原版 VTE 的终端候选可用下列命令启动。已有的终端条目、Launcher 与 Dock 的 **New Window**、Files 的 **Open in Terminal** 均使用所选终端。VTE 读取当前终端配置里的字体、配色、内边距和初始行列数。封存候选用 `releasectl.py stage --with-vte-terminal` 装配。
+
+```bash
+scripts/bootstrap-vte-terminal.sh
+scripts/run-session.sh --profile release --with-ime --terminal-backend vte
+```
+
 在 Terminal 的启动器结果或 Dock 窗口菜单中选择 **Actions → New Window**，可从主目录新开一个独立终端。每个窗口使用自己的 shell 与 PTY。[新窗口验证](docs/verification/2026-11-20-m3-terminal.md#新建独立终端窗口)
 
 在 Files 中右键单个文件夹并选择 **Open in Terminal**，可在所选文件夹中打开独立终端。右键列表空白处，或在 **Actions** 中选择 **Open Current Folder in Terminal**，可在当前标签的目录中打开终端。

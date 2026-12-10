@@ -40,7 +40,7 @@ from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, Stoc
 from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
-from terminal_session import install_terminal
+from terminal_session import install_terminal, verify_vte_terminal
 from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
@@ -325,6 +325,8 @@ def session_options():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--terminal-backend", choices=("foot", "vte"), default="foot",
+                        help="select the client behind Luma Terminal")
     parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
     parser.add_argument("--ime-backports", action="store_true", help="use the locked Debian Backports Fcitx with --with-ime")
     reader_options = parser.add_mutually_exclusive_group()
@@ -443,6 +445,11 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    if args.terminal_backend == 'vte':
+        try:
+            verify_vte_terminal()
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if args.ime_backports:
         if not args.with_ime:
             parser.error('--ime-backports requires --with-ime')
@@ -1343,7 +1350,7 @@ def launch_generation(parser, args, core_recovery=None):
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Continuity.desktop', 'Luma Transfer',
                                   transfer_command, visible=True, app_ids=['org.luma.Continuity'],
                                   keywords=['pair devices', 'continuity', '跨设备', '传输'])
-        install_terminal(run, env)
+        install_terminal(run, env, backend=args.terminal_backend)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None
