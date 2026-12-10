@@ -1318,8 +1318,19 @@ def main():
                         browser_profile_port is not None and probe.connect_ex(('127.0.0.1', browser_profile_port)) != 0)
             result['cleanup'] = all(result['cleanup_details'].values())
             result['passed'] = result.get('passed', False) and result['cleanup']
-        result['sources_unchanged'] = all(hashlib.sha256(source_files[name].read_bytes()).hexdigest() == sha
-                                          for name, sha in result['source_sha256'].items())
+        source_changes = {}
+        for name, expected in result['source_sha256'].items():
+            try:
+                actual = hashlib.sha256(source_files[name].read_bytes()).hexdigest()
+            except OSError as error:
+                source_changes[name] = dict(expected=expected, error=str(error))
+                continue
+            if actual != expected:
+                source_changes[name] = dict(expected=expected, actual=actual)
+        if source_changes:
+            result['source_changes'] = source_changes
+            result.setdefault('error', 'Measurement sources changed: ' + ', '.join(source_changes))
+        result['sources_unchanged'] = not source_changes
         result['passed'] = result.get('passed', False) and result['sources_unchanged']
         if manifest:
             try:

@@ -106,18 +106,23 @@ def measure_links(report, bundle, firefox, manifest, loss=None):
         case = (label, 'measure-latency.py', (*options, *common, '--report-dir', str(directory)))
         run, = run_bundle_cases(report, bundle, (case,))
         run.update(observations=[], tcp_loss_percent=loss, valid=False)
-        if run['exit_code'] == 0:
-            evidence = directory/'result.json'
-            try:
-                raw = evidence.read_bytes()
-                run['report'] = str(evidence.relative_to(report))
-                run['report_sha256'] = hashlib.sha256(raw).hexdigest()
-                run['valid'], run['observations'] = latency_result(json.loads(raw), manifest, loss)
-            except (OSError, ValueError, KeyError, TypeError) as error:
-                run['report_error'] = str(error)
-            if run['valid'] and not loss:
-                baseline = next(case for case in run['observations'] if case['link'] == 'rtt20-50mbps')
-                run['devbox_budget_met'] = baseline['p95_ms'] <= LATENCY_BUDGET_MS
+        evidence = directory/'result.json'
+        try:
+            raw = evidence.read_bytes()
+            run['report'] = str(evidence.relative_to(report))
+            run['report_sha256'] = hashlib.sha256(raw).hexdigest()
+            observed = json.loads(raw)
+            if run['exit_code'] == 0:
+                run['valid'], run['observations'] = latency_result(observed, manifest, loss)
+            else:
+                for key in ('error', 'source_changes'):
+                    if key in observed:
+                        run[key] = observed[key]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            run['report_error'] = str(error)
+        if run['valid'] and not loss:
+            baseline = next(case for case in run['observations'] if case['link'] == 'rtt20-50mbps')
+            run['devbox_budget_met'] = baseline['p95_ms'] <= LATENCY_BUDGET_MS
         measurements.append(run)
     return measurements
 
