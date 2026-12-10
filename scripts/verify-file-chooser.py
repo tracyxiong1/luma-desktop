@@ -72,6 +72,7 @@ def main():
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
     parser.add_argument('--name-filter', action='store_true', help='verify live name filtering and its compact layout')
+    parser.add_argument('--folder-identity', action='store_true', help='verify that a displayed directory cannot be replaced before acceptance')
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
@@ -304,6 +305,59 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            def check_replaced_folder(method, options, button, expected_names):
+                destination = home / ('Folder for ' + method)
+                destination.mkdir()
+                (destination/'original.txt').write_text('original directory')
+                request(method, current_folder=list(os.fsencode(destination)+b'\0'), **options)
+                listing = settled(destination)
+                reader = listing['reader_pid']
+                reader_fd = os.pidfd_open(reader)
+                try:
+                    reader_stat = Path('/proc', str(reader), 'stat').read_text().rsplit(') ', 1)[1].split()
+                    assert int(reader_stat[1]) == current['pid']
+                    # Keep the actual displayed scan while the filesystem path changes.
+                    signal.pidfd_send_signal(reader_fd, signal.SIGSTOP)
+                    wait(lambda: _transport.identity(reader)['state'] == 'T',
+                         'the original directory reader is stopped')
+                    original_folder = destination.with_name(destination.name + ' original')
+                    destination.rename(original_folder)
+                    destination.mkdir()
+                    (destination/'Replacement marker').mkdir()
+                    click(button)
+                    def outcome():
+                        reply = read(current['client_state'])
+                        view = ui()
+                        return reply if 'response' in reply else view.get('message') or view.get('confirmation')
+                    actual = wait(outcome, 'the original chooser resolves the selection')
+                    result.setdefault('replaced_folder', {})[method] = actual
+                    assert isinstance(actual, str) and 'folder changed' in actual.lower(), actual
+                    assert 'response' not in read(current['client_state'])
+                finally:
+                    try:
+                        signal.pidfd_send_signal(reader_fd, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                    os.close(reader_fd)
+                navigate(home)
+                navigate(destination)
+                wait(lambda: [row['name'] for row in ui()['rows']] == ['Replacement marker'],
+                     'the chooser explicitly reopens the replacement folder')
+                click(button)
+                if method == 'SaveFiles':
+                    click('overwriteYes')
+                assert response(0)['uris'] == [(destination / name).as_uri() for name in expected_names]
+                assert [path.name for path in destination.iterdir()] == ['Replacement marker']
+                assert (original_folder/'original.txt').read_text() == 'original directory'
+                record(f'{method} rejects a replacement folder until it is explicitly reopened')
+
+            if args.folder_identity:
+                check_replaced_folder('SaveFile', {'current_name': 'fresh.txt'}, 'accept', ['fresh.txt'])
+                check_replaced_folder('SaveFiles', {'files': [list(b'fresh.txt\0')]}, 'currentFolder', ['fresh.txt'])
+                check_replaced_folder('OpenFile', {'directory': True}, 'currentFolder', [''])
+                result['passed'] = True
+                return result
 
             if args.name_filter:
                 directory = home/'Name filtering'
@@ -1957,7 +2011,7 @@ asyncio.run(probe())
         result['passed'] &= result.get('sealed_after_run', True)
         if args.document_portal:result['passed']=result['passed']and result.get('documents',{}).get('cleanup',{}).get('all_retired',False)
         (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
-    return 0 if result['passed']else 1
+    return result
 
 
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':raise SystemExit(0 if main()['passed'] else 1)

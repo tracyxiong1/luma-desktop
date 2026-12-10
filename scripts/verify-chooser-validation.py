@@ -46,6 +46,24 @@ def main():
             source.write_text('original')
             new=folder/'new.txt';value=request('save',[dict(path=str(new))]);assert value['uris']==[new.as_uri()]and not new.exists()
             check('stale source identity is refused and a new save result does not create a file')
+            destination = folder/'Target'
+            destination.mkdir()
+            alias = folder/'Alias'
+            alias.symlink_to(destination.name, target_is_directory=True)
+            observed = identity(destination)
+            draft = dict(path=str(alias/'draft.txt'), directory_identity=observed)
+            selected = dict(path=str(alias), identity=identity(alias), directory_identity=observed)
+            (destination/'new-child.txt').touch()
+            assert request('save', [draft])['status'] == 'accepted'
+            assert request('directory', [selected])['status'] == 'accepted'
+            assert request('save-files', [selected], files=['draft.txt'])['status'] == 'confirm'
+            destination.rename(folder/'OriginalTarget')
+            destination.mkdir()
+            for mode, item, options in (('save', draft, {}), ('directory', selected, {}),
+                                        ('save-files', selected, {'files': ['draft.txt']})):
+                rejected = request(mode, [item], **options)
+                assert rejected['status'] == 'error' and 'folder changed' in rejected['message'], rejected
+            check('normal directory edits keep the same identity, while replacing a symlink target refuses all three requests')
             value=request('save');assert value['status']=='confirm';confirmation=value['confirmation']
             assert request('save',confirmation=confirmation)['uris']==[source.as_uri()]and source.read_text()=='original'
             source.write_text('changed during confirmation');assert request('save',confirmation=confirmation)['status']=='error'

@@ -209,14 +209,12 @@ class Chooser(QObject):
         if self.mode=='save':
             if not self._name or self._name in('.','..')or '/'in self._name or '\0'in self._name:
                 self._message='Enter a file name without a path.';self.changed.emit();return
-            items=[dict(path=os.path.join(tab.path,self._name))]
+            items = [dict(path=os.path.join(tab.path, self._name), directory_identity=tab.directory_identity)]
         elif self.mode in ('directory','save-files')and current_folder:
-            items = [dict(path=tab.path)]
-            if self._bind_directory:
-                items[0]['directory_identity'] = tab.directory_identity
+            items = [dict(path=tab.path, directory_identity=tab.directory_identity)]
         else:
             items=[dict(path=row['_path'],identity=row['_identity'])for row in tab.rows if row['_name']in tab.selection and row.get('_identity')]
-            if self._bind_directory:
+            if self.mode in ('directory', 'save-files'):
                 folders = {row['_path']: row.get('_directory_identity') or row['_identity']
                            for row in tab.rows if row['_name'] in tab.selection and row.get('_identity')}
                 for item in items:

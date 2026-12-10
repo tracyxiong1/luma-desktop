@@ -14,6 +14,12 @@ def identity(info):
         mtime=info.st_mtime_ns,ctime=info.st_ctime_ns)
 
 
+def check_directory_identity(target, expected):
+    # The directory can gain or lose children while its listing is open.
+    if not isinstance(expected, dict) or any(target[key] != expected.get(key) for key in ('dev', 'ino')):
+        raise ValueError('The selected folder changed. Refresh and choose it again.')
+
+
 def names(values):
     if not isinstance(values,list)or not 1<=len(values)<=64:
         raise ValueError('Choose between one and 64 file names.')
@@ -37,6 +43,8 @@ def propose(item,requested):
     own=identity(os.lstat(path));target=identity(os.stat(path))
     if 'identity'in item and item['identity']!=own:
         raise ValueError('The selected folder changed. Refresh and choose it again.')
+    if 'directory_identity' in item:
+        check_directory_identity(target, item['directory_identity'])
     if not stat.S_ISDIR(target['mode']):raise ValueError('Choose a folder for these files.')
     if not os.access(path,os.W_OK|os.X_OK,effective_ids=True):
         raise ValueError('The selected folder is not writable.')

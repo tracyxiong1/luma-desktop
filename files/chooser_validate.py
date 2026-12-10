@@ -6,7 +6,7 @@ from pathlib import Path
 import resource
 import stat
 import sys
-from chooser_batch import validate as validate_batch
+from chooser_batch import check_directory_identity, validate as validate_batch
 from task_worker import FOLDER_CHANGED, FOLDER_EXISTS, folder_creation_destination
 
 
@@ -38,6 +38,8 @@ def validate(request):
         except FileNotFoundError:own=None
         if 'identity'in item and own!=item['identity']:raise ValueError('The selected item changed. Refresh and choose it again.')
         if mode=='save':
+            if 'directory_identity' in item:
+                check_directory_identity(parent, item['directory_identity'])
             if not os.path.basename(path)or os.path.basename(path)in ('.','..'):raise ValueError('Enter a file name.')
             if not os.access(os.path.dirname(path),os.W_OK|os.X_OK,effective_ids=True):raise ValueError('The selected folder is not writable.')
             if own is None and request.get('confirmation')is not None:raise ValueError('The save location changed after the overwrite prompt. Choose it again.')
@@ -54,10 +56,9 @@ def validate(request):
             if not(stat.S_ISDIR(target.st_mode)if mode=='directory'else stat.S_ISREG(target.st_mode)):
                 raise ValueError('Choose a folder.'if mode=='directory'else'Choose a regular file.')
             if not os.access(path,os.R_OK|(os.X_OK if mode=='directory'else 0),effective_ids=True):raise ValueError('The selected item is not readable.')
+            if mode == 'directory' and (bind_directory or 'directory_identity' in item):
+                check_directory_identity(identity(target), item.get('directory_identity'))
             if bind_directory:
-                expected = item.get('directory_identity')
-                if not expected or (target.st_dev, target.st_ino) != (expected['dev'], expected['ino']):
-                    raise ValueError('The selected folder changed. Refresh and choose it again.')
                 if not os.access(path, os.W_OK | os.X_OK, effective_ids=True):
                     raise ValueError('The selected folder is not writable.')
                 directory = dict(path=path, identity=identity(target))
