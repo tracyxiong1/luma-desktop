@@ -1,7 +1,9 @@
 """Review and track a bounded sequence of existing desktop actions."""
 from dataclasses import replace
 from datetime import datetime
+import json
 import re
+from unicodedata import normalize
 
 from actions import canonical_u64
 from catalog_search import search_text
@@ -14,11 +16,13 @@ MAX_INPUT = 512
 HISTORY_LIMIT = 20
 HISTORY_STATUSES = {'ready', 'running', 'completed', 'canceled', 'failed', 'interrupted'}
 SEPARATORS = re.compile(
-    r'(?:\s*[,;]\s*|\s+)(?:and then|then)\s+'
+    r'(?:\s*[,;]\s*|\s+)(?:and\s+then|then)\s+'
     r'|(?:\s*[,;。]\s*)?\s*(?:然后|接着)\s*'
-    r'|\s*[,;。]+\s*'
+    r'|\s*[,;。]+\s*', re.IGNORECASE
 )
 SWITCH = re.compile(r'(?:switch to (?:desktop|workspace)\s+|切换到?\s*(?:桌面|工作区)\s*)([0-9]+)')
+SWITCH_BY_NAME = re.compile(r'switch to (?:desktop|workspace)|切换到?\s*(?:桌面|工作区)')
+QUOTED_NAME = re.compile(r'("(?:[^"\\]|\\.)*")')
 CREATE = Choice('', 'Create Desktop', 'create')
 PHRASES = {
     'create desktop': CREATE, 'create a new desktop': CREATE, 'new desktop': CREATE,
@@ -35,22 +39,69 @@ PHRASES = {
 }
 
 
-def parse_steps(text):
+def instruction_parts(text):
+    parts = ['']
+    fragments = QUOTED_NAME.split(text.strip())
+    for index, fragment in enumerate(fragments):
+        if index % 2:
+            parts[-1] += fragment
+        else:
+            fragment = normalize('NFKC', fragment)
+            if index == len(fragments) - 1:
+                fragment = fragment.rstrip('.。')
+            separated = SEPARATORS.split(fragment)
+            parts[-1] += separated[0]
+            parts.extend(separated[1:])
+    return [part.strip() for part in parts]
+
+
+def workspace_key(text):
+    return normalize('NFC', text.strip().casefold())
+
+
+def switch_by_name(part, entries, step):
+    quoted = QUOTED_NAME.search(part)
+    if (quoted is None or quoted.end() != len(part)
+            or not SWITCH_BY_NAME.fullmatch(search_text(part[:quoted.start()]))):
+        return None, f'Step {step} could not be interpreted.'
+    try:
+        key = workspace_key(json.loads(quoted[0]))
+    except ValueError:
+        return None, f'Step {step} has an invalid quoted desktop name.'
+    matches = [entry for entry in entries if key and workspace_key(entry['name']) == key]
+    if not matches:
+        return None, f'Step {step} names an unavailable desktop.'
+    if len(matches) > 1:
+        ids = ', '.join(entry['id'] for entry in matches)
+        return None, f'Step {step} matches multiple desktops. Use one of these desktop numbers: {ids}.'
+    entry, = matches
+    label, identity = entry['name'], entry['id']
+    numbered = f'Desktop {identity}'
+    display = numbered if label == numbered else f'{label} ({numbered})'
+    return Choice('', f'Switch to {display}', 'switch', identity, workspace_name=label), ''
+
+
+def parse_steps(text, state):
     if not text.strip():
         return (), 'Try “show desktop then restore windows”.'
     if len(text) > MAX_INPUT:
         return (), 'Use 512 characters or fewer.'
-    parts = SEPARATORS.split(search_text(text).rstrip('.。'))
+    parts = instruction_parts(text)
     if len(parts) > MAX_STEPS:
         return (), 'Use up to six steps.'
     steps = []
     for index, part in enumerate(parts, 1):
-        choice = PHRASES.get(part)
+        command = search_text(part)
+        choice = PHRASES.get(command)
         if choice is None:
-            match = SWITCH.fullmatch(part)
-            if not match or not canonical_u64(match[1]):
-                return (), f'Step {index} could not be interpreted.'
-            choice = Choice('', f'Switch to Desktop {match[1]}', 'switch', match[1])
+            if match := SWITCH.fullmatch(command):
+                if not canonical_u64(match[1]):
+                    return (), f'Step {index} could not be interpreted.'
+                choice = Choice('', f'Switch to Desktop {match[1]}', 'switch', match[1])
+            else:
+                choice, error = switch_by_name(part, state.get('entries', ()), index)
+                if choice is None:
+                    return (), error
         steps.append(replace(choice, key=f'system:automation.{index}'))
     return tuple(steps), ''
 
@@ -125,16 +176,19 @@ class Automation:
             return
         self.cancel()
         self.draft = text
-        self.steps, self.error = parse_steps(text)
+        self.steps, self.error = (), ''
         self.history_index = 0
         self.status = 'draft'
         self.index = 0
         self.generation += 1
 
     def review(self, state, quiet_revision='', *, lock_available=False):
-        if (self.status != 'draft' or not self.steps
-                or self.unavailable(state, self.steps, quiet_revision, lock_available=lock_available)):
+        if self.status != 'draft':
             return
+        steps, error = parse_steps(self.draft or '', state)
+        if error or not steps or self.unavailable(state, steps, quiet_revision, lock_available=lock_available):
+            return
+        self.steps = steps
         self.status = 'ready'
         self.save_progress(new=True)
 
@@ -176,13 +230,16 @@ class Automation:
 
     @staticmethod
     def unavailable(state, steps, quiet_revision, *, lock_available, reviewed=False):
-        ids = {item['id'] for item in state.get('entries', [])}
+        desktops = {item['id']: item['name'] for item in state.get('entries', [])}
         missing = next((step.destination for step in steps
-                        if step.operation == 'switch' and step.destination not in ids), '')
+                        if step.operation == 'switch' and step.destination not in desktops), '')
         if missing:
             return f'Desktop {missing} ' + ('was closed.' if reviewed else 'is unavailable.')
+        if reviewed and any(step.workspace_name and desktops.get(step.destination) != step.workspace_name
+                            for step in steps):
+            return 'The reviewed desktop was renamed. Edit the plan and review it again.'
         new_desktops = sum(step.operation == CREATE.operation for step in steps)
-        if new_desktops and len(ids) + new_desktops > state.get('limit', 0):
+        if new_desktops and len(desktops) + new_desktops > state.get('limit', 0):
             return 'The desktop limit would be exceeded.'
         if not quiet_revision and any(step.quiet is not None for step in steps):
             return 'Do Not Disturb is unavailable.'
@@ -230,9 +287,11 @@ class Automation:
         if self.draft == '':
             return self.history_view()
         error = self.error
-        if self.status == 'draft':
-            error = error or self.unavailable(state, self.steps, quiet_revision, lock_available=lock_available)
-        total = len(self.steps)
+        steps = self.steps
+        if self.status == 'draft' and self.draft is not None:
+            steps, error = parse_steps(self.draft or '', state)
+            error = error or self.unavailable(state, steps, quiet_revision, lock_available=lock_available)
+        total = len(steps)
         count = f'{self.index} of {total} steps applied.'
         summary = {
             'draft': error,
@@ -247,5 +306,5 @@ class Automation:
             'status': self.status, 'summary': summary, 'applied': self.index,
             'canReview': self.status == 'draft' and bool(total) and not error,
             'steps': [{'name': step.name, 'status': step_status(index, self.index, self.status)}
-                      for index, step in enumerate(self.steps)],
+                      for index, step in enumerate(steps)],
         }

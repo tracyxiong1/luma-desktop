@@ -17,6 +17,7 @@ class Choice:
     quiet: bool | None = None
     quiet_revision: str = ''
     quiet_until_ms: int = 0
+    workspace_name: str = ''
 
     def row(self, revision):
         return dict(desktop_id=self.key, system_action=self.key, name=self.name,

@@ -12,7 +12,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from profile_record import read_private_json
+from profile_record import read_private_json, write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -24,7 +24,7 @@ HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
 def exercise(desk, record, short_output=None, history_path=None, notification_preference=None,
-             lock_commands=None, *, desktop_steps=False):
+             lock_commands=None, *, desktop_steps=False, named_desktop_steps=False):
     send = desk.send
 
     def shell():
@@ -125,6 +125,61 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
         desk.click(*wait(positioned_action, f'{label} inside the presented menu bar popup'))
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'existing Notes window')
+    if named_desktop_steps:
+        workspace_names = runpy.run_path(str(ROOT/'scripts/verify-workspace-names.py'))
+        edit('show desktop then switch to desktop "Spare"')
+        ambiguous = wait(lambda: (view := shell()['automation'])['summary'].endswith('7, 8.') and view,
+                         'duplicate names are reported with desktop numbers')
+        assert not ambiguous['canReview'] and not shell()['filtered_catalog'] and state()['active'] == '1'
+        edit('show desktop then switch to desktop "Unknown"')
+        missing = wait(lambda: (view := shell()['automation'])['summary'] == 'Step 2 names an unavailable desktop.' and view,
+                       'an unknown name makes the draft unavailable')
+        assert not missing['canReview'] and not state()['desktop_shown']
+        record('missing and duplicate desktop names cannot authorize any step')
+
+        label = 'Review; then research'
+        edit('switch to workspace "review; then research" then switch to desktop 1')
+        draft(f'Switch to {label} (Desktop 4)', 'Switch to Desktop 1')
+        review('Next', 'Pending')
+        step('switch', '4', click=not desk.remote)
+        plan('ready', ['Applied', 'Next'], 1)
+        wait(lambda: state()['active'] == '4' and not shell()['catalog_popup_visible'], 'the named workspace is active')
+        step('switch', '1')
+        plan('completed', ['Applied', 'Applied'], 2)
+        wait(lambda: state()['active'] == '1' and not shell()['catalog_popup_visible'], 'the numeric follow-up returns')
+        assert desk.window('org.luma.Probe')['id'] == notes['id']
+        record('one quoted desktop name containing separators composes with a numeric step')
+
+        edit(f'switch to desktop 4 then switch to desktop "{label}"')
+        draft('Switch to Desktop 4', f'Switch to {label} (Desktop 4)')
+        review('Next', 'Pending')
+        step('switch', '4')
+        plan('ready', ['Applied', 'Next'], 1)
+        wait(lambda: not shell()['catalog_popup_visible'], 'the first step closes its real Launcher popup')
+        workspace_names['rename'](desk, 'Future review', 'Future review')
+        rejected = plan('failed', ['Applied', 'Failed'], 1)
+        assert 'reviewed desktop was renamed' in rejected['summary']
+        workspace_names['choose'](desk, 'Switch to Spare')
+        assert state()['active'] == '7'
+        workspace_names['rename'](desk, label, label)
+        workspace_names['choose'](desk, 'Switch to Home')
+        assert state()['active'] == '1'
+        open_launcher()
+        before = shell()['system_actions']['last']
+        send('key', 'Return')
+        assert shell()['system_actions']['last'] == before and not shell()['filtered_catalog']
+        assert state()['active'] == '1'
+        record('renaming a reviewed target and reusing its former name cannot redirect the retained step')
+
+        edit(f'switch to desktop "{label}"')
+        draft(f'Switch to {label} (Desktop 7)')
+        review('Next')
+        step('switch', '7')
+        plan('completed', ['Applied'], 1)
+        assert state()['active'] == '7'
+        record('editing and reviewing a fresh plan resolves the current holder of the desktop name')
+        return
+
     if short_output is not None:
         output_size = (640, 480) if desk.remote else (320, 240)
         short_output['output'] = list(output_size)
@@ -586,6 +641,7 @@ def main():
     modes.add_argument('--notification-steps', action='store_true', help='verify plans that set Do Not Disturb')
     modes.add_argument('--lock-steps', action='store_true', help='verify a mixed plan through actual lock and unlock')
     modes.add_argument('--desktop-steps', action='store_true', help='verify creation and changed workspace capacity')
+    modes.add_argument('--named-desktop-steps', action='store_true', help='verify quoted names and reviewed workspace identity')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
@@ -595,7 +651,11 @@ def main():
     ids = [1, 4, 7]
     if args.desktop_steps:
         ids.extend(range(8, 19))
-    next_id = 20 if args.desktop_steps else 8
+    if args.named_desktop_steps:
+        ids.append(8)
+        write_private_json(profile/'state/workspace-names.json',
+                           dict(version=1, names={'1': 'Home', '4': 'Review; then research', '7': 'Spare', '8': 'Spare'}))
+    next_id = ids[-1] + 1 if not args.desktop_steps else 20
     (profile/'state/workspaces.json').write_text(json.dumps({'version': 1, 'ids': ids, 'active': 1, 'next': next_id}))
     storage.close()
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -643,11 +703,16 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
+                    if remote and args.named_desktop_steps:
+                        configured = remote.configure_output(960, 720, 1.5)
+                        wait(lambda: (output := control.state()['state']['outputs'][0])['scale'] == 1.5
+                             and output['presented_configuration_id'] == configured['configuration_id'],
+                             'the authenticated Launcher is presented at 1.5×')
                     history = profile/'state/automation-history.json' if args.history else None
                     preference = profile/'config/luma/notification-quiet' if args.notification_steps else None
                     exercise(HELPERS['Desktop'](run, session, control, remote),
                              record, result['short_output'], history, preference, lock_commands,
-                             desktop_steps=args.desktop_steps)
+                             desktop_steps=args.desktop_steps, named_desktop_steps=args.named_desktop_steps)
                 finally:
                     if remote:
                         remote.close(control)
