@@ -98,6 +98,7 @@ impl SelectionHandler for Luma {
         let mimes = source.as_ref().map(SelectionSource::mime_types);
         match target {
             SelectionTarget::Clipboard => {
+                self.clipboard_menu_selection_changed(mimes.as_deref());
                 self.clipboard_copy = None;
                 self.protected_paste = None;
                 self.clipboard_snapshot = None;

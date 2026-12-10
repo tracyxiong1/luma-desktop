@@ -5,6 +5,7 @@ mod applications;
 mod background_effect;
 mod clipboard_copy;
 mod clipboard_history;
+mod clipboard_menu;
 mod clipboard_reads;
 mod clipboard_snapshot;
 mod color_management;

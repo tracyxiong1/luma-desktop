@@ -35,6 +35,7 @@ impl Luma {
         self.retire_wallpaper_click();
         self.reset_hot_corner_visit();
         self.clipboard_copy = None;
+        self.clipboard_menu.reset_input();
         self.protected_paste = None;
         self.clipboard_reads = Default::default();
         self.screen_keyboard.quarantine();

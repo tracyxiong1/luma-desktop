@@ -117,10 +117,12 @@ impl XdgShellHandler for Luma {
         // role. It was outside the tracked tree during output scale changes.
         self.send_scale(surface.wl_surface());
         self.unconstrain_popup(&surface);
+        self.track_clipboard_menu(&surface);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 
-    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.forget_clipboard_menu(&surface);
         // Finish the focus transition in this protocol dispatch. A physical key
         // can be dispatched before the event loop's end-of-turn cleanup.
         self.popups.cleanup();

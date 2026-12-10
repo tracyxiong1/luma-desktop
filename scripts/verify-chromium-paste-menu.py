@@ -31,15 +31,18 @@ REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 KEYBOARD_LEAVE = re.compile(r'wl_keyboard[@#]\d+\.leave\(')
 
 
-def launch_desktop_browser(desk, desktop_id, binary, page, result):
+def launch_desktop_browser(desk, desktop_id, binary, page, result, *, pointer_geometry=False):
     """Start a packaged browser through the session's normal application launcher."""
+    query = '?luma-input-trace=1'
+    if pointer_geometry:
+        query += '&luma-pointer-geometry=1'
     argv = [
         '/usr/bin/env', 'WAYLAND_DEBUG=client', str(binary),
         '--ozone-platform=wayland', '--disable-gpu', '--enable-logging=stderr',
         '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
         '--disable-component-update', '--password-store=basic', '--window-size=640,480',
         '--user-data-dir=' + str(desk.run / 'chromium-profile'),
-        '--app=' + page.as_uri() + '?luma-input-trace=1',
+        '--app=' + page.as_uri() + query,
     ]
     install_fixture_entry(desk.run / 'data', desktop_id, 'Luma Browser Clipboard Probe', argv, visible=True)
     desk.request_app(desktop_id)
@@ -78,13 +81,15 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
              sensitive_menu_control=False, require_sensitive_menu_preservation=False,
              sensitive_menu_live_empty=False, sensitive_menu_streaming=False,
              sensitive_menu_alternate=False, sensitive_menu_source_exit=False,
-             sensitive_menu_one_shot=False, sensitive_menu_boundaries=False):
+             sensitive_menu_one_shot=False, sensitive_menu_boundaries=False,
+             sensitive_menu_pointer=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
     text = 'Text provided after capture'
     payload.write_text(text)
     original = 'Selected text before paste'
+    pointer_origin = None
 
     def events(offset):
         with trace.open('rb') as log:
@@ -139,8 +144,32 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         wait(lambda: window('Luma Chromium | ' + original), 'the editor has a fresh selection for the next paste')
 
     def open_menu(screenshot):
+        nonlocal pointer_origin
         offset = trace.stat().st_size
-        desk.send('key', 'ctrl+a', 'shift+F10')
+        if sensitive_menu_pointer:
+            desk.send('key', 'ctrl+a')
+            geometry = next(event['entryBounds']
+                            for event in chromium_input_events(reversed(events(0).splitlines()))
+                            if event.get('entryBounds'))
+            x, y, width, height = geometry
+            point = (x + min(48, width / 2), y + height / 2)
+            if pointer_origin is None:
+                inset = chrome['geometry_offset']
+                probe = (round(chrome['x'] - inset['x'] + point[0]),
+                         round(chrome['y'] - inset['y'] + point[1]))
+                desk.send('mousemove', *probe)
+                motion = wait(lambda: next((event['pointerPoint']
+                                            for event in chromium_input_events(events(offset).splitlines())
+                                            if event.get('pointerPoint')), None),
+                              'the browser reports the pointer position in its content')
+                pointer_origin = tuple(a - b for a, b in zip(probe, motion, strict=True))
+            target = (round(a + b) for a, b in zip(point, pointer_origin, strict=True))
+            desk.send('mousemove', *target, 'click', 3)
+            wait(lambda: any(event['type'] == 'pointerdown' and event['target'] == 'entry'
+                             for event in chromium_input_events(events(offset).splitlines())),
+                 'the right click reaches the editor')
+        else:
+            desk.send('key', 'ctrl+a', 'shift+F10')
         def geometry():
             matches = POPUP.findall(events(offset))
             return matches[-1] if matches else None
@@ -211,6 +240,10 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         source.command('sync')
         wait(lambda: clipboard_generation() > generation and offered(menu[0]) == 'nil'
              and f'{offer}.destroy()' in events(menu[0]), 'the source is withdrawn before Paste is chosen', 3)
+        dismissed_by_compositor = f'{menu[1]}.popup_done()' in events(menu[0])
+        if dismissed_by_compositor:
+            wait(lambda: f'{menu[1]}.destroy()' in events(menu[0]),
+                 'the browser closes the withdrawn menu', 3)
         dismissed = f'{menu[1]}.destroy()' in events(menu[0])
         command_offset = trace.stat().st_size
         if not dismissed:
@@ -221,6 +254,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         restored, length = observe_preserved_selection()
         boundaries['withdrawn_before_action'] = dict(
             passed=restored, editor_text_length=length, menu_dismissed_by_withdrawal=dismissed,
+            popup_done=dismissed_by_compositor,
             requests=len(REQUEST.findall(events(command_offset))), paste_events=document_paste_events(command_offset))
         if restored:
             record('the open native menu preserves the editor after the source is withdrawn before Paste')
@@ -1083,11 +1117,15 @@ def main():
                         help='only let the source send the large menu paste once per format')
     parser.add_argument('--sensitive-menu-boundaries', action='store_true',
                         help='also observe source withdrawal before Paste and keyboard focus loss during a read')
+    parser.add_argument('--sensitive-menu-pointer', action='store_true',
+                        help='open the real packaged browser context menu with a right click')
     args = parser.parse_args()
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
+    if args.sensitive_menu_pointer and not (args.sensitive_menu_control and args.desktop_browser):
+        parser.error('--sensitive-menu-pointer requires --sensitive-menu-control and --desktop-browser')
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
             or args.sensitive_menu_streaming or args.sensitive_menu_alternate
             or args.sensitive_menu_boundaries) and not args.sensitive_menu_control:
@@ -1114,7 +1152,8 @@ def main():
               'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
               'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control,
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
-              'sensitive_menu_live_empty': args.sensitive_menu_live_empty}
+              'sensitive_menu_live_empty': args.sensitive_menu_live_empty,
+              'menu_trigger': 'pointer' if args.sensitive_menu_pointer else 'keyboard'}
     if args.installed_bundle:
         directory, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         if args.bundled_browser:
@@ -1142,7 +1181,8 @@ def main():
                     desktop = SESSION['Desktop'](run, session, control, remote)
                     if desktop_id:
                         launch_desktop_browser(desktop, desktop_id, browser,
-                                               ROOT / 'tests/clients/chromium.html', result)
+                                               ROOT / 'tests/clients/chromium.html', result,
+                                               pointer_geometry=args.sensitive_menu_pointer)
                     if args.protected_shortcut:
                         exercise_protected_shortcut(desktop, source, result, args.exposed_control)
                     else:
@@ -1155,7 +1195,8 @@ def main():
                                  sensitive_menu_alternate=args.sensitive_menu_alternate,
                                  sensitive_menu_source_exit=args.sensitive_menu_source_exit,
                                  sensitive_menu_one_shot=args.sensitive_menu_one_shot,
-                                 sensitive_menu_boundaries=args.sensitive_menu_boundaries)
+                                 sensitive_menu_boundaries=args.sensitive_menu_boundaries,
+                                 sensitive_menu_pointer=args.sensitive_menu_pointer)
                 finally:
                     if remote:
                         remote.close(control)

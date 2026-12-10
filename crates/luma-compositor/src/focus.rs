@@ -3,7 +3,7 @@ use smithay::{
     backend::input::{KeyState, Keycode},
     desktop::{PopupKind, Window},
     input::{
-        keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
+        keyboard::{keysyms, KeyboardTarget, KeysymHandle, ModifiersState},
         Seat,
     },
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
@@ -127,6 +127,17 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
             Self::Wayland(surface) => {
                 if let Some(copy) = data.clipboard_copy.as_mut() {
                     copy.delivered(surface, key.raw_code(), state, serial);
+                }
+                if state == KeyState::Pressed
+                    && data
+                        .clipboard_menu
+                        .tracks_generation(data.clipboard_generation)
+                {
+                    let opens_menu = key.modified_sym().raw() == keysyms::KEY_Menu
+                        || data
+                            .shell_input_delivery
+                            .is_some_and(|delivery| delivery.shift_f10);
+                    data.observe_clipboard_menu_input(seat, surface, serial, opens_menu);
                 }
                 data.issue_shell_key(
                     seat,

@@ -174,6 +174,14 @@ impl PointerTarget<Luma> for PointerFocus {
         // PointerTarget runs under Smithay's pointer lock. The receipt callback
         // must only inspect its captured origin and external resource metadata.
         data.issue_shell_button(seat, &self.surface, event);
+        if event.state == ButtonState::Pressed || event.button == 0x111 {
+            data.observe_clipboard_menu_input(
+                seat,
+                &self.surface,
+                event.serial,
+                event.button == 0x111,
+            );
+        }
         PointerTarget::<Luma>::button(&self.surface, seat, data, event);
         if data.remote_pointer_redraw.enabled
             && event.state == ButtonState::Pressed
