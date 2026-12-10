@@ -1314,7 +1314,8 @@ def launch_generation(parser, args, core_recovery=None):
             shell_stop_reason = None
             return process
 
-        shell = launch_shell("shell")
+        if not modern_portal:
+            shell = launch_shell("shell")
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
         # Pin our built-in client explicitly. Arbitrary desktop entries must
         # retain their own Qt/PySide libraries and need no project bootstrap.
@@ -1556,9 +1557,10 @@ def launch_generation(parser, args, core_recovery=None):
                 frontend_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)
             wait_until(portal_frontend.ready, children)
             if modern_portal:
-                # Let GIO initialize before the Luma catalog claims its inotify instance.
+                # Let GIO claim its directory watcher before the Shell and catalog.
                 wait_until(lambda: 'LUMA_PORTAL_MIME_PROBED' in portal_backend.log.read_text(errors='replace'),
                            children, timeout=5)
+                shell = launch_shell("shell")
 
         application_model_worker = threading.Thread(target=application_service.serve,
             args=(application_model_stop,), daemon=True, name='luma-applications')
