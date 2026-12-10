@@ -14,7 +14,12 @@ from release_archive import check_link
 
 SYSTEM_ROOT = Path('/usr/lib/luma-desktop')
 LAUNCHER_PACKAGE = 'luma-desktop-launcher'
-LAUNCHER_VERSION = '0.1.0'
+LAUNCHER_VERSION = '0.1.1'
+LAUNCHER_MODULES = (
+    'application_model.py', 'control_client.py', 'control_frames.py', 'desktop_catalog.py',
+    'novnc_assets.py', 'orca_runtime.py', 'profile_record.py', 'release_archive.py',
+    'release_deb.py', 'releasectl.py', 'stock_ime_runtime.py', 'terminal_session.py',
+)
 HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libcairo2', 'libegl1',
                 'libfontconfig1', 'libgl1', 'libgl1-mesa-dri',
                 'libpango-1.0-0', 'libpangocairo-1.0-0', 'libpangoft2-1.0-0', 'libxkbcommon0',
@@ -27,6 +32,8 @@ VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
                       'libunwind8', 'libvpx7', 'libx11-6', 'libxdamage1', 'libxext6', 'libxfixes3',
                       'libxml2', 'zlib1g')
 SCREENCAST_HOST_RUNTIME = ('libsystemd0',)
+ORCA_HOST_RUNTIME = ('at-spi2-core', 'libasound2', 'libgstreamer-plugins-base1.0-0',
+                     'libgstreamer1.0-0', 'libltdl7', 'libpulse0', 'libsndfile1', 'libwnck-3-0')
 UPSTREAM_PORTAL_HOST_RUNTIME = (
     'libbz2-1.0', 'libcap2', 'libdw1', 'libffi8', 'libgcrypt20', 'libgpg-error0',
     'libjpeg62-turbo', 'liblz4-1', 'liblzma5', 'libogg0', 'libopus0', 'libpng16-16',
@@ -87,7 +94,7 @@ def launcher_deb(output, version):
     def populate(stage):
         files = stage/SYSTEM_ROOT.relative_to('/')/'launcher'
         files.mkdir(parents=True)
-        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py', 'profile_record.py', 'stock_ime_runtime.py'):
+        for name in LAUNCHER_MODULES:
             shutil.copy2(Path(__file__).resolve().parent/name, files/name)
         wrapper = stage/'usr/bin/luma-desktop'
         wrapper.parent.mkdir(parents=True)
@@ -111,17 +118,19 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
     with_video = 'video' in manifest.get('remote', {})
     with_screencast = 'screencast' in manifest
     with_upstream_portal = 'portal' in manifest
+    with_orca = 'orca' in manifest
     remote = REMOTE_HOST_RUNTIME if 'remote' in manifest else ()
     media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ('libglib2.0-0',)
-    libc = (('libc6 (>= 2.36)',) if with_upstream_portal else
+    libc = (('libc6 (>= 2.36)',) if with_upstream_portal or with_orca else
             ('libc6 (>= 2.34)',) if with_video or with_screencast else ())
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
     portal = UPSTREAM_PORTAL_HOST_RUNTIME if with_upstream_portal else ()
     terminal_vte = manifest.get('terminal', {}).get('backend') == 'vte'
-    gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest or terminal_vte else ()
+    gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest or terminal_vte or with_orca else ()
     vte = ('libgnutls30', 'libicu72', 'libpcre2-8-0', 'libsystemd0',
            'shared-mime-info', 'gsettings-desktop-schemas') if terminal_vte else ()
+    orca = ORCA_HOST_RUNTIME if with_orca else ()
 
     def populate(stage):
         payload = stage/'payload'
@@ -157,5 +166,5 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         return dict(package=f'luma-desktop-release-{slot}', bundle=f'system:{slot}')
 
     dependencies = dict.fromkeys((f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                                 *locker, *remote, *media, *libc, *video, *screencast, *gtk3, *portal, *vte))
+                                 *locker, *remote, *media, *libc, *video, *screencast, *gtk3, *portal, *vte, *orca))
     return build_deb(output, version, 'Luma Desktop sealed release bundle', dependencies, populate)

@@ -11,9 +11,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import releasectl
 from novnc_assets import ASSETS as NOVNC_ASSETS, PACKAGES as REMOTE_PACKAGES, fingerprint as novnc_fingerprint
+from release_deb import LAUNCHER_VERSION, launcher_deb
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
+    def test_extracted_debian_launcher_runs_without_workspace_imports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stage = Path(temporary)
+
+            def populate(_output, _version, _description, _dependencies, payload):
+                return payload(stage)
+
+            with patch('release_deb.build_deb', side_effect=populate):
+                launcher_deb(stage/'launcher.deb', LAUNCHER_VERSION)
+            environment = dict(os.environ, XDG_STATE_HOME=str(stage/'state'), PYTHONPATH='')
+            result = subprocess.check_output([stage/'usr/bin/luma-desktop', 'status'],
+                                             cwd=stage, env=environment, text=True)
+            self.assertIsNone(json.loads(result)['active'])
+
     def test_stock_bundle_rejects_resealed_novnc_asset_changes(self):
         with tempfile.TemporaryDirectory() as temporary:
             releases = releasectl.Releases(Path(temporary)/'releases')
