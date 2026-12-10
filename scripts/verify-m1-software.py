@@ -15,7 +15,7 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def input_lane(mode, electron, paste_browser, *, stock_terminal):
+def input_lane(mode, electron, paste_browser, *, stock_terminal, stock_ime):
     remote = ('--remote-input',) if mode == 'rfb' else ()
     cases = [
         (f'{mode}-recovery', 'verify-recovery.py',
@@ -35,6 +35,10 @@ def input_lane(mode, electron, paste_browser, *, stock_terminal):
     ]
     if stock_terminal:
         cases.append((f'{mode}-terminal-ime', 'verify-terminal.py', ('--ime-cursor-stress', '32', *remote)))
+    if remote and stock_ime:
+        for version in ('3', '4'):
+            cases.append((f'{mode}-gtk{version}-ime-retirement', 'verify-ime-launchers.py',
+                          (*remote, '--check-reconnect-composition', '--toolkit', f'{version}.0')))
     return cases
 
 
@@ -132,8 +136,9 @@ def main():
                 inputs['chromium'] = dict(path=str(chromium), sha256=hashlib.file_digest(file, 'sha256').hexdigest())
             paste_browser = ('--desktop-browser', 'chromium.desktop', str(chromium))
         stock_terminal = 'terminal' in manifest
-        lanes = (input_lane('native', electron, paste_browser, stock_terminal=stock_terminal),
-                 input_lane('rfb', electron, paste_browser, stock_terminal=stock_terminal),
+        stock_ime = 'ime' in manifest
+        lanes = (input_lane('native', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
+                 input_lane('rfb', electron, paste_browser, stock_terminal=stock_terminal, stock_ime=stock_ime),
                  browser_lane(chromium, firefox, gesture_host, bundled=bundled))
         for lane, cases in zip(lanes, display_regressions(), strict=True):
             lane.extend(cases)
