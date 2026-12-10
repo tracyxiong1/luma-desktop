@@ -1,9 +1,7 @@
 """Read-only session appearance source for the XDG Settings portal."""
 import asyncio
-import ctypes
-import errno
 import json
-import os
+import stat
 import time
 
 from dbus_next import Variant
@@ -23,20 +21,11 @@ XML = f'''
 </interface>
 '''
 
-# Watch parent directories so atomic renames of the preference file are visible.
-IN_ATTRIB = 0x4
-IN_CLOSE_WRITE = 0x8
-IN_MOVE = 0xC0
-IN_CREATE = 0x100
-IN_DELETE = 0x200
-IN_DELETE_SELF = 0x400
-IN_MOVE_SELF = 0x800
-IN_ONLYDIR = 0x01000000
-WATCH_MASK = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVE | IN_CREATE | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR
+PREFERENCE_CHECK_INTERVAL = .25
 
 
 class PortalSettings:
-    def __init__(self, publish, *, watch=True):
+    def __init__(self, publish):
         self.loop = asyncio.get_running_loop()
         self.publish = publish
         self.source = json.loads(TOKENS_PATH.read_bytes())
@@ -45,57 +34,37 @@ class PortalSettings:
         self.preference = Preferences()
         self.values = {}
         self.clock = None
-        self.retry = None
-        self.watches = {}
+        self.file_state = object()
+        self.poll_preferences()
+        if not self.values:
+            self.refresh()
 
-        self.libc = ctypes.CDLL(None, use_errno=True)
-        self.libc.inotify_init1.argtypes = (ctypes.c_int,)
-        self.libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
-        self.libc.inotify_rm_watch.argtypes = (ctypes.c_int, ctypes.c_int)
-        self.fd = None
-        self.reload(watch=watch)
+    def poll_preferences(self):
+        self.check_preference()
+        self.preference_timer = self.loop.call_later(PREFERENCE_CHECK_INTERVAL, self.poll_preferences)
 
-    def bind(self):
-        if self.retry is not None:
-            self.retry.cancel()
-            self.retry = None
-        if self.fd is None:
-            fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-            if fd < 0:
-                error = ctypes.get_errno()
-                if error not in (errno.EMFILE, errno.ENFILE, errno.ENOMEM):
-                    raise OSError(error, os.strerror(error))
-                self.retry = self.loop.call_later(1, self.reload)
-                return
-            self.fd = fd
-            self.loop.add_reader(fd, self.read_events)
-        for directory in (self.path.parent.parent, self.path.parent):
-            active = self.libc.inotify_add_watch(self.fd, os.fsencode(directory), WATCH_MASK)
-            previous = self.watches.pop(directory, None)
-            if previous is not None and previous != active:
-                self.libc.inotify_rm_watch(self.fd, previous)
-            if active >= 0:
-                self.watches[directory] = active
-        # When either watch is unavailable, keep checking until it can be restored.
-        # A normal session is event-driven.
-        if len(self.watches) < 2:
-            self.retry = self.loop.call_later(1, self.reload)
-
-    def read_events(self):
+    def check_preference(self):
+        # Check this one file without using an inotify instance. The inode and
+        # change time distinguish atomic replacements and in-place edits.
         try:
-            os.read(self.fd, 65536)
-        except BlockingIOError:
+            info = self.path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                return
+            state = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        except FileNotFoundError:
+            state = None
+        except OSError:
             return
-        self.reload()
-
-    def reload(self, *, watch=True):
-        if watch:
-            self.bind()
+        if state == self.file_state:
+            return
         try:
             self.preference = read_preference(self.path, self.source)
-        except (OSError, ValueError):
+        except OSError:
+            return  # Retry a transient read failure on the next check.
+        except ValueError:
             # The Qt applications use the same last valid preference.
             pass
+        self.file_state = state
         self.refresh()
 
     def refresh(self):
@@ -120,7 +89,10 @@ class PortalSettings:
             self.clock = self.loop.call_later(max(.001, seconds_until_local_minute(now)), self.refresh)
 
     def read(self, namespace, key):
-        return self.values.get(key) if namespace == NAMESPACE else None
+        if namespace != NAMESPACE:
+            return None
+        self.check_preference()
+        return self.values.get(key)
 
     def read_all(self, selectors):
         matches = not selectors or any(
@@ -128,13 +100,12 @@ class PortalSettings:
                 pattern.endswith('.*') and NAMESPACE.startswith(pattern[:-1]))
             for pattern in selectors
         )
-        return {NAMESPACE: self.values} if matches else {}
+        if not matches:
+            return {}
+        self.check_preference()
+        return {NAMESPACE: self.values}
 
     def close(self):
-        for timer in (self.clock, self.retry):
-            if timer is not None:
-                timer.cancel()
-        if self.fd is not None:
-            self.loop.remove_reader(self.fd)
-            os.close(self.fd)
-            self.fd = None
+        self.preference_timer.cancel()
+        if self.clock is not None:
+            self.clock.cancel()
