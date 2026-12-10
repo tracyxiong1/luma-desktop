@@ -54,6 +54,7 @@ class SettingsClient:
     def version_and_filters(self):
         props = 'org.freedesktop.DBus.Properties'
         version = self.call('Get', 'ss', [INTERFACE, 'version'], interface=props).body[0]
+        assert version.signature == 'u' and version.value in (1, 2), version
         initial = self.read_all([NAMESPACE])
         assert initial.keys() == {NAMESPACE}
         assert initial == self.read_all([]) == self.read_all(['']) == self.read_all(['org.freedesktop.*'])
@@ -62,13 +63,18 @@ class SettingsClient:
             reply = self.call('Read', 'ss', [NAMESPACE, key])
             assert reply.signature == 'v'
             setting = reply.body[0]
-            if version.value == 1:
-                assert setting.signature == 'v'
-                setting = setting.value
+            assert setting.signature == 'v'
+            setting = setting.value
             assert (setting.signature, setting.value) == (signature, value)
+            if version.value == 2:
+                plain = self.call('ReadOne', 'ss', [NAMESPACE, key])
+                assert plain.signature == 'v'
+                assert (plain.body[0].signature, plain.body[0].value) == (signature, value)
         missing = 'org.freedesktop.portal.Error.NotFound'
-        self.call('Read', 'ss', [NAMESPACE, 'no-such-key'], expected_error=missing)
-        self.call('Read', 'ss', ['org.invalid', 'color-scheme'], expected_error=missing)
+        methods = ('Read', 'ReadOne') if version.value == 2 else ('Read',)
+        for method in methods:
+            self.call(method, 'ss', [NAMESPACE, 'no-such-key'], expected_error=missing)
+            self.call(method, 'ss', ['org.invalid', 'color-scheme'], expected_error=missing)
         return version.value, initial[NAMESPACE]
 
     def snapshot(self, scheme, accent, contrast, motion):

@@ -143,7 +143,6 @@ def main():
             from portal_settings_validation import SettingsClient
             portal = SettingsClient(session['dbus_address'])
             version, values = portal.version_and_filters()
-            assert version == 1
             record('standard Settings frontend serves typed Read, ReadAll namespace filters and NotFound',
                    version=version, values=values)
         with ControlClient(session['runtime']) as control:
