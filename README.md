@@ -60,6 +60,8 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。计划也支持新建和切换工作区、设置勿扰和锁屏。选择 **Review plan** 后逐步确认，也可取消尚未提交的步骤。解锁后可重开 Launcher，继续确认剩余步骤。只输入 `>>` 可查看当前配置最近审阅的 20 份计划。通过 **Older plan** 和 **Newer plan** 翻阅。Shell 重启后仍可查看确认过的步骤和中断位置。在 320×240 下，输入框内按 Page Up 或 Page Down 可滚动步骤。[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md) · [新建桌面验收](docs/verification/2026-12-06-m5-automation-create-desktop.md) · [锁屏验收](docs/verification/2026-12-06-m5-automation-lock-steps.md) · [勿扰操作验收](docs/verification/2026-12-06-m5-automation-notification-steps.md) · [历史记录验收](docs/verification/2026-12-06-m5-automation-history.md)
 
+切换步骤可使用桌面名称，比如 `>> switch to desktop "Review" then show desktop`。名称用双引号括起，审阅页会显示对应桌面编号。多个桌面同名时，可按编号指定目标。[命名桌面计划验收](docs/verification/2026-12-10-automation-desktop-names-605f42a9.md)
+
 用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。连续五分钟无输入时暂停，到下一次有效输入后恢复。按 Tab 进入应用用时列表，按方向键逐项查看，或用 Home 和 End 跳到首尾。选中应用后可设置每日用时提醒和启动限额。用时达到限额后，Luma 暂停该应用的受管启动，可在设置中允许当天继续启动。实时排名变化时保留当前选中的应用，AT-SPI 接口提供应用名、用时和选中状态。[使用时间](docs/verification/2026-11-20-m5-usage-time.md) · [每日提醒验收](docs/verification/2026-12-06-m5-usage-time-reminders.md) · [启动限额验收](docs/verification/2026-12-06-m5-usage-time-launch-limits.md) · [离席验证](docs/verification/2026-12-06-m5-usage-time-idle.md) · [键盘验收](docs/verification/2026-12-06-m5-usage-time-keyboard-list.md) · [AT-SPI 验收](docs/verification/2026-12-06-m5-usage-time-atspi.md)
 
 用 `--with-continuity --session-profile …` 启动后，从 Launcher 打开 **Luma Transfer**。双方核对公钥指纹后，可交换经签名和加密的文本或文件包。接收端先显示发送设备，再由用户复制文本或保存文件。[跨设备传输](docs/verification/2026-11-20-m5-device-transfer.md)

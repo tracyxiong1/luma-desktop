@@ -541,7 +541,8 @@ def exercise(desk, record, short_output=None, history_path=None, notification_pr
 
     choose_desktop_action('Switch to Desktop 7')
     wait(lambda: state()['active'] == '7', 'third workspace becomes active')
-    choose_desktop_action('Close current Desktop')
+    workspace_names = runpy.run_path(str(ROOT/'scripts/verify-workspace-names.py'))
+    workspace_names['choose'](desk, 'Close current Desktop')
     wait(lambda: all(row['id'] != '7' for row in state()['entries']), 'desktop 7 has been closed')
     view = plan('failed', ['Applied', 'Failed', 'Not run'], 1)
     assert 'Desktop 7 was closed.' in view['summary']
