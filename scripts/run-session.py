@@ -1149,11 +1149,13 @@ def launch_generation(parser, args, core_recovery=None):
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
         env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
-        if args.with_remote and args.stock_ime and args.with_x11_ime:
+        bus_env = env.copy()
+        popup_preedit = args.with_remote and args.stock_ime and args.with_x11_ime
+        if popup_preedit:
             # The stock GTK Fcitx frontend can commit inline preedit on X11
             # focus loss. Keep unconfirmed composition in the candidate popup.
-            env['FCITX_NO_PREEDIT_APPS'] = '.*'
-        bus_env = env.copy()
+            # Fcitx itself reads this option, so scope it to app environments.
+            bus_env['FCITX_NO_PREEDIT_APPS'] = '.*'
         for name in ('DISPLAY', 'XAUTHORITY', 'WINIT_UNIX_BACKEND', 'LUMA_CONTROL_TOKEN'):
             bus_env.pop(name, None)
         if xdisplay is not None:
@@ -1352,6 +1354,8 @@ def launch_generation(parser, args, core_recovery=None):
                           hold_application=True)
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
+        if popup_preedit:
+            app_env['FCITX_NO_PREEDIT_APPS'] = bus_env['FCITX_NO_PREEDIT_APPS']
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
         if cast_runtime is not None:
