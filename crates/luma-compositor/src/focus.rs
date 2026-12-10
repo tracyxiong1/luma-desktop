@@ -4,7 +4,7 @@ use smithay::{
     desktop::{PopupKind, Window},
     input::{
         keyboard::{keysyms, KeyboardTarget, KeysymHandle, ModifiersState},
-        Seat,
+        Seat, SeatHandler,
     },
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{IsAlive, Serial},
@@ -51,6 +51,19 @@ impl KeyboardFocus {
     pub fn surface(&self) -> &WlSurface {
         match self {
             Self::Wayland(surface) | Self::X11(surface, _) => surface,
+        }
+    }
+
+    fn leave_surface(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial) {
+        data.ime_gate.focus_changed();
+        match self {
+            Self::Wayland(surface) => {
+                if let Some(copy) = data.clipboard_copy.as_mut() {
+                    copy.left(surface, serial);
+                }
+                KeyboardTarget::leave(surface, seat, data, serial)
+            }
+            Self::X11(_, window) => KeyboardTarget::leave(&**window, seat, data, serial),
         }
     }
 }
@@ -100,16 +113,23 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         }
     }
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial) {
-        data.ime_gate.focus_changed();
-        match self {
-            Self::Wayland(surface) => {
-                if let Some(copy) = data.clipboard_copy.as_mut() {
-                    copy.left(surface, serial);
-                }
-                KeyboardTarget::leave(surface, seat, data, serial)
-            }
-            Self::X11(_, window) => KeyboardTarget::leave(&**window, seat, data, serial),
-        }
+        self.leave_surface(seat, data, serial);
+        // Smithay 0.7 reports a cleared focus through the target's leave hook.
+        data.focus_changed(seat, None);
+    }
+    fn replace(
+        &self,
+        replaced: Self,
+        seat: &Seat<Luma>,
+        data: &mut Luma,
+        keys: Vec<KeysymHandle<'_>>,
+        modifiers: ModifiersState,
+        serial: Serial,
+    ) {
+        // The seat callback will receive the new target after this transition.
+        replaced.leave_surface(seat, data, serial);
+        self.enter(seat, data, keys, serial);
+        self.modifiers(seat, data, modifiers, serial);
     }
     fn key(
         &self,

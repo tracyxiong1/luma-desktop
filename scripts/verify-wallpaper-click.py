@@ -92,10 +92,15 @@ def exercise(desk, preference, restart, record):
         record('the next session restores both the saved mode and the click behavior')
         return
 
+    desk.click(window(note_id), dict(x=92, y=170, width=2, height=2))
+    wait(lambda: active(note_id), 'the original Notes window receives focus before the empty-desktop click')
     click_blank()
+    wait(lambda: not any(w['active'] for w in state()['windows']),
+         'the empty desktop clears the previous window activation')
     stays_visible('legacy profiles keep wallpaper clicks off')
+    assert note_id in metrics()['presented_windows']
     assert 'wallpaper_click' not in SESSION['read'](preference)
-    record('a legacy profile preserves ordinary empty-desktop clicks')
+    record('an empty-desktop click clears focus while the original window remains visible')
 
     settings = desk.open_app('System Settings', 'org.luma.Settings')
     settings_id = settings['id']
@@ -241,7 +246,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='wallpaper-click-', dir=ROOT / '.local/verification'))
     print(target, flush=True)
@@ -255,10 +260,13 @@ def main():
     preference.parent.mkdir(mode=0o700)
     (profile / 'config/show-desktop-items').write_text('1\n')
     write_private_json(preference, dict(version=1, scheme='light', reduce_motion=True))
-    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    product, manifest, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
-                  bundle=manifest, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), checks=[])
-    flags = ['--profile', 'release']
+                  bundle=manifest, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                  compositor_builds=[], checks=[])
+    flags = ['--profile', manifest['profile'] if manifest else 'debug']
     if args.dual_output:
         flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
 
@@ -273,6 +281,7 @@ def main():
             run = target / phase
             with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (_, session):
                 assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
+                result['compositor_builds'].append(session['compositor_build']['sha256'])
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     desk = SESSION['Desktop'](run, session, control, remote)
@@ -285,7 +294,8 @@ def main():
                         if desk.remote:
                             desk.remote.close(control)
         assert [path_identity(path) for path in references] == before
-        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
+        if args.installed_bundle:
+            assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
         result['passed'] = True
     finally:
         (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
