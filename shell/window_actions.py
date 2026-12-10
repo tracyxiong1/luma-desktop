@@ -27,9 +27,10 @@ ARRANGEMENTS = {
     'arrange_top_bottom': ('Arrange Top & Bottom', 'top', 'bottom'),
     'arrange_bottom_top': ('Arrange Bottom & Top', 'bottom', 'top'),
 }
-OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
-              'center', 'move_to_other_display', 'close', 'application_overview',
-              'minimize_application', 'restore_application', 'new_files_window', 'open_files_trash') + tuple(TILE_LABELS) + tuple(ARRANGEMENTS)
+APPLICATION_WINDOW_OPERATIONS = ('minimize_application', 'restore_application', 'move_application_here')
+OPERATIONS = (('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
+               'center', 'move_to_other_display', 'close', 'application_overview',
+               'new_files_window', 'open_files_trash') + APPLICATION_WINDOW_OPERATIONS + tuple(TILE_LABELS) + tuple(ARRANGEMENTS))
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',
@@ -170,6 +171,7 @@ class WindowPress:
     operation: str = 'activate'
     companion: str = ''
     application: str = ''
+    workspace: str = ''
 
 
 @dataclass(frozen=True)
@@ -187,6 +189,7 @@ class WindowAction:
     operation: str = 'activate'
     companion: str = ''
     application: str = ''
+    workspace: str = ''
 
     def message(self):
         value = dict(command='shell_action', epoch=self.epoch, action_id=self.action_id,
@@ -198,6 +201,8 @@ class WindowAction:
                 value['action']['companion'] = self.companion
             if self.application:
                 value['action']['application'] = self.application
+            if self.workspace:
+                value['action']['workspace'] = self.workspace
         if self.actor == 'input':
             value['trigger'] = dict(press=self.press, release=self.release)
         elif self.actor == 'pointer_menu_release':
@@ -241,7 +246,7 @@ class WindowActions:
         if len(self.inflight) >= PENDING_LIMIT:
             raise ActionError('action_capacity')
 
-    def begin(self, owner, receipt, operation='activate', companion='', application=''):
+    def begin(self, owner, receipt, operation='activate', companion='', application='', workspace=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -251,7 +256,7 @@ class WindowActions:
             raise ActionError('action_capacity')
         handle = uuid.uuid4().hex
         self.presses[handle] = WindowPress(handle, self.registration.epoch,
-            self.registration.generation, owner, receipt, self.clock(), operation, companion, application)
+            self.registration.generation, owner, receipt, self.clock(), operation, companion, application, workspace)
         return handle
 
     def cancel(self, handle):
@@ -277,9 +282,9 @@ class WindowActions:
             raise ActionError('receipt_unavailable')
         return WindowAction(press.action_id, press.epoch, press.generation, press.owner,
                             'input', press.started, press.receipt, release, operation=press.operation,
-                            companion=press.companion, application=press.application)
+                            companion=press.companion, application=press.application, workspace=press.workspace)
 
-    def accessible(self, owner, context, operation='activate', companion='', application=''):
+    def accessible(self, owner, context, operation='activate', companion='', application='', workspace=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -293,9 +298,9 @@ class WindowActions:
         return WindowAction(uuid.uuid4().hex, self.registration.epoch,
             self.registration.generation, owner, 'native_accessibility', self.clock(),
             invocation=str(self.registration.invocation), popup_context=context, operation=operation,
-            companion=companion, application=application)
+            companion=companion, application=application, workspace=workspace)
 
-    def pointer_release(self, owner, context, receipt, operation, companion='', application=''):
+    def pointer_release(self, owner, context, receipt, operation, companion='', application='', workspace=''):
         self._ready(owner)
         if operation not in OPERATIONS:
             raise ActionError('unsupported_window_operation')
@@ -303,7 +308,8 @@ class WindowActions:
             raise ActionError('pointer_menu_release_unavailable')
         return WindowAction(uuid.uuid4().hex, self.registration.epoch, self.registration.generation,
                             owner, 'pointer_menu_release', self.clock(), release=receipt,
-                            popup_context=context, operation=operation, companion=companion, application=application)
+                            popup_context=context, operation=operation, companion=companion,
+                            application=application, workspace=workspace)
 
     def submitted(self, request_id, action):
         self._ready(action.owner)
@@ -332,6 +338,8 @@ class WindowActions:
             self.last['companion'] = action.companion
         if action.application:
             self.last['application'] = action.application
+        if action.workspace:
+            self.last['workspace'] = action.workspace
         return action
 
     def snapshot(self):

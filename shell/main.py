@@ -36,8 +36,9 @@ from application_content import FOLDER_HANDLER
 from dock_trash import DockTrash
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
-from window_actions import (ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
-                            tile_action_restrictions, tile_size_summary, window_arrangement)
+from window_actions import (APPLICATION_WINDOW_OPERATIONS, ARRANGEMENTS, TILE_LABELS, TILE_SIZE_MESSAGES,
+                            WindowActions, menu_window_operations, tile_action_restrictions,
+                            tile_size_summary, window_arrangement)
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from automation import Automation
@@ -1092,6 +1093,7 @@ class Desktop(QObject):
         # input still determine its action. Never choose a replacement window.
         state = self.last_snapshot['state'] if self.last_snapshot else {}
         windows = state.get('windows', [])
+        workspace = state.get('workspaces', {}).get('active')
         for window in windows:
             if str(window['id']) == target and window['role'] == 'application':
                 restrictions = tile_action_restrictions(window)
@@ -1112,8 +1114,11 @@ class Desktop(QObject):
                         operations.append('minimize_application')
                     if any(w['minimized'] and not w.get('restoring') for w in mapped_roots):
                         operations.append('restore_application')
+                    if workspace and any(w.get('workspace') not in (None, workspace) for w in mapped_roots):
+                        operations.append('move_application_here')
                 return dict(window=window, available=window['mapped'],
                             enabled_operations=operations, companion=companion,
+                            workspace=workspace,
                             arrangement_restrictions=arrangements, tile_restrictions=restrictions,
                             tile_size_summary=summary)
         return dict(available=False)
@@ -1123,21 +1128,19 @@ class Desktop(QObject):
         return ([dict(operation=operation, label=label) for operation, label in TILE_LABELS.items()]
                 + [dict(operation=operation, label=label) for operation, (label, _, _) in ARRANGEMENTS.items()])
 
-    def _arrangement_companion(self, window, operation):
-        if operation not in ARRANGEMENTS:
-            return ''
-        info = self.menuWindowInfo(window)
-        if operation not in info.get('enabled_operations', ()):
-            raise ActionError('window_arrangement_unavailable')
-        return str(info['companion']['id'])
-
-    def _application_window_action_target(self, window, operation):
-        if operation not in ('minimize_application', 'restore_application'):
-            return ''
-        info = self.menuWindowInfo(window)
-        if operation not in info.get('enabled_operations', ()):
-            raise ActionError('application_windows_unavailable')
-        return identity_string(info['window']['application'])
+    def _window_operation_targets(self, window, operation):
+        if operation in ARRANGEMENTS:
+            info = self.menuWindowInfo(window)
+            if operation not in info.get('enabled_operations', ()):
+                raise ActionError('window_arrangement_unavailable')
+            return (str(info['companion']['id']), '', '')
+        if operation in APPLICATION_WINDOW_OPERATIONS:
+            info = self.menuWindowInfo(window)
+            if operation not in info.get('enabled_operations', ()):
+                raise ActionError('application_windows_unavailable')
+            workspace = identity_string(info['workspace']) if operation == 'move_application_here' else ''
+            return ('', identity_string(info['window']['application']), workspace)
+        return ('', '', '')
 
     @Slot('QVariantMap')
     def recordTopPanel(self, value):
@@ -2100,10 +2103,9 @@ class Desktop(QObject):
                 raise ActionError('original_release_scope_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             context = self._popups.menu_item_context(popup, item)
-            companion = self._arrangement_companion(window, operation)
-            application = self._application_window_action_target(window, operation)
+            targets = self._window_operation_targets(window, operation)
             return self.send_window_action(self._window_actions.pointer_release(owner, context, receipt,
-                                                                                operation, companion, application))
+                                                                                operation, *targets))
         except ActionError as error:
             self.reject_window_action(error)
             return ''
@@ -2115,8 +2117,7 @@ class Desktop(QObject):
                 raise ActionError('shell_unavailable')
             owner = self._popups.menu_owner(popup, item, window)
             handle = self._window_actions.begin(owner, receipt, operation,
-                                                self._arrangement_companion(window, operation),
-                                                self._application_window_action_target(window, operation))
+                                                *self._window_operation_targets(window, operation))
             self.record_state()
             return handle
         except ActionError as error:
@@ -2141,10 +2142,9 @@ class Desktop(QObject):
             if owner is None:
                 raise ActionError('menu_owner_unavailable')
             context = self._popups.menu_context(owner)
-            companion = self._arrangement_companion(window, operation)
-            application = self._application_window_action_target(window, operation)
+            targets = self._window_operation_targets(window, operation)
             return self.send_window_action(self._window_actions.accessible(owner, context, operation,
-                                                                            companion, application))
+                                                                            *targets))
         except ActionError as error:
             self.reject_window_action(error)
             return ''

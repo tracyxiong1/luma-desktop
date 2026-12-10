@@ -1080,7 +1080,8 @@ ApplicationWindow {
         property int stateKey: 0
         readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
         readonly property bool arranging: operation.startsWith("arrange_")
-        readonly property bool applicationWindows: operation === "minimize_application" || operation === "restore_application"
+        readonly property bool applicationWindows: operation === "minimize_application"
+            || operation === "restore_application" || operation === "move_application_here"
         readonly property var companion: menu.windowInfo.companion
         readonly property var tileState: menu.windowInfo.window
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
@@ -1107,6 +1108,7 @@ ApplicationWindow {
             : operation === "application_overview" ? qsTr("Open the selected application's window overview")
             : operation === "minimize_application" ? qsTr("Minimize every window in this application instance")
             : operation === "restore_application" ? qsTr("Restore this application's minimized windows on their original desktops")
+            : operation === "move_application_here" ? qsTr("Move this application's windows to the current desktop")
             : operation === "new_files_window" ? qsTr("Open a new Files window in Home")
             : operation === "open_files_trash" ? qsTr("Open Trash in a new Files window")
             : tileRestriction || "Apply to the selected window"
@@ -4235,6 +4237,7 @@ ApplicationWindow {
                                                     {operation: "application_overview", label: qsTr("Show Application Windows")},
                                                     {operation: "minimize_application", label: qsTr("Minimize All Windows")},
                                                     {operation: "restore_application", label: qsTr("Restore All Windows")},
+                                                    {operation: "move_application_here", label: qsTr("Move All Windows Here")},
                                                     {operation: "close", label: qsTr("Close Window")}])
                                                 : []
                                             delegate: DockWindowActionButton { menu: windowsMenu }

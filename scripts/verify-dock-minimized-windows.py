@@ -27,7 +27,7 @@ SETTINGS = 'org.luma.Settings'
 
 
 def exercise(desk, preference, record, card_menu=False, cross_workspace=False, minimize_order=False,
-             minimize_application=False, restore_application=False):
+             minimize_application=False, restore_application=False, move_application_here=False):
     minimize_application |= restore_application
     def shell():
         return SESSION.read(desk.run / 'shell-state.json')
@@ -65,6 +65,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
                                       operation=operation, pointer=not desk.remote)
         reply = result['window_action']
         assert reply['action_state'] == 'applied' and reply['application'] == str(w['application']), reply
+        return reply
 
     def minimize(w):
         before = window(w['id'])
@@ -183,7 +184,36 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
         wait(lambda: window(second['id'])['workspace'] == destination and spaces()['active'] == origin,
              'the second Notes window moves to the other workspace without following it')
-        switch_workspace('Right', destination)
+        if not move_application_here:
+            switch_workspace('Right', destination)
+    if move_application_here:
+        other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                                   and w['mapped'] and w['buffer']), None), 'the separate XWayland application')
+        for minimized in (False, True):
+            if minimized:
+                menu(second, 'activate')
+                desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
+                wait(lambda: window(second['id'])['workspace'] == destination, 'the same Notes window returns to its previous desktop')
+                minimize(second)
+            menu(other, 'activate')
+            originals = [window(w['id']) for w in (first, second, other)]
+            assert spaces()['active'] == origin and originals[1]['workspace'] == destination
+            assert originals[0]['minimized'] and originals[1]['minimized'] == minimized
+            reply = application_action(originals[1], 'move_application_here')
+            assert reply['workspace'] == origin, reply
+            wait(lambda: window(second['id'])['workspace'] == origin and window(other['id'])['active'],
+                 'both windows belong to the current desktop and the previous application keeps focus')
+            for original in originals:
+                current = window(original['id'])
+                assert current['workspace'] == origin and all(current[key] == original[key] for key in
+                    ('pid', 'window_generation', 'application', 'x', 'y', 'width', 'height', 'minimized'))
+            assert window(second['id'])['visible'] == (not minimized)
+            assert spaces()['active'] == origin and not window(first['id'])['visible']
+            NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
+            NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
+            record('Move All Windows Here preserves original windows, drafts, layout and focus',
+                   moved_minimized=minimized, destination=origin, reply=reply)
+        return
     if minimize_application:
         first, second = (window(w['id']) for w in (first, second))
         other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
@@ -409,14 +439,20 @@ def main():
     parser.add_argument('--minimize-order', action='store_true')
     parser.add_argument('--minimize-application', action='store_true')
     parser.add_argument('--restore-application', action='store_true')
+    parser.add_argument('--move-application-here', action='store_true')
     parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.move_application_here:
+        if args.minimize_application or args.restore_application or args.minimize_order or args.card_menu:
+            parser.error('--move-application-here uses a separate cross-desktop scenario')
+        args.cross_workspace = True
     base = Path(tempfile.mkdtemp(prefix='dock-minimized-windows-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     product, manifest, launch = SESSION.installed_launch(*args.installed_bundle)
     result = dict(passed=False, bundle=manifest, remote=args.remote_input, card_menu=args.card_menu,
                   cross_workspace=args.cross_workspace, minimize_order=args.minimize_order,
                   minimize_application=args.minimize_application, restore_application=args.restore_application,
+                  move_application_here=args.move_application_here,
                   checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
@@ -444,7 +480,7 @@ def main():
                 try:
                     exercise(SESSION.Desktop(run, session, control, remote), preference, record,
                              args.card_menu, args.cross_workspace, args.minimize_order,
-                             args.minimize_application, args.restore_application)
+                             args.minimize_application, args.restore_application, args.move_application_here)
                 finally:
                     if remote:
                         remote.close(control)

@@ -104,6 +104,10 @@ enum WindowOperation {
     Minimize,
     MinimizeApplication(u64),
     RestoreApplication(u64),
+    MoveApplicationHere {
+        application: u64,
+        workspace: u64,
+    },
     Maximize,
     Unmaximize,
     Fullscreen,
@@ -123,16 +127,23 @@ impl WindowOperation {
         value: &Value,
         companion: Option<&Value>,
         application: Option<&Value>,
+        workspace: Option<&Value>,
     ) -> Result<Self, &'static str> {
         let name = value.as_str();
-        match (name, application, companion) {
-            (Some("minimize_application"), Some(app), None) => {
+        match (name, application, companion, workspace) {
+            (Some("minimize_application"), Some(app), None, None) => {
                 return Ok(Self::MinimizeApplication(decimal(app)?));
             }
-            (Some("restore_application"), Some(app), None) => {
+            (Some("restore_application"), Some(app), None, None) => {
                 return Ok(Self::RestoreApplication(decimal(app)?));
             }
-            (_, Some(_), _) => return Err("invalid_action_request"),
+            (Some("move_application_here"), Some(app), None, Some(workspace)) => {
+                return Ok(Self::MoveApplicationHere {
+                    application: decimal(app)?,
+                    workspace: decimal(workspace)?,
+                });
+            }
+            (_, Some(_), _, _) | (_, _, _, Some(_)) => return Err("invalid_action_request"),
             _ => {}
         }
         let pair = match name {
@@ -189,7 +200,8 @@ impl WindowOperation {
             Self::Untile => "untile",
             Self::ArrangePair { .. }
             | Self::MinimizeApplication(_)
-            | Self::RestoreApplication(_) => {
+            | Self::RestoreApplication(_)
+            | Self::MoveApplicationHere { .. } => {
                 unreachable!("group operations use multiple window targets")
             }
         }
@@ -410,7 +422,14 @@ impl Request {
             Some("set_window_state") => {
                 fields(
                     &value["action"],
-                    &["type", "window", "operation", "companion", "application"],
+                    &[
+                        "type",
+                        "window",
+                        "operation",
+                        "companion",
+                        "application",
+                        "workspace",
+                    ],
                 )?;
                 Action::SetWindowState {
                     window: decimal(&value["action"]["window"])?,
@@ -418,6 +437,7 @@ impl Request {
                         &value["action"]["operation"],
                         value["action"].get("companion"),
                         value["action"].get("application"),
+                        value["action"].get("workspace"),
                     )?,
                 }
             }
@@ -1063,13 +1083,23 @@ impl Luma {
                 if let Action::SetWindowState {
                     operation:
                         WindowOperation::MinimizeApplication(application)
-                        | WindowOperation::RestoreApplication(application),
+                        | WindowOperation::RestoreApplication(application)
+                        | WindowOperation::MoveApplicationHere { application, .. },
                     ..
                 } = action
                 {
                     self.control_model();
                     if self.applications.application_for(id) != Some(*application) {
                         return Err("target_unavailable");
+                    }
+                }
+                if let Action::SetWindowState {
+                    operation: WindowOperation::MoveApplicationHere { workspace, .. },
+                    ..
+                } = action
+                {
+                    if self.workspaces.active != *workspace {
+                        return Err("workspace_changed");
                     }
                 }
                 Some(w)
@@ -1387,6 +1417,16 @@ impl Luma {
                 WindowOperation::RestoreApplication(application) => {
                     self.restore_application_windows(*application)
                 }
+                WindowOperation::MoveApplicationHere {
+                    application,
+                    workspace,
+                } => {
+                    if self.move_application_windows_here(*application, *workspace) {
+                        ActionState::Applied
+                    } else {
+                        ActionState::Failed
+                    }
+                }
                 WindowOperation::ApplicationOverview => {
                     if self.start_application_overview_from_dock(window) {
                         ActionState::Applied
@@ -1573,6 +1613,33 @@ mod tests {
     }
     fn request() -> Value {
         json!({"command":"shell_action", "id":1, "epoch":"a", "action_id":"00000000000000000000000000000001", "shell_generation":"1", "actor":"input", "trigger":{"press":"9007199254740993", "release":"18446744073709551615"}, "action":{"type":"activate_window", "window":"1"}})
+    }
+    #[test]
+    fn move_application_requires_the_original_application_and_workspace() {
+        let mut value = request();
+        let action = json!({"type":"set_window_state", "window":"2", "operation":"move_application_here",
+                           "application":"3", "workspace":"9007199254740993"});
+        value["action"] = action.clone();
+        assert_eq!(
+            Request::parse(&value).unwrap().action,
+            Action::SetWindowState {
+                window: 2,
+                operation: WindowOperation::MoveApplicationHere {
+                    application: 3,
+                    workspace: 9007199254740993,
+                },
+            }
+        );
+        for field in ["application", "workspace"] {
+            value["action"].as_object_mut().unwrap().remove(field);
+            assert!(Request::parse(&value).is_err());
+            value["action"] = action.clone();
+        }
+        value["action"]["companion"] = json!("4");
+        assert!(Request::parse(&value).is_err());
+        value["action"] = action;
+        value["action"]["operation"] = json!("restore_application");
+        assert!(Request::parse(&value).is_err());
     }
     #[test]
     fn lock_session_requires_a_popup_for_every_supported_actor() {

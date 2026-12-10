@@ -139,6 +139,33 @@ impl Luma {
         }
     }
 
+    pub(crate) fn move_application_windows_here(
+        &mut self,
+        application: u64,
+        workspace: u64,
+    ) -> bool {
+        let mut roots = self.application_window_roots(application);
+        if roots.len() < 2 || workspace != self.workspaces.active {
+            return false;
+        }
+        roots.retain(|(window, _)| !self.on_current_workspace(window));
+        if roots.is_empty()
+            || roots
+                .iter()
+                .any(|(window, _)| !self.can_relocate_window_group(window))
+        {
+            return false;
+        }
+        // Preflight the whole selection, then relocate each complete window tree
+        // before publishing any focus or scene changes.
+        for (window, _) in roots {
+            self.relocate_window_group(&window, workspace);
+        }
+        self.workspace_scene_boundary();
+        self.restore_workspace_focus();
+        true
+    }
+
     pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {
         self.mapped_windows.contains(window)
             && !self.is_shell(window)
