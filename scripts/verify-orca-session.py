@@ -14,7 +14,9 @@ import time
 
 from control_client import ControlClient
 from orca_compat import digest, find_recipe, mismatched_source
+from profile_record import write_private_json
 from remote_audio import AudioRuntime
+from session_profile import SessionProfile
 from validation import wait
 from validation_orca import capture_speech, private_audio as native_audio
 from validation_remote import RemoteInput
@@ -296,6 +298,12 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
 def exercise_core_recovery(base, launch, flags, runtime, *, remote, audio, compatibility, result):
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700, parents=True)
+    profile = base/'profile'
+    SessionProfile(profile).close()
+    config = profile/'config/luma'
+    config.mkdir(mode=0o700)
+    files_entry = 'org.luma.Files.desktop'
+    write_private_json(config/'dock-pins.json', dict(version=1, entries=[files_entry]))
     initial_enabled = not remote
     flags += ('--recover-core',)
     env = {'LC_ALL': 'C.UTF-8'}
@@ -353,8 +361,22 @@ def exercise_core_recovery(base, launch, flags, runtime, *, remote, audio, compa
 
     def verify_audio(desktop, session):
         source = AudioRuntime(session['runtime']) if remote else audio
-        desktop.open_app('Files', 'org.luma.Files')
-        wait(lambda: desktop.window('org.luma.Files')['active'], 'Files accepts focus after recovery')
+
+        def files_button():
+            state = SESSION['read'](desktop.run/'shell-state.json')
+            row = next((app for app in state.get('dock_applications', []) if app['desktop_id'] == files_entry), None)
+            if not row:
+                return None
+            controls = state.get('switcher_ui', {}).get('dock_controls', [])
+            button = next((item['geometry'] for item in controls
+                           if item['key'] == f'application:{row["id"]}' and item['in_view']), None)
+            dock = next((window for window in desktop.state()['windows'] if window.get('shell_panel') == 'dock'
+                         and window['visible'] and window['buffer']), None)
+            return (dock, button) if dock and button else None
+
+        desktop.click(*wait(files_button, 'the pinned Files Dock button is ready'))
+        wait(lambda: (window := desktop.window('org.luma.Files')) and window['active'],
+             'Files accepts focus after recovery')
         with source.capture() as fd:
             os.set_blocking(fd, False)
             quiet(fd)
@@ -362,7 +384,7 @@ def exercise_core_recovery(base, launch, flags, runtime, *, remote, audio, compa
             return wait(lambda: (peak if (peak := amplitude(fd)) > 100 else None),
                         'the recovered reader produces audio after a Files focus change', 12)
 
-    with launch(run, home, base/'profile', remote=remote, demo=False, extra_args=flags,
+    with launch(run, home, profile, remote=remote, demo=False, extra_args=flags,
                 extra_env=env) as (process, current):
         result['initial_enabled'] = initial_enabled
         result['recoveries'] = []
