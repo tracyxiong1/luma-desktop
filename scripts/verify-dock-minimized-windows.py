@@ -180,6 +180,7 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         desk.send('key', 'Return')
         destination = wait(lambda: (space := spaces()['active']) != origin and space,
                            'the desktop menu creates an actual second workspace')
+        wait(lambda: not ui()['workspace_menu']['visible'], 'the desktop menu has released its popup grab')
         switch_workspace('Left', origin)
         menu(second, 'activate')
         desk.send('keydown', 'Super_L', 'keydown', 'Shift_L', 'key', 'Right', 'keyup', 'Shift_L', 'keyup', 'Super_L')
