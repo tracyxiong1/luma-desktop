@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 from validation_dock import open_window_menu
 
 
@@ -11,7 +13,8 @@ class DockWindowMenuTests(unittest.TestCase):
     def test_window_keeps_its_identity_when_application_is_reassigned(self):
         generation = '1'
         dock_keyboard = {'active': True, 'generation': generation}
-        window = {'id': 5, 'application': 3}
+        window = {'id': 5, 'application': 3, 'shell_panel': None}
+        dock = {'id': 6, 'shell_panel': 'dock', 'mapped': True, 'buffer': {'width': 320, 'height': 48}}
         stale = {'application': 3, 'opening': 'popup:1:1', 'visible': True, 'native_focused': False,
                  'items': [{'window': '5'}]}
         before = {
@@ -28,7 +31,8 @@ class DockWindowMenuTests(unittest.TestCase):
 
         class Control:
             def state(self):
-                return {'state': {'windows': [window], 'dock_keyboard': dock_keyboard}}
+                return {'state': {'windows': [window, dock], 'shell_connected': True,
+                                  'dock_keyboard': dock_keyboard}}
 
         def check_once(check, description):
             result = check()

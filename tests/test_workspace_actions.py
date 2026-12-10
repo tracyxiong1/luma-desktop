@@ -1,4 +1,8 @@
+from pathlib import Path
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'shell'))
 from actions import ActionError, DockActions
 from workspace_actions import WorkspaceActions
 
