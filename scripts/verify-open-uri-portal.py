@@ -361,9 +361,19 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
 
         executable = base/'broken-handler'
         original = executable.read_bytes()
+        executable.write_text('#!/usr/bin/env luma-missing-portal-interpreter\nexit 0\n')
+        try:
+            handle = await open_uri('luma-fail:missing-env-interpreter', ask=True)
+            failed = await asyncio.wait_for(response(handle), timeout=10)
+            assert failed == [2, {}] and not desk.window(CHOOSER) and not opened()
+            upstream_evidence['unavailable_env_interpreter_response'] = failed
+            record('explicit selection excludes a script whose env interpreter is missing from PATH')
+        finally:
+            executable.write_bytes(original)
+
         interpreter = base/'uri-handler-interpreter'
         interpreter.symlink_to('/bin/sh')
-        executable.write_text(f'#!{interpreter}\nexit 0\n')
+        executable.write_text(f'#!/usr/bin/env -S {interpreter} -e\nexit 0\n')
         try:
             handle = await open_uri('luma-fail:removed-interpreter', ask=True)
             window = wait(lambda: desk.window(CHOOSER), 'valid script handler offered by the original Portal')
@@ -372,7 +382,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             failed = await response(handle)
             assert failed == [2, {}] and not opened()
             upstream_evidence['interpreter_removed_at_confirmation_response'] = failed
-            record('the real chooser rechecks a valid script when its interpreter disappears before confirmation')
+            record('the chooser rechecks a valid env -S script when its interpreter disappears before confirmation')
         finally:
             executable.write_bytes(original)
 

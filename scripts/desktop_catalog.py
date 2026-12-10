@@ -280,11 +280,28 @@ def check_script_interpreter(executable, environment):
     first_line, newline, _ = header.partition(b'\n')
     if not first_line.startswith(b'#!') or (not newline and len(header) == 256):
         return
-    interpreter = re.split(rb'[ \t]', first_line[2:].lstrip(b' \t'), maxsplit=1)[0]
+    command = re.split(rb'[ \t]+', first_line[2:].strip(b' \t'), maxsplit=1)
+    interpreter = command[0]
     # Relative interpreters depend on the eventual process's working directory.
     if interpreter.startswith(b'/') and b'\0' not in interpreter:
         if find_executable(os.fsdecode(interpreter), environment) is None:
             raise EntryError('The application script interpreter is missing or cannot be executed')
+
+    if interpreter not in (b'/usr/bin/env', b'/bin/env') or len(command) != 2:
+        return
+    argument = command[1]
+    if split := re.match(rb'-S[ \t]+', argument):
+        argument = re.split(rb'[ \t]', argument[split.end():], maxsplit=1)[0]
+    # Leave env options, assignments and quoted or escaped split strings to env.
+    if not re.fullmatch(rb'[A-Za-z0-9_./+][A-Za-z0-9_./+-]*', argument):
+        return
+    program = os.fsdecode(argument)
+    if not Path(program).is_absolute():
+        search_path = environment.get('PATH', os.defpath)
+        if '/' in program or any(not Path(folder).is_absolute() for folder in search_path.split(os.pathsep)):
+            return
+    if find_executable(program, environment) is None:
+        raise EntryError('The application script interpreter is missing or cannot be executed')
 
 
 @dataclass(frozen=True)
