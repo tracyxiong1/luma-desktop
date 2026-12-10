@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 
+from orca_runtime import ORCA_RUNTIME
 from releasectl import CHROMIUM_RUNTIME, Releases
 from validation import run_bundle_cases
 
@@ -131,7 +132,7 @@ def main():
                                     help='Playwright-compatible Firefox with native tab visibility')
     firefox_visibility.add_argument('--system-firefox-executable', type=Path,
                                     help='use the system Firefox and WebDriver BiDi for native tab switching')
-    parser.add_argument('--orca-runtime', type=Path, help='isolated Orca runtime for Firefox audio playback')
+    parser.add_argument('--orca-runtime', type=Path, help='override the bundled Orca runtime for Firefox audio playback')
     parser.add_argument('--report', type=Path, help='new directory for the summary, logs and latency samples')
     latency_choices = ('latency', 'packet-loss')
     parser.add_argument('--case', action='append', choices=(*names, *latency_choices),
@@ -149,9 +150,6 @@ def main():
             parser.error('native tab switching requires a system or Playwright-compatible Firefox executable')
         if args.system_firefox_executable and not args.firefox_executable:
             parser.error('--system-firefox-executable also requires --firefox-executable for the microphone suite')
-    if 'firefox-audio' in selected and not args.orca_runtime:
-        parser.error('Firefox audio requires --orca-runtime')
-
     inputs = {}
     def firefox_options(path, label):
         if path is None:
@@ -173,29 +171,33 @@ def main():
     else:
         native_firefox = (*firefox_options(args.firefox_native_executable, 'firefox_native'),
                           '--native-tab-visibility')
-    orca = ()
-    if args.orca_runtime:
-        runtime = args.orca_runtime.resolve()
-        if not (runtime/'usr/bin/orca').is_file():
-            parser.error('--orca-runtime must contain usr/bin/orca')
-        inputs['orca'] = dict(path=str(runtime), entry_sha256=hashlib.sha256((runtime/'usr/bin/orca').read_bytes()).hexdigest())
-        orca = ('--orca-runtime', str(runtime))
-
-    verification = ROOT/'.local/verification'
-    verification.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.report:
-        report = args.report.resolve()
-        report.mkdir(mode=0o700, parents=True)
-    else:
-        report = Path(tempfile.mkdtemp(prefix='m4-software-', dir=verification))
-    print(report, flush=True)
-
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     bundle = ('--installed-bundle', str(releases.store), name)
     with releases.use_bundle(name) as (_, product, manifest, _):
         if 'remote' not in manifest:
             parser.error('the software matrix requires the bundled RFB runtime')
+        orca = ()
+        if args.orca_runtime or 'firefox-audio' in selected:
+            bundled_orca = args.orca_runtime is None
+            if bundled_orca and 'orca' not in manifest:
+                parser.error('Firefox audio requires a bundled Orca runtime or --orca-runtime')
+            runtime = product/ORCA_RUNTIME if bundled_orca else args.orca_runtime.resolve()
+            entry = runtime/'usr/bin/orca'
+            if not entry.is_file():
+                parser.error('the Orca runtime must contain usr/bin/orca')
+            inputs['orca'] = dict(source='bundle' if bundled_orca else 'external', path=str(runtime),
+                                  entry_sha256=hashlib.sha256(entry.read_bytes()).hexdigest())
+            orca = ('--bundled-orca',) if bundled_orca else ('--orca-runtime', str(runtime))
+
+        verification = ROOT/'.local/verification'
+        verification.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if args.report:
+            report = args.report.resolve()
+            report.mkdir(mode=0o700, parents=True)
+        else:
+            report = Path(tempfile.mkdtemp(prefix='m4-software-', dir=verification))
+        print(report, flush=True)
         chromium = ('--chromium-executable', str(product/CHROMIUM_RUNTIME/'chrome')) if 'chromium' in manifest else ()
         lanes = [[case for case in lane if case[0] in selected]
                  for lane in case_lanes(firefox, native_firefox, chromium, orca)]

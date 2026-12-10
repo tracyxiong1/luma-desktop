@@ -25,6 +25,7 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from network_fault import FaultProxy
+from orca_runtime import ORCA_RUNTIME
 from releasectl import Releases, version_name
 from remote_audio import AUDIO_FORMAT, VOICE_AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
 from validation import owned_process, path_identity, wait
@@ -890,6 +891,7 @@ def orca_session(root, playwright, record, result, args):
     product_root = args.session_root.resolve(strict=True)
     launcher = release = None
     profile = args.profile
+    orca_runtime = args.orca_runtime
     if args.bundle_store:
         releases = Releases(args.bundle_store.resolve(strict=True))
         bundle_name = args.bundle or 'after'
@@ -898,6 +900,12 @@ def orca_session(root, playwright, record, result, args):
         release = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', bundle_name, '--']
+        if args.bundled_orca:
+            if 'orca' not in manifest:
+                raise ValueError('The sealed bundle has no Debian Orca runtime')
+            orca_runtime = product_root/ORCA_RUNTIME
+    result['orca'] = dict(source='bundle' if args.bundled_orca else 'external', path=str(orca_runtime),
+                         entry_sha256=hashlib.sha256((orca_runtime/'usr/bin/orca').read_bytes()).hexdigest())
     flags = ['--with-remote-audio', '--profile', profile]
     if args.remote_stock_capture:
         flags.append('--remote-stock-capture')
@@ -957,7 +965,7 @@ def orca_session(root, playwright, record, result, args):
                 a11y = accessibility(session, run)
                 cleanup.callback(a11y.close)
                 wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-            orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
+            orca = OrcaSpeech(orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
             browser_pcm = root/'browser.pcm'
             try:
@@ -1027,7 +1035,9 @@ def orca_session(root, playwright, record, result, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--orca-runtime', type=Path, help='compare real Orca speech before and after browser playback')
+    speech = parser.add_mutually_exclusive_group()
+    speech.add_argument('--orca-runtime', type=Path, help='compare real speech from an external Orca runtime')
+    speech.add_argument('--bundled-orca', action='store_true', help='compare real speech from the sealed Orca runtime')
     store = parser.add_mutually_exclusive_group()
     store.add_argument('--bundle-store', type=Path, help='test the selected sealed release')
     store.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), help='test a sealed release')
@@ -1060,23 +1070,26 @@ def main():
         except ValueError as error:
             parser.error(str(error))
         args.bundle_store = Path(store_path)
+    if args.bundled_orca and not args.bundle_store:
+        parser.error('--bundled-orca requires an installed bundle')
+    with_orca = args.orca_runtime is not None or args.bundled_orca
     if (args.firefox_executable or args.graphics_fault or args.savefiles or args.overview or args.voice
             or args.expect_audio_profile or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
-            or args.audio_delay_ms) and not args.orca_runtime:
-        parser.error('voice, relay and other Orca scenario options require --orca-runtime')
+            or args.audio_delay_ms) and not with_orca:
+        parser.error('voice, relay and other Orca scenario options require --bundled-orca or --orca-runtime')
     if args.audio_delay_ms < 0 or any(
         rate is not None and rate <= 0 for rate in (args.audio_limit_kbps, args.shared_link_kbps)
     ):
         parser.error('relay delay must be nonnegative and its bandwidth limit must be positive')
     if args.bundle and not args.bundle_store:
         parser.error('--bundle requires --bundle-store')
-    if args.remote_stock_capture and (args.bundle_store or not args.orca_runtime):
+    if args.remote_stock_capture and (args.bundle_store or not with_orca):
         parser.error('--remote-stock-capture requires a workspace Orca test')
-    prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
+    prefix = 'remote-audio-orca-' if with_orca else 'remote-audio-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)
     sources = (Path(__file__).resolve(), *(ROOT/path for path in (
-        'scripts/validation_orca.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
+        'scripts/validation_orca.py', 'scripts/orca_runtime.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
         'remote/connection-health.js', 'remote/index.html', 'scripts/network_fault.py',
@@ -1107,7 +1120,7 @@ def main():
     before = [path_identity(path) for path in refs]
     try:
         with sync_playwright() as playwright:
-            if args.orca_runtime:
+            if with_orca:
                 result.update(orca_session(base, playwright, record, result, args))
             elif args.bundle_store:
                 result.update(bundle_session(base, playwright, args.bundle_store.resolve(strict=True),
