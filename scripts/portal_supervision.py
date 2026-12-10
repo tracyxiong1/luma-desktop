@@ -1,6 +1,33 @@
 """Restart each portal process while its session-owned dependencies are available."""
+from contextlib import ExitStack
+import os
+import stat
 import subprocess
 import time
+
+from session_profile import DIRECTORY_FLAGS
+
+
+def protect_document_database(data_home):
+    """Restrict an existing Documents database inside the session's data home."""
+    with ExitStack() as stack:
+        try:
+            directory = os.open(data_home, DIRECTORY_FLAGS)
+            stack.callback(os.close, directory)
+            for name in ('flatpak', 'db'):
+                directory = os.open(name, DIRECTORY_FLAGS, dir_fd=directory)
+                stack.callback(os.close, directory)
+            database = os.open('documents', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                               dir_fd=directory)
+            stack.callback(os.close, database)
+        except FileNotFoundError:
+            return
+        info = os.fstat(database)
+        if (os.fstat(directory).st_uid != os.getuid() or info.st_uid != os.getuid()
+                or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+            raise RuntimeError('Expected a private session-owned Documents database')
+        os.fchmod(directory, 0o700)
+        os.fchmod(database, 0o600)
 
 
 class PortalNameOwner:

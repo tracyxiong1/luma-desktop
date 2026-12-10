@@ -15,7 +15,8 @@ from validation import run_bundle_cases
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def case_lanes():
+def case_lanes(flatpak_fixture=None):
+    flatpak = ('--flatpak-fixture', str(flatpak_fixture)) if flatpak_fixture else ()
     search, applications, documents, recovery, terminal, actions = [], [], [], [], [], []
     open_with = []
     for mode in ('native', 'rfb'):
@@ -37,7 +38,7 @@ def case_lanes():
              (*remote, '--preview-burst', '--preview-link-target', '--preview-pdf-target',
               '--preview-neighbors', '--preview-password', '--preview-animation')),
             (f'{mode}-preview-text-wrap', 'verify-files.py', (*remote, '--preview-text-find')),
-            (f'{mode}-document-permissions', 'verify-document-permission-persistence.py', remote),
+            (f'{mode}-document-permissions', 'verify-document-permission-persistence.py', (*remote, *flatpak)),
         ))
         recovery.extend((
             (f'{mode}-session-bus-recovery', 'verify-core-recovery.py', ('--session-bus-only', mode)),
@@ -65,17 +66,19 @@ def case_lanes():
 
 
 def main():
-    lanes = case_lanes()
-    names = tuple(case[0] for lane in lanes for case in lane)
+    names = tuple(case[0] for lane in case_lanes() for case in lane)
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog='Available checks: ' + ', '.join(names),
     )
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual logs')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='use the prepared original Flatpak installation for document permission checks')
     parser.add_argument('--case', action='append', choices=names, metavar='NAME',
                         help='repeat to select multiple checks')
     args = parser.parse_args()
+    lanes = case_lanes(args.flatpak_fixture.resolve(strict=True) if args.flatpak_fixture else None)
 
     selected = set(args.case or names)
     complete = selected == set(names)

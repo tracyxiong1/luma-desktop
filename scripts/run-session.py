@@ -4,6 +4,7 @@ import argparse
 import ctypes as C
 from contextlib import ExitStack, suppress
 from copy import copy
+from functools import partial
 import hashlib
 import json
 import os
@@ -44,7 +45,7 @@ from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
-from portal_supervision import PortalNameOwner, PortalProcess
+from portal_supervision import PortalNameOwner, PortalProcess, protect_document_database
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 from xwayland_supervision import XwaylandSupervisor
 
@@ -788,13 +789,13 @@ def launch_generation(parser, args, core_recovery=None):
             time.sleep(.05)
         raise TimeoutError("Session readiness timed out; see the session logs")
 
-    def launch(argv, name, process_env=None, pass_fds=(), hold_application=False):
+    def launch(argv, name, process_env=None, pass_fds=(), hold_application=False, *, umask=-1):
         check_stop()
         log = (run / f"{name}.log").open("wb")
         try:
             process = subprocess.Popen(argv, env=process_env or env, cwd=ROOT,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                                       pass_fds=pass_fds)
+                                       pass_fds=pass_fds, umask=umask)
         finally:
             log.close()
         if hold_application:
@@ -1453,17 +1454,20 @@ def launch_generation(parser, args, core_recovery=None):
                 frontend_binary = modern_portal/'libexec/xdg-desktop-portal'
             else:
                 frontend_binary = portal_frontend_binary(upstream=args.with_upstream_portal)
+            if args.with_document_portal:
+                protect_document_database(portal_env['XDG_DATA_HOME'])
+            launch_portal_store = partial(launch, umask=0o077)
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
             portal_permission = PortalProcess('permission',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],
-                portal_env, None, launch, children, run, owner=permission_owner)
+                portal_env, None, launch_portal_store, children, run, owner=permission_owner)
             wait_until(portal_permission.ready, children)
             if args.with_document_portal:
                 from portal_documents import DocumentMount, DocumentPortal
                 document_mount = DocumentMount(xdg_runtime, portal_prefix, bus_address, run)
                 portal_documents = DocumentPortal('documents',
                     ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
-                    portal_env, None, launch, children, run, owner=document_mount)
+                    portal_env, None, launch_portal_store, children, run, owner=document_mount)
                 wait_until(portal_documents.ready, children)
             screenshot_fd = screenshot_portal.fileno()
             launch_fd = portal_launcher.fileno()

@@ -15,7 +15,6 @@ import tempfile
 from control_client import ControlClient
 from document_portal_control import request, sender_pid
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
-from portal_documents import mount_at
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -59,19 +58,20 @@ def add(session, paths, app_id, *, persistent=True):
 
 
 def exported(session, document, path):
-    return str(Path(session['runtime'])/'doc'/document/path.name)
+    runtime = Path(session.get('xdg_runtime_dir', session['runtime']))
+    return str(runtime/'doc'/document/path.name)
 
 
-def verify_store_process(session, pid, product):
+def verify_store_process(session, pid, product, portal_bin):
     proc = Path('/proc', str(pid))
     assert sender_pid(session, STORE) == pid
     assert proc.joinpath('cwd').resolve(strict=True) == product
     exe = proc.joinpath('exe').resolve(strict=True)
-    assert exe.name == 'xdg-permission-store' and exe.is_relative_to(product/'.local/portal-builds')
+    assert exe == portal_bin/'xdg-permission-store'
     assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == session['session_pid']
 
 
-def first_session(desk, actors, home, database, product, record):
+def first_session(desk, actors, home, database, product, portal_bin, record):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -89,10 +89,11 @@ def first_session(desk, actors, home, database, product, record):
     expect_error('org.freedesktop.portal.Error.InvalidArgument', store, session, 'List', 's', ['./documents'])
     record('the original persistent batch is committed and transient grants stay off disk')
 
-    mount = mount_at(Path(session['runtime'])/'doc')
-    assert mount and mount['filesystem'] == 'fuse.portal'
+    mount = session['portal_document_state']['mount']
+    mountinfo = Path('/proc', str(session['portal_documents_pid']), 'mountinfo')
+    assert mount['filesystem'] == 'fuse.portal' and mount['raw'] in mountinfo.read_text().splitlines()
     permission_pid = session['portal_permission_pid']
-    verify_store_process(session, permission_pid, product)
+    verify_store_process(session, permission_pid, product, portal_bin)
     supervisor = session['session_pid']
     with ExitStack() as handles:
         worker, permission = os.pidfd_open(supervisor), os.pidfd_open(permission_pid)
@@ -127,8 +128,8 @@ def first_session(desk, actors, home, database, product, record):
         return state if state.get('portal_status') == 'running' and state['portal_permission_pid'] != permission_pid else None
 
     replacement = wait(recovered, 'the original session restores the permission store')
-    verify_store_process(session, replacement['portal_permission_pid'], product)
-    assert mount_at(Path(session['runtime'])/'doc') == mount
+    verify_store_process(session, replacement['portal_permission_pid'], product, portal_bin)
+    assert mount['raw'] in mountinfo.read_text().splitlines()
     for field in ('portal_backend_pid', 'portal_documents_pid', 'portal_frontend_pid', 'compositor_pid', 'shell_pid'):
         assert replacement[field] == session[field]
     if desk.remote:
@@ -164,10 +165,22 @@ def first_session(desk, actors, home, database, product, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug', 'release'), help='use a workspace compositor build')
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
+    if args.profile and args.installed_bundle:
+        parser.error('--profile selects a workspace build')
+    if args.flatpak_fixture:
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
     enter_namespace(Path(__file__).resolve())
     product, launcher, package = ROOT, None, None
+    flags = ['--with-flatpak-document-portal' if args.flatpak_fixture else '--with-document-portal']
+    if args.profile:
+        flags.extend(('--profile', args.profile))
     if args.installed_bundle:
         from releasectl import Releases
         releases = Releases(Path(args.installed_bundle[0]))
@@ -175,7 +188,17 @@ def main():
         product, package = releases.validate(package_name)
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', package_name, '--']
-        verify_core = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor']
+        proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+        portal_bin = proof['portal_frontend_path'](product)[0].parent
+    elif args.upstream_portal_version:
+        from portal_upstream_runtime import verify as verify_upstream
+
+        flags.extend(('--upstream-portal-version', args.upstream_portal_version))
+        portal_bin = verify_upstream()/'libexec'
+    else:
+        from portal_frontend_build import verify as verify_frontend
+
+        portal_bin = verify_frontend().parent
     base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, profile = base/'home', base/'profile'
@@ -186,11 +209,19 @@ def main():
     database = profile/'data/flatpak/db/documents'
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
-    sources = ('dependencies/portal/frontend-source.json', 'scripts/run-session.py',
-               'scripts/verify-document-permission-persistence.py',
-               'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch')
+    sources = ['scripts/run-session.py']
+    if args.upstream_portal_version or (package and 'portal' in package):
+        sources.append('dependencies/portal/modern-source.json')
+    else:
+        sources.extend(('dependencies/portal/frontend-source.json',
+                        'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
+    result['sources']['scripts/verify-document-permission-persistence.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.flatpak_fixture:
+        from flatpak_document_client import fixture_digests
+
+        result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
 
     def record(check):
         result['checks'].append(check)
@@ -198,20 +229,22 @@ def main():
 
     try:
         with SESSION['launch'](base/'first'/'session', home, profile, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal'], launcher=launcher, session_root=product) as (_, session):
+                               extra_args=flags, launcher=launcher, session_root=product) as (_, session):
             if package:
-                verify_core(session, product, package)
+                proof['verify_compositor'](session, product, package)
             exe = Path('/proc', str(session['portal_documents_pid']), 'exe').resolve(strict=True)
-            assert exe.name == 'xdg-document-portal' and exe.is_relative_to(product/'.local/portal-builds')
+            assert exe == portal_bin/'xdg-document-portal'
             result['document_portal_sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, base/'first'/'session', control) if args.remote_input else None
                 try:
                     desk = SESSION['Desktop'](base/'first'/'session', session, control, remote)
-                    actors = SandboxValidation(session=session, run=base/'first', result={})
+                    first = result['first_session'] = {}
+                    actors = SandboxValidation(session=session, run=base/'first', result=first,
+                                               flatpak_fixture=args.flatpak_fixture)
                     try:
                         actors.check_identities()
-                        expected = first_session(desk, actors, home, database, product, record)
+                        expected = first_session(desk, actors, home, database, product, portal_bin, record)
                     finally:
                         actors.close()
                 finally:
@@ -219,8 +252,10 @@ def main():
                         remote.close(control)
         reap_adopted()
         with SESSION['launch'](base/'second'/'session', home, profile, demo=False,
-                               extra_args=['--with-document-portal'], launcher=launcher, session_root=product) as (_, session):
-            actors = SandboxValidation(session=session, run=base/'second', result={})
+                               extra_args=flags, launcher=launcher, session_root=product) as (_, session):
+            second = result['second_session'] = {}
+            actors = SandboxValidation(session=session, run=base/'second', result=second,
+                                       flatpak_fixture=args.flatpak_fixture)
             try:
                 actors.check_identities()
                 for document, path, a_read, b_read in expected:
