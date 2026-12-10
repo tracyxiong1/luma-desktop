@@ -34,7 +34,9 @@ def main():
         current = set(watcher.directories())
         if removed := sorted(current-wanted):
             watcher.removePaths(removed)
-        if added := sorted(wanted-current):
+        # Mount listings include directories this user cannot read. Recheck
+        # access on each scan so newly readable mounts still gain a watch.
+        if added := sorted(path for path in wanted - current if os.access(path, os.R_OK)):
             failed = watcher.addPaths(added)
             if len(failed) < len(added):
                 # Recheck any directories that changed while watches were installed.
