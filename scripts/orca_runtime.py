@@ -19,11 +19,14 @@ class OrcaRuntime:
         self.module_config = self.root / 'etc/speech-dispatcher/modules/espeak-ng.conf'
         self.schemas = self.root / 'usr/share/glib-2.0/schemas'
         self.uses_gsettings = (self.schemas / 'org.gnome.Orca.gschema.xml').is_file()
+        self.compiled_schemas = self.schemas / 'gschemas.compiled'
         for executable in (self.bin / 'orca', self.bin / 'speech-dispatcher', self.modules / 'sd_espeak-ng'):
             if not executable.is_file():
                 raise ValueError(f'Missing runtime executable: {executable}')
         if not self.module_config.is_file():
             raise ValueError(f'Missing speech module configuration: {self.module_config}')
+        if self.uses_gsettings and not self.compiled_schemas.is_file():
+            raise ValueError(f'Missing compiled Orca schemas: {self.compiled_schemas}')
 
     def speech_command(self, directory, socket, *, audio, log_level):
         config = directory / 'config'
@@ -62,7 +65,9 @@ class OrcaRuntime:
             GST_PLUGIN_PATH_1_0=str(self.lib / 'gstreamer-1.0'),
             PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1',
         )
-        if (self.schemas / 'gschemas.compiled').is_file():
+        if self.uses_gsettings:
+            environment['GSETTINGS_SCHEMA_DIR'] = str(self.schemas)
+        elif self.compiled_schemas.is_file():
             environment.setdefault('GSETTINGS_SCHEMA_DIR', str(self.schemas))
         if self.uses_gsettings and preferences is not None:
             environment.update(GSETTINGS_BACKEND='keyfile', XDG_CONFIG_HOME=str(preferences / 'config'),

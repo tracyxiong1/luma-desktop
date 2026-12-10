@@ -235,6 +235,15 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
             assert reader_env['PYTHONPATH'] == str(expected_runtime/'usr/lib/python3/dist-packages')
             if compatibility:
                 result['session_compatibility'] = verify_compatibility(session, state, compatibility)
+            schemas = expected_runtime/'usr/share/glib-2.0/schemas'
+            if (schemas/'org.gnome.Orca.gschema.xml').is_file():
+                prefs = base/'profile/config/luma/orca'
+                assert reader_env['GSETTINGS_SCHEMA_DIR'] == str(schemas)
+                assert reader_env['GSETTINGS_BACKEND'] == 'keyfile'
+                assert reader_env['XDG_CONFIG_HOME'] == str(prefs/'config')
+                assert reader_env['XDG_DATA_HOME'] == str(prefs/'data')
+                result['gsettings'] = {'schema_sha256': digest(schemas/'gschemas.compiled'),
+                                       'private_config': str(prefs/'config')}
             assert environment(dispatcher)['PULSE_SERVER'] == audio.client_environment()['PULSE_SERVER']
             result['private_session'] = True
             files = desktop.open_app('Files', 'org.luma.Files')
