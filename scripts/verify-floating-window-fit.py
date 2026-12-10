@@ -163,7 +163,12 @@ def exercise(desk, remote, home, browser, live_output, result):
                       'application service owns the original launch')
         log = desk.run/'applications'/launch['instance']/'output.log'
         wire = log.read_text()
-        assert f".configure_bounds({area['width']}, {area['height']})" in wire
+        bindings = re.findall(r'\.bind\(\d+, "xdg_wm_base", (\d+),', wire)
+        assert bindings, 'The client must bind xdg_wm_base'
+        version = max(map(int, bindings))
+        result.setdefault('xdg_shell_versions', {})[app] = version
+        if version >= 4:
+            assert f".configure_bounds({area['width']}, {area['height']})" in wire
         assert f".configure({area['width']}, {area['height']}," in wire
         result['checks'].append(app+'_original_floating_window_fits')
         return window
