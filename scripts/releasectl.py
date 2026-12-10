@@ -23,6 +23,7 @@ if __name__ == '__main__':
     sys.dont_write_bytecode = True
 
 from profile_record import write_private_json
+from novnc_assets import LOCK as NOVNC_LOCK, verify as verify_novnc_assets
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
@@ -510,8 +511,11 @@ def prepare_remote(candidate, work, source):
     checker = ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py')]
     if source is None:
         checked = json.loads(work.output([*checker, '--check-stock-capture'], cwd=candidate, text=True))
-        return dict(capture='stock', exporter_sha256=checked['binary_sha256'],
-                    build_manifest_sha256=checked['build_manifest_sha256'])
+        manifest = dict(capture='stock', exporter_sha256=checked['binary_sha256'],
+                        build_manifest_sha256=checked['build_manifest_sha256'])
+        if 'novnc_assets' in checked:
+            manifest['novnc_assets'] = checked['novnc_assets']
+        return manifest
 
     # Validate the producer before copying, then validate the selected copy
     # against its own revision's dependency lock.
@@ -935,6 +939,12 @@ class Releases:
                     or ime != stock_ime_metadata(directory, runtime=ime['runtime'])
                     or any(os.path.lexists(directory/'.local'/module) for module in ('fcitx-classicui', 'fcitx-gtk4'))):
                 raise ValueError(f'Invalid bundled Debian Fcitx runtime: {name}')
+        remote = manifest.get('remote', {})
+        if not isinstance(remote, dict):
+            raise ValueError(f'Invalid remote bundle declaration: {name}')
+        if remote.get('capture') == 'stock' and ((directory/NOVNC_LOCK).is_file() or 'novnc_assets' in remote):
+            if remote.get('novnc_assets') != verify_novnc_assets(directory):
+                raise ValueError(f'Invalid bundled Debian noVNC runtime: {name}')
         upstream = directory/'.local/portal-upstream-builds'
         if os.path.lexists(upstream) != ('portal' in manifest):
             raise ValueError(f'Invalid bundled upstream Portal declaration: {name}')

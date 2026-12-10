@@ -7,6 +7,7 @@ import select
 import socket
 
 from control_client import ControlClient
+from novnc_assets import verify as verify_novnc_assets
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPENDENCY = ROOT / 'dependencies/remote-exporter'
@@ -183,6 +184,7 @@ class StockCapture(ExporterRuntime):
 
     def __init__(self):
         self.directory = (ROOT/'.local/remote').resolve(strict=True)
+        self.novnc_assets = verify_novnc_assets()
         self.manifest_path = DEPENDENCY/'source.json'
         self.manifest_sha256 = digest(self.manifest_path)
         locked = json.loads(self.manifest_path.read_text())['runtime_packages']
@@ -305,6 +307,8 @@ if __name__ == '__main__':
         build = StockCapture() if arguments.check_stock_capture else ExporterBuild(arguments.check_build)
         result = dict(directory=str(build.directory), binary_sha256=build.binary_sha256,
                       build_manifest_sha256=build.manifest_sha256, libraries=build.libraries)
+        if arguments.check_stock_capture:
+            result['novnc_assets'] = build.novnc_assets
     else:
         result = activate_build(arguments.activate_build)
     print(json.dumps(result, indent=2))

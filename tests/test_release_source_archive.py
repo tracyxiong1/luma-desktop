@@ -10,9 +10,39 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 import releasectl
+from novnc_assets import ASSETS as NOVNC_ASSETS, PACKAGES as REMOTE_PACKAGES, fingerprint as novnc_fingerprint
 
 
 class ReleaseSourceArchiveTests(unittest.TestCase):
+    def test_stock_bundle_rejects_resealed_novnc_asset_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            releases = releasectl.Releases(Path(temporary)/'releases')
+            directory = releases.versions/'stock'
+            executable = directory/'target/release/luma-compositor'
+            executable.parent.mkdir(parents=True)
+            executable.touch(mode=0o755)
+            asset = directory/NOVNC_ASSETS/'core/rfb.js'
+            asset.parent.mkdir(parents=True)
+            asset.write_text('original viewer')
+            package, package_digest = 'novnc_fixture.deb', '2'*64
+            (directory/'dependencies').mkdir()
+            (directory/REMOTE_PACKAGES).write_text(f'{package_digest}  {package}\n')
+            assets = novnc_fingerprint(directory/NOVNC_ASSETS)
+            (directory/releasectl.NOVNC_LOCK).write_text(json.dumps(
+                dict(package=package, package_sha256=package_digest, assets=assets)))
+            manifest = dict(schema=releasectl.BUNDLE_SCHEMA, name='stock', commit='1'*40, profile='release',
+                            remote=dict(capture='stock', novnc_assets=assets))
+            manifest_path = directory/releasectl.MANIFEST
+            manifest['payload'] = releasectl.fingerprint(directory)
+            manifest_path.write_text(json.dumps(manifest))
+            self.assertEqual(releases.validate('stock')[1], manifest)
+
+            asset.write_text('changed viewer')
+            manifest['payload'] = releasectl.fingerprint(directory)
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'noVNC assets differ'):
+                releases.validate('stock')
+
     def test_bundled_chromium_requires_an_explicit_historical_launch(self):
         with tempfile.TemporaryDirectory() as temporary:
             releases = releasectl.Releases(Path(temporary)/'releases')
