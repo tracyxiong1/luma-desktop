@@ -102,6 +102,8 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 self.assertEqual(launch.call_args.args[0], 'historical-browser')
 
     def test_stage_and_install_reuse_only_a_valid_sealed_runtime(self):
+        core = 'target/release/luma-compositor'
+
         def prepare(candidate, work, **options):
             runtime = candidate/'.local'
             runtime.mkdir()
@@ -137,6 +139,7 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
                 self.assertEqual(first['payload'], second['payload'])
                 self.assertTrue((second_path/'.local/library').samefile(first_path/'.local/library'))
                 self.assertTrue((second_path/'.local/alias').is_symlink())
+                self.assertTrue((second_path/core).samefile(first_path/core))
                 self.assertEqual(releases.stage('second', 'HEAD', 'release', without_gtk3=True), second)
 
             before = releases.export('first', root/'before.tar.gz')
@@ -150,6 +153,8 @@ class ReleaseSourceArchiveTests(unittest.TestCase):
             self.assertTrue(shared.samefile(imported_first/'.local/library'))
             self.assertFalse(shared.samefile(second_path/'.local/library'))
             self.assertTrue((imported_second/'.local/alias').is_symlink())
+            self.assertTrue((imported_second/core).samefile(imported_first/core))
+            self.assertFalse((imported_second/core).samefile(second_path/core))
             self.assertTrue(imported.remove('first')['removed'])
             self.assertEqual(imported.install(Path(after['archive']), after['sha256']), second)
             self.assertEqual(imported.validate('second')[1], second)

@@ -224,7 +224,7 @@ scripts/run-session.sh --with-demo
 
 `scripts/build.sh` 复用同一工作区的 Cargo 产物。Files 窗口定位库和内置锁屏各自记录编译依赖，输入未变且成品通过摘要核对时会显示 `using cached build`。改动只影响一个组件时，另一个组件仍可复用。日常验证可以直接使用已有 release 合成器。[本地增量构建验证](docs/verification/2026-11-06-m0-build-profiles.md#本地增量构建)
 
-`releasectl.py stage` 从指定提交装配版本，并在 `.local/release-cargo` 复用合成器、Files 定位库和锁屏程序的构建产物。制作端只保留一套缓存。每个封存版本包含三份产物的独立副本。[版本包增量构建](docs/verification/2026-11-20-m3-desktop-release-bundles.md#版本包增量构建)
+`releasectl.py stage` 从指定提交装配版本，并在 `.local/release-cargo` 复用合成器、Files 定位库和锁屏程序的构建产物。制作端只保留一套缓存。每个封存版本都可以独立启动，同一版本库内内容相同的只读产物可共用磁盘空间。[版本包增量构建](docs/verification/2026-11-20-m3-desktop-release-bundles.md#版本包增量构建)
 
 重复执行同一个 `stage` 命令时，版本名、提交和打包选项一致即可校验并复用已有版本。改变提交、构建类型或打包选项时，请用新版本名。已封存的版本可继续用于启动和回退，需要传输时再执行 `export`。[装配复用验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#重复装配复用已封存版本)
 

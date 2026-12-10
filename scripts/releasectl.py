@@ -693,23 +693,26 @@ def fingerprint(directory, *, seal=False):
 
 
 def reuse_sealed_runtime(candidate, source):
-    runtime = candidate/'.local'
-    previous = source/'.local'
-    if runtime.is_symlink() or previous.is_symlink():
-        return
+    roots = [name for name in ('.local', 'target')
+             if not (candidate/name).is_symlink() and not (source/name).is_symlink()]
+
+    def runtime_paths(directory):
+        for name in roots:
+            yield from (directory/name).rglob('*')
+
     reference = {}
-    for path in previous.rglob('*'):
+    for path in runtime_paths(source):
         info = path.lstat()
         if stat.S_ISREG(info.st_mode) and not info.st_mode & 0o222:
-            reference[path.relative_to(previous)] = (path, info)
+            reference[path.relative_to(source)] = (path, info)
 
     # Build has finished. Only substitute byte-identical files just before
     # sealing, so all bootstrap steps still receive their private inputs.
     with tempfile.TemporaryDirectory(dir=candidate) as scratch, ExitStack() as permissions:
         replacement = Path(scratch)/'link'
         writable = set()
-        for path in runtime.rglob('*'):
-            match = reference.get(path.relative_to(runtime))
+        for path in runtime_paths(candidate):
+            match = reference.get(path.relative_to(candidate))
             if match is None:
                 continue
             original, original_info = match
