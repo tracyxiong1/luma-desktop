@@ -24,6 +24,7 @@ if __name__ == '__main__':
 
 from profile_record import write_private_json
 from novnc_assets import LOCK as NOVNC_LOCK, verify as verify_novnc_assets
+from orca_runtime import ORCA_RUNTIME, verify_stock_orca
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
@@ -463,6 +464,19 @@ def prepare_stock_terminal(candidate, work, *, vte=False):
     return dict(package_lock_sha256=hashlib.sha256((candidate/TERMINAL_PACKAGES).read_bytes()).hexdigest())
 
 
+def prepare_stock_orca(candidate, work):
+    cache = ROOT/'.local/orca-debs'
+    cache.mkdir(parents=True, exist_ok=True)
+    link = candidate/'.local/orca-debs'
+    link.symlink_to(cache, target_is_directory=True)
+    try:
+        work.run(['bash', 'scripts/bootstrap-orca.sh'], cwd=candidate,
+                 env=bundle_environment(), check=True, stdout=sys.stderr)
+    finally:
+        link.unlink()
+    return verify_stock_orca(candidate)
+
+
 def prepare_ime_backports(candidate, work):
     cache = ROOT/'.local/fcitx-backports-debs'
     cache.mkdir(parents=True, exist_ok=True)
@@ -781,7 +795,7 @@ class Releases:
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
               with_screen_cast=False, without_gtk3=False,
               remote_exporter_build=None, with_stock_capture=False, with_stock_terminal=False, with_vte_terminal=False,
-              with_stock_ime=False, with_ime_backports=False, upstream_portal_version=None, work=None):
+              with_stock_ime=False, with_ime_backports=False, with_orca=False, upstream_portal_version=None, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         if with_stock_capture and (not with_remote or remote_exporter_build is not None):
@@ -816,6 +830,7 @@ class Releases:
                     or manifest.get('portal', {}).get('version') != upstream_portal_version
                     or ('terminal' in manifest) != with_terminal
                     or (manifest.get('terminal', {}).get('backend') == 'vte') != with_vte_terminal
+                    or ('orca' in manifest) != with_orca
                     or manifest.get('ime', {}).get('runtime') != ime_runtime
                     or 'chromium' in manifest
                     or ('gtk3' in manifest) != with_gtk3):
@@ -847,12 +862,15 @@ class Releases:
                     raise ValueError('This revision does not support an upstream Portal bundle')
                 if with_vte_terminal and not (candidate/'scripts/bootstrap-vte-terminal.sh').is_file():
                     raise ValueError('This revision does not support the Debian VTE runtime')
+                if with_orca and not (candidate/'scripts/bootstrap-orca.sh').is_file():
+                    raise ValueError('This revision does not support the bundled Debian Orca runtime')
                 prepare_runtime(candidate, work, stock_terminal=with_terminal, stock_ime=bool(ime_runtime),
                                 upstream_portal_version=upstream_portal_version)
                 if with_ime_backports:
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
                 terminal = prepare_stock_terminal(candidate, work, vte=with_vte_terminal) if with_terminal else None
+                orca = prepare_stock_orca(candidate, work) if with_orca else None
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
                 remote = prepare_remote(candidate, work, exporter) if with_remote else None
                 if with_remote_video:
@@ -872,6 +890,8 @@ class Releases:
                     manifest['terminal'] = terminal
                 if ime is not None:
                     manifest['ime'] = ime
+                if orca is not None:
+                    manifest['orca'] = orca
                 if remote is not None:
                     manifest['remote'] = remote
                 if screencast is not None:
@@ -953,6 +973,10 @@ class Releases:
                         'package_lock_sha256': hashlib.sha256(package_lock.read_bytes()).hexdigest(),
                     }):
                 raise ValueError(f'Invalid bundled Debian Foot runtime: {name}')
+        if os.path.lexists(directory/ORCA_RUNTIME) != ('orca' in manifest):
+            raise ValueError(f'Invalid bundled Orca declaration: {name}')
+        if 'orca' in manifest and manifest['orca'] != verify_stock_orca(directory):
+            raise ValueError(f'Invalid bundled Debian Orca runtime: {name}')
         if 'ime' in manifest:
             ime = manifest['ime']
             if (not isinstance(ime, dict) or ime.get('runtime') not in ('system', 'backports')
@@ -1411,6 +1435,7 @@ def main():
                        help='stage the Debian Foot runtime')
     terminal.add_argument('--with-vte-terminal', action='store_true',
                           help='stage Luma Terminal with the original Debian VTE runtime')
+    stage.add_argument('--with-orca', action='store_true', help='include the original Debian screen reader runtime')
     ime = stage.add_mutually_exclusive_group()
     ime.add_argument('--with-stock-ime', action='store_true',
                      help='use the original Debian Fcitx runtime supplied by the checked host packages')
@@ -1468,6 +1493,7 @@ def main():
                                         with_vte_terminal=args.with_vte_terminal,
                                         with_stock_ime=args.with_stock_ime,
                                         with_ime_backports=args.with_ime_backports,
+                                        with_orca=args.with_orca,
                                         upstream_portal_version=args.upstream_portal_version, work=work)
         elif args.command == 'export':
             work = BundleWork()

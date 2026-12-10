@@ -1,6 +1,7 @@
 """Prepare a private Speech Dispatcher and Orca on the session's own bus."""
 
 from contextlib import suppress
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,19 @@ import shutil
 import signal
 import stat
 import time
+
+
+ORCA_RUNTIME = '.local/orca'
+ORCA_PACKAGES = 'dependencies/orca-packages.sha256'
+
+
+def verify_stock_orca(root):
+    runtime = root/ORCA_RUNTIME
+    packages = (root/ORCA_PACKAGES).read_bytes()
+    if runtime.is_symlink() or (runtime/'packages.sha256').read_bytes() != packages:
+        raise ValueError('The Debian Orca runtime differs from the package lock')
+    OrcaRuntime(runtime)
+    return {'package_lock_sha256': hashlib.sha256(packages).hexdigest()}
 
 
 class OrcaRuntime:

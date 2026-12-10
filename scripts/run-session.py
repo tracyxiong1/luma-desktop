@@ -32,7 +32,7 @@ from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
 import keyboard_profile
 from logind_supervision import LogindMonitor
 from mime_preferences import prepare as prepare_mime_preferences
-from orca_runtime import OrcaRuntime, ScreenReader
+from orca_runtime import ORCA_RUNTIME, OrcaRuntime, ScreenReader, verify_stock_orca
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -330,6 +330,8 @@ def session_options():
     parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
     parser.add_argument("--ime-backports", action="store_true", help="use the locked Debian Backports Fcitx with --with-ime")
     reader_options = parser.add_mutually_exclusive_group()
+    reader_options.add_argument("--with-orca", action="store_true",
+                                help="start the prepared Debian screen reader with the session")
     reader_options.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
                                 help="start Orca and its speech service from the supplied runtime")
     reader_options.add_argument("--orca-runtime", type=Path, metavar="DIR",
@@ -460,10 +462,19 @@ def launch_generation(parser, args, core_recovery=None):
         parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
     reader_runtime = None
     reader_path = args.with_orca_runtime or args.orca_runtime
+    stock_orca = ROOT/ORCA_RUNTIME
+    use_stock_orca = args.with_orca or (reader_path is None and args.host_wayland is None
+                                      and os.path.lexists(stock_orca))
+    if use_stock_orca:
+        if not stock_orca.is_dir():
+            parser.error('The Debian Orca runtime is not prepared; run scripts/bootstrap-orca.sh')
+        reader_path = stock_orca
     if reader_path is not None:
         if args.host_wayland is not None:
             parser.error('Orca requires the private X11 display backend')
         try:
+            if use_stock_orca:
+                verify_stock_orca(ROOT)
             reader_runtime = OrcaRuntime(reader_path)
         except (OSError, ValueError) as error:
             parser.error(f'Orca runtime: {error}')
@@ -1777,7 +1788,7 @@ def launch_generation(parser, args, core_recovery=None):
         usage_process = (launch(['/usr/bin/python3', 'scripts/usage_time.py'], 'usage-time',
                                 {key: value for key, value in env.items() if key != 'LUMA_CONTROL_TOKEN'})
                          if args.with_usage_time else None)
-        reader_enabled = args.with_orca_runtime is not None
+        reader_enabled = args.with_orca or args.with_orca_runtime is not None
         if core_recovery:
             previous_reader = core_recovery.last_manifest.get('screen_reader', {})
             reader_enabled = previous_reader.get('requested_enabled', reader_enabled)

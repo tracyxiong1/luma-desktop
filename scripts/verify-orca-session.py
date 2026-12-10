@@ -14,7 +14,9 @@ import time
 
 from control_client import ControlClient
 from orca_compat import digest, find_recipe, mismatched_source
+from orca_runtime import ORCA_RUNTIME
 from profile_record import write_private_json
+from releasectl import Releases
 from remote_audio import AudioRuntime
 from session_profile import SessionProfile
 from validation import wait
@@ -713,7 +715,7 @@ def exercise_parallel(report, launch, flags, *, compatibility, pause_reader, res
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('runtime', type=Path)
+    parser.add_argument('runtime', type=Path, nargs='?', help='external Orca runtime (defaults to the prepared runtime)')
     parser.add_argument('report', type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--settings', action='store_true', help='toggle the prepared reader in System Settings')
@@ -732,15 +734,24 @@ def main():
         parser.error('--pause-reader-during-files-launch requires --parallel-sessions and --expect-session-compat')
     if args.require_clean_stop and (args.core_recovery or args.shutdown_order or args.parallel_sessions):
         parser.error('--require-clean-stop applies to the standard and --settings checks')
-    runtime, report = args.runtime.resolve(), args.report.resolve()
+    report = args.report.resolve()
     product, launch, profile = ROOT, SESSION['launch'], 'release'
-    result = {'runtime': str(runtime), 'native': {}, 'authenticated_rfb': {},
-              'verifier_sha256': digest(Path(__file__))}
+    bundle = None
+    result = {'native': {}, 'authenticated_rfb': {}, 'verifier_sha256': digest(Path(__file__))}
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         profile = bundle['profile']
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         result['bundle']['payload_sha256'] = bundle['payload']['sha256']
+    prepared = product/ORCA_RUNTIME
+    use_prepared = args.runtime is None
+    prepared_available = os.path.lexists(prepared)
+    if use_prepared and not prepared_available:
+        parser.error('The selected session has no prepared Debian Orca runtime')
+    runtime = prepared.resolve() if use_prepared else args.runtime.resolve()
+    result.update(runtime=str(runtime), prepared_runtime=use_prepared)
+    offer_reader = () if use_prepared else ('--orca-runtime', str(runtime))
+    start_reader = ('--with-orca',) if use_prepared else ('--with-orca-runtime', str(runtime))
     compatibility = None
     if args.expect_session_compat:
         if args.shutdown_order:
@@ -757,18 +768,24 @@ def main():
         home = report/'disabled-home'
         home.mkdir(mode=0o700)
         with launch(report/'disabled', home, None, extra_args=flags) as (_, session):
-            assert session['screen_reader'] == {'status': 'disabled'}
+            reader = session['screen_reader']
+            if prepared_available:
+                assert reader['status'] == 'off' and not reader['requested_enabled']
+                assert reader['runtime'] == str(prepared.resolve())
+                assert reader['orca_pid'] is None and reader['speech_dispatcher_pid'] is None
+            else:
+                assert reader == {'status': 'disabled'}
             assert not (Path(session['runtime'])/'speech.sock').exists()
             result['off_by_default'] = True
-        flags += ('--orca-runtime' if args.settings else '--with-orca-runtime', str(runtime))
+        flags += offer_reader if args.settings else start_reader
         if args.parallel_sessions:
-            exercise_parallel(report, launch, ('--profile', profile, '--orca-runtime', str(runtime)),
+            exercise_parallel(report, launch, ('--profile', profile, *offer_reader),
                               compatibility=compatibility, pause_reader=args.pause_reader_during_files_launch,
                               result=result)
             result['passed'] = True
             return
         if args.shutdown_order:
-            flags = ('--profile', profile, '--orca-runtime', str(runtime))
+            flags = ('--profile', profile, *offer_reader)
             with native_audio(report/'native-audio.log') as audio:
                 exercise_shutdown_order(report/'native', product, launch, flags, remote=False, audio=audio,
                                         result=result['native'])
@@ -780,7 +797,7 @@ def main():
             with native_audio(report/'native-audio.log') as audio:
                 exercise_core_recovery(report/'native', launch, flags, runtime, remote=False, audio=audio,
                                        compatibility=compatibility, result=result['native'])
-            remote_flags = ('--profile', profile, '--orca-runtime', str(runtime))
+            remote_flags = ('--profile', profile, *offer_reader)
             exercise_core_recovery(report/'remote', launch, remote_flags, runtime, remote=True, audio=None,
                                    compatibility=compatibility, result=result['authenticated_rfb'])
             result['passed'] = True
@@ -800,7 +817,18 @@ def main():
         result['error'] = f'{type(error).__name__}: {error}'
         raise
     finally:
+        seal_failed = False
+        if bundle:
+            try:
+                result['sealed_after_run'] = Releases(Path(args.installed_bundle[0])).validate(bundle['name']) == (product, bundle)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
+            seal_failed = result.get('passed', False) and not result['sealed_after_run']
+            if seal_failed:
+                result['passed'] = False
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+        if seal_failed:
+            raise RuntimeError('The installed bundle failed validation after the Orca checks')
 
 
 if __name__ == '__main__':
