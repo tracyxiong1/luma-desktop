@@ -215,6 +215,9 @@ async def exercise(desk, servers, report, record, default, app_id, profile):
             preferences = parse_preferences((profile/'config/mimeapps.list').read_bytes())
             report['incorrect_browser'] = dict(receipt=receipt, expected=expected_engine,
                 profile_default=preferences.get('Default Applications', f'x-scheme-handler/{scheme}', fallback=None))
+            if report['upstream_portal']:
+                report['config_monitor_on_mismatch'] = config_monitor(desk.session['portal_frontend_pid'],
+                                                                      profile/'config')
             raise AssertionError('The real browser did not match the expected engine')
         title = f'{TITLE} {token}'
         window = wait(lambda: next((w for w in desk.state()['windows']
@@ -311,6 +314,8 @@ async def exercise(desk, servers, report, record, default, app_id, profile):
         original_browser = await navigate('http', app_id)
         await navigate('https', app_id, original_browser)
         record(f'cold {app_id} receives HTTP and the running Wayland process receives HTTPS in the initial default')
+        if report['upstream_portal']:
+            report['config_monitor_before_save'] = config_monitor(desk.session['portal_frontend_pid'], profile/'config')
 
         settings = open_settings()
         check_launcher()
@@ -337,6 +342,26 @@ async def exercise(desk, servers, report, record, default, app_id, profile):
         return original_browser, firefox
     finally:
         bus.disconnect()
+
+
+def config_monitor(pid, directory):
+    """Observe the original frontend's kernel watches without allocating another instance."""
+    info = Path('/proc', str(pid), 'fdinfo')
+    try:
+        directory_stat = directory.stat()
+        # fdinfo uses the kernel's 12-bit major and 20-bit minor device encoding.
+        device = os.major(directory_stat.st_dev) << 20 | os.minor(directory_stat.st_dev)
+        identity = f'ino:{directory_stat.st_ino:x} sdev:{device:x} '
+        watches = []
+        for descriptor in info.iterdir():
+            try:
+                records = descriptor.read_text().splitlines()
+            except FileNotFoundError:
+                continue  # A descriptor was closed during enumeration.
+            watches.extend(line for line in records if line.startswith('inotify wd:'))
+    except OSError as error:
+        return dict(pid=pid, error=error.strerror)
+    return dict(pid=pid, watches=len(watches), config_directory_watched=any(identity in row for row in watches))
 
 
 def main():
@@ -455,8 +480,6 @@ def main():
         assert before == [path_identity(path) for path in refs]
         assert report['sources'] == sources()
         if bundle:
-            assert Releases(Path(store)).validate(bundle_name) == (product, bundle)
-            report['sealed_after_run'] = True
             record('the original portal and compositor were launched from the verified installed bundle')
         if report['upstream_portal']:
             record('all six browser windows resolve to the two original named Dock groups')
@@ -466,6 +489,13 @@ def main():
         report['error'] = traceback.format_exc()
         print(report['error'], flush=True)
     finally:
+        if bundle:
+            try:
+                report['sealed_after_run'] = Releases(Path(store)).validate(bundle_name) == (product, bundle)
+            except (OSError, ValueError) as error:
+                report.update(sealed_after_run=False, seal_error=str(error))
+            if not report['sealed_after_run']:
+                report['passed'] = False
         (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')
     return 0 if report['passed'] else 1
 
