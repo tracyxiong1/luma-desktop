@@ -396,6 +396,20 @@ impl Request {
                             WorkspaceOperation::Close(id)
                         }
                     }
+                    Some("rename") => {
+                        fields(
+                            action,
+                            &["type", "revision", "operation", "workspace", "name"],
+                        )?;
+                        let name = action["name"]
+                            .as_str()
+                            .filter(|name| crate::workspace_storage::valid_name(name))
+                            .ok_or("invalid_workspace_name")?;
+                        WorkspaceOperation::Rename {
+                            workspace: decimal(&action["workspace"])?,
+                            name: name.to_owned(),
+                        }
+                    }
                     Some("move") => {
                         fields(
                             action,
@@ -1346,6 +1360,10 @@ impl Luma {
                 WorkspaceOperation::Create => self.create_workspace(),
                 WorkspaceOperation::Switch(id) => self.select_workspace(id),
                 WorkspaceOperation::Close(id) => self.close_workspace(id),
+                WorkspaceOperation::Rename {
+                    workspace,
+                    ref name,
+                } => self.workspaces.rename(workspace, name),
                 WorkspaceOperation::ShowDesktop(shown) => self.show_desktop(shown),
                 WorkspaceOperation::ShowOverview {
                     scope,

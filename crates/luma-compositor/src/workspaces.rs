@@ -2,12 +2,15 @@
 //! buffers and geometry survive switching; rendering and seat focus are separate.
 use crate::Luma;
 use crate::{
-    profile_storage::{SaveBarrier, Writer},
-    workspace_storage::Layout,
+    profile_storage::{self, SaveBarrier, Writer},
+    workspace_storage::{valid_name, DesktopNames, Layout},
 };
 use serde_json::{json, Value};
 use smithay::desktop::Window;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+};
 
 pub const MAX_WORKSPACES: usize = 16;
 
@@ -15,6 +18,11 @@ enum Storage {
     Disabled,
     Unavailable,
     Active(Writer<Layout>),
+}
+
+struct NamesWrite {
+    document: DesktopNames,
+    topology: Option<SaveBarrier<Layout>>,
 }
 
 pub struct Workspaces {
@@ -30,12 +38,19 @@ pub struct Workspaces {
     pending_owner: HashMap<u64, Option<(u64, u64)>>,
     resolved_owner: HashMap<u64, u64>,
     storage: Storage,
+    topology_id_revision: Option<u64>,
+    names: BTreeMap<u64, String>,
+    names_writer: Option<Writer<NamesWrite>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceOperation {
     Create,
     Switch(u64),
     Close(u64),
+    Rename {
+        workspace: u64,
+        name: String,
+    },
     Move {
         window: u64,
         workspace: u64,
@@ -61,6 +76,9 @@ impl Default for Workspaces {
             pending_owner: HashMap::new(),
             resolved_owner: HashMap::new(),
             storage: Storage::Disabled,
+            topology_id_revision: None,
+            names: BTreeMap::new(),
+            names_writer: None,
         }
     }
 }
@@ -79,6 +97,7 @@ impl Workspaces {
                 return;
             }
         }
+        let names_path = path.with_file_name("workspace-names.json");
         self.storage = match Writer::start_retrying(path) {
             Ok(writer) => Storage::Active(writer),
             Err(error) => {
@@ -86,6 +105,69 @@ impl Workspaces {
                 Storage::Unavailable
             }
         };
+        if matches!(self.storage, Storage::Active(_)) {
+            self.restore_names(names_path);
+        }
+    }
+
+    fn restore_names(&mut self, path: PathBuf) {
+        match DesktopNames::load(&path) {
+            Ok(Some(document)) => {
+                self.names = document
+                    .names
+                    .into_iter()
+                    .filter(|(id, _)| self.contains(*id))
+                    .collect();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "Could not restore desktop names; leaving the profile file untouched");
+                return;
+            }
+        }
+        match Writer::start_retrying_with(path, |write: &NamesWrite, path| {
+            if let Some(topology) = &write.topology {
+                topology.wait()?;
+            }
+            profile_storage::save(&write.document, path)
+        }) {
+            Ok(writer) => self.names_writer = Some(writer),
+            Err(error) => tracing::warn!(%error, "Could not start desktop name storage"),
+        }
+    }
+
+    fn save_names(&self) {
+        if let (Storage::Active(layout), Some(writer)) = (&self.storage, &self.names_writer) {
+            writer.submit(
+                self.revision,
+                NamesWrite {
+                    document: DesktopNames::new(self.names.clone()),
+                    // A new ID must be durable before its name can be restored.
+                    // A closed ID must be durable before its name is removed.
+                    topology: self
+                        .topology_id_revision
+                        .map(|revision| layout.barrier(revision)),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn rename(&mut self, id: u64, name: &str) -> bool {
+        if !self.contains(id) || self.revision == u64::MAX || !valid_name(name) {
+            return false;
+        }
+        let name = name.trim();
+        if self.names.get(&id).map_or("", String::as_str) == name {
+            return true;
+        }
+        if name.is_empty() {
+            self.names.remove(&id);
+        } else {
+            self.names.insert(id, name.to_owned());
+        }
+        self.bump();
+        self.save_names();
+        true
     }
 
     fn layout_changed(&mut self) {
@@ -192,15 +274,16 @@ impl Workspaces {
             return Err("workspace_changed");
         }
         match operation {
-            WorkspaceOperation::Create if !self.can_create() => {
-                Err("workspace_capacity")
-            }
+            WorkspaceOperation::Create if !self.can_create() => Err("workspace_capacity"),
             WorkspaceOperation::Switch(id) | WorkspaceOperation::Close(id)
                 if !self.contains(*id) =>
             {
                 Err("workspace_unavailable")
             }
             WorkspaceOperation::Close(_) if self.ids.len() <= 1 => Err("last_workspace"),
+            WorkspaceOperation::Rename { workspace, .. } if !self.contains(*workspace) => {
+                Err("workspace_unavailable")
+            }
             WorkspaceOperation::Move { window, workspace }
                 if !self.contains(*workspace) || self.window(*window).is_none() =>
             {
@@ -233,6 +316,7 @@ impl Workspaces {
             self.desktop_shown = false;
         }
         self.layout_changed();
+        self.topology_id_revision = Some(self.revision);
         self.created_revisions.insert(id, self.revision);
         Some(id)
     }
@@ -271,6 +355,10 @@ impl Workspaces {
             self.desktop_shown = false;
         }
         self.layout_changed();
+        self.topology_id_revision = Some(self.revision);
+        if self.names.remove(&id).is_some() {
+            self.save_names();
+        }
         Some(successor)
     }
     pub fn model(&self, multiple_outputs: bool) -> Value {
@@ -279,15 +367,23 @@ impl Workspaces {
             Storage::Unavailable => json!({"status":"unavailable"}),
             Storage::Active(writer) => writer.model(),
         };
+        let name_storage = match &self.names_writer {
+            Some(writer) => writer.model(),
+            None if matches!(self.storage, Storage::Disabled) => json!({"status":"disabled"}),
+            None => json!({"status":"unavailable"}),
+        };
         let policy = if multiple_outputs {
             "global-across-outputs"
         } else {
             "single-output-global"
         };
         json!({"policy":policy, "active":self.active.to_string(), "desktop_shown":self.desktop_shown,
-            "revision":self.revision.to_string(), "limit":MAX_WORKSPACES, "storage":storage,
+            "revision":self.revision.to_string(), "limit":MAX_WORKSPACES, "storage":storage, "name_storage":name_storage,
             "last_window":self.focused.get(&self.active).map(u64::to_string),
-            "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),"name":format!("Desktop {id}"),"active":*id==self.active})).collect::<Vec<_>>()})
+            "entries":self.ids.iter().map(|id|json!({"id":id.to_string(),
+                "name":self.names.get(id).cloned().unwrap_or_else(|| format!("Desktop {id}")),
+                "custom_name":self.names.get(id),
+                "active":*id==self.active})).collect::<Vec<_>>()})
     }
 }
 
@@ -632,6 +728,26 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_names_follow_ids_and_can_be_reset() {
+        let mut workspaces = Workspaces::default();
+        let second = workspaces.create().unwrap();
+        assert!(workspaces.rename(second, "  研究 🗂  "));
+        let value = workspaces.model(false);
+        assert_eq!(value["entries"][1]["name"], "研究 🗂");
+        assert_eq!(value["active"], "2");
+        assert!(!workspaces.rename(second, "bad\nname"));
+        assert!(!workspaces.rename(second, &"🗂".repeat(65)));
+        assert!(workspaces.rename(second, ""));
+        assert_eq!(workspaces.model(false)["entries"][1]["name"], "Desktop 2");
+        assert!(workspaces.rename(second, "Review"));
+        assert_eq!(workspaces.close(second), Some(1));
+        assert!(!workspaces.rename(second, "Closed"));
+        assert!(workspaces.names.is_empty());
+        assert_eq!(workspaces.create(), Some(3));
+        assert_eq!(workspaces.model(false)["entries"][1]["name"], "Desktop 3");
+    }
+
     #[test]
     fn show_desktop_stays_with_the_current_scene_and_keeps_saved_focus() {
         let mut workspaces = Workspaces::default();

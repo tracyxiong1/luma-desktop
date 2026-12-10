@@ -2723,8 +2723,9 @@ class Desktop(QObject):
         return (self.last_snapshot or {}).get('state', {}).get('screen_keyboard', {})
 
     @Slot(str,str,str,str,result=str)
-    def beginWorkspaceAction(self, operation, destination, window, receipt):
-        try:return self._workspace_actions.begin(self.workspaces,operation,destination,window,receipt)
+    @Slot(str,str,str,str,str,result=str)
+    def beginWorkspaceAction(self, operation, destination, window, receipt, name=''):
+        try:return self._workspace_actions.begin(self.workspaces,operation,destination,window,receipt,name)
         except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
 
     @Slot(str)
@@ -2747,19 +2748,21 @@ class Desktop(QObject):
         except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
 
     @Slot(QObject, QObject, str, str, str, str, result=str)
-    def releasePointerWorkspace(self, popup, item, operation, destination, window, receipt):
+    @Slot(QObject, QObject, str, str, str, str, str, result=str)
+    def releasePointerWorkspace(self, popup, item, operation, destination, window, receipt, name=''):
         try:
             if not receipt or self.captureInput() != receipt:
                 raise ActionError('original_release_scope_unavailable')
             context = self._popups.menu_item_context(popup, item)
             return self.send_workspace_action(self._workspace_actions.pointer_release(
-                self.workspaces, operation, destination, window, context, receipt))
+                self.workspaces, operation, destination, window, context, receipt, name))
         except ActionError as error:
             self._workspace_actions.reject(error); self.record_state(); return ''
 
     @Slot(str,str,str,result=str)
-    def workspaceAccessible(self, operation, destination, window):
-        try:return self.send_workspace_action(self._workspace_actions.accessible(self.workspaces,operation,destination,window))
+    @Slot(str,str,str,str,result=str)
+    def workspaceAccessible(self, operation, destination, window, name=''):
+        try:return self.send_workspace_action(self._workspace_actions.accessible(self.workspaces,operation,destination,window,name))
         except ActionError as error:self._workspace_actions.reject(error);self.record_state();return ''
 
     @Slot(str, str, bool, str, result=str)

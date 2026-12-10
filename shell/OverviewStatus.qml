@@ -26,11 +26,12 @@ Window {
     readonly property string displayText: selection && model.displays > 1
         ? qsTr("Display %1").arg(selection.display) : ""
     readonly property string workspaceText: selection && selection.workspace
-        ? qsTr("Desktop %1").arg(selection.workspace) : ""
+        ? nameForWorkspace(selection.workspace, qsTr("Desktop %1").arg(selection.workspace)) : ""
     readonly property string keyboardWorkspace: model.keyboard_workspace || ""
     readonly property bool keyboardWorkspaceAvailable: workspaceIds.includes(keyboardWorkspace)
     readonly property string keyboardWorkspaceName: !keyboardWorkspace ? "" : keyboardWorkspaceAvailable
-        ? qsTr("Desktop %1").arg(keyboardWorkspace) : qsTr("Desktop %1 unavailable").arg(keyboardWorkspace)
+        ? nameForWorkspace(keyboardWorkspace, qsTr("Desktop %1").arg(keyboardWorkspace))
+        : qsTr("Desktop %1 unavailable").arg(keyboardWorkspace)
     readonly property string details: selection ? [positionText, workspaceText, displayText,
                      selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(" · ") : ""
     readonly property string announcement: keyboardWorkspace ? [scopeName, keyboardWorkspaceName].join(". ")
@@ -52,6 +53,11 @@ Window {
     readonly property var displayedWorkspaces: workspacePageSize
         ? workspaceIds.slice(workspacePage * workspacePageSize, (workspacePage + 1) * workspacePageSize)
         : workspaceIds
+
+    function nameForWorkspace(id, fallback) {
+        const desktop = (bridge.workspaces.entries || []).find(entry => entry.id === id)
+        return desktop?.custom_name || fallback
+    }
 
     function resetWorkspacePage() {
         const index = workspaceIds.indexOf(keyboardWorkspaceAvailable ? keyboardWorkspace : model.active_workspace)
@@ -374,9 +380,10 @@ Window {
                             Layout.maximumWidth: 28
                             readonly property bool current: status.model.active_workspace === targetId
                             enabled: status.publishedRevision.length > 0 && (status.choosingWorkspaceToClose || !current)
-                            Accessible.name: status.choosingWorkspaceToClose ? qsTr("Close workspace %1").arg(targetId)
-                                : current ? qsTr("Current workspace %1").arg(targetId)
-                                                     : qsTr("Switch to workspace %1").arg(targetId)
+                            readonly property string workspaceName: status.nameForWorkspace(targetId, targetId)
+                            Accessible.name: status.choosingWorkspaceToClose ? qsTr("Close workspace %1").arg(workspaceName)
+                                : current ? qsTr("Current workspace %1").arg(workspaceName)
+                                    : qsTr("Switch to workspace %1").arg(workspaceName)
                         }
                     }
                 }

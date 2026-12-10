@@ -3279,6 +3279,7 @@ ApplicationWindow {
                                         for (const control of windowStateControls()) {
                                             stateControls.push({window: control.windowTarget,
                                                 workspace: control.destinationWorkspace,
+                                                name: control.text,
                                                 operation: control.operation, focused: control.activeFocus,
                                                 visible: control.visible, hovered: control.hovered,
                                                 in_view: windowsMenu.actionInView(control),

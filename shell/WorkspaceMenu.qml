@@ -206,6 +206,8 @@ Popup {
     property string openingRevision: ""
     property string openingOverviewRevision: ""
     property string openingWindow: ""
+    property string openingDesktop: ""
+    property bool editingName: false
     readonly property bool currentOpening: visible && openingRevision === bridge.workspaces.revision
     property string pendingAction: ""
     property string actionError: ""
@@ -220,6 +222,9 @@ Popup {
         const status = (bridge.workspaces.storage || {}).status
         if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
         if (status === "write_failed") return "Desktop changes could not be saved. Retrying…"
+        const nameStatus = (bridge.workspaces.name_storage || {}).status
+        if (nameStatus === "unavailable") return qsTr("Saved desktop names could not be loaded. Names are temporary.")
+        if (nameStatus === "write_failed") return qsTr("Desktop names could not be saved. Retrying…")
         return ""
     }
     onStorageErrorChanged: diagnosticsChanged()
@@ -235,6 +240,7 @@ Popup {
         openingRevision = bridge.workspaces.revision || ""
         openingOverviewRevision = bridge.workspaces.overview_revision || ""
         openingWindow = bridge.menuInfo.window
+        openingDesktop = bridge.workspaces.active || ""
         pendingAction = ""; actionError = ""
         if (pointerGestureActive) focusedItem = null
         else focusEntry()
@@ -245,7 +251,22 @@ Popup {
         openingRevision = ""
         openingOverviewRevision = ""
         openingWindow = ""
+        openingDesktop = ""
+        editingName = false
+        renameField.clear()
         pointerGestureActive = false
+    }
+    function startRename() {
+        const entry = (bridge.workspaces.entries || []).find(item => item.id === openingDesktop)
+        if (!currentOpening || !entry) return
+        renameField.text = entry.name
+        editingName = true
+        renameField.forceActiveFocus(Qt.TabFocusReason)
+        renameField.selectAll()
+    }
+    function cancelRename() {
+        editingName = false
+        renameEntry.forceActiveFocus(Qt.TabFocusReason)
     }
     function revealFocus() {
         if (!visible || !focusedItem) return
@@ -290,6 +311,8 @@ Popup {
         required property string operation
         property string destination: ""
         property string windowTarget: ""
+        property string workspaceName: ""
+        property var localAction: null
         property string handle: ""
         property int confirmKey: 0
         Layout.fillWidth: true
@@ -302,20 +325,24 @@ Popup {
         onHoveredChanged: if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
         function pointerRelease(receipt) {
             cancel()
+            if (localAction) { localAction(); return }
             menu.pendingAction = menu.bridge.releasePointerWorkspace(menu, desktopAction,
-                operation, destination, windowTarget, receipt)
+                operation, destination, windowTarget, receipt, workspaceName)
             if (!menu.pendingAction.length) menu.actionError = "Pointer selection is unavailable."
         }
         function begin(key = 0) {
             cancel()
+            if (localAction) { confirmKey = key; return }
             menu.identifyDockLayout()
-            handle = menu.bridge.beginWorkspaceAction(operation, destination, windowTarget, menu.bridge.captureInput())
+            handle = menu.bridge.beginWorkspaceAction(operation, destination, windowTarget,
+                menu.bridge.captureInput(), workspaceName)
             if (handle.length) confirmKey = key
         }
         function complete() {
             const original = handle
             handle = ""
             confirmKey = 0
+            if (localAction) { localAction(); return }
             if (!original.length) return
             const receipt = menu.bridge.captureInput()
             if (!receipt.length) {
@@ -330,7 +357,8 @@ Popup {
         Accessible.onPressAction: {
             if (!enabled || !visible || !menu.currentOpening) return
             cancel()
-            menu.pendingAction = menu.bridge.workspaceAccessible(operation, destination, windowTarget)
+            if (localAction) { localAction(); return }
+            menu.pendingAction = menu.bridge.workspaceAccessible(operation, destination, windowTarget, workspaceName)
             if (!menu.pendingAction.length) menu.actionError = "Desktop change is unavailable."
         }
         Keys.priority: Keys.BeforeItem
@@ -356,6 +384,7 @@ Popup {
         onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
+        onWorkspaceNameChanged: cancel()
         Component.onDestruction: cancel()
     }
     contentItem: ScrollView {
@@ -391,6 +420,55 @@ Popup {
                     id: newDesktop
                     text: "New Desktop"; operation: "create"
                     enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length < (menu.bridge.workspaces.limit || 16)
+                }
+                DesktopAction {
+                    id: renameEntry
+                    text: qsTr("Rename Current Desktop…")
+                    operation: "edit_desktop_name"
+                    visible: !menu.editingName
+                    localAction: () => menu.startRename()
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: menu.editingName
+                    TextField {
+                        id: renameField
+                        Layout.fillWidth: true
+                        maximumLength: 128
+                        placeholderText: qsTr("Desktop %1").arg(menu.openingDesktop)
+                        Accessible.name: qsTr("Desktop name")
+                        Accessible.description: qsTr("Clear the name to use the default")
+                        onActiveFocusChanged: {
+                            if (activeFocus) menu.focusedItem = renameField
+                            else if (menu.focusedItem === renameField) menu.focusedItem = null
+                        }
+                        Keys.priority: Keys.BeforeItem
+                        Keys.onEscapePressed: event => { event.accepted = true; menu.cancelRename() }
+                        Keys.onPressed: event => {
+                            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                            event.accepted = true
+                            if (renameSave.enabled && !event.isAutoRepeat) {
+                                renameSave.forceActiveFocus(Qt.TabFocusReason)
+                                renameSave.begin(event.key)
+                            }
+                        }
+                    }
+                    RowLayout {
+                        DesktopAction {
+                            id: renameSave
+                            text: qsTr("Save Name")
+                            operation: "rename"
+                            destination: menu.openingDesktop
+                            workspaceName: renameField.text
+                            enabled: menu.currentOpening && !menu.pendingAction.length
+                                && Array.from(renameField.text).length <= 64
+                        }
+                        DesktopAction {
+                            text: qsTr("Cancel")
+                            operation: "cancel_desktop_name"
+                            localAction: () => menu.cancelRename()
+                        }
+                    }
                 }
                 DesktopAction {
                     text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
