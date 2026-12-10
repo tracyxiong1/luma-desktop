@@ -363,7 +363,11 @@ class OpenURI:
         identity = options.get('luma-file-identity')
         if identity is not None and identity.signature != FILE_IDENTITY:
             return Message.new_method_return(message, 'ua{sv}', [response, results])
-        content = portal_content(uri.value, identity.value if identity is not None else None)
+        canonical, local_path = normalize_uri(uri.value)
+        # Standard file choices return an app ID to the Portal, which owns the
+        # launch. Only descriptor-bound file choices can authorize a Luma launch.
+        content = None if local_path is not None and identity is None else portal_content(
+            canonical, identity.value if identity is not None else None)
         rows, fingerprints = chooser_entries(choices, content, identity is not None, backend.environment)
         if not rows:
             return Message.new_method_return(message, 'ua{sv}', [response, results])
@@ -377,7 +381,7 @@ class OpenURI:
         backend.record()
         try:
             initial = options.get('last_choice')
-            request = dict(offer, uri=uri.value, app_id=app_id, local_file=identity is not None,
+            request = dict(offer, uri=canonical, app_id=app_id, local_file=local_path is not None,
                            last_choice=initial.value if initial and initial.signature == 's' else '')
             server, wayland = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
             with server, wayland, update_reader:
@@ -420,6 +424,8 @@ class OpenURI:
         _, current = chooser_entries([choice], value['content'], value['file_identity'], self.backend.environment)
         if current.get(choice) != expected:
             return 2, {}
+        if value['content'] is None:
+            return 0, {'choice': Variant('s', choice)}
         self.reap_approvals()
         if len(self.approved) >= MAX_CHOICES:
             return 2, {}

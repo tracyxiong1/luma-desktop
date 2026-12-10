@@ -50,7 +50,7 @@ def profile_with_handlers(profile, output, *, product=ROOT):
                    capture_output=True, timeout=10)
     for app_id, types in ((APP_A, (MIME, MIME_SINGLE)), (APP_B, (MIME,))):
         entry = install_fixture_entry(data, app_id+'.desktop', 'File Handler '+app_id[-1],
-            [product/'.local/venv/bin/python', product/PROBE.relative_to(ROOT), app_id, output],
+            [product/'.local/venv/bin/python', PROBE, app_id, output],
             visible=True, app_ids=(app_id,), mime_types=types, file_argument=True)
         entry.write_text(entry.read_text().replace(' %f\n', ' %U\n', 1))
     (data/'applications/mimeinfo.cache').write_text(
@@ -59,7 +59,7 @@ def profile_with_handlers(profile, output, *, product=ROOT):
         f'[Default Applications]\n{MIME_SINGLE}={APP_A}.desktop;\n')
 
 
-async def exercise(desk, source, output, sandbox, result, record):
+async def exercise(desk, source, output, sandbox, result, record, *, application_choice=False):
     Message, Kind, Variant = (PORTAL[name] for name in ('Message', 'MessageType', 'Variant'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -118,8 +118,8 @@ async def exercise(desk, source, output, sandbox, result, record):
                 if line.endswith('\n')] if output.exists() else []
 
     def arrived(app_id, expected_path, digest):
-        uri = expected_path.as_uri()
-        record = wait(lambda: next((row for row in rows() if row['uri'] == uri), None), 'recipient opened exact file')
+        record = wait(lambda: next((row for row in rows() if row.get('file_path') == str(expected_path)), None),
+                      'recipient opened exact file')
         assert record['app_id'] == app_id and record['file_sha256'] == digest
         window = wait(lambda: next((w for w in desk.state()['windows'] if w['pid'] == record['pid']
             and w['app_id'] == app_id and w['mapped'] and w['visible'] and w['buffer']), None), 'real recipient window')
@@ -182,7 +182,7 @@ async def exercise(desk, source, output, sandbox, result, record):
         return False
 
     try:
-        first = source/'report 中文.luma-one'
+        first = source/'report 中文 #%.luma-one'
         first.write_bytes(b'original first file\n')
         path, recipient, _ = await export(first)
         await response(await request(path), 0)
@@ -196,14 +196,23 @@ async def exercise(desk, source, output, sandbox, result, record):
         handle = await request(path, ask=True)
         window = chooser()
         assert len(rows()) == 1
-        if not sandbox:
+        if not sandbox and not application_choice:
             assert frontend_holds(second)
         select(handle, window, 'File Handler B', by_name=True)
         await response(handle, 0)
         arrived(APP_B, recipient, sha(second))
-        if not sandbox:
+        if not sandbox and not application_choice:
             wait(lambda: not frontend_holds(second), 'original source descriptor is released')
-        record('typing the handler name then pressing Return on Open delivers the originally verified descriptor')
+        record('typing the handler name then pressing Return on Open delivers the selected file')
+
+        if application_choice:
+            handle = await request(path, ask=True)
+            chooser()
+            await caller.call(frontend, handle, PORTAL['REQUEST'], 'Close')
+            wait(lambda: not desk.window('org.luma.OpenLink'), 'closed file chooser is gone')
+            assert len(rows()) == 2
+            record('closing the original request dismisses file choice without an application launch')
+            return
 
         stale = source/'replace.luma-file'
         stale.write_bytes(b'original stale test\n')
@@ -270,9 +279,9 @@ async def exercise(desk, source, output, sandbox, result, record):
             wait(lambda: not frontend_holds(lock_target), 'lock releases the original file descriptor')
         assert len(rows()) == (2 if sandbox else 3)
         record('locking the desktop retires the actual pending file chooser')
-        result['delivered_files'] = rows()
     finally:
         bus.disconnect()
+        result['delivered_files'] = rows()
 
 
 def main():
@@ -280,8 +289,14 @@ def main():
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime = parser.add_mutually_exclusive_group()
+    runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
+    parser.add_argument('--application-choice', action='store_true',
+                        help='exercise desktop file handler launch, choice and cancellation')
     args = parser.parse_args()
+    if args.application_choice and args.sandbox:
+        parser.error('--application-choice uses a native file caller')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='portal-open-file-', dir=ROOT/'.local/verification'))
@@ -325,7 +340,11 @@ def main():
             result['installed_bundle'] = bundle
         else:
             extra_args.extend(('--profile', args.profile))
+            if args.upstream_portal_version:
+                extra_args.extend(('--upstream-portal-version', args.upstream_portal_version))
         profile_with_handlers(profile, output, product=product)
+        result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
+                      application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'))
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
@@ -347,7 +366,8 @@ def main():
                             remote.configure_output(640, 480, 1.5)
                             wait(lambda: any(output['width'] == 640 and output['height'] == 480 and output['scale'] == 1.5
                                              for output in desk.state()['outputs']), 'actual 1.5x RFB output')
-                        asyncio.run(exercise(desk, home, output, sandbox, result, record))
+                        asyncio.run(exercise(desk, home, output, sandbox, result, record,
+                                             application_choice=args.application_choice))
                     finally:
                         if sandbox:
                             sandbox.close()

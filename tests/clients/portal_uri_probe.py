@@ -16,10 +16,16 @@ identity, log, uri = sys.argv[1:]
 app = QApplication([])
 app.setDesktopFileName(identity)
 evidence = dict(uri=uri, pid=os.getpid(), app_id=identity)
-parsed = urlsplit(uri)
-if parsed.scheme == 'file':
-    filename = os.fsdecode(unquote_to_bytes(parsed.path))
+filename = None
+if os.path.isabs(uri):
+    filename = uri
+else:
+    parsed = urlsplit(uri)
+    if parsed.scheme == 'file' and parsed.netloc in ('', 'localhost') and parsed.path.startswith('/'):
+        filename = os.fsdecode(unquote_to_bytes(parsed.path))
+if filename is not None:
     with open(filename, 'rb') as source:
+        evidence['file_path'] = filename
         evidence['file_sha256'] = hashlib.file_digest(source, 'sha256').hexdigest()
 window = QLabel('Opened an absolute URI')
 window.setWindowTitle(identity)
