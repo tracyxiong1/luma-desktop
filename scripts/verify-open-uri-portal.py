@@ -122,10 +122,21 @@ class WebDefaultControls:
     def select_type(self, mime_type, query):
         self.mime_type = mime_type
         self.click('search')
-        self.desk.send('key', 'ctrl+a')
+        def search_focused():
+            ui = self.state().get('ui', {})
+            return ui.get('native_focused') and ui.get('defaults', {}).get('search', {}).get('focused')
+
+        wait(search_focused, 'the default application type search has keyboard focus')
+        if self.model().get('query'):
+            self.desk.send('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: self.model().get('query') == '', 'the previous type search is cleared')
         self.desk.send('type', '--clearmodifiers', '--', query)
-        wait(lambda: [row['mime_type'] for row in self.model().get('filtered_types', [])] == [mime_type],
-             f'{mime_type} is discoverable from Settings search')
+
+        def exact_type():
+            value = self.model()
+            return value.get('query') == query and [row['mime_type'] for row in value.get('filtered_types', [])] == [mime_type]
+
+        wait(exact_type, f'{mime_type} is discoverable from Settings search')
         self.desk.send('key', 'Down')
         return wait(self.ready, f'the default applications for {mime_type} are described')
 
