@@ -1,0 +1,194 @@
+"""Keep the original Permission Store behind Luma's session-bus access policy."""
+import argparse
+import asyncio
+from contextlib import suppress
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from portal_runtime import verify
+
+sys.path.insert(0, str(verify()))
+from dbus_next import Message, MessageFlag, MessageType, NameFlag, RequestNameReply
+from dbus_next.aio import MessageBus
+
+
+STORE = 'org.freedesktop.impl.portal.PermissionStore'
+PATH = '/org/freedesktop/impl/portal/PermissionStore'
+DOCUMENTS = 'org.freedesktop.portal.Documents'
+BUS = 'org.freedesktop.DBus'
+WRITE = {'Set': 'sbsa{sas}v', 'Delete': 'ss', 'SetValue': 'sbsv',
+         'SetPermission': 'sbssas', 'DeletePermission': 'sss'}
+READ = {'Lookup': 'ss', 'GetPermission': 'sss', 'List': 's'}
+METHODS = READ | WRITE
+TABLE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*')
+PROPERTIES = 'org.freedesktop.DBus.Properties'
+ERROR = 'org.freedesktop.portal.Error.'
+CHANGED = f"type='signal',sender='{STORE}',path='{PATH}',interface='{STORE}',member='Changed'"
+
+
+async def bus_call(bus, member, signature, body):
+    return await bus.call(Message(destination=BUS, path='/org/freedesktop/DBus',
+                                  interface=BUS, member=member, signature=signature, body=body))
+
+
+async def name_owner(bus, name):
+    reply = await bus_call(bus, 'GetNameOwner', 's', [name])
+    return reply.body[0] if reply.message_type == MessageType.METHOD_RETURN else None
+
+
+class Bridge:
+    def __init__(self, session, private, worker_owner, documents_program, supervisor):
+        self.session = session
+        self.private = private
+        self.worker_owner = worker_owner
+        self.documents_program = documents_program
+        self.supervisor = supervisor
+        self.pending = set()
+        self.document_writes = asyncio.Lock()
+
+    async def document_writer(self, sender):
+        if await name_owner(self.session, DOCUMENTS) != sender:
+            return False
+        reply = await bus_call(self.session, 'GetConnectionUnixProcessID', 's', [sender])
+        if reply.message_type != MessageType.METHOD_RETURN:
+            return False
+        try:
+            process = Path('/proc', str(reply.body[0]))
+            state = (process/'stat').read_text().rsplit(') ', 1)[1].split()
+            approved = (int(state[1]) == self.supervisor and
+                        (process/'exe').resolve(strict=True) == self.documents_program)
+        except (OSError, ValueError, IndexError):
+            return False
+        return approved and await name_owner(self.session, DOCUMENTS) == sender
+
+    def signal(self, message):
+        if (message.message_type == MessageType.SIGNAL and message.sender == self.worker_owner
+                and message.path == PATH and message.interface == STORE and message.member == 'Changed'
+                and message.signature == 'ssbva{sas}'):
+            self.session.send(Message.new_signal(PATH, STORE, 'Changed', message.signature, message.body))
+
+    def call(self, message):
+        if message.message_type != MessageType.METHOD_CALL or message.path != PATH:
+            return False
+        task = asyncio.create_task(self.reply(message))
+        self.pending.add(task)
+        task.add_done_callback(self.pending.discard)
+        return True
+
+    async def reply(self, message):
+        try:
+            async with asyncio.timeout(5):
+                reply = await self.forward(message)
+        except (OSError, TimeoutError, EOFError):
+            reply = Message.new_error(message, ERROR+'Failed', 'The permission store is unavailable')
+        if not message.flags & MessageFlag.NO_REPLY_EXPECTED:
+            self.session.send(reply)
+
+    async def forward(self, message):
+        if message.interface == STORE:
+            signature = METHODS.get(message.member)
+            if signature is None or signature != message.signature or not TABLE.fullmatch(message.body[0]):
+                return Message.new_error(message, ERROR+'InvalidArgument', 'Invalid permission store request')
+            if message.member in WRITE and message.body[0] == 'documents':
+                async with self.document_writes:
+                    if not await self.document_writer(message.sender):
+                        return Message.new_error(message, ERROR+'NotAllowed', 'The document service owns that table')
+                    return await self.upstream(message)
+        elif not ((message.interface == PROPERTIES and message.member in ('Get', 'GetAll'))
+                  or (message.interface == 'org.freedesktop.DBus.Introspectable' and
+                      message.member == 'Introspect')):
+            return Message.new_error(message, BUS+'.Error.UnknownMethod', 'Unknown permission store request')
+        return await self.upstream(message)
+
+    async def upstream(self, message):
+        reply = await self.private.call(Message(destination=self.worker_owner, path=PATH, interface=message.interface,
+                                                member=message.member, signature=message.signature, body=message.body))
+        if reply.message_type == MessageType.ERROR:
+            return Message.new_error(message, reply.error_name, reply.body[0] if reply.body else '')
+        return Message.new_method_return(message, reply.signature, reply.body)
+
+
+async def run(program, runtime):
+    supervisor = os.getppid()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, stop.set)
+    children = []
+    connections = []
+    tasks = []
+    bridge = None
+
+    async def spawn(*argv, **options):
+        process = await asyncio.create_subprocess_exec('setpriv', '--pdeathsig', 'TERM', *argv, **options)
+        children.append(process)
+        return process
+
+    with TemporaryDirectory(prefix='permission-', dir=runtime) as directory:
+        try:
+            async with asyncio.timeout(5):
+                daemon = await spawn('dbus-daemon', '--session', '--nofork', '--print-address=1',
+                                     f'--address=unix:path={directory}/bus', stdout=subprocess.PIPE)
+                address = (await daemon.stdout.readline()).decode().strip()
+                worker = await spawn(str(program), env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+                private = await MessageBus(bus_address=address).connect()
+                connections.append(private)
+                while not (owner := await name_owner(private, STORE)):
+                    if worker.returncode is not None:
+                        raise RuntimeError('The original Permission Store exited during startup')
+                    await asyncio.sleep(.05)
+                peer = await bus_call(private, 'GetConnectionUnixProcessID', 's', [owner])
+                if peer.message_type != MessageType.METHOD_RETURN or peer.body != [worker.pid]:
+                    raise RuntimeError('The private Permission Store name belongs to another process')
+                match = await bus_call(private, 'AddMatch', 's', [CHANGED])
+                if match.message_type != MessageType.METHOD_RETURN:
+                    raise RuntimeError('Could not subscribe to Permission Store changes')
+                session = await MessageBus().connect()
+                connections.append(session)
+                bridge = Bridge(session, private, owner, program.with_name('xdg-document-portal'), supervisor)
+                session.add_message_handler(bridge.call)
+                private.add_message_handler(bridge.signal)
+                if await session.request_name(STORE, NameFlag.DO_NOT_QUEUE) != RequestNameReply.PRIMARY_OWNER:
+                    raise RuntimeError('Could not own the session Permission Store name')
+            tasks = [asyncio.create_task(wait) for wait in
+                     (stop.wait(), daemon.wait(), worker.wait(), session.wait_for_disconnect(), private.wait_for_disconnect())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if not stop.is_set():
+                raise RuntimeError('A Permission Store dependency exited')
+        finally:
+            if bridge:
+                tasks.extend(bridge.pending)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for connection in connections:
+                connection.disconnect()
+            for child in reversed(children):
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        child.terminate()
+            try:
+                async with asyncio.timeout(3):
+                    await asyncio.gather(*(child.wait() for child in children))
+            except TimeoutError:
+                for child in children:
+                    if child.returncode is None:
+                        with suppress(ProcessLookupError):
+                            child.kill()
+                await asyncio.gather(*(child.wait() for child in children))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('program', type=Path)
+    parser.add_argument('runtime', type=Path)
+    args = parser.parse_args()
+    asyncio.run(run(args.program.resolve(strict=True), args.runtime))
+
+
+if __name__ == '__main__':
+    main()

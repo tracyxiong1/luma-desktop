@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw
 
 from capture import capture
 from control_client import ControlClient
-from document_portal_control import request, sender_pid
+from document_portal_control import request, sender_pid, verify_permission_store
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from portal_documents import mount_at
 from validation import path_identity, wait
@@ -54,11 +54,9 @@ class ScreenshotValidation(SandboxValidation):
             before = json.loads(manifest_path.read_text())
             pid = sender_pid(self.session, PERMISSION_STORE)
             assert before['portal_status'] == 'running' and before['portal_permission_pid'] == pid
-            proc = Path('/proc', str(pid))
-            assert proc.joinpath('cwd').resolve(strict=True) == product
-            exe = proc.joinpath('exe').resolve(strict=True)
-            assert exe.name == 'xdg-permission-store' and exe.is_relative_to(product/'.local/portal-builds')
-            assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == self.session['session_pid']
+            frontend = Path('/proc', str(self.session['portal_frontend_pid']), 'exe').resolve(strict=True)
+            store_binary = frontend.with_name('xdg-permission-store')
+            exe = verify_permission_store(self.session, pid, product, store_binary)
             fd = os.pidfd_open(pid)
             try:
                 signal.pidfd_send_signal(fd, signal.SIGKILL)
@@ -73,7 +71,7 @@ class ScreenshotValidation(SandboxValidation):
             current = wait(replacement, 'the session resumes with a replacement permission store')
             new = sender_pid(self.session, PERMISSION_STORE)
             assert new == current['portal_permission_pid']
-            assert Path('/proc', str(new), 'exe').resolve(strict=True) == exe
+            assert verify_permission_store(self.session, new, product, store_binary) == exe
             assert current['portal_last_permission_exit'] == -signal.SIGKILL
             assert current['portal_permission_restarts'] == before['portal_permission_restarts']+1
             for field in ('portal_backend_pid', 'portal_frontend_pid', 'portal_documents_pid', 'compositor_pid', 'shell_pid'):

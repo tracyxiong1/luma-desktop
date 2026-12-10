@@ -1458,8 +1458,13 @@ def launch_generation(parser, args, core_recovery=None):
                 protect_document_database(portal_env['XDG_DATA_HOME'])
             launch_portal_store = partial(launch, umask=0o077)
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
+            permission_binary = str(frontend_binary.with_name('xdg-permission-store'))
+            permission_command = [permission_binary]
+            if modern_portal:
+                permission_command = ['/usr/bin/python3', 'scripts/portal_permission_bridge.py',
+                                      permission_binary, str(runtime)]
             portal_permission = PortalProcess('permission',
-                ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],
+                ['setpriv', '--pdeathsig', 'TERM', *permission_command],
                 portal_env, None, launch_portal_store, children, run, owner=permission_owner)
             wait_until(portal_permission.ready, children)
             if args.with_document_portal:

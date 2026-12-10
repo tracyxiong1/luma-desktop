@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from control_client import ControlClient
-from document_portal_control import request, sender_pid
+from document_portal_control import request, sender_pid, verify_permission_store
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -62,15 +62,6 @@ def exported(session, document, path):
     return str(runtime/'doc'/document/path.name)
 
 
-def verify_store_process(session, pid, product, portal_bin):
-    proc = Path('/proc', str(pid))
-    assert sender_pid(session, STORE) == pid
-    assert proc.joinpath('cwd').resolve(strict=True) == product
-    exe = proc.joinpath('exe').resolve(strict=True)
-    assert exe == portal_bin/'xdg-permission-store'
-    assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == session['session_pid']
-
-
 def first_session(desk, actors, home, database, product, portal_bin, record):
     session = desk.session
     a, b = actors.a, actors.b
@@ -93,7 +84,8 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
     mountinfo = Path('/proc', str(session['portal_documents_pid']), 'mountinfo')
     assert mount['filesystem'] == 'fuse.portal' and mount['raw'] in mountinfo.read_text().splitlines()
     permission_pid = session['portal_permission_pid']
-    verify_store_process(session, permission_pid, product, portal_bin)
+    store_binary = portal_bin/'xdg-permission-store'
+    verify_permission_store(session, permission_pid, product, store_binary)
     supervisor = session['session_pid']
     with ExitStack() as handles:
         worker, permission = os.pidfd_open(supervisor), os.pidfd_open(permission_pid)
@@ -128,7 +120,7 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
         return state if state.get('portal_status') == 'running' and state['portal_permission_pid'] != permission_pid else None
 
     replacement = wait(recovered, 'the original session restores the permission store')
-    verify_store_process(session, replacement['portal_permission_pid'], product, portal_bin)
+    verify_permission_store(session, replacement['portal_permission_pid'], product, store_binary)
     assert mount['raw'] in mountinfo.read_text().splitlines()
     for field in ('portal_backend_pid', 'portal_documents_pid', 'portal_frontend_pid', 'compositor_pid', 'shell_pid'):
         assert replacement[field] == session[field]
