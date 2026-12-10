@@ -701,6 +701,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 同一个应用实例打开多扇窗口时，可在 Dock 的窗口菜单选择 **Minimize All Windows**。有窗口最小化时，可逐个还原，或选择 **Restore All Windows** 一次还原。窗口回到各自的桌面和原位置，当前桌面保持不变。[批量最小化验收](docs/verification/2026-12-10-dock-minimize-application-435c5286.md) · [批量还原验收](docs/verification/2026-12-10-dock-restore-application-c57d4eea.md)
 从 Dock 选中另一桌面的窗口，可用 **Move Window Here** 将它移到当前桌面。同一应用实例有多扇窗口时，可用 **Move All Windows Here** 一起移来。窗口保留位置和最小化状态，原前台应用继续接收键盘输入。[逐窗移动验收](docs/verification/2026-12-10-dock-move-window-3caa7f2a.md) · [批量移动验收](docs/verification/2026-12-10-dock-move-application-18f101f0.md)
+也可从同一菜单选择 **Move to Desktop 2** 等目标，直接将选中的窗口送到指定桌面。当前视图留在原桌面。[指定桌面验收](docs/verification/2026-12-10-dock-send-window-8b1fffef.md)
 在 **System Settings → Appearance** 打开 **Show minimized windows separately**，可在 Dock 应用条末端看到每扇最小化窗口的独立入口。点击或用方向键选中后按空格即可还原原窗口。右键点击缩略图，或选中后按 Shift+F10 或 Menu，可打开对应窗口的菜单。同一应用的窗口分布在多个桌面时，可用名称提示或读屏名称区分桌面，还原会切到该窗口所在桌面。设置默认关闭，并随会话配置保存。[独立最小化窗口验收](docs/verification/2026-12-07-m2-dock-card-workspaces-099b89c.md)
 
 独立入口在最小化窗口的缩略图旁显示应用图标。画面暂时不可用时，应用图标显示在缩略图框内。滚动停稳后预览随入口位置更新。刚最小化的窗口追加到缩略图区末端，可用 **End** 选中。Shell 重启后仍保留同一顺序。[Dock 缩略图顺序验收](docs/verification/2026-12-07-m2-dock-minimization-order-351ae4d.md)

@@ -57,10 +57,15 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
         desk.send('keydown', 'Super_L', 'key', direction, 'keyup', 'Super_L')
         wait(lambda: spaces()['active'] == destination, 'the real workspace shortcut reaches the expected desktop')
 
-    def new_workspace():
-        origin = spaces()['active']
+    def open_workspace_menu():
         panel = wait(dock_window, 'the workspace menu button is mapped')
         desk.click(panel, ui()['buttons']['desktops'])
+        return wait(lambda: (popup := ui()['workspace_menu'])['native_focused'] and popup,
+                    'the actual desktop menu receives keyboard focus')
+
+    def new_workspace():
+        origin = spaces()['active']
+        open_workspace_menu()
         wait(lambda: (popup := ui()['workspace_menu'])['native_focused']
              and popup['focused_action'] == 'New Desktop' and popup['focused_visible'],
              'the real desktop menu selects New Desktop')
@@ -184,7 +189,20 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
     if move_operation == 'move_window_to_workspace':
         origin = spaces()['active']
         second_desktop, third_desktop, fourth_desktop = (new_workspace() for _ in range(3))
-        switch_workspace('Right', origin)
+        original_name = next(entry['name'] for entry in spaces()['entries'] if entry['id'] == origin)
+        original_action = f'Switch to {original_name}'
+        popup = open_workspace_menu()
+        for _ in popup['actions']:
+            current = ui()['workspace_menu']['focused_action']
+            if current == original_action:
+                break
+            desk.send('key', 'Down')
+            wait(lambda: ui()['workspace_menu']['focused_action'] != current, 'desktop menu focus advances')
+        else:
+            raise AssertionError('The original desktop is not reachable in the desktop menu')
+        desk.send('key', 'Return')
+        wait(lambda: spaces()['active'] == origin and not ui()['workspace_menu']['visible'],
+             'the original desktop is active and its menu has closed')
         other = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
                                    and w['mapped'] and w['buffer']), None), 'the independent foreground application')
         ids = [entry['id'] for entry in spaces()['entries']]
