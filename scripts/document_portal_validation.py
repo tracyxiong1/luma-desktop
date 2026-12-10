@@ -194,6 +194,70 @@ class Validation(SandboxValidation):
         event=self.event(client,'response',handle=handle);assert event['response']==expected,event
         wait(lambda:not self.window(),'original sandbox chooser removed');return event['results']
 
+    def check_open_editing(self, send):
+        self.check_identities()
+
+        def set_editing(allowed):
+            view = self.ui()['ui']
+            assert 'allowEditing' in view, 'the chooser does not offer an editing permission'
+            compact = view['options']['enabled']
+            if compact:
+                self.click('options')
+                wait(lambda: self.ui()['ui']['optionsOpen'] and self.ui()['ui']['allowEditing']['focused'],
+                     'the compact options give the editing permission keyboard focus')
+                send('key', 'space')
+            else:
+                self.click('allowEditing')
+            wait(lambda: self.ui()['ui']['editingAllowed'] == allowed, 'the requested editing option is shown')
+            if compact:
+                send('key', 'Escape')
+                wait(lambda: not self.ui()['ui']['optionsOpen'], 'the chooser returns from its options')
+
+        def open_target(name):
+            handle = self.request(self.a)
+            self.choose(name)
+            assert self.ui()['ui'].get('editingAllowed', False) is False
+            return handle
+
+        def finish_open(handle, file, *, writable):
+            self.click('accept')
+            uri, = self.response(self.a, handle, 0)['uris']
+            info = self.call('Info', 's', [self.doc_id(uri)])
+            assert os.fsdecode(bytes(info[0]).rstrip(b'\0')) == str(file), info
+            permissions = info[1][self.a.app_id]
+            assert 'read' in permissions and ('write' in permissions) == writable, info
+            assert self.b.app_id not in info[1], info
+            assert self.access(self.a, 'writable', uri)['allowed'] == writable
+            assert not self.access(self.b, 'read', uri)['allowed']
+            assert not self.access(self.b, 'writable', uri)['allowed']
+            original = self.access(self.a, 'read', uri)
+            assert original['allowed'] and base64.b64decode(original['data']) == file.read_bytes()
+            assert not self.access(self.a, 'read', str(file))['allowed']
+            assert file.read_bytes() == b'Original document'
+
+        editable = self.folder/'Editable document.txt'
+        read_only = self.folder/'Read-only document.txt'
+        for file in (editable, read_only):
+            file.write_bytes(b'Original document')
+        read_only.chmod(0o400)
+        first = open_target(editable.name)
+        finish_open(first, editable, writable=False)
+        self.record('a new OpenFile request defaults to a read-only Flatpak document')
+
+        explicit = open_target(editable.name)
+        set_editing(True)
+        finish_open(explicit, editable, writable=True)
+        self.record('explicit editing grants O_WRONLY on the exact existing file to just the requesting Flatpak app')
+
+        blocked = open_target(read_only.name)
+        set_editing(True)
+        self.click('accept')
+        wait(lambda: 'selected file is read-only' in self.ui()['message'], 'the host read-only file refuses editing')
+        assert not any(event['event'] == 'response' and event['handle'] == blocked for event in self.a.events())
+        set_editing(False)
+        finish_open(blocked, read_only, writable=False)
+        self.record('a read-only host file stays in the chooser until the user turns editing off')
+
     def checks(self):
         self.check_identities()
         for client in self.clients:

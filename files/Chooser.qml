@@ -15,7 +15,7 @@ ApplicationWindow {
     readonly property bool shortLayout: height < 200
     property bool nameFilterOpen: browser.nameFilter.length > 0
     readonly property bool compactFilter: compact && nameFilterOpen
-    readonly property bool hasOptions: filters.count > 0 || choiceRepeater.count > 0
+    readonly property bool hasOptions: chooser.canAllowEditing || filters.count > 0 || choiceRepeater.count > 0
     title: chooser.title + " — File Chooser"
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -384,7 +384,7 @@ ApplicationWindow {
             else if (choiceRepeater.count) {
                 const option = choiceRepeater.itemAt(0)
                 if (option) (option.checkControl.visible ? option.checkControl : option.comboControl).forceActiveFocus()
-            }
+            } else if (allowEditing.visible) allowEditing.forceActiveFocus()
         }
         onClosed: if (optionsButton.visible) optionsButton.forceActiveFocus()
         contentItem: Item { id: popupOptions; implicitHeight: optionsControls.implicitHeight }
@@ -475,6 +475,8 @@ ApplicationWindow {
                 id: optionsButton
                 visible: root.compact && root.hasOptions
                 text: qsTr("Options…")
+                highlighted: chooser.allowEditing
+                Accessible.description: chooser.allowEditing ? qsTr("Editing is allowed for the selected files.") : ""
                 onClicked: optionsPopup.open()
             }
         }
@@ -633,6 +635,16 @@ ApplicationWindow {
             parent: root.compact ? popupOptions : inlineOptions
             anchors.fill: parent
             spacing: 8
+            CheckBox {
+                id: allowEditing
+                visible: chooser.canAllowEditing
+                enabled: !chooser.busy
+                Layout.fillWidth: true
+                text: qsTr("Allow editing")
+                Accessible.description: qsTr("Allow the requesting application to modify the selected files.")
+                checked: chooser.allowEditing
+                onToggled: chooser.setAllowEditing(checked)
+            }
             ComboBox {
                 id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
                 contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
@@ -692,6 +704,7 @@ ApplicationWindow {
                 Layout.maximumWidth: root.compact ? 120 : Infinity
                 enabled: !root.modalOpen && !chooser.busy && !browser.busy
                 Accessible.name: chooser.acceptLabel
+                Accessible.description: chooser.allowEditing ? qsTr("The app will be allowed to edit the selected files.") : ""
                 contentItem: Label {
                     text: chooser.acceptStyledLabel
                     textFormat: Text.StyledText
@@ -728,6 +741,7 @@ ApplicationWindow {
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 back:box(back),forward:box(forward),places:box(placesButton),placesOpen:placesMenu.opened,options:box(optionsButton),optionsOpen:optionsPopup.opened,filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
+                allowEditing:box(allowEditing),editingAllowed:allowEditing.checked,
                 requester:box(requester),listingRowHeight:listing.rowHeight,nameFilterButton:box(filterButton),nameFilterInput:box(nameFilterInput),nameFilterText:browser.nameFilter,noNameMatches:noNameMatches.visible,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
                 reviewDetails:box(reviewDetails),reviewDetailsOffset:reviewDetails.contentItem.contentY - reviewDetails.topY,reviewDetailsRange:reviewDetails.bottomY - reviewDetails.topY,

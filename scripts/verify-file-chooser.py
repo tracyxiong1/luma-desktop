@@ -73,6 +73,7 @@ def main():
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
     parser.add_argument('--name-filter', action='store_true', help='verify live name filtering and its compact layout')
     parser.add_argument('--folder-identity', action='store_true', help='verify that a displayed directory cannot be replaced before acceptance')
+    parser.add_argument('--open-editing', action='store_true', help='verify read-only and explicit write grants in the actual Flatpak chooser')
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
@@ -89,6 +90,8 @@ def main():
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='run the document checks through the prepared original Flatpak test installation')
     args=parser.parse_args()
+    if args.open_editing and not args.flatpak_fixture:
+        parser.error('--open-editing requires --flatpak-fixture')
     if args.flatpak_fixture:
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
         args.document_portal = True
@@ -305,6 +308,19 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            def start_document_suite():
+                from document_portal_validation import Validation as DocumentValidation
+
+                return DocumentValidation(session=session, run=run, folder=folder, adopt=adopt, navigate=navigate,
+                                          choose=choose, click=click, ui=ui, window=window, result=result,
+                                          record=record, control=control, flatpak_fixture=args.flatpak_fixture)
+
+            if args.open_editing:
+                document_suite = start_document_suite()
+                document_suite.check_open_editing(ev)
+                result['passed'] = True
+                return result
 
             def check_replaced_folder(method, options, button, expected_names):
                 destination = home / ('Folder for ' + method)
@@ -1561,9 +1577,7 @@ asyncio.run(probe())
             assert result['direct_backend_probe']['error_name']=='org.freedesktop.DBus.Error.AccessDenied'and not read(desktop/'portal-state.json')['requests']
             record('a direct arbitrary bus client cannot bypass the standard frontend to open a chooser')
             if args.document_portal:
-                from document_portal_validation import Validation as DocumentValidation
-                document_suite=DocumentValidation(session=session,run=run,folder=folder,adopt=adopt,navigate=navigate,choose=choose,click=click,ui=ui,window=window,result=result,record=record,control=control,
-                                                  flatpak_fixture=args.flatpak_fixture)
+                document_suite = start_document_suite()
                 document_suite.checks()
             request('SaveFile', current_file=list(b'../unavailable\0'), current_folder=hint_path,
                     current_name='fresh draft.txt')

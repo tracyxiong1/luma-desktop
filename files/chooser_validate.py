@@ -26,6 +26,7 @@ def validate(request):
         raise ValueError('Choose between one and 64 items.')
     if mode=='save'and len(items)!=1:raise ValueError('Choose one save location.')
     bind_directory = mode == 'directory' and request.get('bind_directory', False)
+    edit_files = mode == 'open' and request.get('writable') is True
     if bind_directory and len(items) != 1:
         raise ValueError('Choose one destination folder.')
     directory = None
@@ -56,6 +57,12 @@ def validate(request):
             if not(stat.S_ISDIR(target.st_mode)if mode=='directory'else stat.S_ISREG(target.st_mode)):
                 raise ValueError('Choose a folder.'if mode=='directory'else'Choose a regular file.')
             if not os.access(path,os.R_OK|(os.X_OK if mode=='directory'else 0),effective_ids=True):raise ValueError('The selected item is not readable.')
+            if edit_files:
+                write_bits = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
+                # The chooser can run in a mapped root namespace. Its DAC
+                # override does not make a read-only document editable by the app.
+                if not target.st_mode & write_bits or not os.access(path, os.W_OK, effective_ids=True):
+                    raise ValueError('A selected file is read-only. Turn off editing or choose another file.')
             if mode == 'directory' and (bind_directory or 'directory_identity' in item):
                 check_directory_identity(identity(target), item.get('directory_identity'))
             if bind_directory:

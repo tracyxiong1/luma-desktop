@@ -92,6 +92,7 @@ class Chooser(QObject):
         self._name = name
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
         self._folder_draft = None
+        self._allow_editing = False
         self._bind_directory = self.mode == 'directory' and request.get('bind_directory', False)
         self.directory_selection = None
         self.ui={};self.workers=set();self.browser.changed.connect(self.changed);self.changed.connect(self.record)
@@ -112,6 +113,12 @@ class Chooser(QObject):
     def acceptStyledLabel(self):return self._accept_styled
     @Property(str,constant=True)
     def acceptShortcut(self):return self._accept_shortcut
+    @Property(bool, constant=True)
+    def canAllowEditing(self):
+        return self.mode == 'open' and bool(self.request.get('app_id'))
+    @Property(bool, notify=changed)
+    def allowEditing(self):
+        return self._allow_editing
     @Property(bool,constant=True)
     def multiple(self):return self.mode not in ('save','save-files')and bool(self.request.get('multiple',False))
     @Property(int,constant=True)
@@ -157,6 +164,11 @@ class Chooser(QObject):
         options=next((o for i,l,o,s in self.choices if i==identifier),None)
         if options is None:return
         if value in([k for k,v in options]if options else['false','true']):self.choice_values[identifier]=value;self.changed.emit()
+    @Slot(bool)
+    def setAllowEditing(self, enabled):
+        if self.canAllowEditing and not self.busy and not self.closing and self._allow_editing != enabled:
+            self._allow_editing = enabled
+            self.changed.emit()
     @Slot(int,int)
     def pick(self,index,modifiers):
         if self.busy:return
@@ -263,6 +275,8 @@ class Chooser(QObject):
 
     def validate(self,confirmation=None):
         request=dict(mode=self.mode,items=self._items)
+        if self._allow_editing:
+            request['writable'] = True
         if self._bind_directory:request['bind_directory'] = True
         if self.mode=='save-files':request['files']=self.files
         if confirmation is not None:request['confirmation']=confirmation
@@ -296,7 +310,8 @@ class Chooser(QObject):
                     elif result['status']=='accepted':
                         if self._bind_directory:
                             self.directory_selection = result['directory']
-                        results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=self.mode in ('save','save-files'))
+                        writable = self.mode in ('save', 'save-files') or request.get('writable', False)
+                        results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=writable)
                         if self.filters:results['current_filter']=self.filters[self.filter_index]
                         self.finish(0,results)
                     elif result['status']=='confirm':self._confirmation=result['confirmation']
