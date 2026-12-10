@@ -109,11 +109,12 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
             actors.call('Delete', 's', [removed])
             new_one, new_two = add(session, [extra_a, extra_b], b.app_id)
             assert not actors.access(a, 'digest', original_uri)['allowed']
+            assert not actors.access(a, 'digest', exported(session, removed, deleted))['allowed']
             assert actors.access(b, 'digest', exported(session, new_two, extra_b))['allowed']
             assert owner_gone()
         finally:
             signal.pidfd_send_signal(worker, signal.SIGCONT)
-    record('revocation, deletion and a new persistent batch all commit while the permission store is absent')
+    record('revocation, deletion and a new batch take effect in the live document mount while the store is absent')
 
     def recovered():
         state = SESSION['read'](desk.run/'session.json')
@@ -127,9 +128,25 @@ def first_session(desk, actors, home, database, product, portal_bin, record):
     if desk.remote:
         lease = desk.control.request('remote_input_status')['remote_input']
         assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
-    assert store(session, 'Lookup', 'ss', ['documents', original])[0] == {}
-    expect_error(NOT_FOUND, store, session, 'Lookup', 'ss', ['documents', removed])
-    assert store(session, 'Lookup', 'ss', ['documents', new_one])[0] == {b.app_id: ['read']}
+    def persisted_permissions(document):
+        try:
+            return store(session, 'Lookup', 'ss', ['documents', document])[0]
+        except RuntimeError as error:
+            if error.args[0][0] == NOT_FOUND:
+                return None
+            raise
+
+    expected_recovery = {
+        'revoked': (original, {}),
+        'deleted': (removed, None),
+        'new_one': (new_one, {b.app_id: ['read']}),
+        'new_two': (new_two, {b.app_id: ['read']}),
+    }
+    recovery = {name: dict(expected=expected, actual=persisted_permissions(document))
+                for name, (document, expected) in expected_recovery.items()}
+    actors.result['permission_store_recovery'] = recovery
+    mismatches = [name for name, check in recovery.items() if check['expected'] != check['actual']]
+    assert not mismatches, f'Recovered database differs for: {", ".join(mismatches)}'
     record('the replacement store reads the changes with the original FUSE mount and session still live')
 
     source_dir = database.parent
