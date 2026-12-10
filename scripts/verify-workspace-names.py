@@ -28,16 +28,26 @@ def menu(desk):
     return WORKSPACES['ui'](desk)['workspace_menu']
 
 
-def start_rename(desk, text):
+def focus_action(desk, name):
     opened = WORKSPACES['open_menu'](desk)
     for _ in opened['actions']:
         focused = menu(desk)['focused_action']
-        if focused == 'Rename Current Desktop…':
-            break
+        if focused == name:
+            wait(lambda: menu(desk)['focused_visible'], 'the focused desktop action is fully visible')
+            return
         desk.send('key', 'Down')
         wait(lambda: menu(desk)['focused_action'] != focused, 'the original desktop menu moves focus')
-    else:
-        raise AssertionError('Rename Current Desktop is not reachable')
+    raise AssertionError(f'{name} is not reachable in the desktop menu')
+
+
+def choose(desk, name):
+    focus_action(desk, name)
+    desk.send('key', 'Return')
+    wait(lambda: not menu(desk)['visible'], 'the original desktop menu action closes its menu')
+
+
+def start_rename(desk, text):
+    focus_action(desk, 'Rename Current Desktop…')
     desk.send('key', 'Return')
     wait(lambda: menu(desk)['focused_action'] == 'Desktop name', 'the actual desktop name editor is focused')
     desk.send('key', 'ctrl+a')
@@ -103,7 +113,7 @@ def main():
         NOTES.note_state(desk.run, original, 'Original notes draft', dirty=True)
         record('rename and cancel preserve the original desktop, window, draft and topology file')
 
-        WORKSPACES['choose'](desk, 'Switch to Desktop 2')
+        choose(desk, 'Switch to Desktop 2')
         obstacle = names_path.with_name('.workspace-names.json.tmp')
         obstacle.mkdir()
         try:
@@ -115,7 +125,20 @@ def main():
         names_saved(desk, names_path, {'1': 'Development', '2': 'Review'})
         record('the desktop name stays usable when storage fails and retries to disk')
 
-        WORKSPACES['choose'](desk, 'Switch to Development')
+        choose(desk, 'Switch to Development')
+        if desk.remote is None:
+            accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            adapter = accessibility(desk.session, desk.run)
+            try:
+                desk.send('key', 'Super_L+F9')
+                wait(lambda: desk.state().get('overview', {}).get('scope') == 'workspace', 'the desktop overview opens')
+                adapter.node('Current workspace Development', 'push button')
+                adapter.node('Switch to workspace Review', 'push button')
+                desk.send('key', 'Escape')
+                wait(lambda: not desk.state().get('overview', {}).get('scope'), 'the original overview closes')
+            finally:
+                adapter.close()
+            record('overview controls expose the renamed desktops through AT-SPI')
 
         def named_button(button):
             assert button['name'] == 'Move to Review', button
@@ -133,20 +156,37 @@ def main():
         assert names(desk) == {'1': 'Development', '2': 'Review'}
         record('a fresh Core restores names for the same original workspace IDs')
         if desk.state()['workspaces']['active'] == '1':
-            WORKSPACES['choose'](desk, 'Switch to Review')
+            choose(desk, 'Switch to Review')
         rename(desk, '', 'Desktop 2')
         names_saved(desk, names_path, {'1': 'Development'})
-        WORKSPACES['choose'](desk, 'Switch to Development')
-        WORKSPACES['choose'](desk, 'Close current Desktop')
-        WORKSPACES['choose'](desk, 'New Desktop')
+        choose(desk, 'Switch to Development')
+        choose(desk, 'Close current Desktop')
+        choose(desk, 'New Desktop')
         names_saved(desk, names_path, {})
         assert names(desk) == {'2': 'Desktop 2', '3': 'Desktop 3'}
         record('clearing and closing names do not give a retired label to a new desktop')
 
+        obstacle = topology.with_name('.workspaces.json.tmp')
+        obstacle.mkdir()
+        try:
+            choose(desk, 'New Desktop')
+            rename(desk, 'Waiting for topology', 'Waiting for topology')
+            wait(lambda: desk.state()['workspaces']['name_storage']['status'] == 'write_failed',
+                 'the name waits for its new desktop to be durable')
+            assert json.loads(names_path.read_text())['names'] == {} and 4 not in json.loads(topology.read_text())['ids']
+        finally:
+            obstacle.rmdir()
+        WORKSPACES['saved'](desk, topology, [2, 3, 4], 4, 5)
+        names_saved(desk, names_path, {'4': 'Waiting for topology'})
+        record('the new name reaches disk only after the matching desktop ID is durable')
+
     def run_case(case, driver, exercise_case, remote=False, sealed=None):
         run = base/case
+        environment = {'LUMA_VERIFY_NOTE_DIGEST': '1'}
+        if not remote:
+            environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with driver(run, home, profile, demo=False, remote=remote,
-                    extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (session_process, session):
+                    extra_env=environment) as (session_process, session):
             if sealed is not None:
                 executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
                 assert executable.is_relative_to(sealed)
@@ -171,7 +211,7 @@ def main():
 
             def rollback(desk):
                 assert names(desk) == {'1': 'Desktop 1', '2': 'Desktop 2'}
-                WORKSPACES['choose'](desk, 'Switch to Desktop 2')
+                choose(desk, 'Switch to Desktop 2')
                 assert desk.state()['workspaces']['active'] == '2'
 
             preserved = names_path.read_bytes()
