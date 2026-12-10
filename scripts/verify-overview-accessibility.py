@@ -192,7 +192,7 @@ def main():
                ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'tests/clients/atspi_probe.py',
                *[ROOT/'scripts'/name for name in ('verify-window-overview.py', 'verify-session-profile.py',
                    'verify-shell-accessibility.py', 'validation_orca.py', 'validation_dock.py', 'validation_remote.py',
-                   'capture.py')],
+                   'capture.py', 'atspi_announcements.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], gpu_validation=False,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
@@ -214,6 +214,7 @@ def main():
                             extra_args=['--profile', args.profile, *args_output],
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            result['shell_qt_mapping'] = accessibility_helpers.qt_mapping(session['shell_pid'], session['shell_qt_build'])
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)

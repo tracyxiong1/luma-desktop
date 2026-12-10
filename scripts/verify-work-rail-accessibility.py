@@ -171,7 +171,8 @@ def main():
     sources = [Path(__file__), ROOT/'shell/WorkRailStatus.qml', ROOT/'shell/Shell.qml', ROOT/'shell/main.py',
                *[ROOT/'scripts'/name for name in ('validation_orca.py', 'validation_dock.py', 'verify-window-overview.py',
                                                  'verify-overview-accessibility.py', 'verify-session-profile.py',
-                                                 'verify-shell-accessibility.py', 'validation_remote.py', 'capture.py')],
+                                                 'verify-shell-accessibility.py', 'validation_remote.py', 'capture.py',
+                                                 'atspi_announcements.py')],
                *[ROOT/'tests/clients'/name for name in ('dock_thumbnail_probe.py', 'atspi_probe.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], gpu_validation=False, dual_output=args.dual_output,
@@ -194,6 +195,8 @@ def main():
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, extra_args=flags,
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            result['shell_qt_mapping'] = overview['accessibility_helpers'].qt_mapping(
+                session['shell_pid'], session['shell_qt_build'])
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)

@@ -12,6 +12,7 @@ import tempfile
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -20,7 +21,7 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+ACCESSIBILITY = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))
 
 
 def exercise(desk, accessibility, orca, result, standard, cross_workspace, short_sidebar, saved_workspace=None):
@@ -267,11 +268,13 @@ def main():
             result['compositor_sha256'] = session['compositor_build']['sha256']
             executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
             assert executable == product/'target'/manifest['profile']/'luma-compositor'
+            qt_build = session.get('shell_qt_build') or session['qt_build']
+            result['shell_qt_mapping'] = ACCESSIBILITY['qt_mapping'](session['shell_pid'], qt_build)
             with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 if remote:
                     cleanup.callback(remote.close, control)
-                accessibility = Accessibility(session, run)
+                accessibility = ACCESSIBILITY['Accessibility'](session, run)
                 cleanup.callback(accessibility.close)
                 desk = SESSION['Desktop'](run, session, control, remote)
                 orca = OrcaSpeech(args.orca_runtime, session, run)
@@ -280,6 +283,9 @@ def main():
                 exercise(desk, accessibility, orca, result, args.standard_announcements,
                          args.cross_workspace, args.short_sidebar, saved_workspace)
         assert process.returncode == 0 and result['orca_cleanup']
+        store, name = args.installed_bundle
+        result['sealed_after_run'] = Releases(Path(store)).validate(name) == (product, manifest)
+        assert result['sealed_after_run']
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

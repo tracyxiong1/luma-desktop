@@ -187,7 +187,7 @@ def main():
         sources.append(product_root/'scripts/validation_orca.py')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(product_root/name for name in BUILD_INPUTS),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
-    for name in ('filename_jump.py', 'file_locations.py'):
+    for name in ('filename_jump.py', 'file_locations.py', 'atspi_announcements.py'):
         path = product_root/'scripts'/name
         if path.is_file():
             sources.append(path)
