@@ -73,17 +73,21 @@ def main():
     )
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual logs')
+    parser.add_argument('--jobs', type=int, help='limit the number of matrix lanes running concurrently')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for document permission checks')
     parser.add_argument('--case', action='append', choices=names, metavar='NAME',
                         help='repeat to select multiple checks')
     args = parser.parse_args()
+    if args.jobs is not None and args.jobs < 1:
+        parser.error('--jobs must be positive')
     lanes = case_lanes(args.flatpak_fixture.resolve(strict=True) if args.flatpak_fixture else None)
 
     selected = set(args.case or names)
     complete = selected == set(names)
     lanes = [[case for case in lane if case[0] in selected] for lane in lanes]
     lanes = [lane for lane in lanes if lane]
+    jobs_limit = min(args.jobs, len(lanes)) if args.jobs is not None else len(lanes)
     store, name = args.installed_bundle
     releases = Releases(Path(store))
     with releases.use_bundle(name) as (_, product, manifest, _):
@@ -97,7 +101,7 @@ def main():
         print(report, flush=True)
         bundle = ('--installed-bundle', str(releases.store), name)
         matrix_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        with ThreadPoolExecutor(max_workers=jobs_limit) as pool:
             jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes]
             cases = [case for job in jobs for case in job.result()]
         seal_error = None
@@ -108,7 +112,8 @@ def main():
             seal_error = str(error)
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
     result = dict(passed=passed, scope='M3 short software matrix', complete_matrix=complete,
-                  bundle=manifest, matrix_sha256=matrix_sha256, cases=cases, sealed_after_run=sealed)
+                  parallel_lanes=jobs_limit, bundle=manifest, matrix_sha256=matrix_sha256,
+                  cases=cases, sealed_after_run=sealed)
     if seal_error:
         result['seal_error'] = seal_error
     (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
