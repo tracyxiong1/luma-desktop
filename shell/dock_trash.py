@@ -42,6 +42,9 @@ class DockTrash(QObject):
         self.monitor = QProcess(self)
         self.monitor.setProgram(sys.executable)
         self.monitor.setArguments([str(MONITOR)])
+        # Only stdout carries the observer's state. Avoid buffering stderr for
+        # the lifetime of the session when filesystem watches keep failing.
+        self.monitor.setStandardErrorFile(QProcess.nullDevice())
         self.monitor.readyReadStandardOutput.connect(self.read_contents)
         self.monitor.finished.connect(self.monitor_finished)
         self.monitor.errorOccurred.connect(self.monitor_error)
