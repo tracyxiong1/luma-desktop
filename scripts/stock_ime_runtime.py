@@ -18,6 +18,16 @@ BACKPORTS_PACKAGES = 'dependencies/ime-backports-packages.sha256'
 BACKPORTS_RECEIPT = 'dependencies/ime-backports-runtime.sha256'
 
 
+def default_runtime(product_root=ROOT):
+    try:
+        runtime = (product_root / 'dependencies/ime-runtime.txt').read_text().strip()
+    except FileNotFoundError:
+        return None  # Historical revisions predate the stock runtime default.
+    if runtime != 'backports':
+        raise ValueError(f'Invalid default Fcitx runtime: {runtime}')
+    return runtime
+
+
 def digest(path):
     with path.open('rb') as stream:
         return file_digest(stream, 'sha256').hexdigest()

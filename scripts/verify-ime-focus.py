@@ -19,6 +19,7 @@ from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from stock_ime_runtime import default_runtime as default_ime_runtime
 from validation import path_identity, wait
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,9 +89,16 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'IME focus diagnostic session', 40)
         session = json.loads((run / 'session.json').read_text())
-        ime_runtime = bundle.get('ime', {}).get('runtime') if bundle else None
-        assert bool(session.get('stock_ime')) == bool(args.stock_ime or args.ime_backports or ime_runtime)
-        assert bool(session.get('ime_backports_root')) == (args.ime_backports or ime_runtime == 'backports')
+        if bundle:
+            ime_runtime = bundle.get('ime', {}).get('runtime')
+        elif args.ime_backports:
+            ime_runtime = 'backports'
+        elif args.stock_ime:
+            ime_runtime = 'system'
+        else:
+            ime_runtime = default_ime_runtime()
+        assert bool(session.get('stock_ime')) == bool(ime_runtime)
+        assert bool(session.get('ime_backports_root')) == (ime_runtime == 'backports')
         result['qt_runtime'] = session['qt_build']
         executable = Path('/proc', str(session['compositor_pid']), 'exe')
         with executable.open('rb') as binary:

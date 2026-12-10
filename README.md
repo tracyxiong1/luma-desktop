@@ -472,6 +472,7 @@ System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独�
 原生中文输入可使用本会话独立的 Fcitx：
 
 ```bash
+scripts/bootstrap-fcitx-backports.sh
 scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 /usr/bin/python3 scripts/verify-ime.py
 /usr/bin/python3 scripts/verify-input-order.py --cycles 25
@@ -480,14 +481,13 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 ```
 
 在文本框中按 Ctrl+Space 切换中英文，键入拼音后按空格或候选序号提交。
-当前依赖宿主已安装的 Fcitx/Pinyin 包，启动时按 `dependencies/ime-host-packages.tsv`
-核对版本。Fcitx 使用该会话的配置、词库数据和 D-Bus。
+`--with-ime` 默认启动原版 Debian Backports Fcitx。准备脚本校验 Debian 软件包摘要，
+在 `.local/fcitx-backports` 私有解包。会话继续使用受校验的宿主拼音词库和 GTK 前端，
+并拥有独立的 Fcitx 配置和 D-Bus。
 
-验证系统 Fcitx 时，在 `--with-ime` 后加 `--stock-ime`。会话使用 Debian 原版 Wayland 前端与 Classic UI，并用 `dependencies/ime-stock-files.sha256` 校验实际使用的构件。XWayland 模式还使用系统的 GTK3 前端及 `.local/compat` 中的 Debian 原版 GTK4 前端。封存包用 `releasectl.py stage --with-stock-ime` 装配，启动时传入 `--with-ime` 即选择同一运行时。
+当前版本的 `releasectl.py stage` 会自动装配 Backports 运行时，启动时传入 `--with-ime` 即可。历史版本使用其封存清单中的运行时。有明确的系统 Fcitx 兼容性验证需求时，工作区使用 `--with-ime --stock-ime`，装配使用 `stage --with-stock-ime`。
 
-验证 Debian Backports Fcitx 时，先运行 `scripts/bootstrap-fcitx-backports.sh`，然后用 `--with-ime --ime-backports` 启动。脚本校验 Debian 软件包 SHA-256 并在 `.local/fcitx-backports` 私有解包。封存版用 `releasectl.py stage --with-ime-backports` 装配，运行时传入 `--with-ime` 即可。拼音词库和 GTK 前端继续使用受校验的 Debian 运行时。
-
-运行 `scripts/bootstrap-compat.sh` 准备 GTK3 和 GTK4 的 Fcitx 模块。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过兼容的 Fcitx 模块连接本会话的私有 D-Bus。GTK3 使用会话内模块注册表。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。[Electron 与 GTK3 验证](docs/verification/2026-11-22-m0-electron-ime.md) · [GTK4 启动与输入验证](docs/verification/2026-11-22-m0-gtk4-ime-launchers.md)
+运行 `scripts/bootstrap-compat.sh` 准备原版 GTK3、GTK4 前端和 Backports Fcitx。启动时加入 `--with-x11 --with-ime --with-x11-ime`，XWayland 上的 GTK 应用优先通过 Fcitx 模块连接本会话的私有 D-Bus。GTK3 使用会话内模块注册表。GTK3 找不到 Fcitx 模块时可回退到 XIM，内置的 X11 验证样例也使用 XIM。原生 Wayland GTK3 和 GTK4 使用 text-input-v3。[Electron 与 GTK3 验证](docs/verification/2026-11-22-m0-electron-ime.md) · [GTK4 启动与输入验证](docs/verification/2026-11-22-m0-gtk4-ime-launchers.md)
 
 远程会话使用原版 Fcitx 的 GTK 前端时，XWayland 应用的未确认拼音显示在候选窗内。断开远程连接会取消这段拼音，已确认的文字保留。
 

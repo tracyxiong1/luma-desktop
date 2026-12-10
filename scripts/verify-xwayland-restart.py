@@ -17,6 +17,7 @@ import traceback
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from gtk3_runtime import apply as apply_gtk3
+from stock_ime_runtime import default_runtime as default_ime_runtime
 from validation import path_identity, pin_paths, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -54,9 +55,10 @@ def main():
                                    'scripts/verify-xwayland-restart.py')]
     if recover_ime:
         sources.extend(product/p for p in ('scripts/launch-ime.py', 'scripts/restore-x11-ime.py'))
-        if bundle and bundle.get('ime'):
+        ime_runtime = bundle.get('ime', {}).get('runtime') if bundle else default_ime_runtime(product)
+        if ime_runtime:
             sources.extend(product/p for p in ('scripts/stock_ime_runtime.py', 'dependencies/ime-stock-files.sha256'))
-            if bundle['ime']['runtime'] == 'backports':
+            if ime_runtime == 'backports':
                 sources.extend(product/p for p in ('dependencies/ime-backports-packages.sha256',
                                                     'dependencies/ime-backports-runtime.sha256'))
         else:

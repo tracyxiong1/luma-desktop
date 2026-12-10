@@ -40,6 +40,7 @@ from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, Stoc
 from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
+from stock_ime_runtime import default_runtime as default_ime_runtime
 from terminal_session import install_terminal, verify_vte_terminal
 from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
@@ -324,7 +325,7 @@ def session_options():
                         help="add this Chromium executable to Launcher with a private browser profile")
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
-    parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-ime", action="store_true", help="enable Fcitx for this session")
     parser.add_argument("--terminal-backend", choices=("foot", "vte"), default="foot",
                         help="select the client behind Luma Terminal")
     parser.add_argument("--stock-ime", action="store_true", help="use original Debian Fcitx modules with --with-ime")
@@ -452,6 +453,15 @@ def launch_generation(parser, args, core_recovery=None):
             verify_vte_terminal()
         except (OSError, ValueError) as error:
             parser.error(str(error))
+    if args.with_ime and not (args.stock_ime or args.ime_backports):
+        try:
+            manifest = ROOT / 'bundle.json'
+            runtime = (json.loads(manifest.read_text()).get('ime', {}).get('runtime')
+                       if manifest.is_file() else default_ime_runtime())
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        args.stock_ime = runtime in ('system', 'backports')
+        args.ime_backports = runtime == 'backports'
     if args.ime_backports:
         if not args.with_ime:
             parser.error('--ime-backports requires --with-ime')
@@ -646,6 +656,8 @@ def launch_generation(parser, args, core_recovery=None):
                 verify_host(x11=args.with_x11_ime)
                 if args.ime_backports:
                     ime_backports_root = ROOT / BACKPORTS
+                    if not ime_backports_root.is_dir():
+                        raise ValueError('Run scripts/bootstrap-fcitx-backports.sh before --with-ime')
                     verify_backports(ime_backports_root)
                 if args.with_x11_ime:
                     stock_gtk4 = gtk4_path()

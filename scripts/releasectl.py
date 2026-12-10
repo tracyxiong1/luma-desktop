@@ -28,6 +28,7 @@ from orca_runtime import ORCA_RUNTIME, verify_stock_orca
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 from stock_ime_runtime import bundle_metadata as stock_ime_metadata
+from stock_ime_runtime import default_runtime as default_ime_runtime
 from terminal_session import VTE_RUNTIME, verify_vte_terminal
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -805,7 +806,7 @@ class Releases:
         if with_stock_terminal and with_vte_terminal:
             raise ValueError('Select one terminal runtime')
         with_terminal = with_stock_terminal or with_vte_terminal
-        ime_runtime = 'backports' if with_ime_backports else 'system' if with_stock_ime else None
+        requested_ime = 'backports' if with_ime_backports else 'system' if with_stock_ime else None
         exporter = None
         if remote_exporter_build is not None:
             if not with_remote:
@@ -819,6 +820,7 @@ class Releases:
 
         def reuse():
             directory, manifest = self.validate(name)
+            ime_runtime = requested_ime or default_ime_runtime(directory)
             with_gtk3 = not without_gtk3 and (directory/GTK3_BOOTSTRAP).is_file()
             remote = manifest.get('remote', {})
             if (manifest['commit'] != commit or manifest['profile'] != profile
@@ -854,9 +856,10 @@ class Releases:
                 return reuse()
             with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
+                ime_runtime = requested_ime or default_ime_runtime(candidate)
                 if ime_runtime and not (candidate/'scripts/stock_ime_runtime.py').is_file():
                     raise ValueError('This revision does not support the original Debian Fcitx runtime')
-                if with_ime_backports and not (candidate/'scripts/bootstrap-fcitx-backports.sh').is_file():
+                if ime_runtime == 'backports' and not (candidate/'scripts/bootstrap-fcitx-backports.sh').is_file():
                     raise ValueError('This revision does not support Debian Backports Fcitx')
                 if upstream_portal_version and not (candidate/PORTAL_UPSTREAM_LOCK).is_file():
                     raise ValueError('This revision does not support an upstream Portal bundle')
@@ -866,7 +869,7 @@ class Releases:
                     raise ValueError('This revision does not support the bundled Debian Orca runtime')
                 prepare_runtime(candidate, work, stock_terminal=with_terminal, stock_ime=bool(ime_runtime),
                                 upstream_portal_version=upstream_portal_version)
-                if with_ime_backports:
+                if ime_runtime == 'backports':
                     prepare_ime_backports(candidate, work)
                 ime = stock_ime_metadata(candidate, runtime=ime_runtime) if ime_runtime else None
                 terminal = prepare_stock_terminal(candidate, work, vte=with_vte_terminal) if with_terminal else None
@@ -1440,7 +1443,7 @@ def main():
     ime.add_argument('--with-stock-ime', action='store_true',
                      help='use the original Debian Fcitx runtime supplied by the checked host packages')
     ime.add_argument('--with-ime-backports', action='store_true',
-                     help='include the original Debian Backports Fcitx runtime')
+                     help='select Debian Backports Fcitx explicitly for a supported historical revision')
     stage.add_argument('--remote-exporter-build', type=Path, metavar='DIR',
                        help='stage a specific checked historical exporter for reproduction')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
