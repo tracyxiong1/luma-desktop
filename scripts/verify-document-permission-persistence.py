@@ -187,7 +187,8 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
     if stock_write_recovery:
         path = home/'after-store-error.txt'
         path.write_text('A new document after store recovery\n')
-        healthy = verify_stock_failed_write(actors, database, session, store_binary, original, path, record)
+        healthy = verify_stock_failed_write(actors, database, session, store_binary, original,
+                                            original_uri, exported(session, new_two, extra_b), path, record)
         expected.append((healthy, path, False, True))
     elif not (stock_worker_recovery or store_recovery_only):
         verify_failed_write(actors, database, session, source, deleted, original, original_uri,
@@ -230,7 +231,7 @@ def observe_document_changes(session):
             runner.run(bus.wait_for_disconnect())
 
 
-def verify_stock_failed_write(actors, database, session, store_binary, original, path, record):
+def verify_stock_failed_write(actors, database, session, store_binary, original, original_uri, existing_uri, path, record):
     bridge = sender_pid(session, STORE)
     worker = stock_store_child(bridge, store_binary)
     assert worker is not None
@@ -256,6 +257,11 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
             saved_dir.rename(source_dir)
         assert database.read_bytes() == old_bytes and sender_pid(session, STORE) == bridge
         assert lookup(original) == {} and original not in changes
+        live_after_failure = actors.access(actors.a, 'digest', original_uri)['allowed']
+        existing_after_failure = actors.access(actors.b, 'digest', existing_uri)['allowed']
+        actors.result['stock_write_recovery']['live_after_failure'] = dict(
+            failed_grant=live_after_failure, previous_grant=existing_after_failure)
+        assert existing_after_failure
         record('a failed durable write retires the dirty worker without publishing the failed permission change')
 
         healthy, = add(session, [path], actors.b.app_id)
@@ -271,6 +277,12 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
         wait(healthy_grant, 'the replacement worker saves the subsequent grant')
         assert lookup(original) == {} and original not in changes and healthy in changes
         actors.result['stock_write_recovery']['persisted_change_signals'] = changes
+        actors.result['stock_write_recovery']['live_after_healthy_save'] = dict(
+            failed_grant=actors.access(actors.a, 'digest', original_uri)['allowed'],
+            previous_grant=actors.access(actors.b, 'digest', existing_uri)['allowed'],
+            new_grant=actors.access(actors.b, 'digest', exported(session, healthy, path))['allowed'])
+        assert actors.result['stock_write_recovery']['live_after_healthy_save']['previous_grant']
+        assert actors.result['stock_write_recovery']['live_after_healthy_save']['new_grant']
         record('the next successful save publishes its own grant without committing the earlier failed grant')
     return healthy
 
@@ -311,19 +323,22 @@ def main():
                           help='test public store recovery and persistence across a session reopen')
     recovery.add_argument('--stock-write-recovery', action='store_true',
                           help='verify the stock store rolls back its cache after a failed durable write')
+    parser.add_argument('--require-live-write-rollback', action='store_true',
+                        help='also require the failed grant to stay denied in the existing mount')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
     if args.profile and args.installed_bundle:
         parser.error('--profile selects a workspace build')
-    if args.stock_worker_recovery and not args.upstream_portal_version:
-        parser.error('--stock-worker-recovery requires --upstream-portal-version')
-    if args.stock_write_recovery and not (args.upstream_portal_version or args.installed_bundle):
-        parser.error('--stock-write-recovery requires the original Permission Store')
+    if args.require_live_write_rollback and not args.stock_write_recovery:
+        parser.error('--require-live-write-rollback requires --stock-write-recovery')
     if args.flatpak_fixture:
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
     enter_namespace(Path(__file__).resolve())
     product, launcher, package = ROOT, None, None
+    from portal_frontend import default_version
+
+    portal_version = args.upstream_portal_version or default_version()
     flags = ['--with-flatpak-document-portal' if args.flatpak_fixture else '--with-document-portal']
     if args.profile:
         flags.extend(('--profile', args.profile))
@@ -332,19 +347,23 @@ def main():
         releases = Releases(Path(args.installed_bundle[0]))
         package_name = args.installed_bundle[1]
         product, package = releases.validate(package_name)
+        portal_version = package.get('portal', {}).get('version')
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', package_name, '--']
         proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
         portal_bin = proof['portal_frontend_path'](product)[0].parent
-    elif args.upstream_portal_version:
+    elif portal_version:
         from portal_upstream_runtime import verify as verify_upstream
 
-        flags.extend(('--upstream-portal-version', args.upstream_portal_version))
+        if args.upstream_portal_version:
+            flags.extend(('--upstream-portal-version', args.upstream_portal_version))
         portal_bin = verify_upstream()/'libexec'
     else:
         from portal_frontend_build import verify as verify_frontend
 
         portal_bin = verify_frontend().parent
+    if (args.stock_worker_recovery or args.stock_write_recovery) and not portal_version:
+        parser.error('stock recovery requires the original Permission Store')
     base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, profile = base/'home', base/'profile'
@@ -356,12 +375,13 @@ def main():
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
     sources = ['scripts/run-session.py', 'scripts/portal_documents.py']
-    if args.upstream_portal_version or (package and 'portal' in package):
+    if portal_version:
         sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
     else:
         sources.extend(('dependencies/portal/frontend-source.json',
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
+                  require_live_write_rollback=args.require_live_write_rollback,
                   fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
                   scope='stock worker write recovery' if args.stock_write_recovery else
                         'store recovery' if (args.stock_worker_recovery or args.store_recovery_only) else
@@ -427,6 +447,11 @@ def main():
             assert releases.validate(package_name)[1] == package
             result['installed_bundle'] = dict(commit=package['commit'], sealed_after_run=True)
             record('the installed package seal remains valid after the permission tests')
+        if args.require_live_write_rollback:
+            live = first['stock_write_recovery']
+            assert not (live['live_after_failure']['failed_grant'] or live['live_after_healthy_save']['failed_grant']), (
+                'The grant whose durable write failed remains readable in the original mount')
+            record('the original mount continues to deny the grant after the store recovers and writes again')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
