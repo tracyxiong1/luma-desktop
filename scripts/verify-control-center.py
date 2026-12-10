@@ -373,6 +373,11 @@ def exercise_settings(desk, a11y, audio, record, configured):
         wait(lambda: page().get('state', {}).get('volume') == round(volumes[0]), 'the daemon volume is shown')
         assert audio.volumes(sink) == volumes
 
+    def has_native_focus():
+        window = desk.window(app_id)
+        return window and window['id'] == settings['id'] and window['active'] and ui().get('native_focused')
+
+    wait(has_native_focus, 'Settings has native focus before the search shortcut')
     desk.send('key', 'ctrl+f')
     a11y.node('Find a setting', 'text', focused=True)
     desk.send('type', '--clearmodifiers', '--', 'volume')
