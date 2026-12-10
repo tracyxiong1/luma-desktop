@@ -176,8 +176,9 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         finally:
             access.close()
 
-    def frontend_holds(path):
-        for fd in Path('/proc', str(desk.session['portal_frontend_pid']), 'fd').iterdir():
+    def holds_original(path):
+        owner = 'portal_backend_pid' if application_choice and result['upstream_portal'] else 'portal_frontend_pid'
+        for fd in Path('/proc', str(desk.session[owner]), 'fd').iterdir():
             try:
                 if fd.readlink() == path:
                     return True
@@ -200,23 +201,14 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         handle = await request(path, ask=True)
         window = chooser()
         assert len(rows()) == 1
-        if not sandbox and not application_choice:
-            assert frontend_holds(second)
+        if not sandbox:
+            assert holds_original(second)
         select(handle, window, 'File Handler B', by_name=True)
         await response(handle, 0)
         arrived(APP_B, recipient, sha(second))
-        if not sandbox and not application_choice:
-            wait(lambda: not frontend_holds(second), 'original source descriptor is released')
+        if not sandbox:
+            wait(lambda: not holds_original(second), 'original source descriptor is released')
         record('typing the handler name then pressing Return on Open delivers the selected file')
-
-        if application_choice:
-            handle = await request(path, ask=True)
-            chooser()
-            await caller.call(frontend, handle, PORTAL['REQUEST'], 'Close')
-            wait(lambda: not desk.window('org.luma.OpenLink'), 'closed file chooser is gone')
-            assert len(rows()) == 2
-            record('closing the original request dismisses file choice without an application launch')
-            return
 
         stale = source/'replace.luma-file'
         stale.write_bytes(b'original stale test\n')
@@ -228,11 +220,13 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
                               [document, sandbox.a.app_id, ['read']])
             assert not sandbox.access(sandbox.a, 'digest', str(path))['allowed']
         else:
-            assert frontend_holds(stale)
+            assert holds_original(stale)
             stale.rename(source/'replaced-original')
             stale.write_bytes(b'this replacement must not be handed off\n')
         select(handle, window, 'File Handler B')
         await response(handle, 2)
+        if not sandbox:
+            wait(lambda: not holds_original(source/'replaced-original'), 'rejected choice releases its original descriptor')
         assert len(rows()) == 2
         record('a file replaced or revoked during the real chooser is rejected at execution')
 
@@ -245,12 +239,14 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             sequence = sandbox.a.send('close', handle=handle)
             assert not sandbox.event(sandbox.a, 'closed', sequence)['error']
         else:
-            assert frontend_holds(closed_file)
+            assert holds_original(closed_file)
             await caller.call(frontend, handle, PORTAL['REQUEST'], 'Close')
-            wait(lambda: not frontend_holds(closed_file), 'closed request releases its original descriptor')
+            wait(lambda: not holds_original(closed_file), 'closed request releases its original descriptor')
         wait(lambda: not desk.window('org.luma.OpenLink'), 'closed file chooser is gone')
         assert len(rows()) == 2
         record('closing the original request dismisses file choice without an application launch')
+        if application_choice:
+            return
 
         if sandbox:
             path, _, _ = await export(first)
@@ -282,7 +278,7 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         await response(handle, 2)
         wait(lambda: not HELPERS['read'](desk.run/'portal-state.json').get('requests'), 'locked chooser is retired')
         if not sandbox:
-            wait(lambda: not frontend_holds(lock_target), 'lock releases the original file descriptor')
+            wait(lambda: not holds_original(lock_target), 'lock releases the original file descriptor')
         assert len(rows()) == (2 if sandbox else 3)
         record('locking the desktop retires the actual pending file chooser')
     finally:

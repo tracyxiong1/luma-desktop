@@ -93,6 +93,27 @@ def portal_content(uri, identity=None):
     return ContentIntent.parse(dict(version=1, sources=[item]))
 
 
+def pin_choice_file(handles, uri, path):
+    fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+    handles.callback(os.close, fd)
+    target = current_identity(os.fstat(fd))
+    if stat.S_ISDIR(target[2]):
+        return None
+    if not stat.S_ISREG(target[2]):
+        raise ValueError('Application choice requires a regular file')
+    proof = ContentIntent((ContentSource(uri, current_identity(os.lstat(path)), target),))
+    proof.validate_files()
+    return proof
+
+
+def choice_file_unchanged(proof):
+    try:
+        proof.validate_files()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def prepare_reveal(proof, source, document=None, *, desktop_reveal=False):
     # The original scoped FUSE path remains an independent gate on the
     # launch, even when the native browser displays the original location.
@@ -379,10 +400,19 @@ class OpenURI:
                      content=content, file_identity=identity is not None, updates=updates)
         backend.active[handle] = value
         backend.record()
+        handles = ExitStack()
         try:
             grants = set()
-            if local_path is not None and identity is None and app_id and backend.with_document_portal:
-                grants = await backend.application_choice_grants(app_id, local_path)
+            original = None
+            if local_path is not None and identity is None:
+                # The standard frontend provides only the path. Keep the
+                # target pinned from the start of this choice through confirmation.
+                try:
+                    original = pin_choice_file(handles, canonical, local_path)
+                except (OSError, ValueError):
+                    return Message.new_method_return(message, 'ua{sv}', [2, {}])
+                if app_id and backend.with_document_portal:
+                    grants = await backend.application_choice_grants(app_id, local_path)
             if value['cancelled']:
                 return Message.new_method_return(message, 'ua{sv}', [1, {}])
             initial = options.get('last_choice')
@@ -411,10 +441,13 @@ class OpenURI:
                     else:
                         grants_valid = not grants or grants <= await backend.application_choice_grants(app_id, local_path)
                         if grants_valid and await backend.authorized(message) and not value['cancelled']:
-                            response, results = self.confirm_choice(message.sender, handle, submitted, value)
+                            unchanged = original is None or await asyncio.to_thread(choice_file_unchanged, original)
+                            if unchanged and not value['cancelled']:
+                                response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:
                 response = 1
         finally:
+            handles.close()
             updates.close()
             update_reader.close()
             if (process := value.get('process')) is not None and process.returncode is None:
