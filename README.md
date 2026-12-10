@@ -781,7 +781,7 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 当前策略为单输出上的全局工作区。使用 `--session-profile` 时可跨启动恢复已保存的桌面列表、当前桌面和编号。真实 Qt/GTK/Chromium/XWayland 指定操作已验证，同一应用的多窗口归属、多屏、总览和完整故障与输入矩阵仍待实现或验收。[工作区持久化验证](docs/verification/2026-11-19-m1-workspace-profile.md)
 
 移入新工作区的窗口可立即使用，其归属会等目标工作区保存后再写盘。保存暂时失败时，会话自动重试。[新工作区保存与崩溃恢复验证](docs/verification/2026-12-02-m1-workspace-creation-crash.md)
-在 **Desktops → Rename Current Desktop…** 可以为当前桌面命名。也可以用方向键选中任意桌面，再按 **F2** 编辑名称，当前桌面继续保持活动。清空名称并保存会恢复默认编号名称。自定义名称用于桌面菜单和 Dock 窗口移动目标，使用 `--session-profile` 时会随会话保存。[桌面命名验收](docs/verification/2026-12-10-desktop-names-772ee716.md)
+在 **Desktops → Rename Current Desktop…** 可以为当前桌面命名。也可以用方向键选中任意桌面，再按 **F2** 编辑名称，当前桌面继续保持活动。清空名称并保存会恢复默认编号名称。自定义名称用于桌面菜单和 Dock 窗口移动目标，使用 `--session-profile` 时会随会话保存。[桌面命名验收](docs/verification/2026-12-10-desktop-names-772ee716.md) · [F2 重命名验收](docs/verification/2026-12-10-background-desktop-name-accfe786.md)
 
 按 **Super+D** 或从 **Desktops → Show Desktop** 暂时隐藏当前工作区的应用窗口。再次按 **Super+D** 或选择 **Restore Windows** 返回。通过 Dock、切换器或 Launcher 激活应用也会退出显示桌面。[显示桌面验证](docs/verification/2026-11-19-m2-show-desktop.md)
 
