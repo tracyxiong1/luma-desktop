@@ -899,6 +899,8 @@ def orca_session(root, playwright, record, result, args):
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', bundle_name, '--']
     flags = ['--with-remote-audio', '--profile', profile]
+    if args.remote_stock_capture:
+        flags.append('--remote-stock-capture')
     if args.savefiles:
         flags.append('--with-portal')
     with settings['launch'](run, home, None, demo=args.overview, remote=True, extra_args=flags,
@@ -1046,6 +1048,8 @@ def main():
                         help='one-way propagation delay for the shaped connections')
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
+    parser.add_argument('--remote-stock-capture', action='store_true',
+                        help='select the original Debian capture in a workspace Orca test')
     args = parser.parse_args()
     if args.installed_bundle:
         if args.bundle:
@@ -1066,6 +1070,8 @@ def main():
         parser.error('relay delay must be nonnegative and its bandwidth limit must be positive')
     if args.bundle and not args.bundle_store:
         parser.error('--bundle requires --bundle-store')
+    if args.remote_stock_capture and (args.bundle_store or not args.orca_runtime):
+        parser.error('--remote-stock-capture requires a workspace Orca test')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local'))
     print(base, flush=True)

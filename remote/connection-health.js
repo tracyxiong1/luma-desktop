@@ -194,13 +194,16 @@ export class ConnectionHealth {
     const now = performance.now();
     if (this.pending || now < this.nextProbe || this.socket.readyState !== WebSocket.OPEN) return;
     this.nextProbe = now + this.limits.probe_interval_s * 1000;
-    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: now };
-    this.socket.send(this.pending.nonce);
-    if (!this.stopped && this.framePending === null) {
+    if (this.framePending === null) {
       this.framePending = now;
       this.frameProgressBytes = this.receivedBytes;
       this.requestFrame();
     }
+    if (this.stopped) return;
+    // The echo acknowledges every write before the probe, including the
+    // framebuffer request if the browser still reports it as buffered.
+    this.pending = { nonce: 'luma-health:' + crypto.randomUUID().replaceAll('-', ''), started: performance.now() };
+    this.socket.send(this.pending.nonce);
   }
 
   fail(reason, details) {

@@ -118,6 +118,26 @@ test('an echoed probe cannot expire from a stale browser send count', () => {
   });
 });
 
+test('the probe echo covers its framebuffer request before the graphics deadline', () => {
+  withSocket(({ socket, health, lost, at }) => {
+    health.start(() => socket.send(new Uint8Array(10)));
+    const { nonce } = health.pending;
+
+    // Firefox can keep reporting the last request in bufferedAmount after
+    // the gateway has received it. The echo can only confirm earlier writes.
+    socket.bufferedAmount = 12;
+    at(900);
+    socket.receive(nonce);
+    at(1000);
+    assert.equal(health.check(), true);
+    at(2900);
+    assert.equal(health.check(), true);
+    at(3000);
+    assert.equal(health.check(), false);
+    assert.deepEqual(lost, ['graphics_timeout']);
+  });
+});
+
 test('a matching echo retires only writes through its probe', () => {
   withSocket(({ socket, health, lost, details, at }) => {
     health.start(() => {});
