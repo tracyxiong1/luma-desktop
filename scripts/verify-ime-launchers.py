@@ -14,13 +14,13 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from fcitx_gtk4_runtime import GTK3_MODULE, MODULE, load as load_fcitx_gtk
-from stock_ime_runtime import GTK4_MODULE, HOST_GTK3
+from releasectl import Releases
+from stock_ime_runtime import GTK4_MODULE, HOST_GTK3, observe_daemon
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-GTK_COMPAT = ROOT/'.local/compat/usr'
 
 EDITOR = """\
 from ctypes import CDLL
@@ -78,6 +78,7 @@ def activate(application):
             'toolkit_version': [Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version()],
             'module': Gtk.Settings.get_default().get_property('gtk-im-module'),
             'environment_module': os.environ.get('GTK_IM_MODULE'),
+            'fcitx_no_preedit_apps': os.environ.get('FCITX_NO_PREEDIT_APPS'),
             'xmodifiers': os.environ.get('XMODIFIERS'),
             'preedit': preedit,
             'box': dict(x=box.x, y=box.y, width=box.width, height=box.height),
@@ -129,10 +130,11 @@ def x11_candidate(desk):
                  if window['visible'] and window['buffer'] and window['title'] == 'Fcitx5 Input Window'), None)
 
 
-def exercise(desk, record, toolkit):
+def exercise(desk, record, toolkit, product):
     probe = desk.run/'gtk-ime-launch.py'
     probe.write_text(EDITOR)
     data = desk.run/'data'
+    compat = product/'.local/compat/usr'
     bus = ('/usr/bin/busctl', desk.session['dbus_address'])
     for backend, mode in (('wayland', 'exec'), ('wayland', 'bus'), ('x11', 'exec'), ('x11', 'bus')):
         app = f'Org.luma.Ime.{backend}.{mode}'
@@ -140,7 +142,7 @@ def exercise(desk, record, toolkit):
         path = desk.run/(app+'.json')
         entry = data/'applications'/desktop_id
         command = ['/usr/bin/python3', str(probe), app, backend, mode, str(path),
-                   str(GTK_COMPAT), toolkit]
+                   str(compat), toolkit]
         if mode == 'bus':
             entry.write_text(
                 f'[Desktop Entry]\nType=Application\nName={app}\nDBusActivatable=true\n')
@@ -178,15 +180,15 @@ def exercise(desk, record, toolkit):
             assert state['module'] == 'fcitx:xim' and state['xmodifiers'] == '@im=fcitx'
             maps = Path(f"/proc/{window['pid']}/maps").read_text()
             if desk.session.get('stock_ime'):
-                plugin = Path('/') / HOST_GTK3 if toolkit == '3.0' else GTK_COMPAT.parent / GTK4_MODULE
+                plugin = Path('/') / HOST_GTK3 if toolkit == '3.0' else compat.parent / GTK4_MODULE
                 assert str(plugin.resolve(strict=True)) in maps
                 implementation = 'Debian Fcitx D-Bus'
             elif toolkit == '3.0' and '/immodules/im-xim.so' in maps:
                 implementation = 'XIM'
             else:
-                libraries = GTK_COMPAT/'lib/x86_64-linux-gnu'
+                libraries = compat/'lib/x86_64-linux-gnu'
                 assert str((libraries/'libFcitx5GClient.so.2').resolve(strict=True)) in maps
-                plugin = load_fcitx_gtk() / (GTK3_MODULE if toolkit == '3.0' else MODULE)
+                plugin = product / load_fcitx_gtk().relative_to(ROOT) / (GTK3_MODULE if toolkit == '3.0' else MODULE)
                 assert str(plugin) in maps
                 implementation = 'Fcitx D-Bus'
             if implementation != 'XIM':
@@ -197,6 +199,8 @@ def exercise(desk, record, toolkit):
             wait(lambda: (w := desk.window(app)) and w['input_popups'], 'Wayland candidate')
             expected = ('wayland',) if toolkit == '3.0' else ('', 'wayland')
             assert state['module'] in expected and desk.state()['input_method_keyboard_grabbed']
+        if toolkit == '3.0' and backend == 'x11' and state['fcitx_no_preedit_apps'] == '.*':
+            assert SESSION['read'](path)['preedit'] == ''
         if mode == 'bus':
             capture(desk.session['display'], desk.session['xauthority'],
                     desk.run/(backend+'-candidates.png'), desk.session['host_window'])
@@ -219,6 +223,7 @@ def exercise(desk, record, toolkit):
              f'{app} has its own Dock item')
         record(f'{backend} GTK {toolkit} {mode} uses the session frontend and commits Chinese',
                module=state['module'], implementation=implementation, toolkit_version=state['toolkit_version'],
+               fcitx_no_preedit_apps=state['fcitx_no_preedit_apps'],
                pid=window['pid'], window_id=window['id'],
                app_id=window['app_id'], desktop_id=application['desktop_id'], application_id=application['id'])
 
@@ -249,6 +254,7 @@ def check_reconnect_composition(desk, observations):
         restored = desk.window(app)
         assert restored and (restored['pid'], restored['id']) == (window['pid'], window['id'])
         observations['before_new_input'] = SESSION['read'](path)['text']
+        assert observations['before_new_input'] == observations['after_disconnect'] == editor['text'], observations
         desk.click(restored, editor['box'])
         desk.send('key', 'space')
         observations['after_new_space'] = wait(
@@ -261,9 +267,13 @@ def check_reconnect_composition(desk, observations):
         desk.send('type', '--clearmodifiers', '--', 'nihao')
         wait(lambda: x11_candidate(desk), 'a new composition opens its own candidate')
         if editor['preedit'] is not None:
-            observations['fresh_preedit'] = wait(
-                lambda: value if (value := SESSION['read'](path)['preedit']).replace(' ', '') == 'nihao' else None,
-                'all fresh Pinyin keys reach GTK3')
+            if editor['fcitx_no_preedit_apps'] == '.*':
+                observations['fresh_preedit'] = SESSION['read'](path)['preedit']
+                assert observations['fresh_preedit'] == ''
+            else:
+                observations['fresh_preedit'] = wait(
+                    lambda: value if (value := SESSION['read'](path)['preedit']).replace(' ', '') == 'nihao' else None,
+                    'all fresh Pinyin keys reach GTK3')
         desk.send('key', 'space')
         observations['after_fresh_commit'] = wait(
             lambda: text if (text := SESSION['read'](path)['text']) == '你好你好' else None,
@@ -281,6 +291,8 @@ def main():
     parser.add_argument('--stock-ime', action='store_true', help='use the original Debian Fcitx frontends')
     parser.add_argument('--ime-backports', action='store_true', help='use the original Debian Backports Fcitx')
     parser.add_argument('--stock-capture', action='store_true', help='use the original Debian VNC capture')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='test an explicitly named and verified installation')
     parser.add_argument('--check-reconnect-composition', action='store_true',
                         help='require a new RFB lease to discard uncommitted XWayland text')
     args = parser.parse_args()
@@ -288,28 +300,41 @@ def main():
         parser.error('--check-reconnect-composition requires --remote-input')
     if args.stock_capture and not args.remote_input:
         parser.error('--stock-capture requires --remote-input')
+    if args.installed_bundle and (args.stock_ime or args.ime_backports or args.stock_capture):
+        parser.error('An installed bundle selects the input method and remote capture from its manifest')
+    product, launcher, releases = ROOT, None, None
+    flags = ('--with-x11', '--with-ime', '--with-x11-ime')
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(name)
+        args.profile = manifest['profile']
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    else:
+        flags += ('--profile', args.profile)
     base = Path(tempfile.mkdtemp(prefix='ime-launchers-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     ref = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(p) for p in ref]
-    files = [Path(__file__), *[ROOT/p for p in ('scripts/run-session.py', 'scripts/launch-ime.py',
-                   'scripts/application_model.py', 'scripts/application_service.py', 'scripts/verify-session-profile.py',
-                   'dependencies/compat-packages.sha256',
-                   'scripts/fcitx_gtk4_runtime.py',
-                   'crates/luma-compositor/src/launch_intents.rs',
-                   'crates/luma-compositor/src/window_owners.rs',
-                   'crates/luma-compositor/src/xwayland.rs')]]
+    sources = ('scripts/run-session.py', 'scripts/launch-ime.py',
+               'scripts/application_model.py', 'scripts/application_service.py', 'scripts/fcitx_gtk4_runtime.py',
+               'dependencies/compat-packages.sha256', 'crates/luma-compositor/src/launch_intents.rs',
+               'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/xwayland.rs')
     result = dict(passed=False, remote=args.remote_input, toolkit=args.toolkit, profile=args.profile,
                   checks=[], source_sha256={
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
+        path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
+    for fixture in (Path(__file__), ROOT/'scripts/verify-session-profile.py'):
+        result['source_sha256'][str(fixture.relative_to(ROOT))] = hashlib.sha256(fixture.read_bytes()).hexdigest()
+    if releases:
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
 
     def record(message, **detail):
         result['checks'].append(dict(name=message, **detail))
         print(message, flush=True)
 
-    flags = ('--with-x11', '--with-ime', '--with-x11-ime', '--profile', args.profile)
     if args.stock_ime:
         flags += ('--stock-ime',)
     if args.ime_backports:
@@ -318,13 +343,16 @@ def main():
         flags += ('--remote-stock-capture',)
     try:
         with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
-                               extra_args=flags) as (process, session):
+                               extra_args=flags, session_root=product, launcher=launcher) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = Desktop(run, session, control, seat)
-                    exercise(desk, record, args.toolkit)
+                    exercise(desk, record, args.toolkit, product)
+                    if session.get('stock_ime'):
+                        ime_root = Path(session.get('ime_backports_root') or '/')
+                        result['stock_ime_files'] = observe_daemon(session['ime_pid'], ime_root)
                     if args.check_reconnect_composition:
                         result['reconnect_composition'] = observations = {}
                         check_reconnect_composition(desk, observations)
@@ -333,6 +361,9 @@ def main():
                     if seat:
                         seat.close(control)
         assert process.returncode == 0 and identities == [path_identity(p) for p in ref]
+        if releases:
+            result['sealed_after_run'] = releases.validate(name) == (product, manifest)
+            assert result['sealed_after_run']
         record('private session cleaned up and preserved the reference display')
         result['passed'] = True
     except Exception as error:

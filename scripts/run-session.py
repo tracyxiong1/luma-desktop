@@ -1149,6 +1149,10 @@ def launch_generation(parser, args, core_recovery=None):
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
         env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
+        if args.with_remote and args.stock_ime and args.with_x11_ime:
+            # The stock GTK Fcitx frontend can commit inline preedit on X11
+            # focus loss. Keep unconfirmed composition in the candidate popup.
+            env['FCITX_NO_PREEDIT_APPS'] = '.*'
         bus_env = env.copy()
         for name in ('DISPLAY', 'XAUTHORITY', 'WINIT_UNIX_BACKEND', 'LUMA_CONTROL_TOKEN'):
             bus_env.pop(name, None)
