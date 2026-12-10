@@ -22,6 +22,7 @@ import portal_screenshot
 import portal_screencast
 import portal_open_uri
 import portal_lockdown
+from portal_chooser_hints import ChooserHints
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
 
@@ -107,7 +108,7 @@ def request_data(message):
             request['files'].append(os.fsdecode(raw[:-1]))
         # FileChooser SaveFiles selects a folder, without single-file hints.
         for key in ('current_file','current_name','filters','current_filter','multiple'):request.pop(key,None)
-    return handle, request, encode_request(request)
+    return handle, request
 
 
 class Backend:
@@ -117,6 +118,7 @@ class Backend:
         self.with_document_portal = with_document_portal
         self.with_file_manager = with_file_manager
         self.observe_portal_launches = observe_portal_launches
+        self.chooser_hints = None
         self.lockdown = (portal_lockdown.Lockdown(environment['XDG_RUNTIME_DIR'], bus, OBJECT)
                          if with_file_manager else None)
         self.settings = portal_settings.PortalSettings(self.publish_setting)
@@ -408,19 +410,35 @@ class Backend:
                 self.bus.send(Message.new_method_return(message, 'ua{sv}', [2, {}]))
                 return
             if self.stopping or len(self.active)>=8:raise ValueError('The chooser is busy')
-            handle,request,encoded=request_data(message)
+            handle,request=request_data(message)
             if handle in self.active:raise ValueError('The request handle is already active')
             value=dict(sender=message.sender,cancelled=False);self.active[handle]=value;self.record()
             try:
+                original = await self.chooser_hints.take(message) if self.chooser_hints else {}
+                observed = {}
+                for key, hint in original.items():
+                    if key == 'current_file' and message.member == 'SaveFiles':
+                        continue
+                    if hint is None:
+                        request.pop(key, None)
+                    elif request['app_id']:
+                        # The application view still needs its own Documents grant.
+                        observed[key] = hint
                 needs_document_export = self.with_document_portal and bool(request['app_id'])
                 document_owner = await self.document_owner() if needs_document_export else None
                 if request['app_id']:
                     # A frontend may translate path hints before handing them
                     # over. Require an independent grant for their host path.
-                    hints = {key: request.pop(key) for key in ('current_folder', 'current_file') if key in request}
+                    forwarded = {key: request.pop(key) for key in ('current_folder', 'current_file') if key in request}
+                    hints = forwarded | observed
                     if hints:
-                        request.update(await self.scoped_chooser_hints(document_owner, request['app_id'], hints))
-                        encoded = encode_request(request)
+                        accepted = await self.scoped_chooser_hints(document_owner, request['app_id'], hints)
+                        fallback = {key: path for key, path in forwarded.items()
+                                    if key not in accepted and key in observed and path != observed[key]}
+                        if fallback:
+                            accepted.update(await self.scoped_chooser_hints(document_owner, request['app_id'], fallback))
+                        request.update(accepted)
+                encoded = encode_request(request)
                 if value['cancelled']:
                     self.bus.send(Message.new_method_return(message, 'ua{sv}', [1, {}]))
                     return
@@ -638,7 +656,7 @@ async def prime_portal_mime_monitor(bus):
 
 async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir,
                 *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False,
-                prime_mime_monitor=False):
+                prime_mime_monitor=False, observe_chooser_hints=False):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
@@ -651,6 +669,8 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
     bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
+    if observe_chooser_hints:
+        backend.chooser_hints = await ChooserHints.connect(os.environ['DBUS_SESSION_BUS_ADDRESS'], bus)
     if with_file_manager:
         reply = await bus.request_name(portal_open_uri.FILE_MANAGER, NameFlag.DO_NOT_QUEUE)
         if reply != RequestNameReply.PRIMARY_OWNER:
@@ -691,6 +711,8 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
             with suppress(asyncio.CancelledError):
                 await mime_task
         backend.settings.close()
+        if backend.chooser_hints:
+            await backend.chooser_hints.close()
         if lockdown_task:
             lockdown_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -721,6 +743,8 @@ def main():
                         help='group windows started by the original portal frontend')
     parser.add_argument('--prime-mime-monitor', action='store_true',
                         help='initialize the original portal MIME monitor before starting the Shell')
+    parser.add_argument('--observe-chooser-hints', action='store_true',
+                        help='correlate FileChooser path hints on the private session bus')
     parser.add_argument('--screen-text', action='store_true')
     parser.add_argument('--screencast-fd', type=int)
     parser.add_argument('--screencast-dir', type=Path)
@@ -733,6 +757,8 @@ def main():
         parser.error('FileManager1 requires the application worker channel')
     if args.observe_portal_launches and args.open_uri_fd is None:
         parser.error('Portal launch notifications require the application worker channel')
+    if args.observe_chooser_hints and args.frontend_executable is None:
+        parser.error('FileChooser hint observations require a supervised frontend')
     if args.screen_text and args.screenshot_fd is None:
         parser.error('Screen Text requires the compositor portal channel')
     if (args.screencast_fd is None) != (args.screencast_dir is None) or (
@@ -746,7 +772,8 @@ def main():
                           args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir,
                           with_document_portal=args.document_portal, with_file_manager=args.with_file_manager,
                           observe_portal_launches=args.observe_portal_launches,
-                          prime_mime_monitor=args.prime_mime_monitor))
+                          prime_mime_monitor=args.prime_mime_monitor,
+                          observe_chooser_hints=args.observe_chooser_hints))
     finally:
         os.close(writer)
         os.close(reader)

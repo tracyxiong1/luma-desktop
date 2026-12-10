@@ -1533,6 +1533,7 @@ def launch_generation(parser, args, core_recovery=None):
                  *(['--document-portal'] if args.with_document_portal else []),
                  *(['--with-file-manager'] if args.with_upstream_portal else []),
                  *(['--observe-portal-launches'] if modern_portal or args.with_upstream_portal else []),
+                 *(['--observe-chooser-hints'] if modern_portal else []),
                  *(['--prime-mime-monitor'] if modern_portal else []),
                  *cast_arguments],
                 qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=backend_fds)

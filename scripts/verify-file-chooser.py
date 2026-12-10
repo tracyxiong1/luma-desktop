@@ -122,7 +122,7 @@ def main():
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.selection_speech:
         sources.append(ROOT/'scripts/validation_orca.py')
-    sources.extend(ROOT/name for name in ('scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
+    sources.extend(ROOT/name for name in ('scripts/portal_chooser_hints.py', 'scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
         'scripts/portal_screenshot.py', 'scripts/x11_client_identity.py', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/modal.rs',
         'protocols/xdg-foreign-unstable-v2.xml', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
@@ -157,6 +157,8 @@ def main():
                 raise ValueError('The real Flatpak bundle check requires a sealed upstream Portal runtime')
             for script in ('scripts/run-session.py', 'scripts/run-session.sh', 'scripts/portal_backend.py'):
                 source_paths[script] = product / script
+            if (product/'scripts/portal_chooser_hints.py').is_file():
+                source_paths['scripts/portal_chooser_hints.py'] = product/'scripts/portal_chooser_hints.py'
             result['bundle_commit'] = bundle['commit']
             result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
             command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
