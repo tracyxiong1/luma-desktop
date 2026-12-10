@@ -70,7 +70,8 @@ def stock_store_child(bridge_pid, binary):
     return matches[0] if matches else None
 
 
-def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery):
+def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery,
+                  store_recovery_only):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -179,7 +180,7 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
         assert not differing, f'Recovered database differs for: {", ".join(differing)}'
     record('the replacement store reads the changes with the original FUSE mount and session still live')
 
-    if not stock_worker_recovery:
+    if not (stock_worker_recovery or store_recovery_only):
         verify_failed_write(actors, database, session, source, deleted, original, original_uri,
                             new_two, extra_b, record)
     return [(original, source, False, False), (removed, deleted, False, False),
@@ -215,8 +216,11 @@ def main():
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     runtime.add_argument('--upstream-portal-version', choices=('1.22.1',))
-    parser.add_argument('--stock-worker-recovery', action='store_true',
-                        help='test worker replacement behind the live Luma bridge with the original portal')
+    recovery = parser.add_mutually_exclusive_group()
+    recovery.add_argument('--stock-worker-recovery', action='store_true',
+                          help='test worker replacement behind the live Luma bridge with the original portal')
+    recovery.add_argument('--store-recovery-only', action='store_true',
+                          help='test public store recovery and persistence across a session reopen')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
@@ -259,7 +263,7 @@ def main():
     database = profile/'data/flatpak/db/documents'
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
-    sources = ['scripts/run-session.py']
+    sources = ['scripts/run-session.py', 'scripts/portal_documents.py']
     if args.upstream_portal_version or (package and 'portal' in package):
         sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
     else:
@@ -267,6 +271,8 @@ def main():
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
+                  scope='store recovery' if (args.stock_worker_recovery or args.store_recovery_only) else
+                        'store recovery and durable write failure',
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
     result['sources']['scripts/verify-document-permission-persistence.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if args.flatpak_fixture:
@@ -296,7 +302,8 @@ def main():
                     try:
                         actors.check_identities()
                         expected = first_session(desk, actors, home, database, product, portal_bin, record,
-                                                 stock_worker_recovery=args.stock_worker_recovery)
+                                                 stock_worker_recovery=args.stock_worker_recovery,
+                                                 store_recovery_only=args.store_recovery_only)
                     finally:
                         actors.close()
                 finally:

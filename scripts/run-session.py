@@ -1186,7 +1186,7 @@ def launch_generation(parser, args, core_recovery=None):
         (Path(env['XDG_DATA_HOME'])/'dbus-1/services').mkdir(parents=True, exist_ok=True)
         if args.with_document_portal:
             from portal_documents import reserve_bus_activation
-            reserve_bus_activation(xdg_runtime)
+            reserve_bus_activation(xdg_runtime, queue_permission_calls=modern_portal is not None)
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
         env['DBUS_SESSION_BUS_ADDRESS'] = bus_address

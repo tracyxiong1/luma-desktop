@@ -10,15 +10,21 @@ import sys
 from portal_supervision import PortalProcess
 
 BUS_NAME = 'org.freedesktop.portal.Documents'
+PERMISSION_STORE_BUS_NAME = 'org.freedesktop.impl.portal.PermissionStore'
 FLATPAK_RUNTIME_ROOT = Path('/run/user')
 FLATPAK_SESSION_FLAG = '--with-flatpak-document-portal'
 
 
-def reserve_bus_activation(runtime):
+def reserve_bus_activation(runtime, *, queue_permission_calls=False):
     # The session supervisor must be the only source of replacements.
     services = runtime/'dbus-1/services'
     services.mkdir(mode=0o700, parents=True)
     (services/(BUS_NAME+'.service')).write_text(f'[D-BUS Service]\nName={BUS_NAME}\nExec=/usr/bin/false\n')
+    if queue_permission_calls:
+        # A successful activation command leaves calls pending in dbus-daemon
+        # until the supervisor's replacement bridge takes the public name.
+        name = PERMISSION_STORE_BUS_NAME
+        (services/(name+'.service')).write_text(f'[D-BUS Service]\nName={name}\nExec=/usr/bin/true\n')
 
 
 def namespace():
