@@ -1,4 +1,4 @@
-"""Share Qt's filesystem monitor among the session preference objects in one process."""
+"""Share Qt's filesystem monitor among Luma objects in one process."""
 import stat
 
 from PySide6.QtCore import QCoreApplication, QFileSystemWatcher, QObject, Signal, Slot

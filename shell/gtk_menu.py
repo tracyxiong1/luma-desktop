@@ -3,7 +3,9 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
+
+from preference_watch import PreferenceWatch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,8 +38,8 @@ class ApplicationMenu(QObject):
         self.registrar = os.environ.get('LUMA_APPMENU_REGISTRAR')
         if owner_file:
             self.registrar_path = Path(owner_file)
-            self.registrar_watch = QFileSystemWatcher([str(self.registrar_path.parent)], self)
-            self.registrar_watch.directoryChanged.connect(self.sync_registrar)
+            self.registrar_watch = PreferenceWatch(self, self.registrar_path)
+            self.registrar_watch.changed.connect(self.sync_registrar)
             self.sync_registrar()
         desktop.changed.connect(self.sync)
 
