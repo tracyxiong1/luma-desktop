@@ -43,15 +43,17 @@ async def name_owner(bus, name):
 
 
 class Bridge:
-    def __init__(self, session, private, worker_owner, documents_program, supervisor):
+    def __init__(self, session, private, worker, worker_owner, documents_program, supervisor):
         self.session = session
         self.private = private
+        self.worker = worker
         self.worker_owner = worker_owner
         self.worker_changed = asyncio.Condition()
         self.documents_program = documents_program
         self.supervisor = supervisor
         self.pending = set()
-        self.document_writes = asyncio.Lock()
+        self.writes = asyncio.Lock()
+        self.document_change = None
 
     async def document_writer(self, sender):
         if await name_owner(self.session, DOCUMENTS) != sender:
@@ -72,7 +74,14 @@ class Bridge:
         if (message.message_type == MessageType.SIGNAL and message.sender == self.worker_owner
                 and message.path == PATH and message.interface == STORE and message.member == 'Changed'
                 and message.signature == 'ssbva{sas}'):
-            self.session.send(Message.new_signal(PATH, STORE, 'Changed', message.signature, message.body))
+            if message.body[0] == 'documents':
+                # The original worker signals the in-memory change before saving.
+                self.document_change = message.body
+            else:
+                self.publish_change(message.body)
+
+    def publish_change(self, body):
+        self.session.send(Message.new_signal(PATH, STORE, 'Changed', 'ssbva{sas}', body))
 
     def call(self, message):
         if message.message_type != MessageType.METHOD_CALL or message.path != PATH:
@@ -96,25 +105,40 @@ class Bridge:
             signature = METHODS.get(message.member)
             if signature is None or signature != message.signature or not TABLE.fullmatch(message.body[0]):
                 return Message.new_error(message, ERROR+'InvalidArgument', 'Invalid permission store request')
-            if message.member in WRITE and message.body[0] == 'documents':
-                async with self.document_writes:
-                    if not await self.document_writer(message.sender):
+            documents = message.body[0] == 'documents'
+            writing = message.member in WRITE
+            if writing or documents:
+                async with self.writes:
+                    if documents and writing and not await self.document_writer(message.sender):
                         return Message.new_error(message, ERROR+'NotAllowed', 'The document service owns that table')
-                    return await self.upstream(message)
+                    return await self.upstream(message, document_write=documents and writing)
         elif not ((message.interface == PROPERTIES and message.member in ('Get', 'GetAll'))
                   or (message.interface == 'org.freedesktop.DBus.Introspectable' and
                       message.member == 'Introspect')):
             return Message.new_error(message, BUS+'.Error.UnknownMethod', 'Unknown permission store request')
         return await self.upstream(message)
 
-    async def upstream(self, message):
+    async def upstream(self, message, *, document_write=False):
         previous = None
         while True:
             async with self.worker_changed:
                 await self.worker_changed.wait_for(lambda: self.worker_owner and self.worker_owner != previous)
                 owner = self.worker_owner
-            reply = await self.private.call(Message(destination=owner, path=PATH, interface=message.interface,
-                                                    member=message.member, signature=message.signature, body=message.body))
+            if document_write:
+                self.document_change = None
+            try:
+                reply = await self.private.call(Message(destination=owner, path=PATH, interface=message.interface,
+                                                        member=message.member, signature=message.signature, body=message.body))
+            except (asyncio.CancelledError, OSError, EOFError):
+                if document_write:
+                    self.retire_worker(owner)
+                raise
+            if document_write and self.document_change is not None:
+                changed, self.document_change = self.document_change, None
+                if reply.message_type == MessageType.METHOD_RETURN:
+                    self.publish_change(changed)
+                else:
+                    self.retire_worker(owner)
             if reply.message_type != MessageType.ERROR or reply.sender != BUS or reply.error_name not in UNDELIVERED:
                 break
             # Only the broker can prove that a request never reached the old
@@ -124,8 +148,17 @@ class Bridge:
             return Message.new_error(message, reply.error_name, reply.body[0] if reply.body else '')
         return Message.new_method_return(message, reply.signature, reply.body)
 
-    async def publish_worker(self, owner):
+    def retire_worker(self, owner):
+        if self.worker_owner == owner:
+            # Reload the persisted tables before handling another request. A
+            # later write must not save a change the worker failed to commit.
+            self.worker_owner = None
+            with suppress(ProcessLookupError):
+                self.worker.kill()
+
+    async def publish_worker(self, worker, owner):
         async with self.worker_changed:
+            self.worker = worker
             self.worker_owner = owner
             self.worker_changed.notify_all()
 
@@ -161,7 +194,7 @@ async def run(program, runtime):
         while True:
             await worker.wait()
             children.remove(worker)
-            await bridge.publish_worker(None)
+            await bridge.publish_worker(None, None)
             now = loop.time()
             restarts = [when for when in restarts if now - when < 20]
             if len(restarts) >= 3:
@@ -170,7 +203,7 @@ async def run(program, runtime):
             await asyncio.sleep(.25)
             async with asyncio.timeout(4):
                 worker, owner = await start_worker()
-            await bridge.publish_worker(owner)
+            await bridge.publish_worker(worker, owner)
 
     with TemporaryDirectory(prefix='permission-', dir=runtime) as directory:
         try:
@@ -186,7 +219,7 @@ async def run(program, runtime):
                     raise RuntimeError('Could not subscribe to Permission Store changes')
                 session = await MessageBus().connect()
                 connections.append(session)
-                bridge = Bridge(session, private, owner, program.with_name('xdg-document-portal'), supervisor)
+                bridge = Bridge(session, private, worker, owner, program.with_name('xdg-document-portal'), supervisor)
                 session.add_message_handler(bridge.call)
                 private.add_message_handler(bridge.signal)
                 if await session.request_name(STORE, NameFlag.DO_NOT_QUEUE) != RequestNameReply.PRIMARY_OWNER:

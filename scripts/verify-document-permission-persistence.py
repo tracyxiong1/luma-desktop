@@ -2,7 +2,7 @@
 """Check durable grants, revocations and failed writes through real sandbox FUSE paths."""
 import argparse
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -15,6 +15,8 @@ import tempfile
 
 from control_client import ControlClient
 from document_portal_control import request, sender_pid, verify_permission_store
+from dbus_next import Message, MessageType
+from dbus_next.aio import MessageBus
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -71,7 +73,7 @@ def stock_store_child(bridge_pid, binary):
 
 
 def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery,
-                  store_recovery_only):
+                  store_recovery_only, stock_write_recovery):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -180,11 +182,97 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
         assert not differing, f'Recovered database differs for: {", ".join(differing)}'
     record('the replacement store reads the changes with the original FUSE mount and session still live')
 
-    if not (stock_worker_recovery or store_recovery_only):
+    expected = [(original, source, False, False), (removed, deleted, False, False),
+                (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
+    if stock_write_recovery:
+        path = home/'after-store-error.txt'
+        path.write_text('A new document after store recovery\n')
+        healthy = verify_stock_failed_write(actors, database, session, store_binary, original, path, record)
+        expected.append((healthy, path, False, True))
+    elif not (stock_worker_recovery or store_recovery_only):
         verify_failed_write(actors, database, session, source, deleted, original, original_uri,
                             new_two, extra_b, record)
-    return [(original, source, False, False), (removed, deleted, False, False),
-            (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
+    return expected
+
+
+@contextmanager
+def observe_document_changes(session):
+    changes = []
+
+    def collect(message):
+        if (message.message_type == MessageType.SIGNAL and message.path == STORE_PATH
+                and message.interface == STORE and message.member == 'Changed'
+                and message.signature == 'ssbva{sas}' and message.body[0] == 'documents'):
+            changes.append(message.body[1])
+
+    async def connect():
+        return await asyncio.wait_for(MessageBus(bus_address=session['dbus_address']).connect(), 5)
+
+    with asyncio.Runner() as runner:
+        bus = runner.run(connect())
+        try:
+            bus.add_message_handler(collect)
+            match = f"type='signal',sender='{STORE}',path='{STORE_PATH}',interface='{STORE}',member='Changed'"
+            subscribe = Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
+                                interface='org.freedesktop.DBus', member='AddMatch', signature='s', body=[match])
+            assert runner.run(asyncio.wait_for(bus.call(subscribe), 5)).message_type == MessageType.METHOD_RETURN
+
+            def lookup(document):
+                call = Message(destination=STORE, path=STORE_PATH, interface=STORE,
+                               member='Lookup', signature='ss', body=['documents', document])
+                reply = runner.run(asyncio.wait_for(bus.call(call), 5))
+                assert reply.message_type == MessageType.METHOD_RETURN
+                return reply.body[0]
+
+            yield changes, lookup
+        finally:
+            bus.disconnect()
+            runner.run(bus.wait_for_disconnect())
+
+
+def verify_stock_failed_write(actors, database, session, store_binary, original, path, record):
+    bridge = sender_pid(session, STORE)
+    worker = stock_store_child(bridge, store_binary)
+    assert worker is not None
+    source_dir = database.parent
+    saved_dir = source_dir.with_name(source_dir.name+'.saved')
+    old_bytes = database.read_bytes()
+
+    def replaced():
+        current = stock_store_child(bridge, store_binary)
+        return current if current is not None and current != worker else None
+
+    with observe_document_changes(session) as (changes, lookup):
+        source_dir.rename(saved_dir)
+        try:
+            source_dir.touch()
+            response = actors.call('GrantPermissions', 'ssas', [original, actors.a.app_id, ['read']])
+            actors.result['stock_write_recovery'] = dict(bridge=bridge, previous_worker=worker,
+                                                        documents_response=response)
+            replacement = wait(replaced, 'the bridge retires the worker that failed to write', 5)
+            actors.result['stock_write_recovery']['current_worker'] = replacement
+        finally:
+            source_dir.unlink(missing_ok=True)
+            saved_dir.rename(source_dir)
+        assert database.read_bytes() == old_bytes and sender_pid(session, STORE) == bridge
+        assert lookup(original) == {} and original not in changes
+        record('a failed durable write retires the dirty worker without publishing the failed permission change')
+
+        healthy, = add(session, [path], actors.b.app_id)
+
+        def healthy_grant():
+            try:
+                return store(session, 'Lookup', 'ss', ['documents', healthy])[0] == {actors.b.app_id: ['read']}
+            except RuntimeError as error:
+                if error.args[0][0] != NOT_FOUND:
+                    raise
+                return False
+
+        wait(healthy_grant, 'the replacement worker saves the subsequent grant')
+        assert lookup(original) == {} and original not in changes and healthy in changes
+        actors.result['stock_write_recovery']['persisted_change_signals'] = changes
+        record('the next successful save publishes its own grant without committing the earlier failed grant')
+    return healthy
 
 
 def verify_failed_write(actors, database, session, source, deleted, original, original_uri, new_two, extra_b, record):
@@ -221,6 +309,8 @@ def main():
                           help='test worker replacement behind the live Luma bridge with the original portal')
     recovery.add_argument('--store-recovery-only', action='store_true',
                           help='test public store recovery and persistence across a session reopen')
+    recovery.add_argument('--stock-write-recovery', action='store_true',
+                          help='verify the stock store rolls back its cache after a failed durable write')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared original Flatpak installation for the sandbox clients')
     args = parser.parse_args()
@@ -228,6 +318,8 @@ def main():
         parser.error('--profile selects a workspace build')
     if args.stock_worker_recovery and not args.upstream_portal_version:
         parser.error('--stock-worker-recovery requires --upstream-portal-version')
+    if args.stock_write_recovery and not (args.upstream_portal_version or args.installed_bundle):
+        parser.error('--stock-write-recovery requires the original Permission Store')
     if args.flatpak_fixture:
         args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
     enter_namespace(Path(__file__).resolve())
@@ -271,7 +363,8 @@ def main():
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
-                  scope='store recovery' if (args.stock_worker_recovery or args.store_recovery_only) else
+                  scope='stock worker write recovery' if args.stock_write_recovery else
+                        'store recovery' if (args.stock_worker_recovery or args.store_recovery_only) else
                         'store recovery and durable write failure',
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
     result['sources']['scripts/verify-document-permission-persistence.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
@@ -303,7 +396,8 @@ def main():
                         actors.check_identities()
                         expected = first_session(desk, actors, home, database, product, portal_bin, record,
                                                  stock_worker_recovery=args.stock_worker_recovery,
-                                                 store_recovery_only=args.store_recovery_only)
+                                                 store_recovery_only=args.store_recovery_only,
+                                                 stock_write_recovery=args.stock_write_recovery)
                     finally:
                         actors.close()
                 finally:
