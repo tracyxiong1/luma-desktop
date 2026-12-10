@@ -14,7 +14,7 @@ import sys
 
 from portal_runtime import verify
 sys.path.insert(0,str(verify()))
-from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
+from dbus_next import Message,MessageFlag,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
 from application_content import current_identity
 import portal_settings
@@ -112,14 +112,15 @@ def request_data(message):
 
 class Backend:
     def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None,
-                 *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False):
+                 *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False,
+                 prime_mime_monitor=False):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.with_document_portal = with_document_portal
         self.with_file_manager = with_file_manager
         self.observe_portal_launches = observe_portal_launches
         self.lockdown = (portal_lockdown.Lockdown(environment['XDG_RUNTIME_DIR'], bus, OBJECT)
                          if with_file_manager else None)
-        self.settings = portal_settings.PortalSettings(self.publish_setting)
+        self.settings = portal_settings.PortalSettings(self.publish_setting, watch=not prime_mime_monitor)
         self.screenshot = screenshot
         self.screenshot_handle = None
         self.open_uri = portal_open_uri.OpenURI(self, open_uri_fd, frontend, lifetime) if open_uri_fd is not None else None
@@ -614,8 +615,32 @@ class Backend:
         return False
 
 
+async def start_settings_monitor(bus, settings):
+    # The original frontend caches URI handlers in GIO. Query the public API
+    # first so GIO can claim an inotify instance before Luma's polling fallbacks.
+    while True:
+        try:
+            reply = await asyncio.wait_for(bus.call(Message(destination=FRONTEND, path=OBJECT,
+                interface='org.freedesktop.portal.OpenURI', member='SchemeSupported',
+                flags=MessageFlag.NO_AUTOSTART, signature='sa{sv}', body=['https', {}])), timeout=2)
+        except TimeoutError:
+            outcome = 'timeout'
+            break
+        except (EOFError, OSError):
+            outcome = 'disconnected'
+            break
+        if reply.error_name not in ('org.freedesktop.DBus.Error.NameHasNoOwner',
+                                    'org.freedesktop.DBus.Error.ServiceUnknown'):
+            outcome = 'queried' if reply.message_type == MessageType.METHOD_RETURN else reply.error_name
+            break
+        await asyncio.sleep(.05)
+    settings.reload()
+    print(f'LUMA_PORTAL_MIME_PROBED {outcome}', flush=True)
+
+
 async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir,
-                *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False):
+                *, with_document_portal=False, with_file_manager=False, observe_portal_launches=False,
+                prime_mime_monitor=False):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
@@ -624,7 +649,7 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
     bus=await MessageBus(negotiate_unix_fd=True).connect()
     backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir,
                     with_document_portal=with_document_portal, with_file_manager=with_file_manager,
-                    observe_portal_launches=observe_portal_launches)
+                    observe_portal_launches=observe_portal_launches, prime_mime_monitor=prime_mime_monitor)
     bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
@@ -653,10 +678,20 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
             lockdown_task.cancel()
             raise RuntimeError('The Core lock subscription did not become ready') from None
     backend.record();print('LUMA_PORTAL_READY',flush=True)
+    settings_task = asyncio.create_task(start_settings_monitor(bus, backend.settings)) if prime_mime_monitor else None
     disconnected=asyncio.create_task(bus.wait_for_disconnect());stopping=asyncio.create_task(stopped.wait())
     try:
-        await asyncio.wait([disconnected,stopping],return_when=asyncio.FIRST_COMPLETED)
+        exit_tasks = {disconnected, stopping}
+        if settings_task:
+            done, _ = await asyncio.wait(exit_tasks | {settings_task}, return_when=asyncio.FIRST_COMPLETED)
+            if settings_task in done:
+                settings_task.result()
+        await asyncio.wait(exit_tasks,return_when=asyncio.FIRST_COMPLETED)
     finally:
+        if settings_task and not settings_task.done():
+            settings_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await settings_task
         backend.settings.close()
         if lockdown_task:
             lockdown_task.cancel()
@@ -686,6 +721,8 @@ def main():
                         help='serve the original portal frontend through FileManager1')
     parser.add_argument('--observe-portal-launches', action='store_true',
                         help='group windows started by the original portal frontend')
+    parser.add_argument('--prime-mime-monitor', action='store_true',
+                        help='query the original portal before starting the Luma Settings monitor')
     parser.add_argument('--screen-text', action='store_true')
     parser.add_argument('--screencast-fd', type=int)
     parser.add_argument('--screencast-dir', type=Path)
@@ -710,7 +747,8 @@ def main():
         asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
                           args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir,
                           with_document_portal=args.document_portal, with_file_manager=args.with_file_manager,
-                          observe_portal_launches=args.observe_portal_launches))
+                          observe_portal_launches=args.observe_portal_launches,
+                          prime_mime_monitor=args.prime_mime_monitor))
     finally:
         os.close(writer)
         os.close(reader)

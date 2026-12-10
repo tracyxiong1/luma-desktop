@@ -36,7 +36,7 @@ WATCH_MASK = IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVE | IN_CREATE | IN_DELETE | IN_D
 
 
 class PortalSettings:
-    def __init__(self, publish):
+    def __init__(self, publish, *, watch=True):
         self.loop = asyncio.get_running_loop()
         self.publish = publish
         self.source = json.loads(TOKENS_PATH.read_bytes())
@@ -53,7 +53,7 @@ class PortalSettings:
         self.libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
         self.libc.inotify_rm_watch.argtypes = (ctypes.c_int, ctypes.c_int)
         self.fd = None
-        self.reload()
+        self.reload(watch=watch)
 
     def bind(self):
         if self.retry is not None:
@@ -88,8 +88,9 @@ class PortalSettings:
             return
         self.reload()
 
-    def reload(self):
-        self.bind()
+    def reload(self, *, watch=True):
+        if watch:
+            self.bind()
         try:
             self.preference = read_preference(self.path, self.source)
         except (OSError, ValueError):

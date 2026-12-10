@@ -1443,9 +1443,6 @@ def launch_generation(parser, args, core_recovery=None):
             usage_state=env['XDG_STATE_HOME'] if args.with_usage_time else None,
             owned_processes=[process for process in (demo, gtk, gtk4, x11) if process is not None])
         worker_capability = None
-        application_model_worker = threading.Thread(target=application_service.serve,
-            args=(application_model_stop,), daemon=True, name='luma-applications')
-        application_model_worker.start()
         portal_backend=portal_frontend=portal_permission=None
         if args.with_portal:
             from portal_frontend import environment as portal_environment
@@ -1516,6 +1513,7 @@ def launch_generation(parser, args, core_recovery=None):
                  *(['--document-portal'] if args.with_document_portal else []),
                  *(['--with-file-manager'] if args.with_upstream_portal else []),
                  *(['--observe-portal-launches'] if modern_portal or args.with_upstream_portal else []),
+                 *(['--prime-mime-monitor'] if modern_portal else []),
                  *cast_arguments],
                 qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=backend_fds)
             wait_until(portal_backend.ready, children)
@@ -1523,6 +1521,14 @@ def launch_generation(parser, args, core_recovery=None):
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary), '--verbose'],
                 frontend_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)
             wait_until(portal_frontend.ready, children)
+            if modern_portal:
+                # Let GIO initialize before the Luma catalog claims its inotify instance.
+                wait_until(lambda: 'LUMA_PORTAL_MIME_PROBED' in portal_backend.log.read_text(errors='replace'),
+                           children, timeout=5)
+
+        application_model_worker = threading.Thread(target=application_service.serve,
+            args=(application_model_stop,), daemon=True, name='luma-applications')
+        application_model_worker.start()
 
         def portal_state():
             documents = (portal_documents.state() if portal_documents else
