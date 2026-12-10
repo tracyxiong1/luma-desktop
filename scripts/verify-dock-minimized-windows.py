@@ -214,7 +214,12 @@ def exercise(desk, preference, record, card_menu=False, cross_workspace=False, m
                 assert all(restored[key] == original[key] for key in
                            ('pid', 'window_generation', 'application', 'workspace', 'x', 'y', 'width', 'height'))
                 assert restored['visible'] == (original['workspace'] == desktop)
-            assert spaces()['active'] == desktop and window(other['id'])['active']
+            assert spaces()['active'] == desktop
+            dock_focus = desk.state()['dock_keyboard']
+            if dock_focus['active']:
+                assert dock_focus['return_window'] == other['id']
+                desk.send('key', 'Escape')
+            wait(lambda: window(other['id'])['active'], 'leaving the Dock returns to the original application')
             NOTES.note_state(desk.run, first, 'First dock draft', dirty=True)
             NOTES.note_state(desk.run, second, 'Second dock draft', dirty=True, slot=2)
             record('Restore All Windows preserves both original windows, their drafts and the current desktop focus',

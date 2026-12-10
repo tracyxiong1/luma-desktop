@@ -699,7 +699,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 [应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
 当前应用元数据 bind/unbind 仅由已注册 worker 的原连接维护；普通 control peer 不再具有写入权限。验证客户端应通过真实 Launcher/应用服务启动，详见[调用主体验证](docs/verification/2026-11-16-m1-metadata-subject.md)。部分历史准备脚本尚待迁移。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
-同一个应用实例打开多扇窗口时，可在 Dock 的窗口菜单选择 **Minimize All Windows**。窗口保留各自的桌面和原位置，可逐个还原。[批量最小化验收](docs/verification/2026-12-10-dock-minimize-application-435c5286.md)
+同一个应用实例打开多扇窗口时，可在 Dock 的窗口菜单选择 **Minimize All Windows**。有窗口最小化时，可逐个还原，或选择 **Restore All Windows** 一次还原。窗口回到各自的桌面和原位置，当前桌面保持不变。[批量最小化验收](docs/verification/2026-12-10-dock-minimize-application-435c5286.md) · [批量还原验收](docs/verification/2026-12-10-dock-restore-application-c57d4eea.md)
 在 **System Settings → Appearance** 打开 **Show minimized windows separately**，可在 Dock 应用条末端看到每扇最小化窗口的独立入口。点击或用方向键选中后按空格即可还原原窗口。右键点击缩略图，或选中后按 Shift+F10 或 Menu，可打开对应窗口的菜单。同一应用的窗口分布在多个桌面时，可用名称提示或读屏名称区分桌面，还原会切到该窗口所在桌面。设置默认关闭，并随会话配置保存。[独立最小化窗口验收](docs/verification/2026-12-07-m2-dock-card-workspaces-099b89c.md)
 
 独立入口在最小化窗口的缩略图旁显示应用图标。画面暂时不可用时，应用图标显示在缩略图框内。滚动停稳后预览随入口位置更新。刚最小化的窗口追加到缩略图区末端，可用 **End** 选中。Shell 重启后仍保留同一顺序。[Dock 缩略图顺序验收](docs/verification/2026-12-07-m2-dock-minimization-order-351ae4d.md)
