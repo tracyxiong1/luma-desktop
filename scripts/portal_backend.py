@@ -16,6 +16,7 @@ from portal_runtime import verify
 sys.path.insert(0,str(verify()))
 from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
+from application_content import current_identity
 import portal_settings
 import portal_screenshot
 import portal_screencast
@@ -216,6 +217,37 @@ class Backend:
         except (OSError, TimeoutError):
             pass
         return allowed if allowed and await self.document_owner() == owner else {}
+
+    async def application_choice_grants(self, app_id, filename):
+        """Identify readable exports that cover the stock Portal's host path."""
+        if not PATH_COMPONENT.fullmatch(app_id):
+            raise ValueError('Invalid requesting application')
+        path = Path(filename)
+        mount = Path(self.environment['XDG_RUNTIME_DIR'])/'doc'
+        async with asyncio.timeout(1):
+            owner = await self.document_owner()
+            if not owner:
+                raise ValueError('The document service is unavailable')
+            listed = await self.document_call(owner, 'List', app_id, 'a{say}')
+            if listed is None:
+                raise ValueError('The application document grants are unavailable')
+            grants = set()
+            for doc_id, raw in listed[0].items():
+                original = document_path(raw)
+                if original is None or not PATH_COMPONENT.fullmatch(doc_id) or not path.is_relative_to(original):
+                    continue
+                info = await self.document_call(owner, 'Info', doc_id, 'aya{sas}')
+                if info is None or info[0] != raw or 'read' not in info[1].get(app_id, ()):
+                    continue
+                scoped = mount/'by-app'/app_id/doc_id/original.name
+                selected = await asyncio.to_thread(document_hint, original, scoped,
+                                                   path.relative_to(original), 'current_file')
+                if selected is not None:
+                    snapshot = await asyncio.to_thread(Path(selected).lstat)
+                    grants.add((owner, doc_id, original, current_identity(snapshot)))
+            if await self.document_owner() != owner:
+                raise ValueError('The document service changed during the application choice')
+        return grants
 
     async def attach_x11_file_chooser(self, handle, parent, peer, chooser_pid):
         # The authenticated frontend builds this component itself from the bus

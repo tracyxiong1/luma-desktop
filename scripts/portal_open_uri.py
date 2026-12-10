@@ -380,6 +380,11 @@ class OpenURI:
         backend.active[handle] = value
         backend.record()
         try:
+            grants = set()
+            if local_path is not None and identity is None and app_id and backend.with_document_portal:
+                grants = await backend.application_choice_grants(app_id, local_path)
+            if value['cancelled']:
+                return Message.new_method_return(message, 'ua{sv}', [1, {}])
             initial = options.get('last_choice')
             request = dict(offer, uri=canonical, app_id=app_id, local_file=local_path is not None,
                            last_choice=initial.value if initial and initial.signature == 's' else '')
@@ -403,8 +408,10 @@ class OpenURI:
                     choice = submitted['choice']
                     if choice is None:
                         response = 1
-                    elif await backend.authorized(message) and not value['cancelled']:
-                        response, results = self.confirm_choice(message.sender, handle, submitted, value)
+                    else:
+                        grants_valid = not grants or grants <= await backend.application_choice_grants(app_id, local_path)
+                        if grants_valid and await backend.authorized(message) and not value['cancelled']:
+                            response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:
                 response = 1
         finally:

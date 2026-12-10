@@ -266,8 +266,10 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         await response(await request(document_mount if sandbox else source), 2)
         assert len(rows()) == (2 if sandbox else 3)
         record('directory descriptors are rejected by OpenFile without opening an application')
+        fd_error = ('org.freedesktop.portal.Error.InvalidArgument' if result['upstream_portal']
+                    else 'org.freedesktop.DBus.Error.InvalidArgs')
         await caller.call(frontend, target, openuri, 'OpenFile', 'sha{sv}', ['', 0, {}],
-                          error='org.freedesktop.DBus.Error.InvalidArgs')
+                          error=fd_error)
         record('passing a handle without an attached descriptor returns a D-Bus error')
 
         lock_target = source/'lock.luma-file'
