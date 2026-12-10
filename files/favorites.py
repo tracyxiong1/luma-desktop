@@ -2,8 +2,9 @@
 import fcntl
 import os
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
+from preference_watch import PreferenceWatch
 from profile_record import read_private_json, write_private_json
 from tab_session import MAX_PATH_BYTES
 
@@ -26,20 +27,18 @@ class Favorites(QObject):
         self.path = path
         self.paths = ()
         self.warning = ''
-        self.watcher = QFileSystemWatcher(self)
         self.reload_timer = QTimer(self, singleShot=True, interval=50)
         self.reload_timer.timeout.connect(self.reload)
-        self.watcher.fileChanged.connect(self.schedule_reload)
-        self.watcher.directoryChanged.connect(self.schedule_reload)
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError:
             self.warning = 'The favorites folder could not be opened.'
         else:
-            self.watcher.addPath(str(path.parent))
+            self.watcher = PreferenceWatch(self, self.path, watch_file=True)
+            self.watcher.changed.connect(self.schedule_reload)
             self.reload()
 
-    def schedule_reload(self, _path):
+    def schedule_reload(self):
         if not self.reload_timer.isActive():
             self.reload_timer.start()
 
@@ -58,9 +57,6 @@ class Favorites(QObject):
         return tuple(paths)
 
     def reload(self):
-        filename = str(self.path)
-        if filename not in self.watcher.files() and self.path.is_file():
-            self.watcher.addPath(filename)
         try:
             self.publish(self.read())
         except (OSError, ValueError, RecursionError):

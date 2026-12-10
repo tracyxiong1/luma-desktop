@@ -9,13 +9,14 @@ from pathlib import Path
 import tempfile
 import time
 
-from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
+from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
                                     MENU_BAR_AUTO_HIDE_MODES, MODES, TITLE_BAR_DOUBLE_CLICK_ACTIONS, TOKENS_PATH,
                                     WALLPAPER_CLICK_MODES, Preferences, hot_corner_document,
                                     palette_colors, preference_path, read_preference, seconds_until_local_minute, valid_schedule)
+from preference_watch import PreferenceWatch
 from typography import configure
 from window_material import WindowMaterial
 
@@ -50,8 +51,8 @@ class Appearance(QObject):
         self.clock.setSingleShot(True)
         self.clock.setTimerType(Qt.TimerType.PreciseTimer)
         self.clock.timeout.connect(self.refresh_schedule)
-        self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
-        self.watcher.directoryChanged.connect(self.reload)
+        self.watcher = PreferenceWatch(self, self.path)
+        self.watcher.changed.connect(self.reload)
         self.reload()
 
     @Property(str, notify=changed)

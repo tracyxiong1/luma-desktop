@@ -7,9 +7,10 @@ import stat
 import sys
 import tempfile
 
-from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QObject, Property, QProcess, QTimer, QUrl, Signal, Slot
 
 from application_content import current_identity
+from preference_watch import PreferenceWatch
 from profile_record import read_private_json, write_private_json
 from wallpaper_import import MAX_BYTES
 
@@ -37,8 +38,8 @@ class Wallpaper(QObject):
         self.fit = DEFAULT_FIT
         self.identity = None
         self.url = QUrl()
-        self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
-        self.watcher.directoryChanged.connect(self.reload)
+        self.watcher = PreferenceWatch(self, self.path)
+        self.watcher.changed.connect(self.reload)
         self.timer = QTimer(self, interval=12000, singleShot=True)
         self.timer.timeout.connect(self.timeout)
         self.reload()

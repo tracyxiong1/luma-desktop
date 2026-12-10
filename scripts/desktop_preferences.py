@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import stat
 
-from PySide6.QtCore import QFileSystemWatcher, QIODevice, QObject, Property, QSaveFile, Signal, Slot
+from PySide6.QtCore import QIODevice, QObject, Property, QSaveFile, Signal, Slot
+
+from preference_watch import PreferenceWatch
 
 
 class DesktopVisibilityPreference(QObject):
@@ -16,8 +18,8 @@ class DesktopVisibilityPreference(QObject):
         self.editable = editable
         self.enabled = False
         self.error = ''
-        self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
-        self.watcher.directoryChanged.connect(self.reload)
+        self.watcher = PreferenceWatch(self, self.path)
+        self.watcher.changed.connect(self.reload)
         self.reload()
 
     @Property(bool, notify=changed)

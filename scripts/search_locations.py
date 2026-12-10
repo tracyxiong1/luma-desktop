@@ -1,10 +1,10 @@
 """Expose the shared search preferences to Settings and the Launcher."""
 import json
 import secrets
-import stat
 
-from PySide6.QtCore import QFileSystemWatcher, QIODevice, QObject, Property, QSaveFile, Signal, Slot
+from PySide6.QtCore import QIODevice, QObject, Property, QSaveFile, Signal, Slot
 
+from preference_watch import PreferenceWatch
 from search_preferences import (LOCATIONS, SearchPreferences, discard_cache, preference_lock,
                                 preferences_path, read_preferences)
 
@@ -21,9 +21,8 @@ class SearchLocations(QObject):
         self.editable = editable
         self.preference = SearchPreferences(())
         self.error = ''
-        self.watcher = QFileSystemWatcher([str(self.path.parent)], self)
-        self.watcher.directoryChanged.connect(self.reload)
-        self.watcher.fileChanged.connect(self.reload)
+        self.watcher = PreferenceWatch(self, self.path, watch_file=True)
+        self.watcher.changed.connect(self.reload)
         self.reload()
 
     @property
@@ -48,12 +47,6 @@ class SearchLocations(QObject):
             self.changed.emit()
 
     def reload(self):
-        path = str(self.path)
-        try:
-            if path not in self.watcher.files() and stat.S_ISREG(self.path.lstat().st_mode):
-                self.watcher.addPath(path)
-        except OSError:
-            pass
         try:
             preference = read_preferences(self.path)
         except (OSError, ValueError):
