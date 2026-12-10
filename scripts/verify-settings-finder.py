@@ -11,7 +11,8 @@ import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import path_identity, wait
+from releasectl import Releases
+from validation import path_identity, upstream_qt_mappings, wait
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
@@ -132,7 +133,7 @@ def exercise_file_types(desk, orca, record):
     record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching types.'))
 
 
-def exercise(desk, args, record, orca):
+def exercise(desk, args, record, orca, qt_libraries=None):
     run, session = desk.run, desk.session
     if desk.remote:
         resize = desk.remote.configure_output(640, 480, 1.25)
@@ -141,6 +142,9 @@ def exercise(desk, args, record, orca):
     assert resize['status'] == 'accepted'
     wait(lambda: desk.state()['outputs'][0]['configuration_id'] == resize['configuration_id'], 'narrow fractional output')
     window = desk.open_app('System Settings', APP_ID)
+    if args.expect_stock_qt:
+        record('Settings maps wheel Qt Gui, Wayland client and xdg-shell',
+               mappings=upstream_qt_mappings(window['pid'], qt_libraries))
 
     def view():
         return SESSION['read'](run / 'display-settings.json').get('ui', {})
@@ -387,6 +391,7 @@ def main():
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
     parser.add_argument('--orca-runtime', type=Path, help='verify actual Orca speech in the isolated session')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--expect-stock-qt', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -398,16 +403,22 @@ def main():
                ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
                ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',
+               ROOT/'scripts/atspi_announcements.py', ROOT/'scripts/validation.py', ROOT/'scripts/run-session.py',
                ROOT/'tests/clients/atspi_probe.py']
     result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
                   orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
     product, bundle, launch = ROOT, None, SESSION['launch']
+    qt_libraries = None
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
-        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
-    result['product_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256((product/p.relative_to(ROOT)).read_bytes()).hexdigest()
-                                for p in sources if p.parent == ROOT/'settings'}
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+        if args.expect_stock_qt:
+            qt_libraries, = product.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+    product_sources = [p.relative_to(ROOT) for p in sources if p.parent == ROOT/'settings']
+    if args.expect_stock_qt:
+        product_sources.extend(Path(p) for p in ('scripts/atspi_announcements.py', 'scripts/run-session.py'))
+    result['product_sha256'] = {str(p): hashlib.sha256((product/p).read_bytes()).hexdigest() for p in product_sources}
 
     def record(name, **detail):
         result['checks'].append(dict(name=name, **detail))
@@ -429,13 +440,17 @@ def main():
                     stack.callback(remote.close, control)
                 orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), args, record, orca)
+                    exercise(SESSION['Desktop'](run, session, control, remote), args, record, orca, qt_libraries)
                 finally:
                     if orca:
                         result['orca_cleanup'] = orca.close()
                 assert not orca or result['orca_cleanup']
         assert process.returncode == 0 and [path_identity(path) for path in refs] == identities
         record('private session cleans up and preserves the reference display')
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            result['sealed_after_run'] = Releases(Path(store)).validate(name) == (product, bundle)
+            assert result['sealed_after_run']
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error) or repr(error)

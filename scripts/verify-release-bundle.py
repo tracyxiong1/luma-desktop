@@ -15,7 +15,7 @@ import tempfile
 
 from control_client import ControlClient
 from releasectl import PYTHON_EXCLUSIONS, STAGE_LEASE, STAGE_PREFIX, stage_identity
-from validation import path_identity, wait
+from validation import path_identity, upstream_qt_mappings, wait
 from validation_dock import activate_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +126,11 @@ def verify_qt(pid, root, command):
     assert args[0] == os.fsencode(root/'.local/venv/bin/python'), args[:2]
     assert (directory/'cwd').resolve() == root or Path(os.fsdecode(args[1])).is_absolute()
     assert (root/Path(os.fsdecode(args[1]))).resolve() == root/command
+    environment = (directory/'environ').read_bytes().split(b'\0')
+    if command == 'settings/main.py' and not any(value.startswith(b'LUMA_QT_GUI_LIBRARY=') for value in environment):
+        libraries, = root.glob('.local/venv/lib/python*/site-packages/PySide6/Qt/lib')
+        upstream_qt_mappings(pid, libraries)
+        return
     maps = (directory/'maps').read_text()
     assert any(str(root/'.local/qt-wayland/lib/libQt6Gui.so') in row for row in maps.splitlines())
     assert any(str(root/'.local/qt-wayland/lib/libQt6WaylandClient.so') in row for row in maps.splitlines())

@@ -1329,12 +1329,7 @@ def launch_generation(parser, args, core_recovery=None):
             notes_command,
             visible=True, app_ids=["org.luma.Probe"], keywords=['text editor', '笔记', 'biji'],
             icon=ROOT/'ui/icons/notes.png')
-        settings_command = ['/usr/bin/env', *[
-            key + '=' + qt_base_environment[key]
-            for key in ('LD_LIBRARY_PATH', 'LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
-                        'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256')
-            if key in qt_base_environment
-        ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
+        settings_command = ['/usr/bin/env', 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
             'LUMA_USAGE_TIME=' + ('1' if args.with_usage_time else '0'),
             'LUMA_SCREEN_READER=' + ('1' if reader_runtime else '0'),

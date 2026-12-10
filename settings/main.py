@@ -8,11 +8,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.append(str(ROOT / 'shell'))
-from qt_runtime import preload_python_gui
-
-preload_python_gui()
 
 from appearance import Appearance
+from atspi_announcements import AnnouncementListeners
 from control_frames import ControlFrames
 from default_applications import DefaultApplications
 from output_observer import show_window_with_work_area
@@ -70,6 +68,7 @@ class Displays(QObject):
 
     def __init__(self):
         super().__init__()
+        self.announcement_listeners = AnnouncementListeners(self)
         self.socket = QLocalSocket(self)
         self.socket.connected.connect(self.hello)
         self.socket.readyRead.connect(self.receive)
@@ -521,7 +520,7 @@ class Displays(QObject):
 
     @Slot(result=bool)
     def hasAnnouncementListener(self):
-        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+        return self.announcement_listeners.available
 
     @Slot(QObject, bool)
     def setReverseScrolling(self, window, reversed):
@@ -600,6 +599,7 @@ def main():
     try:
         return app.exec()
     finally:
+        displays.announcement_listeners.close()
         displays.keyboard.close()
         usage.close()
         displays.wallpapers.close()
