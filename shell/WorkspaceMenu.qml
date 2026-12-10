@@ -207,7 +207,9 @@ Popup {
     property string openingOverviewRevision: ""
     property string openingWindow: ""
     property string openingDesktop: ""
-    property bool editingName: false
+    property string renameTarget: ""
+    property Item renameOrigin: null
+    readonly property bool editingName: renameTarget.length > 0
     readonly property bool currentOpening: visible && openingRevision === bridge.workspaces.revision
     property string pendingAction: ""
     property string actionError: ""
@@ -252,21 +254,25 @@ Popup {
         openingOverviewRevision = ""
         openingWindow = ""
         openingDesktop = ""
-        editingName = false
+        renameTarget = ""
+        renameOrigin = null
         renameField.clear()
         pointerGestureActive = false
     }
-    function startRename() {
-        const entry = (bridge.workspaces.entries || []).find(item => item.id === openingDesktop)
-        if (!currentOpening || !entry) return
+    function startRename(destination, origin) {
+        const entry = (bridge.workspaces.entries || []).find(item => item.id === destination)
+        if (!currentOpening || pendingAction.length || editingName || !entry) return
         renameField.text = entry.name
-        editingName = true
+        renameOrigin = origin
+        renameTarget = entry.id
         renameField.forceActiveFocus(Qt.TabFocusReason)
         renameField.selectAll()
     }
     function cancelRename() {
-        editingName = false
-        renameEntry.forceActiveFocus(Qt.TabFocusReason)
+        const origin = renameOrigin || renameEntry
+        renameTarget = ""
+        renameOrigin = null
+        origin.forceActiveFocus(Qt.TabFocusReason)
     }
     function revealFocus() {
         if (!visible || !focusedItem) return
@@ -364,6 +370,11 @@ Popup {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
             if (menu.handleMenuKey(event)) return
+            if (operation === "switch" && event.key === Qt.Key_F2 && event.modifiers === Qt.NoModifier) {
+                event.accepted = true
+                if (!event.isAutoRepeat) menu.startRename(destination, desktopAction)
+                return
+            }
             event.accepted = menu.isConfirmKey(event.key)
             if (event.accepted && enabled && !event.isAutoRepeat && !handle.length) begin(event.key)
         }
@@ -426,7 +437,7 @@ Popup {
                     text: qsTr("Rename Current Desktop…")
                     operation: "edit_desktop_name"
                     visible: !menu.editingName
-                    localAction: () => menu.startRename()
+                    localAction: () => menu.startRename(menu.openingDesktop, renameEntry)
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -435,7 +446,7 @@ Popup {
                         id: renameField
                         Layout.fillWidth: true
                         maximumLength: 128
-                        placeholderText: qsTr("Desktop %1").arg(menu.openingDesktop)
+                        placeholderText: qsTr("Desktop %1").arg(menu.renameTarget)
                         Accessible.name: qsTr("Desktop name")
                         Accessible.description: qsTr("Clear the name to use the default")
                         onActiveFocusChanged: {
@@ -458,9 +469,9 @@ Popup {
                             id: renameSave
                             text: qsTr("Save Name")
                             operation: "rename"
-                            destination: menu.openingDesktop
+                            destination: menu.renameTarget
                             workspaceName: renameField.text
-                            enabled: menu.currentOpening && !menu.pendingAction.length
+                            enabled: menu.currentOpening && menu.editingName && !menu.pendingAction.length
                                 && Array.from(renameField.text).length <= 64
                         }
                         DesktopAction {
@@ -503,6 +514,7 @@ Popup {
                             text: (workspaceInfo.active ? "✓  " : "") + workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
                             Accessible.name: "Switch to " + workspaceInfo.name
+                            Accessible.description: qsTr("Press F2 to rename this desktop")
                         }
                         DesktopAction {
                             text: "Send window here"; operation: "move"; destination: workspaceTarget

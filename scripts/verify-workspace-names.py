@@ -46,9 +46,9 @@ def choose(desk, name):
     wait(lambda: not menu(desk)['visible'], 'the original desktop menu action closes its menu')
 
 
-def start_rename(desk, text):
-    focus_action(desk, 'Rename Current Desktop…')
-    desk.send('key', 'Return')
+def start_rename(desk, text, *, row=None):
+    focus_action(desk, row or 'Rename Current Desktop…')
+    desk.send('key', 'F2' if row else 'Return')
     wait(lambda: menu(desk)['focused_action'] == 'Desktop name', 'the actual desktop name editor is focused')
     desk.send('key', 'ctrl+a')
     if text:
@@ -76,6 +76,8 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--rollback-bundle', help='old bundle in the same store to reopen the profile')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--background-shortcut', action='store_true',
+                        help='also rename an inactive desktop from its focused row')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='workspace-names-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -100,10 +102,40 @@ def main():
         RECOVERY['focused'](desk, original, 1)
         desk.send('type', '--clearmodifiers', '--', 'Original notes draft')
         initial_layout = topology.read_bytes()
+        if args.background_shortcut:
+            start_rename(desk, 'Discard background draft', row='Switch to Desktop 2')
+            desk.send('key', 'Escape')
+            wait(lambda: menu(desk)['focused_action'] == 'Switch to Desktop 2', 'Escape returns to the original row')
+            assert names(desk)['2'] == 'Desktop 2' and not names_path.exists()
+            desk.send('key', 'Escape')
+            wait(lambda: not menu(desk)['visible'], 'Escape closes the desktop menu')
+
+            start_rename(desk, 'Review queue', row='Switch to Desktop 2')
+            desk.send('key', 'Return')
+            wait(lambda: not menu(desk)['visible'] and names(desk)['2'] == 'Review queue',
+                 'the inactive desktop takes the edited name')
+            names_saved(desk, names_path, {'2': 'Review queue'})
+            assert desk.state()['workspaces']['active'] == '1' and topology.read_bytes() == initial_layout
+            RECOVERY['focused'](desk, original, 1)
+            NOTES.note_state(desk.run, original, 'Original notes draft', dirty=True)
+            record('F2 renames the focused inactive desktop without switching desks or moving the window')
+
+            start_rename(desk, '', row='Switch to Review queue')
+            desk.send('key', 'Return')
+            wait(lambda: not menu(desk)['visible'] and names(desk)['2'] == 'Desktop 2',
+                 'clearing the name restores the inactive desktop label')
+            names_saved(desk, names_path, {})
+            assert desk.state()['workspaces']['active'] == '1' and topology.read_bytes() == initial_layout
+            record('Escape returns to the originating row and clearing the background label keeps the active desktop')
+
         start_rename(desk, 'Discard this name')
         desk.send('key', 'Escape')
         wait(lambda: menu(desk)['focused_action'] == 'Rename Current Desktop…', 'Escape returns to Rename')
-        assert names(desk)['1'] == 'Desktop 1' and not names_path.exists()
+        assert names(desk)['1'] == 'Desktop 1'
+        if args.background_shortcut:
+            names_saved(desk, names_path, {})
+        else:
+            assert not names_path.exists()
         desk.send('key', 'Escape')
         wait(lambda: not menu(desk)['visible'], 'Escape closes the real menu')
         rename(desk, 'Development', 'Development')
