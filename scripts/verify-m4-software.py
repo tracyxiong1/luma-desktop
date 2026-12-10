@@ -54,12 +54,12 @@ def case_lanes(firefox, native_firefox, chromium, orca):
     )
     sound = (
         ('chromium-audio', 'verify-remote-audio.py', ()),
-        ('firefox-audio', 'verify-remote-audio.py', (*orca, *firefox, '--graphics-fault')),
         ('chromium-microphone', 'verify-remote-microphone.py', (
             '--shape-desktop', '--shared-link', '--bits-per-second', '2000000', '--expect-bandwidth')),
         ('firefox-microphone', 'verify-remote-microphone.py', native_firefox),
     )
-    return display, recovery, clipboard, files, sound
+    screen_reader = (('firefox-audio', 'verify-remote-audio.py', (*orca, *firefox, '--graphics-fault')),)
+    return display, recovery, clipboard, files, sound, screen_reader
 
 
 def latency_result(observed, manifest, loss):
@@ -204,11 +204,13 @@ def main():
             report = Path(tempfile.mkdtemp(prefix='m4-software-', dir=verification))
         print(report, flush=True)
         chromium = ('--chromium-executable', str(product/CHROMIUM_RUNTIME/'chrome')) if 'chromium' in manifest else ()
-        lanes = [[case for case in lane if case[0] in selected]
-                 for lane in case_lanes(firefox, native_firefox, chromium, orca)]
+        *parallel, screen_reader = case_lanes(firefox, native_firefox, chromium, orca)
+        lanes = [[case for case in lane if case[0] in selected] for lane in parallel]
         with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
             jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in lanes if lane]
             cases = [case for job in jobs for case in job.result()]
+        # Keep the speech and waveform checks clear of concurrent functional cases.
+        cases.extend(run_bundle_cases(report, bundle, [case for case in screen_reader if case[0] in selected]))
         latency = [measurement for loss in losses for measurement in measure_links(report, bundle, firefox, manifest, loss)]
         seal_error = None
         try:
