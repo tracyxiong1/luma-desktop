@@ -81,6 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
     parser.add_argument('--report', type=Path, help='new directory for the summary and individual verifier logs')
+    parser.add_argument('--jobs', type=int, help='limit the number of matrix lanes running concurrently')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
                         help='use the prepared Flatpak installation for the document chooser and sandbox OpenURI checks')
     parser.add_argument('--overview-regressions', action='store_true',
@@ -89,6 +90,8 @@ def main():
                         help='run a named check on the sealed bundle; repeat to select multiple checks')
     parser.epilog = 'Available checks: ' + ', '.join(names)
     args = parser.parse_args()
+    if args.jobs is not None and args.jobs < 1:
+        parser.error('--jobs must be positive')
     lanes = case_lanes(args.flatpak_fixture.resolve(strict=True) if args.flatpak_fixture else None)
 
     overview_names = {case[0] for case in overview}
@@ -98,6 +101,7 @@ def main():
     idle_cases = [case for case in IDLE_CASES if case[0] in selected]
     selected_lanes = [[case for case in lane if case[0] in selected] for lane in (*lanes, overview)]
     selected_lanes = [lane for lane in selected_lanes if lane]
+    jobs_limit = min(args.jobs, len(selected_lanes)) if args.jobs is not None else len(selected_lanes)
 
     store, name = args.installed_bundle
     releases = Releases(Path(store))
@@ -114,7 +118,7 @@ def main():
         # Measure idle processes while no other matrix lanes are running.
         cases = run_bundle_cases(report, bundle, idle_cases)
         if selected_lanes:
-            with ThreadPoolExecutor(max_workers=len(selected_lanes)) as pool:
+            with ThreadPoolExecutor(max_workers=jobs_limit) as pool:
                 jobs = [pool.submit(run_bundle_cases, report, bundle, lane) for lane in selected_lanes]
                 cases.extend(result for job in jobs for result in job.result())
         seal_error = None
@@ -126,7 +130,7 @@ def main():
     passed = sealed and all(case['exit_code'] == 0 for case in cases)
     scope = 'M2 software matrix' if complete_matrix else 'M2 selected software checks'
     result = dict(passed=passed, scope=scope, complete_matrix=complete_matrix,
-                  overview_regressions=args.overview_regressions, bundle=manifest,
+                  overview_regressions=args.overview_regressions, parallel_lanes=jobs_limit, bundle=manifest,
                   cases=cases, sealed_after_run=sealed)
     if seal_error:
         result['seal_error'] = seal_error
