@@ -360,10 +360,16 @@ class DesktopEntry:
         if self.directory and (not Path(self.directory).is_absolute() or not Path(self.directory).is_dir()):
             raise EntryError('Application working directory is unavailable')
         if self.terminal:
-            terminal = find_executable('foot', environment)
-            if terminal is None:
-                raise EntryError('This application requires the foot Wayland terminal')
-            argv = [terminal, '--app-id='+self.desktop_id.removesuffix('.desktop'),
+            if environment.get('LUMA_TERMINAL_BACKEND') == 'vte':
+                from terminal_session import vte_command
+
+                terminal = vte_command(environment)
+            else:
+                executable = find_executable('foot', environment)
+                if executable is None:
+                    raise EntryError('This application requires the foot Wayland terminal')
+                terminal = [executable]
+            argv = [*terminal, '--app-id='+self.desktop_id.removesuffix('.desktop'),
                     '--title='+self.name, '--', *argv]
         return argv
 

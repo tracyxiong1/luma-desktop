@@ -47,8 +47,11 @@ def configure(terminal, settings):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--working-directory')
+    parser.add_argument('--app-id', default=APP_ID)
+    parser.add_argument('--title', default='Luma Terminal')
+    parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    GLib.set_prgname(APP_ID)
+    GLib.set_prgname(args.app_id)
     settings = ConfigParser(interpolation=None)
     config = Path(GLib.get_user_config_dir())/'foot/foot.ini'
     settings.read(Path(__file__).resolve().parents[1]/'ui/foot/foot.ini', encoding='utf-8')
@@ -56,7 +59,7 @@ def main():
     settings['main']['font'] = 'DejaVu Sans Mono:size=11'
     settings.read(config, encoding='utf-8')
 
-    window = Gtk.Window(title='Luma Terminal')
+    window = Gtk.Window(title=args.title)
     terminal = Vte.Terminal()
     columns, rows = configure(terminal, settings)
     window.add(terminal)
@@ -67,7 +70,9 @@ def main():
     padding = terminal.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
     window.set_default_size(columns * terminal.get_char_width() + padding.left + padding.right,
                             rows * terminal.get_char_height() + padding.top + padding.bottom)
-    shell = os.environ.get('SHELL') or GLib.get_user_shell()
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command:
+        command = [os.environ.get('SHELL') or GLib.get_user_shell()]
     status = 0
 
     def shell_exited(_terminal, wait_status):
@@ -80,7 +85,7 @@ def main():
     terminal.connect('child-exited', shell_exited)
     try:
         # An omitted directory inherits the directory held by the Files launch gate.
-        spawned, _ = terminal.spawn_sync(Vte.PtyFlags.DEFAULT, args.working_directory, [shell],
+        spawned, _ = terminal.spawn_sync(Vte.PtyFlags.DEFAULT, args.working_directory, command,
                                         None, GLib.SpawnFlags.SEARCH_PATH, None, None, None)
     except GLib.Error as error:
         print(f'Could not start the shell: {error.message}', file=sys.stderr)

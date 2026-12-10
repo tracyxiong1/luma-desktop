@@ -13,6 +13,7 @@ from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from releasectl import Releases
+from terminal_session import VTE_LIBRARY
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -27,7 +28,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, cwd, foot, record):
+def exercise(desk, cwd, artifact, backend, record):
     run = desk.run
     launched = run/'application-service-state.json'
     shell = run/'shell-state.json'
@@ -72,18 +73,18 @@ def exercise(desk, cwd, foot, record):
     assert state['parent'] == original['pid'] and state['pid'] != original['pid']
     assert state['argv'] == ARGUMENTS and state['cwd'] == str(cwd)
     assert len(set(state['tty'])) == 1 and state['tty'][0].startswith('/dev/pts/')
-    assert state['term'] == 'foot' and all(value > 0 for value in state['terminal_size'])
-    # The private wrapper invokes the ELF loader, which appears as /proc/PID/exe.
-    foot = foot.resolve(strict=True)
-    foot_stat = foot.stat()
-    device = os.major(foot_stat.st_dev), os.minor(foot_stat.st_dev)
+    assert state['term'] == ('xterm-256color' if backend == 'vte' else 'foot')
+    assert all(value > 0 for value in state['terminal_size'])
+    artifact = artifact.resolve(strict=True)
+    info = artifact.stat()
+    device = os.major(info.st_dev), os.minor(info.st_dev)
     maps = Path(f'/proc/{original["pid"]}/maps').read_text().splitlines()
-    assert any(len(mapping) == 6 and mapping[1] == 'r-xp' and mapping[5] == str(foot)
+    assert any(len(mapping) == 6 and mapping[1] == 'r-xp' and mapping[5] == str(artifact)
                and tuple(int(part, 16) for part in mapping[3].split(':')) == device
-               and int(mapping[4]) == foot_stat.st_ino
+               and int(mapping[4]) == info.st_ino
                for line in maps if (mapping := line.split(maxsplit=5)))
-    record('the locked native foot window belongs to the original desktop ID and runs exact argv and Path on a real PTY',
-           window=window['id'], child=state, foot_sha256=hashlib.sha256(foot.read_bytes()).hexdigest())
+    record(f'the locked {backend} terminal runs the original desktop ID, argv and Path on a real PTY',
+           window=window['id'], child=state, runtime_sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())
     enter('native or remote input')
     wait(lambda: probe(original).get('lines') == ['native or remote input'], 'real input reaches the terminal program')
     record('actual keyboard input reaches the original PTY foreground process')
@@ -153,12 +154,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--terminal-backend', choices=('foot', 'vte'))
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, helpers.launch
     if args.installed_bundle:
         store, name = args.installed_bundle
         product, bundle, launch = helpers.installed_launch(store, name)
-    foot = product/'.local/terminal/usr/bin/foot'
+    flags = ('--terminal-backend', args.terminal_backend) if args.terminal_backend else ()
     base = ROOT/'.local/verification'/f'terminal-launcher-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, cwd = base/'home', base/'session', base/'Project 路径'
     home.mkdir(parents=True, mode=0o700)
@@ -176,6 +178,10 @@ def main():
         'scripts/validation_remote.py', 'scripts/verify-remote-input-integration.py',
         'tests/clients/terminal_probe.py',
     ))
+    for relative in ('scripts/luma-terminal.py', 'scripts/terminal_session.py',
+                     'dependencies/terminal-vte-packages.sha256'):
+        if (product/relative).is_file():
+            source_files[relative] = product/relative
     if bundle:
         source_files['scripts/verify-release-bundle.py'] = ROOT/'scripts/verify-release-bundle.py'
     sources = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()}
@@ -189,9 +195,14 @@ def main():
         print(name, flush=True)
 
     try:
-        assert (product/'.local/terminal/bin/foot').is_file() and foot.is_file(), 'The private foot runtime is missing'
         with launch(run, home, None, remote=args.remote_input, demo=False,
+                    extra_args=flags,
                     extra_env={'XDG_DATA_DIRS': str(base/'empty-system-entries')}) as (proc, session):
+            backend = session.get('terminal_backend', 'foot')
+            if args.terminal_backend:
+                assert backend == args.terminal_backend
+            result['terminal_backend'] = backend
+            artifact = product/(VTE_LIBRARY if backend == 'vte' else '.local/terminal/usr/bin/foot')
             result['qt_build'] = session['qt_build']
             result['running_core_sha256'] = hashlib.sha256(Path(f'/proc/{session["compositor_pid"]}/exe').read_bytes()).hexdigest()
             assert result['running_core_sha256'] == session['compositor_build']['sha256']
@@ -203,7 +214,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    running = exercise(helpers.Desktop(run, session, control, remote), cwd, foot, record)
+                    running = exercise(helpers.Desktop(run, session, control, remote), cwd, artifact, backend, record)
                 finally:
                     if remote:
                         remote.close(control)

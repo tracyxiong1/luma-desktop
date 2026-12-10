@@ -682,6 +682,7 @@ def launch_generation(parser, args, core_recovery=None):
     if cast_runtime is not None:
         cast_directory.mkdir(mode=0o700)
     env = os.environ.copy()
+    env['LUMA_TERMINAL_BACKEND'] = args.terminal_backend
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
@@ -1845,6 +1846,7 @@ def launch_generation(parser, args, core_recovery=None):
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
                     "stock_ime": args.stock_ime,
+                    "terminal_backend": args.terminal_backend,
                     "ime_backports_root": str(ime_backports_root) if ime_backports_root else None,
                     "screen_reader": reader_state,
                     **portal_state(),

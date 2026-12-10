@@ -20,6 +20,26 @@ VTE_HASHES = (
 )
 
 
+def vte_command(environment):
+    compat = ROOT/'.local/compat/usr'
+    library = ROOT/VTE_LIBRARY.parent
+    compat_library = compat/'lib/x86_64-linux-gnu'
+    library_search = [str(library), str(compat_library)]
+    if inherited := environment.get('LD_LIBRARY_PATH'):
+        library_search.append(inherited)
+    data_dirs = (environment.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(os.pathsep)
+    if '/usr/share' not in data_dirs:
+        data_dirs.append('/usr/share')
+    return [
+        '/usr/bin/env', 'GDK_BACKEND=wayland',
+        'XDG_DATA_DIRS=' + os.pathsep.join(data_dirs),
+        'LD_LIBRARY_PATH=' + os.pathsep.join(library_search),
+        f'GI_TYPELIB_PATH={library/"girepository-1.0"}:{compat_library/"girepository-1.0"}',
+        f'PYTHONPATH={compat/"lib/python3/dist-packages"}',
+        '/usr/bin/python3', '-B', str(ROOT/'scripts/luma-terminal.py'),
+    ]
+
+
 def verify_vte_terminal(root=ROOT):
     lock = root/VTE_PACKAGES
     installed = root/VTE_RUNTIME/'packages.sha256'
@@ -37,34 +57,17 @@ def verify_vte_terminal(root=ROOT):
 
 
 def install_terminal(run, environment, *, backend='foot'):
-    command = ['/usr/bin/env']
     if backend == 'vte':
         executable = '/usr/bin/python3'
-        compat = ROOT/'.local/compat/usr'
-        target_lib = ROOT/VTE_LIBRARY.parent
-        compat_lib = compat/'lib/x86_64-linux-gnu'
-        library_search = [str(target_lib), str(compat_lib)]
-        if inherited := environment.get('LD_LIBRARY_PATH'):
-            library_search.append(inherited)
-        data_dirs = (environment.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(os.pathsep)
-        if '/usr/share' not in data_dirs:
-            data_dirs.append('/usr/share')
-        command.extend([
-            'GDK_BACKEND=wayland',
-            'XDG_DATA_DIRS=' + os.pathsep.join(data_dirs),
-            'LD_LIBRARY_PATH=' + os.pathsep.join(library_search),
-            f'GI_TYPELIB_PATH={target_lib/"girepository-1.0"}:{compat_lib/"girepository-1.0"}',
-            f'PYTHONPATH={compat/"lib/python3/dist-packages"}',
-        ])
-        program = [executable, '-B', ROOT/'scripts/luma-terminal.py']
+        command = vte_command(environment)
     else:
         executable = str(PATCHED_FOOT) if os.access(PATCHED_FOOT, os.X_OK) else shutil.which(
             'foot', path=environment.get('PATH', os.defpath))
         if not executable:
             return
         roots = environment.get('XDG_CONFIG_DIRS') or '/etc/xdg'
-        command.append(f'XDG_CONFIG_DIRS={ROOT / "ui"}:{roots}')
-        program = [executable, '--app-id='+APP_ID, '--title=Luma Terminal']
+        command = ['/usr/bin/env', f'XDG_CONFIG_DIRS={ROOT / "ui"}:{roots}',
+                   executable, '--app-id='+APP_ID, '--title=Luma Terminal']
     if not environment.get('FONTCONFIG_FILE'):
         fontconfig = ET.Element('fontconfig')
         font_root = Path(environment['LUMA_FONT_PROFILE'])
@@ -75,9 +78,9 @@ def install_terminal(run, environment, *, backend='foot'):
         config = run / 'terminal-fonts.conf'
         config.write_bytes(b'<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n'
                            + ET.tostring(fontconfig, encoding='UTF-8') + b'\n')
-        command.append(f'FONTCONFIG_FILE={config}')
+        command.insert(1, f'FONTCONFIG_FILE={config}')
     home = Path(environment.get('HOME') or Path.home())
-    command += [*program, f'--working-directory={home}']
+    command.append(f'--working-directory={home}')
     install_fixture_entry(environment['XDG_DATA_HOME'], APP_ID+'.desktop', 'Luma Terminal',
                           command, visible=True, keywords=('command line', 'shell', '终端', 'zhongduan'),
                           try_exec=executable, icon=ROOT/'ui/icons/terminal.png',
