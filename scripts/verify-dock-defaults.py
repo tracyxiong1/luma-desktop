@@ -76,7 +76,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         assert button['in_view'], button
         return row['id'], button['geometry']
 
-    dock = wait(panel, 'mapped Dock')
+    def settled_panel(count):
+        def ready():
+            state = desk.state()
+            width = state['outputs'][0]['width']
+            if state.get('dock_items', count) != count:
+                return None
+            expected = bottom_dock_width(state, width)
+            current = panel()
+            if (current and current['width'] == expected and current['buffer']['width'] == round(expected * scale)
+                    and abs(2 * current['x'] + expected - width) <= 1):
+                return current
+        return wait(ready, 'centered Dock presents the current pin count')
+
+    wait(panel, 'mapped Dock')
     scale = desk.state()['outputs'][0]['scale']
     if phase in ('empty', 'legacy'):
         layout([])
@@ -86,6 +99,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         record(phase+' profile stays unpinned')
         return
     layout(PINS)
+    dock = settled_panel(len(PINS))
     assert not any(w['role'] == 'application' for w in desk.state()['windows'])
     if phase == 'create':
         appearance = read_private_json(path.with_name('appearance.json'), 4096)
@@ -100,6 +114,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             assert controls[0]['key'] == buttons[0]['key'] and controls[-1]['key'] == 'trash'
             assert all(a['geometry']['x'] < b['geometry']['x'] for a, b in zip(controls, controls[1:]))
             assert buttons[0]['geometry']['x'] <= 10
+            # Inline window choosers are keyboard stops within app cells.
+            icons = buttons + controls[next(i for i, c in enumerate(controls) if c['key'] == 'launcher'):]
+            centers = [box['x'] + box['width']/2 for box in (c['geometry'] for c in icons)]
+            pitches = [b-a for a, b in zip(centers, centers[1:])]
+            assert len(pitches) == 8 and all(abs(p - expected) <= 1 for p, expected in
+                zip(pitches, [62, 62, 66, 62, 62, 62, 62, 67])), pitches
+            record(f'first-login icon center distances including both dividers: {pitches}')
             record('Files leads the strip and keyboard order follows the icons through Trash')
         snapshot(desk, base/'desktop.png')
         with Image.open(base/'desktop.png') as frame:
@@ -183,9 +204,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             grid = boxes['launcher']
             divider = (settings['x'] + settings['width'] + grid['x']) / 2
             for dx, app_min, app_max, grid_min, grid_max in (
-                    (-16, 1.22, 1.26, 1.02, 1.08),
-                    (0, 1.17, 1.22, 1.08, 1.115),
-                    (16, 1.10, 1.17, 1.115, 1.14)):
+                    (-16, 1.22, 1.26, 1.08, 1.115),
+                    (0, 1.17, 1.22, 1.13, 1.155),
+                    (16, 1.10, 1.17, 1.16, 1.19)):
                 desk.send('mousemove', round((dock['x'] + divider + dx)*scale),
                           round((dock['y'] + dock['height']/2)*scale))
 
@@ -271,7 +292,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 assert desk.control.request('set_dock_items', count=1)['reason'] == 'shell_registration_required'
                 original = dock
                 width = state['outputs'][0]['width']
-                expected = bottom_dock_width({'dock_items': 4}, width)
+                expected = bottom_dock_width(dict(state, dock_items=4), width)
                 dock = wait(lambda: current if (current := panel()) and current['width'] == expected
                             and current['buffer']['width'] == round(expected * scale)
                             and not ui()['dock_scroll']['track']['visible'] else None,
@@ -344,6 +365,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             desk.click(dock, action)
         wait(lambda: not menu(), 'closed pin menu')
         layout(PINS[index+1:])
+        dock = settled_panel(len(PINS) - index - 1)
     record('reopened profile allows removing all three pins through their menus')
 
 

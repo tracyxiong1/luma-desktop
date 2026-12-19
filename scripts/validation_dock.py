@@ -8,6 +8,9 @@ from validation import wait
 def bottom_dock_width(state, output_width, size='medium'):
     """Expected logical width, including the fixed layout of earlier bundles."""
     base, step = {'small': (448, 74), 'medium': (520, 86), 'large': (616, 102)}[size]
+    if 'dock_icon_pitch' in state and state['dock_items'] >= 3:
+        pitch, trim = {'small': (54, 19), 'medium': (62, 22), 'large': (73, 25)}[size]
+        return min((6 + state['dock_items']) * pitch + trim, output_width - 32)
     return min(base + max(0, state.get('dock_items', 0) - 3) * step, output_width - 32)
 
 

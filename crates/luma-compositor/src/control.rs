@@ -2138,6 +2138,7 @@ impl Luma {
             "tile_with_alt":self.tile_with_alt,
             "dock_size":self.dock_size.name(),
             "dock_items":self.dock_items,
+            "dock_icon_pitch":self.dock_size.icon_pitch(),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),

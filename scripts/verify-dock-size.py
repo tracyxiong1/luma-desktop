@@ -394,7 +394,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
     layout('medium', note=note)
     desk.open_app('System Settings', SETTINGS)
     wait(lambda: settings().get('appearance'), 'the actual Appearance navigation is ready')
-    settings_hit('appearance')
+    # Appearance lives in the sidebar, above the scrollable page viewport.
+    desk.control_click('display-settings.json', SETTINGS, 'appearance')
     wait(lambda: settings()['section'] == 'appearance', 'Settings opens the Appearance page')
 
     if position:

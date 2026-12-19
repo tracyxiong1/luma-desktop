@@ -103,14 +103,26 @@ impl DockSize {
         }
     }
 
+    pub(crate) fn icon_pitch(self) -> i32 {
+        // 48px artwork at 125% magnification plus a 2px gutter.
+        let thickness = self.dimensions().1;
+        (60 * thickness + 44) / 88 + (2 * thickness + 44) / 88
+    }
+
     fn bottom_width(self, items: u32, output_width: i32) -> i32 {
-        // Three entries fit beside the fixed controls at the preferred size.
-        // Grow by a whole icon and gap per additional application, keeping
-        // both screen margins. The Shell scrolls any remaining overflow.
+        // Six fixed controls share the app pitch. Include both insets and
+        // dividers, subtracting the trailing gap after the last control.
         let (base, thickness) = self.dimensions();
-        let stride = (86 * thickness + 44) / 88;
-        let extra = i32::try_from(items.saturating_sub(3)).unwrap_or(i32::MAX);
-        base.saturating_add(extra.saturating_mul(stride))
+        if items < 3 {
+            return base.min(output_width - 2 * DOCK_MARGIN).max(1);
+        }
+        let metric = |px| (px * thickness + 44) / 88;
+        let trim = 2 * (metric(8) + metric(5)) - metric(4);
+        let cells = i64::from(items) + 6;
+        let ideal = cells * i64::from(self.icon_pitch()) + i64::from(trim);
+        i32::try_from(ideal)
+            .unwrap_or(i32::MAX)
+            .max(base)
             .min(output_width - 2 * DOCK_MARGIN)
             .max(1)
     }
@@ -571,13 +583,17 @@ mod tests {
         for size in [DockSize::Small, DockSize::Medium, DockSize::Large] {
             let (base, _) = size.dimensions();
             assert_eq!(size.bottom_width(0, 1280), base);
-            assert_eq!(size.bottom_width(3, 1280), base);
-            assert!(size.bottom_width(4, 1280) > base);
+            assert_eq!(size.bottom_width(2, 1280), base);
+            assert_eq!(
+                size.bottom_width(4, 1280) - size.bottom_width(3, 1280),
+                size.icon_pitch()
+            );
             assert!(size.bottom_width(5, 1280) > size.bottom_width(4, 1280));
             assert_eq!(size.bottom_width(4, 320), 320 - 2 * DOCK_MARGIN);
             assert_eq!(size.bottom_width(u32::MAX, 1280), 1280 - 2 * DOCK_MARGIN);
         }
-        assert_eq!(DockSize::Medium.bottom_width(4, 1280), 606);
+        assert_eq!(DockSize::Medium.bottom_width(3, 1280), 580);
+        assert_eq!(DockSize::Medium.bottom_width(4, 1280), 642);
         assert_eq!(DockSize::Medium.bottom_width(4, 552), 520);
     }
 }
