@@ -107,7 +107,12 @@ ApplicationWindow {
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
-    readonly property int dockUtilityRowHeight: iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24 : dockMetric(25)
+    // Expand the four side tools only after reserving two full app rows.
+    readonly property int dockUtilityRowHeight: iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24
+        : dockArtwork ? Math.min(dockMetric(30), dockMetric(25) + Math.floor((height - dockMetric(376)) / 4))
+        : dockMetric(25)
+    readonly property int dockGroupHeight: pairedUtilities ? dockUtilityRowHeight
+        : verticalDock && dockArtwork ? 2 * dockUtilityRowHeight + dockMetric(theme.tokens.space.xs) : dockUtilityHeight
     // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
     // least 24 px each for activation and the menu, plus a separate grip.
     readonly property int dockUtilityWidth: wideLabels
@@ -1106,17 +1111,17 @@ ApplicationWindow {
             anchors.centerIn: parent
             width: Math.min(parent.height, shellWindow.stripIconSize)
             height: width
-            glyph: shellWindow.iconStrip ? utility.dockKey : ""
+            glyph: shellWindow.dockArtwork ? utility.dockKey : ""
         }
         background: Rectangle {
             radius: theme.tokens.radius.medium
-            color: shellWindow.iconStrip ? "transparent" : utility.down ? theme.tokens.colors.selection
+            color: shellWindow.dockArtwork ? "transparent" : utility.down ? theme.tokens.colors.selection
                 : utility.hovered || theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.panel
-            border.width: !shellWindow.iconStrip && (theme.highContrast || utility.hovered) ? 1 : 0
+            border.width: !shellWindow.dockArtwork && (theme.highContrast || utility.hovered) ? 1 : 0
             border.color: theme.tokens.colors.border
         }
         contentItem: Text {
-            text: shellWindow.iconStrip ? "" : utility.text
+            text: shellWindow.dockArtwork ? "" : utility.text
             font: utility.font
             color: utility.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
             horizontalAlignment: Text.AlignHCenter
@@ -1575,7 +1580,7 @@ ApplicationWindow {
                         id: launcherButtonArtwork
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: shellWindow.stripIconSize
+                        width: shellWindow.verticalDock ? shellWindow.dockMetric(36) : shellWindow.stripIconSize
                         height: width
                         glyph: shellWindow.dockArtwork ? "launcher" : ""
                     }
@@ -2912,7 +2917,7 @@ ApplicationWindow {
                 Layout.row: shellWindow.verticalDock ? 1 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
-                Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
+                Layout.preferredHeight: shellWindow.dockGroupHeight
                 uniformCellWidths: shellWindow.wideLabels
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
                 columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
@@ -2966,7 +2971,7 @@ ApplicationWindow {
                 Layout.row: shellWindow.verticalDock ? 2 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
-                Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
+                Layout.preferredHeight: shellWindow.dockGroupHeight
                 uniformCellWidths: shellWindow.wideLabels
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
                 columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
@@ -3489,6 +3494,7 @@ ApplicationWindow {
                                     Luma.PlatformIcon {
                                         id: dockIcon
                                         readonly property int preferredSize: shellWindow.iconStrip ? shellWindow.stripIconSize
+                                            : shellWindow.dockArtwork && !theme.dockMagnification ? shellWindow.dockMetric(30)
                                             : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
                                         readonly property real availableWidth: Math.max(0, parent.width - dockButtonContent.alongside)
@@ -3563,7 +3569,7 @@ ApplicationWindow {
                                             Rectangle {
                                                 anchors.centerIn: parent
                                                 visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
-                                                width: shellWindow.dockMetric(shellWindow.iconStrip ? 4 : 7)
+                                                width: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
                                                 height: width
                                                 radius: width / 2
                                                 color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
@@ -3719,7 +3725,8 @@ ApplicationWindow {
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
-                                    text: shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
+                                    text: shellWindow.verticalDock && shellWindow.dockArtwork && !applicationEntry.showTools ? ""
+                                        : shellWindow.iconStrip ? (windowChooser.hovered || windowChooser.visualFocus ? "⋮" : "") : windowChooser.text
                                     color: applicationEntry.showTools || applicationInfo.window_count > 1
                                         ? theme.tokens.colors.text : theme.tokens.colors.muted
                                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
@@ -3784,7 +3791,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     columns: 2
                                     spacing: 2
-                                    opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : 0.35
+                                    opacity: shellWindow.iconStrip ? (pinGrip.containsMouse ? 1 : 0) : applicationEntry.showTools ? 1 : shellWindow.dockArtwork ? 0 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {
@@ -5271,7 +5278,7 @@ ApplicationWindow {
                         button: trashButton
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(shellWindow.verticalDock ? 44 : 53)
+                        width: shellWindow.dockMetric(shellWindow.verticalDock ? 38 : 53)
                         height: width
                         glyph: shellWindow.dockArtwork ? (trashButton.hasItems ? "full" : "trash") : ""
                     }

@@ -126,7 +126,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                                                          button=button)
                 return None
             width = expected
-            if side == 'bottom' and panel['width'] >= round(496*SIZES[size][1]/88) and not result.get('bundle'):
+            if side == 'bottom' and panel['width'] >= round(496*SIZES[size][1]/88) and not result.get('bundle') and not result['contrast']:
                 # Full-width bottom tools share a cell size, independently of button height.
                 tools = [row['geometry'] for row in ui.get('dock_controls', []) if row['key'] in ('apps', 'windows')]
                 if len(tools) != 2 or tools[0]['x'] + tools[0]['width'] > tools[1]['x']:
@@ -138,6 +138,27 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
         if not result.get('bundle') and (side != 'bottom' and panel['height'] >= 376 or size == 'small') and phase == 'create':
+            if side != 'bottom':
+                def tools_ready():
+                    ui = shell()['switcher_ui']
+                    controls = {row['key']: row['geometry'] for row in ui['dock_controls']}
+                    tools = [controls[k] for k in ('apps', 'windows', 'desktops', 'top-menus')]
+                    stack = [box, *tools, ui['dock_area'], controls['trash']]
+                    return (all(t['height'] == (25 if result['contrast'] else 30) for t in tools)
+                            and all(a['y'] + a['height'] <= b['y'] for a, b in zip(stack, stack[1:])))
+                wait(tools_ready, 'side tools fit between launcher and application viewport')
+                if not result['contrast']:
+                    apps = next(row['geometry'] for row in shell()['switcher_ui']['dock_controls']
+                                if row['key'] == 'apps')
+                    cy = apps['y'] + apps['height']/2
+                    move(panel['x'] + apps['x'] + apps['width']/2, panel['y'] + cy)
+                    def apps_hint():
+                        hint = shell()['switcher_ui'].get('dock_name_hint', {})
+                        return (hint.get('text') == 'Switch applications'
+                                and abs(hint['y'] + hint['height']/2 - cy) <= 2
+                                and (hint['x'] >= panel['width'] if side == 'left'
+                                     else hint['x'] + hint['width'] <= 0))
+                    wait(apps_hint, 'switcher hint faces the desktop on '+side)
             move(panel['x'] + box['x'] + box['width']/2, panel['y'] + box['y'] + box['height']/2)
             def positioned_hint():
                 hint = shell()['switcher_ui'].get('dock_name_hint', {})
@@ -147,7 +168,8 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                     if abs(hint['y'] + hint['height']/2 - box['y'] - box['height']/2) > 2:
                         return None
                 return hint
-            wait(positioned_hint, 'Applications hint follows the launcher on '+side)
+            if not result['contrast']:
+                wait(positioned_hint, 'Applications hint follows the launcher on '+side)
             capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}.png',
                     desk.session['host_window'])
         desk.click(panel, box)
@@ -657,15 +679,18 @@ def exercise_compact_bottom(desk, record, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--contrast', action='store_true', help='check the labelled high-contrast sidebar')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--position', action='store_true')
     mode.add_argument('--compact-bottom', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.contrast and (not args.position or args.installed_bundle):
+        parser.error('--contrast requires a worktree --position run')
     prefix = 'dock-compact-bottom-' if args.compact_bottom else 'dock-position-' if args.position else 'dock-size-'
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(root, flush=True)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], compositor={})
+    result = dict(passed=False, contrast=args.contrast, remote_input=args.remote_input, checks=[], compositor={})
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -689,6 +714,8 @@ def main():
                 config = profile/'config/luma'
                 config.mkdir(mode=0o700)
                 write_private_json(config/'dock-pins.json', dict(version=1, entries=PINS))
+            if args.contrast:
+                write_private_json(config/'appearance.json', dict(version=1, scheme='dark', high_contrast=True))
             flags = ('--profile', 'release')
             if args.compact_bottom:
                 write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large'))
