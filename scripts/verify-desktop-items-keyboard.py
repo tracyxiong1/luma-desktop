@@ -453,8 +453,9 @@ def main():
                     try:
                         document.rename(renamed)
                         document.write_text('replacement at the previous path', encoding='utf-8')
-                        wait(lambda: desktop_items.row(desk, document.name) and focused(desk, renamed.name),
-                             'focus follows the renamed entry even when its old path is replaced')
+                        wait(lambda: desktop_items.row(desk, document.name) and focused(desk, renamed.name)
+                             and grid(desk)['selection'] == [renamed.as_uri()],
+                             'focus and selection follow the renamed entry even when its old path is replaced')
                     finally:
                         desk.send('keyup', 'Return')
                     assert not desktop_items.presented_chooser(desk)
@@ -478,7 +479,8 @@ def main():
                          'adding another file and a hard link leaves the selected path focused')
                     saved = home/'saved.txt'
                     document.rename(saved)
-                    wait(lambda: focused(desk, successor.name), 'removing the focused path keeps the nearest slot')
+                    wait(lambda: focused(desk, successor.name) and grid(desk)['selection'] == [successor.as_uri()],
+                         'removing a hard-linked path selects the nearest slot instead of its alias')
                     saved.rename(document)
                     wait(lambda: desktop_items.row(desk, document.name) and focused(desk, successor.name),
                          'reinserting a file preserves focus on the surviving item')

@@ -126,6 +126,9 @@ Window {
         selectedIndex = index
         items.currentIndex = index
     }
+    function selectionSnapshot(row) {
+        return {uri: row.uri, identity: row.identity, unique_identity: row.unique_identity}
+    }
     function itemKey(row) {
         return row.uri + " " + row.identity
     }
@@ -137,9 +140,12 @@ Window {
     }
     function replaceSelection(rows) {
         if (rows.length === selectionRows.length
-                && rows.every((row, index) => itemKey(row) === itemKey(selectionRows[index]))) return
+                && rows.every((row, index) => itemKey(row) === itemKey(selectionRows[index])
+                    && row.unique_identity === selectionRows[index].unique_identity)) return
         activationKey = 0
-        selectionRows = rows
+        // Grid model entries are live Qt references. Snapshot the original URI and
+        // identity so a replacement cannot silently inherit the selection.
+        selectionRows = rows.map(root.selectionSnapshot)
     }
     function matchingIndex(row) {
         if (!row) return -1
@@ -156,7 +162,7 @@ Window {
             replaceSelection(modifiers & Qt.ControlModifier
                 ? selectionRows.concat(range.filter(item => !isSelected(item))) : range)
         } else {
-            selectionAnchor = row
+            selectionAnchor = selectionSnapshot(row)
             replaceSelection(modifiers & Qt.ControlModifier
                 ? (isSelected(row) ? selectionRows.filter(item => itemKey(item) !== itemKey(row))
                                    : selectionRows.concat([row]))
@@ -185,9 +191,11 @@ Window {
         if (!focused && !selected) return
         let index = matchingIndex({uri: selected, identity: selectedIdentity, unique_identity: selectedIdentityUnique})
         if (index < 0) index = Math.min(selectedIndex, items.count - 1)
+        const anchor = matchingIndex(selectionAnchor)
+        selectionAnchor = anchor >= 0 ? selectionSnapshot(items.model[anchor]) : null
         const retained = selectionRows.map(row => matchingIndex(row)).filter(value => value >= 0)
         if (!selected || (selectionRows.length === 1 && !retained.length)) {
-            selectionAnchor = items.model[index]
+            selectionAnchor = selectionSnapshot(items.model[index])
             replaceSelection([selectionAnchor])
         } else {
             replaceSelection(Array.from(new Set(retained), value => items.model[value]))
@@ -299,7 +307,8 @@ Window {
             height: items.cellHeight
             focusPolicy: Qt.StrongFocus
             focus: GridView.isCurrentItem
-            topPadding: 9
+            topPadding: 4
+            readonly property bool chosen: root.isSelected(modelData)
             property bool doubleActivation: false
             property string dragRevision: ""
             property string dragUri: ""
@@ -445,30 +454,48 @@ Window {
             background: Rectangle {
                 anchors.margins: 3
                 radius: theme.tokens.radius.medium
-                color: root.isSelected(item.modelData) ? theme.tokens.colors.selection
-                       : item.hovered ? theme.tokens.colors.panel : "transparent"
+                color: theme.highContrast && item.chosen ? theme.tokens.colors.selection
+                       : item.hovered && !theme.highContrast ? "#22ffffff" : "transparent"
                 border.width: item.activeFocus ? 2 : 0
                 border.color: theme.tokens.colors.focus
             }
             contentItem: Column {
-                spacing: 5
-                Luma.PlatformIcon {
+                spacing: 1
+                Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: 36
-                    height: 36
-                    source: item.modelData.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                    width: 56
+                    height: 56
+                    radius: 9
+                    color: item.chosen && !theme.highContrast ? "#5507182c" : "transparent"
+                    border.width: item.chosen && !theme.highContrast ? 1 : 0
+                    border.color: "#80ffffff"
+                    Luma.PlatformIcon {
+                        anchors.centerIn: parent
+                        width: 50
+                        height: 50
+                        source: item.modelData.folder ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                    }
                 }
                 Label {
                     id: label
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: parent.width - 6
+                    width: Math.min(parent.width - 6, implicitWidth)
                     horizontalAlignment: Text.AlignHCenter
-                    padding: 3
+                    leftPadding: 4
+                    rightPadding: 4
+                    topPadding: 2
+                    bottomPadding: 2
+                    font.weight: Font.DemiBold
+                    style: item.chosen || theme.highContrast ? Text.Normal : Text.Outline
+                    styleColor: "#99041325"
                     elide: Text.ElideRight
                     text: item.text
                     textFormat: Text.PlainText
-                    color: theme.tokens.colors.text
-                    background: Rectangle { color: theme.tokens.colors.panel; radius: 3 }
+                    color: item.chosen ? theme.tokens.colors.onAccent : theme.highContrast ? theme.tokens.colors.text : "white"
+                    background: Rectangle {
+                        color: item.chosen ? theme.tokens.colors.accent : theme.highContrast ? theme.tokens.colors.panel : "transparent"
+                        radius: 4
+                    }
                 }
             }
         }

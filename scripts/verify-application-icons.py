@@ -23,14 +23,13 @@ PROBE_ENTRY = PROBE_ID + '.desktop'
 ABSOLUTE_COLOR = (183, 11, 114)
 THEME_COLOR = (11, 181, 119)
 FALLBACK_COLOR = (85, 95, 119)
-FOLDER_COLOR = (98, 154, 240)
-DOCUMENT_COLOR = (236, 241, 250)
+DOCUMENT_COLOR = (247, 249, 253)
 
 
-def color_bounds(image, color):
+def color_bounds(image, color, tolerance=0):
     delta = ImageChops.difference(image, Image.new('RGB', image.size, color))
     red, green, blue = delta.split()
-    matches = ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(lambda value: 0 if value else 255)
+    matches = ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(lambda value: 0 if value > tolerance else 255)
     return matches.getbbox()
 
 
@@ -44,13 +43,28 @@ def exercise(desk, external, record):
     def snapshot(name):
         return capture(session['display'], session['xauthority'], run/f'{name}.png', session['host_window'])
 
-    def find_pixels(label, color, *, minimum=1, crop=None):
+    def find_pixels(label, color, *, minimum=1, crop=None, tolerance=0):
         def pixels():
             picture = snapshot(label)
-            bounds = color_bounds(picture.crop(crop) if crop else picture, color)
+            bounds = color_bounds(picture.crop(crop) if crop else picture, color, tolerance)
             return bounds if bounds and min(bounds[2]-bounds[0], bounds[3]-bounds[1]) >= minimum else None
 
         return wait(pixels, f'visible {label} pixels')
+
+    def find_folder(label, minimum, crop=None):
+        # The front flap fades from cyan to blue. Require both bands on the
+        # same axis, with enough vertical separation to rule out a flat tile.
+        def rendered():
+            picture = snapshot(label)
+            area = picture.crop(crop) if crop else picture
+            top = color_bounds(area, (126, 214, 255), tolerance=10)
+            bottom = color_bounds(area, (58, 159, 243), tolerance=10)
+            if not top or not bottom:
+                return
+            width = min(top[2], bottom[2]) - max(top[0], bottom[0])
+            return width >= minimum and bottom[3] - top[1] >= 12
+
+        wait(rendered, f'visible {label} folder gradient')
 
     def open_launcher(query=''):
         ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'live Launcher')
@@ -92,9 +106,14 @@ def exercise(desk, external, record):
     (run/'config/show-desktop-items').write_text('1\n')
     send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
     wait(lambda: desk.state()['workspaces']['desktop_shown'], 'real Show Desktop')
-    folder = find_pixels('desktop-folder', FOLDER_COLOR, minimum=12)
-    assert folder[2]-folder[0] >= 28
-    find_pixels('desktop-document', DOCUMENT_COLOR, minimum=10)
+    def desktop_icon(name):
+        row = wait(lambda: next((r for r in shell().get('desktop_items_ui', {}).get('rows', [])
+                                 if r['name'] == name), None), name+' desktop tile')
+        center, y = row['x'] + row['width']/2, row['y']
+        return tuple(round(v) for v in (center-25, y+7, center+25, y+57))
+
+    find_folder('desktop-folder', minimum=39, crop=desktop_icon('Sample Folder'))
+    find_pixels('desktop-document', DOCUMENT_COLOR, tolerance=2, minimum=10, crop=desktop_icon('Sample.txt'))
     record('the desktop renders the shared folder and document artwork')
     send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
     wait(lambda: not desk.state()['workspaces']['desktop_shown'], 'back to ordinary workspace')
@@ -181,8 +200,8 @@ def exercise(desk, external, record):
                   and ui['scale'] == 1.5 and ui['listing'], 'Files at real 1.5x output')
     x, y = files['x']-files['geometry_offset']['x']+state['x'], files['y']-files['geometry_offset']['y']+state['y']
     crop = tuple(round(value * 1.5) for value in (x, y, x+52, y+state['height']))
-    find_pixels('files-icons-150', FOLDER_COLOR, minimum=12, crop=crop)
-    find_pixels('files-icons-150', DOCUMENT_COLOR, minimum=10, crop=crop)
+    find_folder('files-icons-150', minimum=12, crop=crop)
+    find_pixels('files-icons-150', DOCUMENT_COLOR, tolerance=2, minimum=10, crop=crop)
     record('Files draws the shared folder and document icons inside the actual scaled listing')
 
 
