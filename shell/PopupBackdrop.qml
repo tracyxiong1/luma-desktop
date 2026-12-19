@@ -2,11 +2,13 @@ import QtQuick
 
 Rectangle {
     required property var appearance
+    property bool desktopMenu: false
     readonly property bool glass: appearance.translucentPopups && !appearance.highContrast
     readonly property color tint: appearance.tokens.colors.panel
     radius: appearance.tokens.radius.panel
-    color: Qt.rgba(tint.r, tint.g, tint.b, glass
-                   ? appearance.tokens.material.popupTintAlpha : 1)
+    readonly property real tintAlpha: desktopMenu && appearance.scheme === "light"
+        ? appearance.tokens.material.desktopMenuTintAlpha : appearance.tokens.material.popupTintAlpha
+    color: Qt.rgba(tint.r, tint.g, tint.b, glass ? tintAlpha : 1)
     border.color: glass ? "#38131a26" : appearance.tokens.colors.border
     Rectangle {
         visible: parent.glass

@@ -108,6 +108,26 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
         record('three installed pins on the first desktop, no application windows')
         if not installed:
+            bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+            go = shell()['top_panel']['go_button']
+            assert go['visible']
+            desk.click(bar, go)
+            wait(lambda: ui().get('catalog_popup_native_focused') and
+                 ui()['catalog_actions']['focused'] == 'NewWindow', 'the first desktop opens Go')
+            bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                          and b['height'] == 90 and b['width'] == 240 else None, 'Go popup settles')
+            def painted_menu():
+                snapshot(desk, base/'desktop-go.png')
+                with Image.open(base/'desktop-go.png') as frame:
+                    x, y = bounds['x'], bounds['y']
+                    selected = frame.getpixel((x+208, y+19))[:3]
+                    panel = frame.getpixel((x+208, y+45))[:3]
+                    corner = frame.getpixel((x+1, y+1))[:3]
+                    return selected[2]-selected[0] > 80 and max(corner) < 140 and 165 < panel[0] < 200 and panel[2] > panel[0]+7
+            wait(painted_menu, 'translucent Go with a clear corner and solid selection')
+            desk.send('key', 'Escape')
+            wait(lambda: not shell().get('catalog_popup_visible'), 'Go closes before Dock input')
+            record('Go paints over the first-login wallpaper and closes without opening a window')
             first, second = (row['geometry'] for row in buttons[:2])
             boundary = (first['x'] + first['width'] + second['x']) / 2
             desk.send('mousemove', round((dock['x'] + boundary)*scale),

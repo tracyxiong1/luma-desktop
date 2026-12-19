@@ -1927,7 +1927,7 @@ ApplicationWindow {
                         if (query !== undefined) applicationSearch.text = query
                         open()
                     }
-                    background: PopupBackdrop { appearance: theme }
+                    background: PopupBackdrop { appearance: theme; desktopMenu: applicationDirectory.systemMenu }
                     onOpened: {
                         pendingAction = ""
                         actionError = ""
@@ -2596,7 +2596,7 @@ ApplicationWindow {
                                 }
                                 readonly property bool menuHighlight: applicationDirectory.systemMenu && activeFocus
                                 background: Rectangle {
-                                    radius: applicationDirectory.systemMenu ? 7 : 10
+                                    radius: applicationDirectory.systemMenu && theme.highContrast ? 7 : 10
                                     color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
                                         ? theme.tokens.colors.accent : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
