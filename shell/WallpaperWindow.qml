@@ -22,7 +22,9 @@ Window {
         anchors.fill: parent
         customSource: backgroundWindow.background ? backgroundWindow.background.source : ""
         loadImage: !!backgroundWindow.background
-        asynchronous: true
+        // Decode the bundled first-login JPEG before exposing the shell.
+        // User-selected images can be much larger and load off the UI thread.
+        asynchronous: !usingDefault
         retainWhileLoading: true
         placement: backgroundWindow.background ? backgroundWindow.background.imageFit : "fill"
         onStatusChanged: {

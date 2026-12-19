@@ -73,6 +73,7 @@ ApplicationWindow {
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
+    readonly property int stripIconSize: dockMetric(48)
     readonly property bool shortSidebar: verticalDock && height < 280
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
@@ -560,7 +561,7 @@ ApplicationWindow {
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     recent_separator: buttonGeometry(item.recentSeparator, !switcherState.active),
-                    icon_scale: item.icon.scale,
+                    icon_scale: item.icon.scale, icon_size: item.icon.width,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
                     status_mark: {kind: item.statusMark.kind, color: item.statusMark.ink.toString(),
@@ -973,7 +974,7 @@ ApplicationWindow {
         ToolArtwork {
             button: utility
             anchors.centerIn: parent
-            width: Math.min(parent.width, parent.height, shellWindow.dockMetric(44))
+            width: Math.min(parent.height, shellWindow.stripIconSize)
             height: width
             glyph: shellWindow.iconStrip ? utility.dockKey : ""
         }
@@ -1402,13 +1403,13 @@ ApplicationWindow {
             id: dockLayout
             anchors.fill: parent
             columns: shellWindow.verticalDock ? 1 : 5
-            anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(10) : shellWindow.dockSpacing
+            anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
-            anchors.topMargin: shellWindow.iconStrip ? shellWindow.dockMetric(10) : shellWindow.pairedUtilities ? theme.tokens.space.sm
+            anchors.topMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
                 : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
-            columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6)
+            columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(5)
                 : shellWindow.regularBottom && !shellWindow.switcherState.active
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
@@ -1416,7 +1417,7 @@ ApplicationWindow {
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
-                Layout.preferredWidth: shellWindow.dockMetric(54)
+                Layout.preferredWidth: shellWindow.dockMetric(shellWindow.iconStrip ? 50 : 54)
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
@@ -1430,7 +1431,7 @@ ApplicationWindow {
                     ToolArtwork {
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(44)
+                        width: shellWindow.stripIconSize
                         height: width
                         glyph: shellWindow.iconStrip ? "launcher" : ""
                     }
@@ -2844,7 +2845,7 @@ ApplicationWindow {
                     const gap = apps.spacing
                     // 62 px covers the compact grip, activation and menu.
                     // At 640 px even the Large Dock can show three 92 px items.
-                    const minimum = shellWindow.iconStrip ? shellWindow.dockMetric(56) : Math.max(62, shellWindow.dockMetric(76))
+                    const minimum = shellWindow.iconStrip ? shellWindow.dockMetric(60) : Math.max(62, shellWindow.dockMetric(76))
                     const count = Math.max(1, Math.floor((width + gap) / (minimum + gap)))
                     return Math.max(0, Math.floor((width + gap) / count) - gap)
                 }
@@ -3049,7 +3050,7 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
-                            readonly property int normalHeight: shellWindow.dockMetric(shellWindow.iconStrip ? 66 : 54)
+                            readonly property int normalHeight: shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
                                 && applicationButton.showPointerFeedback && !applicationButton.down
@@ -3245,8 +3246,8 @@ ApplicationWindow {
                                         ? dockStatus.width + statusGap : 0
                                     Luma.PlatformIcon {
                                         id: dockIcon
-                                        readonly property int preferredSize: shellWindow.dockMetric(
-                                            shellWindow.iconStrip ? 44 : shellWindow.regularBottom && !theme.dockMagnification
+                                        readonly property int preferredSize: shellWindow.iconStrip ? shellWindow.stripIconSize
+                                            : shellWindow.dockMetric(shellWindow.regularBottom && !theme.dockMagnification
                                                 ? (applicationInfo.has_icon ? 38 : 34) : 26)
                                         readonly property real availableWidth: Math.max(0, parent.width - dockButtonContent.alongside)
                                         readonly property real compactScaleLimit: 1 + applicationButton.magnificationHeadroom / preferredSize
@@ -5021,7 +5022,7 @@ ApplicationWindow {
                         button: trashButton
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(49)
+                        width: shellWindow.dockMetric(53)
                         height: width
                         glyph: shellWindow.iconStrip ? (trashButton.hasItems ? "full" : "trash") : ""
                     }

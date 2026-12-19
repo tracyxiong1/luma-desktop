@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from PIL import Image
+
 from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json
@@ -88,7 +90,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             'translucent_menu_bar', 'translucent_dock', 'translucent_popups', 'application_blur', 'dock_magnification'))
         assert ui()['dock_magnification']
         record('a new desktop enables translucent surfaces and Dock magnification')
+        if not installed:
+            buttons = ui()['dock_buttons']
+            assert all(b['icon_size'] == 48 and b['geometry']['width'] >= 60 for b in buttons), buttons
         snapshot(desk, base/'desktop.png')
+        with Image.open(base/'desktop.png') as frame:
+            # Inspect the first frame with all three pins, without a settling sleep.
+            middle = frame.crop((0, frame.height//4, frame.width, 3*frame.height//4))
+            assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
         record('three installed pins on the first desktop, no application windows')
         for key, label in [('apps', 'Switch applications'), ('windows', 'Switch windows in current application'),
                            ('desktops', 'Desktops'), ('top-menus', 'Menu bar desktops'), ('launcher', 'Applications')]:
