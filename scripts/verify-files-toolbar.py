@@ -53,6 +53,9 @@ def exercise(desk, home, record, screenshot):
     assert wide['listing']['y'] >= max(box['y'] + box['height'] for box in toolbar)
     record('New Folder, Actions, Undo, Queue and History share one row above the directory')
 
+    if screenshot:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
+                desk.session['host_window'])
     click(wide['listing'])
     wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
     key('Escape')
@@ -150,9 +153,12 @@ def exercise(desk, home, record, screenshot):
         wide = wait(lambda: (ui := view())['resizeFrame']['width'] >= 800 and not ui['compactWidth']
                     and not desk.window(FILES)['layout_pending'] and ui,
                     'the original window presents its wide toolbar after leaving the short output')
-        order = [wide[name]['x'] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
-        assert order == sorted(order), order
-        assert wide['fileActionsButton']['x'] + wide['fileActionsButton']['width'] < wide['listing']['width']
+        # All boxes use window coordinates. The listing starts after the sidebar.
+        buttons = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+        assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(buttons, buttons[1:])), buttons
+        assert all(0 <= box['x'] and box['width'] > 0 and box['x'] + box['width'] <= wide['resizeFrame']['width']
+                   and 0 <= box['y'] and box['height'] > 0 and box['y'] + box['height'] <= wide['listing']['y']
+                   for box in buttons), buttons
         click(wide['fileActionsButton'])
         wait(lambda: view()['compactActionsOpen'], 'restored Actions responds at its reported position')
         key('Escape')
@@ -163,16 +169,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source.add_argument('--worktree', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-toolbar-run-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
-    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    sources = (product/'files/Files.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    sources = (product/'files/Files.qml', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
-                          'payload_sha256': bundle['payload']['sha256']},
+                          'payload_sha256': bundle['payload']['sha256']} if bundle else None,
                   sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -183,7 +193,7 @@ def main():
         with launch(run, home, profile, remote=args.remote_input, demo=False,
                     extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
-                product/'target'/bundle['profile']/'luma-compositor')
+                product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)

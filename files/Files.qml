@@ -83,6 +83,7 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
+        displayCaption: browser.tabs[browser.activeTab]?.title || root.title
         targetWindow: root
         appearance: theme
         height: root.shortBrowser ? 28 : implicitHeight
@@ -336,6 +337,110 @@ ApplicationWindow {
             if (terminalFolder) fileOpener.showTerminal(row)
             else fileOpener.showSelected()
             owner.dismiss()
+        }
+    }
+    component ToolbarSymbol: ToolButton {
+        id: control
+        required property string glyph
+        implicitWidth: root.shortBrowser ? 26 : 32
+        implicitHeight: root.shortBrowser ? 24 : 28
+        padding: 0
+        hoverEnabled: true
+        Accessible.name: text
+        ToolTip.visible: hovered && !down && !actionsMenu.visible
+        ToolTip.delay: 500
+        ToolTip.text: Accessible.name
+        background: Rectangle {
+            radius: 7
+            color: control.down ? theme.tokens.colors.sidebar
+                : control.hovered ? theme.tokens.colors.surface : "transparent"
+            border.width: control.visualFocus ? 2 : 0
+            border.color: theme.tokens.colors.focus
+        }
+        contentItem: Item {
+            Canvas {
+                anchors.centerIn: parent
+                width: 20
+                height: 20
+                property color ink: control.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                property string symbol: control.glyph
+                onInkChanged: requestPaint()
+                onSymbolChanged: requestPaint()
+                onPaint: {
+                    const p = getContext("2d")
+                    p.reset()
+                    p.lineWidth = 1.5
+                    p.strokeStyle = ink
+                    p.fillStyle = ink
+                    p.lineCap = "round"
+                    p.lineJoin = "round"
+                    function line(...points) {
+                        p.beginPath()
+                        p.moveTo(points[0], points[1])
+                        for (let i = 2; i < points.length; i += 2)
+                            p.lineTo(points[i], points[i+1])
+                        p.stroke()
+                    }
+                    function circle(x, y, r, filled) {
+                        p.beginPath()
+                        p.arc(x, y, r, 0, Math.PI * 2)
+                        if (filled) p.fill()
+                        else p.stroke()
+                    }
+                    switch (symbol) {
+                    case "window":
+                        p.strokeRect(2, 3, 16, 14)
+                        line(2, 7, 18, 7)
+                        line(10, 9.5, 10, 14.5)
+                        line(7.5, 12, 12.5, 12)
+                        break
+                    case "folder":
+                        line(2, 16, 2, 4, 8, 4, 10, 6, 18, 6, 18, 16, 2, 16)
+                        line(10, 8.5, 10, 13.5)
+                        line(7.5, 11, 12.5, 11)
+                        break
+                    case "more":
+                        circle(10, 10, 8, false)
+                        for (let x of [6, 10, 14]) circle(x, 10, 1, true)
+                        break
+                    case "undo":
+                        line(7, 3, 3, 7, 7, 11)
+                        p.beginPath()
+                        p.moveTo(3, 7)
+                        p.lineTo(12, 7)
+                        p.bezierCurveTo(19, 7, 19, 16, 12, 16)
+                        p.lineTo(8, 16)
+                        p.stroke()
+                        break
+                    case "queue":
+                        for (let y of [5, 10, 15]) {
+                            circle(3, y, 1, true)
+                            line(7, y, 17, y)
+                        }
+                        break
+                    case "history":
+                        circle(10, 10, 8, false)
+                        line(10, 5, 10, 10, 14, 12)
+                        break
+                    case "search":
+                        circle(8.5, 8.5, 6, false)
+                        line(13, 13, 18, 18)
+                        break
+                    case "clear":
+                        circle(10, 10, 8, false)
+                        line(7, 7, 13, 13)
+                        line(7, 13, 13, 7)
+                        break
+                    case "grid":
+                        for (let x of [3, 12])
+                            for (let y of [3, 12]) p.strokeRect(x, y, 5, 5)
+                        break
+                    case "list":
+                        for (let y of [5, 10, 15]) line(3, y, 17, y)
+                        break
+                    }
+                }
+            }
         }
     }
     component HistoryButton: ToolButton {
@@ -4394,7 +4499,8 @@ ApplicationWindow {
                     Keys.onEscapePressed: { browser.cancelAddress(); address.resetDraft(); listing.forceActiveFocus(); }
                 }
                 ToolButton { id: refresh; visible: !root.shortBrowser; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
-                ToolButton {
+                ToolbarSymbol {
+                    glyph: root.nameFilterOpen ? "clear" : "search"
                     id: nameFilterButton
                     enabled: root.canChangeView
                     hoverEnabled: true
@@ -4936,7 +5042,7 @@ ApplicationWindow {
                         text: qsTr("No matching tabs")
                     }
                 }
-                ToolButton { visible: !root.compactWidth; action: newWindowAction }
+                ToolbarSymbol { glyph: "window"; visible: !root.compactWidth; action: newWindowAction }
                 Item {
                     id: inlineTaskSlot
                     visible: taskToolbar.inlineActions
@@ -4975,13 +5081,14 @@ ApplicationWindow {
                     onClicked: placesDrawer.open()
                 }
             }
-            ToolButton { id: newFolderTask; visible: !root.compactWidth; action: newFolderAction }
+            ToolbarSymbol { glyph: "folder"; id: newFolderTask; visible: !root.compactWidth; action: newFolderAction }
             Item {
                 id: fileActionsSlot
                 implicitWidth: actionsButton.implicitWidth
                 implicitHeight: actionsButton.implicitHeight
             }
-            ToolButton {
+            ToolbarSymbol {
+                glyph: "more"
                 id: actionsButton
                 parent: root.shortBrowser ? addressToolbar : fileActionsSlot
                 anchors.fill: parent === fileActionsSlot ? fileActionsSlot : undefined
@@ -5119,9 +5226,24 @@ ApplicationWindow {
                 }
             }
             Item { Layout.fillWidth: true }
-            ToolButton { id: undoTask; visible: !root.compactWidth; action: undoAction }
-            ToolButton { id: queueButton; action: queueAction }
-            ToolButton { id: taskHistory; visible: !root.compactWidth; action: historyAction }
+            ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth; action: undoAction }
+            ToolbarSymbol {
+                id: queueButton
+                glyph: "queue"
+                action: queueAction
+                Label {
+                    visible: fileTasks.queuedCount > 0
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    text: fileTasks.queuedCount
+                    font.pixelSize: theme.tokens.font.caption
+                    horizontalAlignment: Text.AlignHCenter
+                    width: Math.max(height, implicitWidth + 4)
+                    color: theme.tokens.colors.text
+                    background: Rectangle { radius: height / 2; color: theme.tokens.colors.surface }
+                }
+            }
+            ToolbarSymbol { glyph: "history"; id: taskHistory; visible: !root.compactWidth; action: historyAction }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -5653,7 +5775,8 @@ ApplicationWindow {
                         onActivated: index => root.changeIconSize(index)
                         onVisibleChanged: if (!visible && popup) popup.close()
                     }
-                    ToolButton {
+                    ToolbarSymbol {
+                        glyph: fileWindows.iconView ? "list" : "grid"
                         id: changeViewButton
                         visible: !root.compactWidth
                         enabled: root.canChangeView

@@ -7,6 +7,7 @@ Rectangle {
     required property var targetWindow
     required property var appearance
     property string caption: targetWindow.title
+    property string displayCaption: caption
     property bool modalBlocked: false
     property bool canClose: true
     property bool canMinimize: true
@@ -440,7 +441,7 @@ Rectangle {
         x: chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
         anchors.verticalCenter: parent.verticalCenter
         width: chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
-        text: chrome.caption; textFormat: Text.PlainText; elide: Text.ElideRight
+        text: chrome.displayCaption; textFormat: Text.PlainText; elide: Text.ElideRight
         horizontalAlignment: chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
         font.weight: Font.DemiBold
         font.pixelSize: chrome.appearance.tokens.font.body
