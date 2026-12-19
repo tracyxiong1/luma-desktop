@@ -774,6 +774,66 @@ ApplicationWindow {
         }
         Component.onDestruction: cancel()
     }
+    component SystemMenuSymbol: Canvas {
+        width: 36
+        height: 36
+        scale: 0.5
+        required property color ink
+        required property string action
+        onInkChanged: requestPaint()
+        onActionChanged: requestPaint()
+        Accessible.ignored: true
+        onPaint: {
+            const pen = getContext("2d")
+            pen.reset()
+            pen.scale(2, 2)
+            pen.strokeStyle = ink
+            pen.lineWidth = 1.4
+            pen.lineJoin = "round"
+            pen.lineCap = "round"
+            pen.beginPath()
+            if (!action) {
+                pen.translate(9, 9)
+                pen.arc(0, 0, 5.5, 0, 2*Math.PI)
+                pen.moveTo(2, 0)
+                pen.arc(0, 0, 2, 0, 2*Math.PI)
+                for (let i = 0; i < 8; ++i) {
+                    pen.moveTo(5.5, 0)
+                    pen.lineTo(7, 0)
+                    pen.rotate(Math.PI/4)
+                }
+            } else if (action.startsWith("system:dnd.")) {
+                pen.moveTo(8, 2)
+                pen.bezierCurveTo(-1, 3.5, 1, 16, 9, 16)
+                pen.quadraticCurveTo(14, 16, 16, 10.5)
+                pen.bezierCurveTo(10, 13, 5, 7, 8, 2)
+                if (action.endsWith(".off")) {
+                    pen.moveTo(2, 2)
+                    pen.lineTo(16, 16)
+                }
+            } else if (action === "system:session.lock") {
+                pen.roundedRect(4, 8, 10, 8, 2, 2)
+                pen.moveTo(6, 8)
+                pen.lineTo(6, 5)
+                pen.arc(9, 5, 3, Math.PI, 2*Math.PI)
+                pen.lineTo(12, 8)
+            } else if (action === "system:desktop.show") {
+                pen.roundedRect(1.5, 3, 15, 10, 2, 2)
+                pen.moveTo(9, 13)
+                pen.lineTo(9, 15.5)
+                pen.moveTo(6, 15.5)
+                pen.lineTo(12, 15.5)
+            } else {
+                pen.roundedRect(2, 6, 11, 9, 1.5, 1.5)
+                pen.moveTo(5, 4)
+                pen.lineTo(5, 3)
+                pen.lineTo(16, 3)
+                pen.lineTo(16, 12)
+                pen.lineTo(15, 12)
+            }
+            pen.stroke()
+        }
+    }
     component DockButton: Button {
         id: dockButton
         property string dockKey: ""
@@ -2483,7 +2543,7 @@ ApplicationWindow {
                                     columnSpacing: theme.tokens.space.sm
                                     rowSpacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
                                     Luma.PlatformIcon {
-                                        visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
+                                        visible: !applicationDirectory.systemMenu && !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         source: visible ? catalogInfo.icon_url : ""
                                         Layout.row: 0
                                         Layout.column: 0
@@ -2491,6 +2551,21 @@ ApplicationWindow {
                                         Layout.preferredWidth: applicationDirectory.denseSearchResults
                                             || applicationResult.actionOnDetailLine ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
+                                    }
+                                    Loader {
+                                        active: applicationDirectory.systemMenu
+                                        visible: active
+                                        Layout.row: 0
+                                        Layout.column: 0
+                                        Layout.preferredWidth: 18
+                                        Layout.preferredHeight: 18
+                                        sourceComponent: Item {
+                                            SystemMenuSymbol {
+                                                anchors.centerIn: parent
+                                                ink: resultTitle.color
+                                                action: applicationResult.systemAction
+                                            }
+                                        }
                                     }
                                     Label {
                                         id: resultTitle
@@ -2523,7 +2598,7 @@ ApplicationWindow {
                                     Label {
                                         id: resultDetail
                                         text: applicationResult.detailText
-                                        visible: (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
+                                        visible: !applicationDirectory.systemMenu && (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
                                             && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
                                         textFormat: Text.PlainText
                                         Layout.row: 1

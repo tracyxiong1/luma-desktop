@@ -483,6 +483,9 @@ class ApplicationDirectory(QObject):
                                           if (choice.key != UNDO or explicit_undo)
                                           and not (self.system_menu and choice.quiet is not None
                                                    and choice.quiet == desktop.notifications.doNotDisturb)], query)
+                if self.system_menu and not query:
+                    entries.extend(entry for entry in self.entries
+                                   if entry['desktop_id'] == 'org.luma.Settings.desktop')
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
@@ -2326,7 +2329,9 @@ class Desktop(QObject):
                     and self._launch_owners.context(owner) == context):
                 return ''
             return self.open_search_result(owner)
-        if mode != 'system':
+        # The system menu also contains a regular catalog launcher. Route
+        # its original press through the same owner and receipt checks as Search.
+        if mode != 'system' or handle in self._launch_actions.presses:
             return self.completeLaunchActivation(handle, receipt)
         try:
             actions = self._system_actions

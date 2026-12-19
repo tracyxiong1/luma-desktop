@@ -36,7 +36,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, record, menu_bar=False):
+def exercise(desk, record, menu_bar=False, installed=False):
     run = desk.run
 
     def shell():
@@ -91,6 +91,14 @@ def exercise(desk, record, menu_bar=False):
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             if min(frame.getpixel((box['x']+220, box['y']+54))[:3]) > 140:
+                if not installed:
+                    # The final row is Settings. Require ink on both sides of
+                    # the gear so a cropped or blank Canvas cannot pass.
+                    x, y = box['x'] + 21, box['y'] + box['height'] - 22
+                    for edge in (x-8, x):
+                        tile = frame.crop((edge, y-8, edge+8, y+8)).convert('L')
+                        if sum(tile.histogram()[:125]) < 16:
+                            return None
                 frame.save(run/'system-menu.png')
                 return box
         popup = wait(painted, 'system actions are painted beneath the Luma button')
@@ -117,7 +125,7 @@ def exercise(desk, record, menu_bar=False):
             wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused']
                  and quiet_choices() == [action], 'Luma offers only the applicable quiet action')
             rows = shell()['filtered_catalog']
-            index = next(i for i, row in enumerate(rows) if row['system_action'] == action)
+            index = next(i for i, row in enumerate(rows) if row.get('system_action') == action)
             desk.send('key', 'Home', *(['Down'] * index))
             wait(lambda: system_ready(action), 'keyboard reaches the quiet action')
             desk.send('key', 'Return')
@@ -128,6 +136,24 @@ def exercise(desk, record, menu_bar=False):
                         and not shell()['catalog_popup_visible'])
             wait(applied, 'quiet action applies and dismisses its own menu')
         record('the Luma menu turns Do Not Disturb on and back off')
+        if not installed:
+            desk.click(bar, star)
+            wait(lambda: system_ready('system:desktop.show'), 'system menu reopens')
+            if desk.remote:
+                bounds = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
+                              'native system menu placement')
+                desk.send('mousemove', bounds['x']+92, bounds['y']+bounds['height']-22, 'click', 1)
+            else:
+                desk.send('key', 'End')
+                wait(lambda: system_ready('org.luma.Settings.desktop'), 'Settings is the final menu item')
+                desk.send('key', 'Return')
+            settings = wait(lambda: not shell()['catalog_popup_visible'] and desk.window('org.luma.Settings'),
+                            'system menu launches Settings')
+            close = wait(lambda: helpers.read(run/'display-settings.json').get('ui', {}).get('chrome', {}).get('close'),
+                         'Settings title bar')
+            desk.click(settings, close)
+            wait(lambda: not desk.window('org.luma.Settings'), 'Settings closes')
+            record('the Luma menu launches the installed System Settings application')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
         desk.send('key', 'Right', 'Right')
@@ -190,10 +216,11 @@ def exercise(desk, record, menu_bar=False):
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    assert [item['desktop_id'] for item in launches] == [EXACT]
-    assert launches[0]['pid'] == target['pid']
+    expected = ['org.luma.Settings.desktop', EXACT] if menu_bar and not installed else [EXACT]
+    assert [item['desktop_id'] for item in launches] == expected, launches
+    assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
-    probe = run/'applications'/launches[0]['instance']/'probe.json'
+    probe = run/'applications'/launches[-1]['instance']/'probe.json'
     wait(lambda: helpers.read(probe).get('windows', [{}])[0].get('text') == 'ranked-search', 'exact result receives text')
     record('Return launches only the highest-ranked target and the real client receives keyboard input')
 
@@ -714,7 +741,7 @@ def main():
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock)
                     else:
-                        exercise(desk, record, args.menu_bar)
+                        exercise(desk, record, args.menu_bar, installed=bool(bundle))
                 finally:
                     if remote:
                         remote.close(control)
