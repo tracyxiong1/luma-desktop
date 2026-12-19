@@ -445,13 +445,16 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             return wait(lambda: (value := shell()['dock_trash']).get('contents') == expected and value,
                         'Dock detects the real Trash is '+expected)
 
-        def trash_glyph():
+        def trash_glyph(snapshot=None):
             dock = dock_surface()
             control = wait(lambda: dock_button(TRASH), 'Trash icon is in view')
             x, y = point(dock, drop_box(control))
             scale = desk.state()['outputs'][0]['scale']
             size = round(4*scale)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if snapshot:
+                radius = round(28*scale)
+                image.crop((x-radius, y-radius, x+radius, y+radius)).save(base/snapshot)
             return image.crop((x-size, y+1, x+size+1, y+2*size))
 
         def filled_glyph():
@@ -483,7 +486,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             observe = presence('empty')
             assert not trash.exists() and observe['monitor_pid'] > 0
             desk.send('mousemove', 60, 160)
-            empty_glyph = trash_glyph()
+            empty_glyph = trash_glyph('trash-empty-tile.png')
             empty_glyph.save(base/'trash-empty.png')
             record('the uncreated Trash is detected as empty without creating any directories')
             if x11_payload is not None:
@@ -587,6 +590,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             presence('full')
             glyph = wait(filled_glyph, 'the actual glyph changes after the Dock drop')
             glyph.save(base/'trash-full.png')
+            trash_glyph('trash-full-tile.png')
             record('a successful real Dock drop switches the painted icon to full')
 
         undo_target, undo_paths = result['batch'], paths
@@ -702,9 +706,22 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         if trash_presence:
             desk.send('mousemove', 60, 160)
             presence('empty')
-            wait(lambda: not ImageChops.difference(empty_glyph, trash_glyph()).getbbox(),
-                 'the restored Trash icon renders the original empty glyph')
+            try:
+                wait(lambda: not ImageChops.difference(empty_glyph, trash_glyph()).getbbox(),
+                     'the restored Trash icon renders the original empty glyph')
+            finally:
+                trash_glyph('trash-restored-tile.png')
             record('undoing the last batch returns the painted icon to empty')
+            if dock_button(TRASH).get('tool_scale') and shell()['switcher_ui'].get('dock_magnification') and not auto_hide and position == 'bottom':
+                def scale_now():
+                    return dock_button(TRASH)['tool_scale']
+                wait(lambda: scale_now() == 1, 'Trash rests after the pointer leaves')
+                x, y = point(dock_surface(), drop_box(dock_button(TRASH)))
+                desk.send('mousemove', x-6, y, 'mousemove', x, y)
+                wait(lambda: scale_now() > 1, 'fresh pointer motion magnifies Trash again')
+                desk.send('mousemove', 60, 160)
+                wait(lambda: scale_now() == 1, 'Trash returns to rest after re-entry')
+                record('Trash magnification resumes with real pointer motion after a drop')
         return
 
     navigate(folder)

@@ -518,6 +518,7 @@ ApplicationWindow {
     }
     Connections {
         target: desktop
+        function onDockDropTrackingChanged(enabled) { stripPointer.motionReady = enabled }
         function onDockFileOfferChanged(position) { dockHint.fileOfferPosition = position }
         function onDockRootEntered() {
             // Only the real window-focus edge enters the Dock. A late control
@@ -1056,7 +1057,7 @@ ApplicationWindow {
         transformOrigin: Item.Bottom
         readonly property real wave: {
             const pointer = stripPointer
-            if (!visible || !pointer.hovered || desktop.dockKeyboard.active || button.down)
+            if (!visible || !pointer.tracking || desktop.dockKeyboard.active || button.down)
                 return 0
             const point = button.mapFromItem(pointer.parent, pointer.point.position)
             const pitch = shellWindow.stripCell + shellWindow.stripGap
@@ -1513,6 +1514,8 @@ ApplicationWindow {
             // Keep tracking through gaps without extending click or hint targets.
             HoverHandler {
                 id: stripPointer
+                property bool motionReady: true
+                readonly property bool tracking: hovered && motionReady
                 enabled: shellWindow.iconStrip && theme.dockMagnification
                 blocking: false
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -3251,7 +3254,7 @@ ApplicationWindow {
                                 const anchor = dockApplications.magnificationAnchor
                                 if (!applicationButton.showPointerFeedback) return 0
                                 if (shellWindow.iconStrip) {
-                                    if (!stripPointer.hovered || applicationButton.down) return 0
+                                    if (!stripPointer.tracking || applicationButton.down) return 0
                                     // Follow the layout pointer beyond the clipped app viewport.
                                     // Inside it, preserve the grip, chooser and recent-section rules.
                                     const localX = stripPointer.point.position.x - dockApplications.x

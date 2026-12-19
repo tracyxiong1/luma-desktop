@@ -229,23 +229,71 @@ Item {
                 break
             case "trash":
             case "full":
-                p.beginPath()
-                p.moveTo(8,10)
-                p.lineTo(56,10)
-                p.lineTo(51,55)
-                p.bezierCurveTo(50,63,14,63,13,55)
-                p.closePath()
-                const metal = p.createLinearGradient(8,0,56,0)
-                ;["#a3adba","#f6fafb","#c4ccd3","#f0f7ff","#8f9ca9"].forEach((c,i)=>metal.addColorStop(i/4,c))
-                p.fillStyle=metal
-                p.fill()
-                for(let i=0; i<7; ++i) line(14+i*6,21,18+i*4.7,53,"#38445468",1.8)
-                rect(8,5,48,12,6,"#fbfdff")
-                rect(10,7,44,8,4,"#83909d")
-                if (glyph === "full") {
-                    rect(16,2,21,11,2,"#ffffff")
-                    rect(34,5,14,9,2,"#c6dcfb")
+                // Draw the contents behind a tapered mesh, leaving the rim in front.
+                const filled = glyph === "full"
+                function oval(cx, cy, rx, ry, fill) {
+                    p.save()
+                    p.translate(cx, cy)
+                    p.scale(rx, ry)
+                    dot(0, 0, 1, fill)
+                    p.restore()
                 }
+                oval(32, 59, 19, 3, "#42061931")
+                oval(32, 56, 18, 4, "#a4b1c0")
+                oval(32, 12, 23, 7, "#f4f9ff")
+                oval(32, 12, 21, 5.5, "#677684")
+                p.save()
+                p.beginPath()
+                p.moveTo(9, 12)
+                p.bezierCurveTo(11, 18, 53, 18, 55, 12)
+                p.lineTo(50, 56)
+                p.bezierCurveTo(49, 61, 15, 61, 14, 56)
+                p.closePath()
+                p.clip()
+                p.fillStyle = gradient("#8194a7", "#c9d4df", 14, 59)
+                p.fillRect(8, 12, 48, 48)
+                if (filled) {
+                    for (let i = 0; i < 5; ++i) {
+                        p.save()
+                        p.translate(23 + 16*(i%2), 49 - 7*i)
+                        p.rotate(i%2 ? 0.58 : -0.36)
+                        rect(-13,-10,26,20,2,gradient("#ffffff","#a1b0c4",-10,10))
+                        p.restore()
+                    }
+                }
+                const metal = p.createLinearGradient(9,0,55,0)
+                ;["#c891a3b5","#84f6fafb","#35c4ccd3","#99f0f7ff","#d88f9ca9"].forEach((c,i)=>metal.addColorStop(i/4,c))
+                p.fillStyle = metal
+                p.fillRect(8,12,48,48)
+                for (let i=-9; i<=9; ++i) {
+                    const x = 32 + 5*i
+                    line(x-18,14,x+18,59,"#89ffffff",1)
+                    line(x+18,14,x-18,59,"#72ffffff",1)
+                }
+                p.restore()
+                if (filled) {
+                    for (const [x,y,angle] of [[22,13,-0.47],[42,14,0.5],[32,11,0.22]]) {
+                        p.save()
+                        p.translate(x,y)
+                        p.rotate(angle)
+                        rect(-8,-10,16,19,1,gradient("#fff","#bdcde1",-10,9),"#adc1d2",0.6)
+                        line(-5,-5,4,-5,"#91add0",1)
+                        line(-5,-2,1,-2,"#91add0",1)
+                        p.restore()
+                    }
+                }
+                p.beginPath()
+                p.moveTo(10,12)
+                p.bezierCurveTo(10,20,54,20,54,12)
+                p.strokeStyle = "#fcfdff"
+                p.lineWidth = 3
+                p.stroke()
+                p.beginPath()
+                p.moveTo(15,55)
+                p.bezierCurveTo(17,59,47,59,49,55)
+                p.strokeStyle = "#e9f1fc"
+                p.lineWidth = 2
+                p.stroke()
                 break
             }
             if (glyph !== "trash" && glyph !== "full") {

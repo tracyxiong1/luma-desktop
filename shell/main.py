@@ -655,6 +655,8 @@ class Desktop(QObject):
     nativeFocusChanged = Signal()
     dockRootEntered = Signal()
     dockFileOfferChanged = Signal(QPointF)
+    dockDropTrackingChanged = Signal(bool)
+    _awaiting_dock_motion = False
     panelRootEntered = Signal(QObject)
     dockPointerPressed = Signal()
     popupPointerReleased = Signal(QObject, float, float, str)
@@ -1860,6 +1862,11 @@ class Desktop(QObject):
 
     def eventFilter(self, window, event):
         kind = event.type()
+        # Qt can replay an Enter at the last drop point when another
+        # surface closes. Resume the hover wave only on native motion.
+        if self._awaiting_dock_motion and kind == QEvent.MouseMove and event.spontaneous() and self.is_root_window(window):
+            self._awaiting_dock_motion = False
+            self.dockDropTrackingChanged.emit(True)
         if (kind == QEvent.MouseButtonPress and self.is_root_window(window)
                 and event.button() == Qt.LeftButton and self.captureInput()):
             # Wayland top-levels can share a Qt origin. Dismiss the panel menu
@@ -1873,6 +1880,9 @@ class Desktop(QObject):
                 offer = event.mimeData()
                 if offer and event.possibleActions() & Qt.CopyAction and 'text/uri-list' in offer.formats():
                     point = event.position()
+            if kind == QEvent.Drop:
+                self._awaiting_dock_motion = True
+                self.dockDropTrackingChanged.emit(False)
             self.dockFileOfferChanged.emit(point)
         elif (self._dock_pin_drag and kind == QEvent.Leave and event.spontaneous()
               and self.is_root_window(window)):
