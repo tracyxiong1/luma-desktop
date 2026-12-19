@@ -285,7 +285,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         title, box = view['application_geometry'], header['button']
         assert box['x'] <= title['x'] < title['x'] + title['width'] <= box['x'] + box['width']
         wait(lambda: (popup := desk.control.request('metrics').get('shell_popup_geometry'))
-             and popup['x'] == round(max(0, box['x'] + box['width'] - popup['width'])), 'popup stays within the output')
+             and popup['x'] == round(box['x']), 'popup stays within the output')
         capture(session['display'], session['xauthority'], desk.run/'named-menu.png', session['host_window'])
         record('the application name is the menu button and its popup stays on screen')
     record('the first keyboard open creates a native popup for the original GTK window')
@@ -313,7 +313,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         level(1, 'Tools')
         wait(lambda: menu()['focused'] and menu()['selection'] == 0, 'Tools owns native focus')
         wait(lambda: (bounds := desk.control.request('metrics').get('shell_popup_geometry'))
-             and bounds['x'] <= tools['x'] < bounds['x'] + bounds['width'] and bounds['height'] == 76, 'direct menu omits the duplicate heading')
+             and bounds['x'] == round(tools['x']) and bounds['height'] == 76, 'direct menu omits the duplicate heading')
         capture(session['display'], session['xauthority'], desk.run/'tools-menu.png', session['host_window'])
         desk.send('key', 'Down', 'Right')
         level(2, 'Advanced')

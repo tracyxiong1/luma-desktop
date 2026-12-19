@@ -274,6 +274,9 @@ Window {
         function onPopupPointerReleased(popup, x, y, receipt) {
             if (popup && popup === desktopMenu) desktopMenu.releasePointerAt(x, y, receipt)
         }
+        function onDockPointerPressed() {
+            if (panel.appMenu?.visible) panel.appMenu.close()
+        }
         function onPanelRootEntered(root) {
             if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
         }
@@ -462,8 +465,8 @@ Window {
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
-                            + appMenuButton.width - width), panel.height)
+                        parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
+                            directRoot?.left ?? (appMenuButton.x + appMenuButton.parent.x))), panel.height)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onDepthChanged: Qt.callLater(panel.record)
@@ -503,7 +506,7 @@ Window {
                 PopupTrigger { id: rootPress; bridge: panel.bridge }
                 function target() {
                     return {index: entry.index, label: text, menuId: entry.row.menu_id,
-                            window: panel.bridge.gtkMenu.window}
+                            left: x + parent.x, window: panel.bridge.gtkMenu.window}
                 }
                 onPressed: { panel.selectedMenu = 6 + index; rootPress.begin() }
                 onClicked: {

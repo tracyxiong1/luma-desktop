@@ -639,6 +639,7 @@ class Desktop(QObject):
     dockRootEntered = Signal()
     dockFileOfferChanged = Signal(QPointF)
     panelRootEntered = Signal(QObject)
+    dockPointerPressed = Signal()
     popupPointerReleased = Signal(QObject, float, float, str)
     popupPointerMoved = Signal(QObject, float, float, bool)
     popupPointerHeaderPressed = Signal(QObject, int)
@@ -1836,6 +1837,11 @@ class Desktop(QObject):
 
     def eventFilter(self, window, event):
         kind = event.type()
+        if (kind == QEvent.MouseButtonPress and self.is_root_window(window)
+                and event.button() == Qt.LeftButton and self.captureInput()):
+            # Wayland top-levels can share a Qt origin. Dismiss the panel menu
+            # before Qt routes the release through a stale popup at that point.
+            self.dockPointerPressed.emit()
         if kind in (QEvent.DragEnter, QEvent.DragMove, QEvent.DragLeave, QEvent.Drop) and self.is_root_window(window):
             # Observe the offered type and position. Qt still decides which
             # item accepts the drag, and the hint never requests the payload.

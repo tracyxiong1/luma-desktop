@@ -66,7 +66,7 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
             if not popup or not dock:
                 return None
             button = view['button']
-            expected_x = round(max(0, button['x'] + button['width'] - popup['width']))
+            expected_x = round(min(button['x'], width - popup['width']))
             bottom = dock['y'] if (popup['x'] < dock['x'] + dock['width']
                                    and dock['x'] < popup['x'] + popup['width']) else height
             sample.update(popup=popup, expected_x=expected_x, dock_top=dock['y'], opening=view['opening'],
