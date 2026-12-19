@@ -90,6 +90,21 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
         assert button['visible']
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        def labelled_dock(empty):
+            ui = shell()['switcher_ui']
+            if bool(ui.get('dock_buttons')) == empty:
+                return False
+            boxes = {row['key']: row['geometry'] for row in ui['dock_controls']}
+            tools = [boxes[key] for key in ('apps', 'windows', 'desktops', 'top-menus')]
+            if not empty:
+                return all(a['y'] + a['height'] <= b['y'] for a, b in (tools[:2], tools[2:]))
+            ordered = [boxes['launcher'], *tools, boxes['trash']]
+            widths = [box['width'] for box in tools]
+            return (ordered[0]['x'] < 32 and min(widths) >= 80 and max(widths)-min(widths) <= 1
+                    and all(box['height'] >= 48 for box in tools)
+                    and all(a['x'] + a['width'] <= b['x'] for a, b in zip(ordered, ordered[1:])))
+        if contrast:
+            wait(lambda: labelled_dock(True), 'four equal labelled controls fill the empty Dock')
         star = shell()['top_panel']['system_button']
         assert star['visible']
         def system_ready(action):
@@ -178,8 +193,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                             'system menu launches Settings')
             close = wait(lambda: helpers.read(run/'display-settings.json').get('ui', {}).get('chrome', {}).get('close'),
                          'Settings title bar')
+            if contrast:
+                wait(lambda: labelled_dock(False), 'Settings gets an app slot beside stacked controls')
             desk.click(settings, close)
             wait(lambda: not desk.window('org.luma.Settings'), 'Settings closes')
+            if contrast:
+                wait(lambda: labelled_dock(True), 'labelled controls expand after Settings closes')
+                record('contrast Dock reflows from four equal controls to pairs and back around Settings')
             record('the Luma menu launches the installed System Settings application')
             def file_header():
                 header = shell()['top_panel']['file_button']

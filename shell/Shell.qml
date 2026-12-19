@@ -79,6 +79,9 @@ ApplicationWindow {
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
+    // Give the labelled controls the empty app viewport on a wide contrast Dock.
+    readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(496)
+        && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
     readonly property int stripIconSize: dockMetric(48)
     readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
@@ -102,12 +105,14 @@ ApplicationWindow {
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
     readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
-    readonly property int dockUtilityRowHeight: iconStrip ? dockUtilityHeight : pairedUtilities ? 24 : dockMetric(25)
+    readonly property int dockUtilityRowHeight: iconStrip || wideLabels ? dockUtilityHeight : pairedUtilities ? 24 : dockMetric(25)
     // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
     // least 24 px each for activation and the menu, plus a separate grip.
-    readonly property int dockUtilityWidth: iconStrip ? 2 * stripCell + stripGap : pairedUtilities ? width - 2 * dockSpacing
+    readonly property int dockUtilityWidth: wideLabels
+        ? Math.floor((width - 2 * dockSpacing - dockMetric(54) - dockMetric(42) - 4 * dockLayout.columnSpacing) / 2)
+        : iconStrip ? 2 * stripCell + stripGap : pairedUtilities ? width - 2 * dockSpacing
         : compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
-    readonly property int dockUtilityCaption: compactBottom || pairedUtilities
+    readonly property int dockUtilityCaption: wideLabels ? dockMetric(theme.tokens.font.body) : compactBottom || pairedUtilities
         ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
         : dockMetric(theme.tokens.font.caption)
     readonly property int dockSpacing: verticalDock ? (pairedUtilities ? theme.tokens.space.xs : dockMetric(6))
@@ -2902,8 +2907,9 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
-                columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : theme.tokens.space.xxs
+                uniformCellWidths: shellWindow.wideLabels
+                columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
+                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockUtilityButton {
                     id: switchApps
@@ -2955,8 +2961,9 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
-                columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : theme.tokens.space.xxs
+                uniformCellWidths: shellWindow.wideLabels
+                columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
+                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockWorkspaceMenuButton {
                     id: workspaceButton
