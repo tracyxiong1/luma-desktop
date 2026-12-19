@@ -2,6 +2,7 @@
 """Check durable grants, revocations and failed writes through real sandbox FUSE paths."""
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -127,13 +128,36 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
             wait(store_unavailable, 'the selected store process is absent', 2)
             actors.call('RevokePermissions', 'ssas', [original, a.app_id, ['read']])
             actors.call('Delete', 's', [removed])
-            new_one, new_two = add(session, [extra_a, extra_b], b.app_id)
+            if stock_worker_recovery:
+                # The bridge still owns its name but cannot acknowledge the
+                # write while suspended. Check both live exports before
+                # resuming it, then require the exact same IDs in the reply.
+                pool = handles.enter_context(ThreadPoolExecutor(max_workers=1))
+                pending = pool.submit(add, session, [extra_a, extra_b], b.app_id)
+
+                def live_exports():
+                    listing, = actors.call('List', 's', [''])
+                    ids = {os.fsdecode(path.rstrip(b'\0')): doc for doc, path in listing.items()}
+                    if str(extra_a) in ids and str(extra_b) in ids:
+                        return ids[str(extra_a)], ids[str(extra_b)]
+                    if pending.done():
+                        raise AssertionError(f'premature export reply: {pending.result()}')
+
+                new_one, new_two = wait(live_exports, 'both exports appear before the worker resumes', 3)
+                assert actors.access(b, 'digest', exported(session, new_one, extra_a))['allowed']
+            else:
+                new_one, new_two = add(session, [extra_a, extra_b], b.app_id)
             assert not actors.access(a, 'digest', original_uri)['allowed']
             assert not actors.access(a, 'digest', exported(session, removed, deleted))['allowed']
             assert actors.access(b, 'digest', exported(session, new_two, extra_b))['allowed']
             assert store_unavailable()
+            if stock_worker_recovery:
+                assert not pending.done(), 'the paused bridge cannot have confirmed persistence'
         finally:
             signal.pidfd_send_signal(paused, signal.SIGCONT)
+        if stock_worker_recovery:
+            assert pending.result(timeout=5) == [new_one, new_two]
+            record('the export waits for the paused bridge and returns the two original live IDs')
     record('revocation, deletion and a new batch take effect in the live document mount while the store is absent')
 
     def recovered():
