@@ -67,15 +67,18 @@ ApplicationWindow {
     }
     readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
+    readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool shortSidebar: verticalDock && height < 280
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
     readonly property int dockUtilityRowHeight: shortSidebar ? 17 : dockMetric(25)
-    readonly property int dockUtilityWidth: compactBottom ? Math.min(56, dockMetric(58)) : dockMetric(58)
+    // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
+    // least 24 px each for activation and the menu, plus a separate grip.
+    readonly property int dockUtilityWidth: compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
     readonly property int dockUtilityCaption: compactBottom
-        ? Math.min(theme.tokens.font.caption, dockMetric(theme.tokens.font.caption))
+        ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
         : dockMetric(theme.tokens.font.caption)
     readonly property int dockSpacing: verticalDock ? dockMetric(shortSidebar ? 4 : 6)
-        : compactBottom ? theme.tokens.space.sm : dockMetric(theme.tokens.space.section)
+        : compactBottom ? theme.tokens.space.xs : dockMetric(theme.tokens.space.section)
     readonly property bool compactSwitcher: narrowDock && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
         (verticalDock ? desktop.outputHeight : desktop.dockGeometry.y) - topPanel.height - theme.tokens.space.md)
@@ -728,6 +731,15 @@ ApplicationWindow {
         property var keyboardMenu: null
         property var cancelDockPress: null
         focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        background: Rectangle {
+            radius: theme.tokens.radius.control
+            color: dockButton.down ? theme.tokens.colors.selection
+                : dockButton.hovered || theme.highContrast ? theme.tokens.colors.surface
+                : theme.tokens.colors.transparent
+            border.width: theme.highContrast ? 1 : 0
+            border.color: theme.tokens.colors.border
+        }
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
         Keys.onReleased: event => {
@@ -895,7 +907,25 @@ ApplicationWindow {
             }
         }
     }
-    component DockWorkspaceMenuButton: DockButton {
+    component DockUtilityButton: DockButton {
+        id: utility
+        padding: 0
+        background: Rectangle {
+            radius: theme.tokens.radius.medium
+            color: utility.down ? theme.tokens.colors.selection
+                : utility.hovered || theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.panel
+            border.width: theme.highContrast || utility.hovered ? 1 : 0
+            border.color: theme.tokens.colors.border
+        }
+        contentItem: Text {
+            text: utility.text
+            font: utility.font
+            color: utility.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+    }
+    component DockWorkspaceMenuButton: DockUtilityButton {
         id: utilityButton
         required property point menuPosition
         readonly property var menu: workspaceLoader.item
@@ -1271,6 +1301,26 @@ ApplicationWindow {
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
                        theme.translucentDock && !theme.highContrast ? theme.tokens.material.dockTintAlpha : 1)
         border.color: theme.tokens.colors.border
+        Rectangle {
+            // Whole icons can conceal the fact that the strip scrolls.
+            visible: shellWindow.regularBottom && dockApplications.visible
+                && dockApplications.contentWidth > dockApplications.width
+            x: dockLayout.x + dockApplications.x
+            y: dockLayout.y + dockApplications.y + dockApplications.height + theme.tokens.space.xs
+            width: dockApplications.width
+            height: theme.highContrast ? 4 : 3
+            radius: height / 2
+            color: theme.tokens.colors.border
+            Accessible.ignored: true
+            Rectangle {
+                readonly property real extent: Math.max(1, dockApplications.contentWidth - parent.width)
+                width: Math.max(theme.tokens.space.control, parent.width * dockApplications.visibleArea.widthRatio)
+                x: (parent.width - width) * Math.min(1, Math.max(0, dockApplications.contentX / extent))
+                height: parent.height
+                radius: parent.radius
+                color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
+            }
+        }
         GridLayout {
             id: dockLayout
             anchors.fill: parent
@@ -1281,7 +1331,8 @@ ApplicationWindow {
                 ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
-            columnSpacing: shellWindow.dockSpacing
+            columnSpacing: shellWindow.regularBottom && !shellWindow.switcherState.active
+                ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
@@ -2458,7 +2509,7 @@ ApplicationWindow {
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
-                DockButton {
+                DockUtilityButton {
                     id: switchApps
                     dockKey: "apps"
                     cancelDockPress: function() { appsGesture.cancel() }
@@ -2478,7 +2529,7 @@ ApplicationWindow {
                     onEnabledChanged: if (!enabled) appsGesture.cancel()
                     Component.onDestruction: appsGesture.cancel()
                 }
-                DockButton {
+                DockUtilityButton {
                     id: switchWindows
                     dockKey: "windows"
                     cancelDockPress: function() { windowsGesture.cancel() }
@@ -2548,6 +2599,18 @@ ApplicationWindow {
                 contentHeight: shellWindow.verticalDock ? apps.implicitHeight : height
                 flickableDirection: shellWindow.verticalDock ? Flickable.VerticalFlick : Flickable.HorizontalFlick
                 readonly property real viewportExtent: shellWindow.dockExtent(dockApplications)
+                // Keep whole entries at the start of the strip. Choose a stable
+                // stride for this viewport, independent of how many apps open.
+                readonly property int entryWidth: {
+                    const preferred = shellWindow.dockMetric(120)
+                    if (shellWindow.verticalDock) return Math.min(preferred, width)
+                    const gap = apps.spacing
+                    // 62 px covers the compact grip, activation and menu.
+                    // At 640 px even the Large Dock can show three 92 px items.
+                    const minimum = Math.max(62, shellWindow.dockMetric(76))
+                    const count = Math.max(1, Math.floor((width + gap) / (minimum + gap)))
+                    return Math.max(0, Math.floor((width + gap) / count) - gap)
+                }
                 readonly property real contentExtent: shellWindow.verticalDock ? contentHeight : contentWidth
                 readonly property real scrollPosition: shellWindow.verticalDock ? contentY : contentX
                 property Item magnificationAnchor: null
@@ -2722,7 +2785,7 @@ ApplicationWindow {
                     rows: shellWindow.verticalDock ? -1 : 1
                     columns: shellWindow.verticalDock ? 1 : -1
                     flow: shellWindow.verticalDock ? Grid.TopToBottom : Grid.LeftToRight
-                    spacing: shellWindow.dockMetric(theme.tokens.space.md)
+                    spacing: shellWindow.dockMetric(shellWindow.regularBottom ? theme.tokens.space.sm : theme.tokens.space.md)
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
@@ -2764,7 +2827,7 @@ ApplicationWindow {
                             }
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
-                            width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
+                            width: dockApplications.entryWidth
                             Rectangle {
                                 id: recentSectionSeparator
                                 visible: applicationEntry.applicationInfo.recent_section_start === true
@@ -2848,9 +2911,11 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
-                                leftPadding: shellWindow.compactBottom ? theme.tokens.space.xxs
+                                padding: shellWindow.regularBottom ? shellWindow.dockMetric(2) : shellWindow.dockMetric(4)
+                                leftPadding: shellWindow.regularBottom ? (pinGrip.visible ? pinGrip.width : 0)
+                                    : shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
-                                rightPadding: shellWindow.verticalDock || shellWindow.compactBottom ? theme.tokens.space.xxs : padding
+                                rightPadding: shellWindow.regularBottom ? 0 : theme.tokens.space.xxs
                                 topPadding: applicationEntry.compactRow ? 0 : shellWindow.verticalDock
                                     ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
@@ -2940,7 +3005,8 @@ ApplicationWindow {
                                         ? dockStatus.width + statusGap : 0
                                     Luma.PlatformIcon {
                                         id: dockIcon
-                                        readonly property int preferredSize: shellWindow.dockMetric(26)
+                                        readonly property int preferredSize: shellWindow.dockMetric(
+                                            shellWindow.regularBottom && !theme.dockMagnification ? 34 : 26)
                                         readonly property real availableWidth: Math.max(0, parent.width - dockButtonContent.alongside)
                                         readonly property real compactScaleLimit: 1 + applicationButton.magnificationHeadroom / preferredSize
                                         // Leave room for both focus strokes and fractional pixel rounding.
@@ -3027,7 +3093,7 @@ ApplicationWindow {
                                         Label {
                                             id: dockLabel
                                             anchors.verticalCenter: parent.verticalCenter
-                                            visible: !shellWindow.verticalDock && !shellWindow.compactBottom
+                                            visible: shellWindow.regularBottom && implicitWidth <= width
                                             width: Math.min(implicitWidth, Math.max(0, dockButtonContent.width
                                                 - (dockStatus.visible ? dockStatus.width + dockCaption.spacing : 0)))
                                             text: applicationButton.text
@@ -3153,7 +3219,9 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
-                                width: shellWindow.dockMetric(shellWindow.verticalDock ? 21 : 28)
+                                width: shellWindow.compactBottom ? 24
+                                    : shellWindow.dockMetric(shellWindow.verticalDock ? 21
+                                        : applicationInfo.window_count <= 1 ? 20 : 28)
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
                                     || applicationInfo.pinned
                                 padding: theme.tokens.space.none
@@ -3194,7 +3262,8 @@ ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 z: theme.tokens.layer.overlay
-                                width: shellWindow.dockMetric(18)
+                                width: shellWindow.compactBottom ? Math.min(14, shellWindow.dockMetric(18))
+                                    : shellWindow.dockMetric(18)
                                 height: Math.min(parent.height, shellWindow.dockMetric(34))
                                 visible: applicationInfo.pinned || (applicationInfo.can_pin
                                     && Boolean(applicationInfo.entry_fingerprint)

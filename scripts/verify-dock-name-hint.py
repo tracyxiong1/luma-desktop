@@ -121,6 +121,16 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
          and ui().get('dock_scroll', {}).get('vertical') == (position != 'bottom'), 'the configured Dock edge is shown')
     wait(lambda: dock() and entry(SHORT[0]) and entry(LONG[0]), 'both fixture entries and the Dock are shown')
     window = wait(lambda: desk.window(NOTES), 'the original Notes presents its buffer')
+    if position == 'bottom' and width == 640:
+        snapshot = wait(lambda: view if len((view := ui())['dock_buttons']) == 3 else None,
+                        'two pinned entries and the running Notes')
+        area = snapshot['dock_area']
+        boxes = [row['geometry'] for row in snapshot['dock_buttons']]
+        assert all(area['x'] <= box['x'] and box['x']+box['width'] <= area['x']+area['width']
+                   for box in boxes), (area, boxes)
+        assert all(a['x']+a['width'] <= b['x'] for a, b in zip(boxes, boxes[1:]))
+        assert snapshot['dock_scroll']['content_width'] <= area['width']
+        record('three complete entries fit without clipping or scrolling', viewport=area, entries=boxes)
     desk.click(window, {'x': 96, 'y': 102, 'width': 8, 'height': 8})
     wait(lambda: desk.window(NOTES)['active'], 'the real click focuses the original Notes')
     assert not hint()
