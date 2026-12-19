@@ -3567,8 +3567,9 @@ ApplicationWindow {
                                             readonly property string kind: applicationInfo.recent ? "recent"
                                                 : applicationInfo.launch_state === "running" && applicationInfo.minimized
                                                     ? "minimized" : applicationInfo.launch_state
+                                            readonly property bool onGlass: theme.translucentDock && !theme.highContrast
                                             readonly property color ink: kind === "failed" || kind === "unavailable"
-                                                ? theme.tokens.colors.errorStrong : shellWindow.iconStrip && theme.translucentDock ? "#ffffff" : theme.tokens.colors.text
+                                                ? theme.tokens.colors.errorStrong : onGlass ? "#ffffff" : theme.tokens.colors.text
                                             readonly property string glyph: {
                                                 switch (kind) {
                                                 case "starting": return "…"
@@ -3584,17 +3585,29 @@ ApplicationWindow {
                                             Rectangle {
                                                 anchors.centerIn: parent
                                                 visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
-                                                width: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
+                                                // Local contrast stays readable across both light and dark backdrops.
+                                                readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
+                                                width: diameter + (dockStatus.onGlass ? 2 : 0)
                                                 height: width
                                                 radius: width / 2
-                                                color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
-                                                border.color: dockStatus.ink
-                                                border.width: 1
+                                                color: dockStatus.onGlass ? "#a8101420" : "transparent"
+                                                Rectangle {
+                                                    anchors.centerIn: parent
+                                                    width: parent.diameter
+                                                    height: width
+                                                    radius: width / 2
+                                                    color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
+                                                    border.color: dockStatus.ink
+                                                    border.width: 1
+                                                }
                                             }
                                             Label {
                                                 anchors.centerIn: parent
                                                 visible: dockStatus.glyph.length > 0
                                                 text: dockStatus.glyph
+                                                style: dockStatus.onGlass ? Text.Outline : Text.Normal
+                                                styleColor: dockStatus.kind === "failed" || dockStatus.kind === "unavailable"
+                                                    ? "#ddffffff" : "#b0101420"
                                                 color: dockStatus.ink
                                                 font.pixelSize: shellWindow.dockMetric(13)
                                                 font.weight: Font.DemiBold

@@ -237,6 +237,36 @@ def main():
                gradient(p, True) and max(c[0] for c in p) > max(c[0] for c in dark_menu[:4]) + 60, panel=True)
         record('switching light and dark changes the tint while preserving both underlying gradients',
                dark_dock=dark_dock, dark_menu=dark_menu)
+        if not args.installed_bundle:
+            # The white running mark must remain distinct from the glass,
+            # even over white wallpaper, without darkening the entire Dock.
+            def running_mark(value):
+                solid = (value,) * 3
+                menu['wallpaper'](target, solid, solid)
+                def painted():
+                    row = next((b for b in helpers.read(run/'shell-state.json')['switcher_ui']['dock_buttons']
+                                if b['desktop_id'] == 'org.luma.Notes.desktop'), None)
+                    if not row or row['status_mark']['kind'] != 'running':
+                        return None
+                    box = row['status_mark']['geometry']
+                    x, y, _, _ = dock_rect()
+                    image = shot(f'running-{value}')
+                    if image.getpixel((x+3, y+3)) != solid:
+                        return None
+                    cx = round(x + box['x'] + box['width']/2)
+                    cy = int(y + box['y'] + box['height']/2)
+                    line = [image.getpixel((cx+i, cy))[0] for i in range(-6, 6)]
+                    if (line[0] > 205 if value else line[0] < 100):
+                        return line
+                line = wait(painted, 'running indicator over wallpaper '+str(value))
+                assert min(line[5:7]) >= 240 and max(min(line[:5]), min(line[7:])) < 145, line
+                return line
+
+            bright = running_mark(255)
+            dim = running_mark(0)
+            record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
+            menu['wallpaper'](target, RIGHT, LEFT)
+            points('restored-gradient', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
         click('contrast_control')
         points('solid-dock-contrast', lambda p: p[:4] == [contrast['dock']]*4 and p[4:] == [RIGHT, LEFT])
         points('solid-bar-contrast', lambda p: p == [contrast['header']]*4, panel=True)
