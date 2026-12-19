@@ -115,12 +115,19 @@ raise SystemExit(app.exec())
         sources.extend((product_root/'scripts/verify-shell-accessibility.py', product_root/'tests/clients/atspi_probe.py'))
     if args.orca_runtime:
         sources.extend((product_root/'scripts/validation_orca.py', product_root/'scripts/orca_runtime.py'))
-    if args.settings_defaults:sources.extend([*(p for p in (product_root/'settings').glob('*')if p.is_file()),*(product_root/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
+    if args.settings_defaults:
+        sources.extend(p for p in (product_root/'settings').glob('*') if p.is_file())
+        sources.extend(product_root/'scripts'/name for name in (
+            'default_applications_model.py', 'default_applications_worker.py'))
     sources=list(dict.fromkeys([*sources,*(product_root/name for name in BUILD_INPUTS),*sorted((product_root/'crates/luma-compositor/src').rglob('*.rs'))]))
     sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(product_root)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults,context_default=args.context_default)
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = sha(Path(__file__))
+    drivers = [Path(__file__)]
+    if args.settings_defaults:
+        drivers.append(ROOT/'scripts/default_applications_validation.py')
+    result['driver_sha256'] = {str(p.relative_to(ROOT)): sha(p) for p in drivers}
     process=None;session=None;control=None
     accessibility_lifetime = ExitStack()
     chooser_actor = speech = None
@@ -981,7 +988,9 @@ builtins.__import__=importing
         if session:result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()
         result['owned_processes']=owned;result['owned_retired']=all(not(value:=_transport.identity(pid))or value['start_ticks']!=before['start_ticks']for pid,before in owned.items())
         result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']};result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items());result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(product_root))]for p in sources)
-        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','sources_unchanged','owned_retired'))
+        result['drivers_unchanged'] = all(p.is_file() and sha(p) == result['driver_sha256'][str(p.relative_to(ROOT))]
+                                          for p in drivers)
+        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','sources_unchanged','drivers_unchanged','owned_retired'))
         if bundle:
             try:
                 sealed = releases.validate(version) == (product_root, bundle)
