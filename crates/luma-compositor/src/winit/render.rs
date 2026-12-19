@@ -694,11 +694,33 @@ fn output_elements(
                 append_surfaces(surfaces, scale, clip, elements);
                 if selected && popup_start < elements.len() {
                     let bounds = Rectangle::new(window_position + offset, geometry.size);
+                    let pixels = output_pixels(bounds, logical.loc, clip.loc, scale);
+                    // Keep the shadow in the popup's own range so it never
+                    // contributes to its blur, or shades the parent menu bar.
+                    let mut shadow_clip = clip;
+                    if state.is_menu_bar(window) {
+                        let bar = Rectangle::new(window_position, window.geometry().size);
+                        let bar = output_pixels(bar, logical.loc, clip.loc, scale);
+                        let top = (bar.loc.y + bar.size.h - clip.loc.y).clamp(0, clip.size.h);
+                        shadow_clip.loc.y += top;
+                        shadow_clip.size.h -= top;
+                    }
+                    if shadow_clip.size.h > 0 {
+                        shadow::append(
+                            renderer,
+                            window,
+                            pixels,
+                            shadow_clip,
+                            scale,
+                            shadow::Style::Popup(radius),
+                            elements,
+                        );
+                    }
                     materials.push((
                         popup_start..elements.len(),
                         BackdropShape {
                             kind: BackdropKind::Popup,
-                            bounds: output_pixels(bounds, logical.loc, clip.loc, scale),
+                            bounds: pixels,
                             corner_radius: radius,
                             clips: Vec::new(),
                         },
@@ -789,7 +811,7 @@ fn output_elements(
                     output_pixels(geometry, logical.loc, clip.loc, scale),
                     clip,
                     scale,
-                    state.active_window.as_ref() == Some(window),
+                    shadow::Style::Window(state.active_window.as_ref() == Some(window)),
                     elements,
                 );
             }

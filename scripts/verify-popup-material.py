@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 
 from capture import capture
 from control_client import ControlClient
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -31,10 +32,13 @@ def main():
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'live'
     home.mkdir(mode=0o700)
+    # Existing profiles without appearance preferences start opaque.
+    SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
-    inputs = ['crates/luma-compositor/src/winit/render.rs',
+    inputs = ['crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs',
+              'crates/luma-compositor/src/winit/render/shadow.rs', 'crates/luma-compositor/src/winit/render/shadow.frag',
               'crates/luma-compositor/src/winit/render/backdrop_blur.frag',
               'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/control.rs',
               'crates/luma-compositor/src/shell_input/popup.rs', 'shell/PopupBackdrop.qml',
@@ -123,6 +127,14 @@ def main():
             except AssertionError as error:
                 raise AssertionError(f'{error}, observed {read()}, bounds {bounds}') from error
 
+        def corners(colors, left=LEFT, right=RIGHT):
+            # The black shadow can darken the wallpaper but must not tint it.
+            for pixel, source in zip(colors[4:], (left, right)):
+                factor = max(pixel) / max(source)
+                if not 0.6 <= factor <= 1 or any(abs(a-factor*b) > 2 for a, b in zip(pixel, source)):
+                    return False
+            return True
+
         def gradient(colors, reverse=False):
             a, l, r, b = [color[0] for color in colors[:4]]
             if reverse:
@@ -138,7 +150,7 @@ def main():
                         and ui['popup_material_control']['x'] >= ui['viewport']['x'])
             wait(ready, 'real Appearance layout')
             for control in controls:
-                desk.control_click('display-settings.json', SETTINGS, control)
+                desk.appearance_click(SETTINGS, control)
             desk.control_click('display-settings.json', SETTINGS, 'close')
             wait(lambda: not desk.window(SETTINGS), 'Settings closes')
 
@@ -149,7 +161,7 @@ def main():
         bounds = launcher()
         samples('opaque-default', bounds, lambda colors: colors[:4] == [normal_panel]*4)
         close_popup()
-        record('the setting defaults to opaque and an unregistered peer cannot request popup material')
+        record('an existing profile starts opaque and an unregistered peer cannot request popup material')
 
         configure('material_control', 'dock_material_control', 'popup_material_control')
         saved = helpers.read(preference)
@@ -157,21 +169,21 @@ def main():
         bounds = launcher()
         x, y, width, _ = bounds
         wallpaper(x+width//2)
-        colors = samples('launcher-blurred', bounds, lambda colors: gradient(colors) and colors[4:] == [LEFT, RIGHT])
+        colors = samples('launcher-blurred', bounds, lambda colors: gradient(colors) and corners(colors))
         image = shot('three-materials')
         dock = panel('dock')
-        dock_point = dock['x']+26, dock['y']+8
-        assert dock_point[0] < x
-        dock_color = image.getpixel(dock_point)
-        menu_color = image.getpixel((layout()['physical_width']//2-85, 14))
-        assert 160 < dock_color[0] < 215 and 175 < menu_color[0] < 225, (dock_color, menu_color)
+        # Sample the empty top rim of the Dock and the center of the menu bar.
+        # Both must retain the hue of the underlying split wallpaper.
+        for py in (dock['y']+8, 14):
+            a, b = [image.getpixel((x+width//2+dx, py)) for dx in (-65, 65)]
+            assert a[2] > a[0]+40 and b[0] > b[2]+40, (py, a, b)
         record('the authorized launcher forms a third bounded material with unfiltered corners', pixels=colors)
         desk.send('key', 'ctrl+a')
         desk.send('type', '--clearmodifiers', '--', 'org.luma.Files.desktop')
         wait(lambda: any(item['desktop_id'] == 'org.luma.Files.desktop'
                          for item in shell().get('filtered_catalog', [])), 'actual search remains editable')
         wallpaper(x+width//2, RIGHT, LEFT)
-        samples('launcher-wallpaper-changed', bounds, lambda c: gradient(c, True) and c[4:] == [RIGHT, LEFT])
+        samples('launcher-wallpaper-changed', bounds, lambda c: gradient(c, True) and corners(c, RIGHT, LEFT))
         close_popup()
         samples('launcher-retired', bounds, lambda c: c[:4] == [RIGHT, RIGHT, LEFT, LEFT])
         record('typing works through the native launcher and closing removes all sampled pixels')
@@ -182,11 +194,18 @@ def main():
             bounds = desktop_menu(button, model)
             x, _, width, _ = bounds
             wallpaper(x+width//2)
-            samples(label+'-blurred', bounds, lambda c: gradient(c) and c[4:] == [LEFT, RIGHT])
+            samples(label+'-blurred', bounds, lambda c: gradient(c) and corners(c))
             close_popup()
             record('the real '+label+' popup samples the scene at its own bounds')
 
         note = desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+        # Place the editor body behind the launcher's top inset even when
+        # initial placement centers Notes below the sample row.
+        if note['y'] > 90:
+            menu['placement']['drag'](desk, dict(x=110, y=12, width=66, height=12),
+                                      0, 36-note['y'], window=note)
+            note = wait(lambda: w if (w := desk.window('org.luma.Probe')) and w['y'] == 36 else None,
+                        'Notes is under the launcher')
         wallpaper(layout()['physical_width']//2)
         before = shot('notes-without-popup')
         bounds = launcher()
@@ -223,7 +242,7 @@ def main():
             bounds = launcher()
             x, y, width, _ = bounds
             wallpaper(x+width//2)
-            local = samples('fractional', bounds, lambda c: gradient(c) and c[4:] == [LEFT, RIGHT])
+            local = samples('fractional', bounds, lambda c: gradient(c) and corners(c))
             strip = menu['remote_strip'](remote, x, width, 24, y=y)
             strip.save(run/'decoded-rfb.png')
             decoded = [strip.getpixel((width//2+dx, round(7*1.5))) for dx in (-65, -3, 3, 65)]

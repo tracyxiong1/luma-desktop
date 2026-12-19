@@ -166,9 +166,15 @@ class Desktop:
                                   if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
                     'mapped Dock')
         self.click(dock, ui)
-        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher focus')
-        self.send('key', 'ctrl+a')
-        self.send('type', '--clearmodifiers', '--', desktop_id)
+        def search_ready():
+            state = shell()
+            ui = state.get('switcher_ui', {})
+            if ui.get('catalog_popup_native_focused') and ui.get('catalog_actions', {}).get('search_focused'):
+                return state
+        current = wait(search_ready, 'Launcher search focus')
+        if current.get('catalog_query') != desktop_id:
+            self.send('key', 'ctrl+a')
+            self.send('type', '--clearmodifiers', '--', desktop_id)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_actions', {}).get('result_desktop_id') == desktop_id,
              'the Launcher selects the requested catalog entry')
         self.send('key', 'Return')

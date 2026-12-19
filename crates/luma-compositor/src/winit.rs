@@ -1450,10 +1450,19 @@ pub fn init_output(
                         .collect();
                     // Put the items behind regular windows and the wallpaper
                     // behind the items, regardless of when either mapped.
+                    // A grabbed Shell popup is drawn with its parent panel.
+                    // Activating an app must not leave that popup behind it.
+                    let popup_root = state.active_shell_popup().map(|(root, _)| root.clone());
                     let scene_order = |state: &Luma, window: &Window| {
                         if state.is_screencast_indicator(window) {
-                            4
+                            5
                         } else if state.is_notification(window) {
+                            4
+                        } else if (state.is_dock(window) || state.is_menu_bar(window))
+                            && window.toplevel().is_some_and(|top| {
+                                Some(top.wl_surface()) == popup_root.as_ref()
+                            })
+                        {
                             3
                         } else if state.is_wallpaper(window) {
                             0

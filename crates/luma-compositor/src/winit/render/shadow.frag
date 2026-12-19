@@ -3,9 +3,10 @@ varying vec2 v_coords;
 uniform vec2 size;
 uniform float alpha;
 uniform vec4 params;
+uniform float corner_radius;
 
 float edgeDistance(vec2 position, vec2 halfSize) {
-    float radius = min(14.0, min(halfSize.x, halfSize.y));
+    float radius = min(corner_radius, min(halfSize.x, halfSize.y));
     vec2 delta = abs(position) - halfSize + radius;
     return length(max(delta, 0.0)) + min(max(delta.x, delta.y), 0.0) - radius;
 }

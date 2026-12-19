@@ -1,4 +1,4 @@
-//! A non-interactive, output-clipped shadow behind floating Wayland toplevels.
+//! A non-interactive, output-clipped shadow behind floating windows and Shell popups.
 use super::*;
 use smithay::backend::renderer::gles::{
     element::PixelShaderElement, GlesPixelProgram, Uniform, UniformName, UniformType,
@@ -9,6 +9,12 @@ struct Program(Option<GlesPixelProgram>);
 struct Shadow {
     element: PixelShaderElement,
     parameters: [f32; 4],
+    radius: f32,
+}
+
+pub(super) enum Style {
+    Window(bool),
+    Popup(u32),
 }
 
 pub(super) fn append(
@@ -17,7 +23,7 @@ pub(super) fn append(
     bounds: Rectangle<i32, Physical>,
     clip: Rectangle<i32, Physical>,
     scale: f64,
-    active: bool,
+    style: Style,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
     let padding = (scale * 36.0).ceil() as i32;
@@ -34,7 +40,10 @@ pub(super) fn append(
         let program = renderer
             .compile_custom_pixel_shader(
                 include_str!("shadow.frag"),
-                &[UniformName::new("params", UniformType::_4f)],
+                &[
+                    UniformName::new("params", UniformType::_4f),
+                    UniformName::new("corner_radius", UniformType::_1f),
+                ],
             )
             .map_err(|error| eprintln!("Window shadows unavailable: {error}"))
             .ok();
@@ -51,13 +60,18 @@ pub(super) fn append(
     else {
         return;
     };
-    let parameters = [
-        padding as f32,
-        scale as f32,
-        if active { 0.27 } else { 0.14 },
-        if active { 9.0 } else { 4.0 },
-    ];
-    let uniforms = || vec![Uniform::new("params", parameters)];
+    let (radius, strength, offset) = match style {
+        Style::Window(true) => (14.0, 0.27, 9.0),
+        Style::Window(false) => (14.0, 0.14, 4.0),
+        Style::Popup(radius) => (radius as f32, 0.19, 5.0),
+    };
+    let parameters = [padding as f32, scale as f32, strength, offset];
+    let uniforms = || {
+        vec![
+            Uniform::new("params", parameters),
+            Uniform::new("corner_radius", radius),
+        ]
+    };
     // Keep the element identity stable for the damage tracker. The window
     // owns its cache, so destroyed surfaces do not leave renderer entries.
     let mut cached = window
@@ -73,11 +87,13 @@ pub(super) fn append(
                     Kind::Unspecified,
                 ),
                 parameters,
+                radius,
             })
         })
         .borrow_mut();
     cached.element.resize(area, None);
-    if cached.parameters != parameters {
+    if cached.parameters != parameters || cached.radius != radius {
+        cached.radius = radius;
         cached.parameters = parameters;
         cached.element.update_uniforms(uniforms());
     }
