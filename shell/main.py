@@ -242,6 +242,7 @@ class ApplicationDirectory(QObject):
         self.query = self.error = ''
         self.system_menu = False
         self.action_desktop_id = ''
+        self.unavailable_places = set()
         self.files_menu = ''
         self.popup_visible = False
         self.assistant_draft = None
@@ -412,6 +413,12 @@ class ApplicationDirectory(QObject):
         if (not self.ready or not self.popup_visible or self.fileMode or self.systemMode
                 or not entry or not (entry.get('actions') or self.dock_pin(entry))):
             return False
+        # Snapshot once so a catalog update cannot move a row under a held click.
+        self.unavailable_places = set()
+        if desktop_id == FOLDER_HANDLER and files_menu != 'file':
+            home = Path.home()
+            self.unavailable_places = {'Open' + name for name in ('Documents', 'Downloads')
+                                       if not os.path.isdir(home / name)}
         self.files_menu = files_menu
         self.action_desktop_id = desktop_id
         self.filter()
@@ -500,7 +507,8 @@ class ApplicationDirectory(QObject):
                                    if entry['desktop_id'] == 'org.luma.Settings.desktop')
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
-            actions = entry.get('actions', [])
+            actions = [action for action in entry.get('actions', [])
+                       if action['desktop_action'] not in self.unavailable_places]
             if self.files_menu:
                 order = (('NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
                          else ('NewWindow', 'OpenTrash', 'ReviewEmptyTrash'))

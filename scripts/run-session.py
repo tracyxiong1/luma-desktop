@@ -1459,9 +1459,9 @@ def launch_generation(parser, args, core_recovery=None):
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png',
             desktop_actions=[
                 ('NewWindow', 'New Window', [*files_command, '--new-window']),
-                # Mirror the optional home locations in files/scan.py without creating folders.
+                # Keep action identities stable. Shell checks folder availability on menu open.
                 *[('Open' + name, name, [*files_command, '--directory', str(Path.home() / name)])
-                  for name in ('Documents', 'Downloads') if (Path.home() / name).is_dir()],
+                  for name in ('Documents', 'Downloads')],
                 ('OpenFilesystem', 'Filesystem', [*files_command, '--directory', '/']),
                 ('OpenTrash', 'Open Trash', [*files_command, '--trash']),
                 ('ReviewEmptyTrash', 'Empty Trash…', [*files_command, '--review-empty-trash']),

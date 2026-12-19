@@ -206,6 +206,25 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 return header if header['visible'] else None
 
             go = wait(lambda: (g := shell()['top_panel']['go_button'])['visible'] and g, 'desktop Go header')
+            home = run.parent/'home'
+            def check_places(expected):
+                desk.click(bar, go)
+                wait(lambda: system_ready('org.luma.Files.desktop')
+                     and [row['desktop_action'] for row in shell()['filtered_catalog']] == expected,
+                     'Go reflects current home folders: '+str(expected))
+                desk.send('key', 'Escape')
+                wait(lambda: not shell()['catalog_popup_visible'], 'Go dismisses before the next folder change')
+
+            check_places(['NewWindow', 'OpenFilesystem', 'OpenTrash'])
+            (home/'Downloads').mkdir(mode=0o700)
+            (home/'Documents').touch()
+            check_places(['NewWindow', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash'])
+            (home/'Documents').unlink()
+            (home/'Documents').mkdir(mode=0o700)
+            (home/'Downloads').rename(home/'Moved')
+            check_places(['NewWindow', 'OpenDocuments', 'OpenFilesystem', 'OpenTrash'])
+            (home/'Moved').rename(home/'Downloads')
+            record('Go refreshes after folder creation and rename and ignores a same-name file')
             if desk.remote:
                 desk.click(bar, go)
             else:
@@ -220,9 +239,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             root_y = first_y + 3 * row_height
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                           and (b['width'], b['height']) == go_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
-            for action in ('OpenDocuments', 'OpenDownloads', 'OpenFilesystem'):
-                desk.send('key', 'Down')
-                wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == action, 'Go selects '+action)
+            desk.send('key', 'Down', 'Down', 'Down')
+            wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem',
+                 'three consecutive Down keys select Filesystem')
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
                 if image.getpixel((bounds['x']+204, bounds['y']+root_y))[:3] != selected_rgb:
@@ -937,9 +956,6 @@ def main():
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    if args.menu_bar and not args.installed_bundle:
-        for folder in ('Documents', 'Downloads'):
-            (home/folder).mkdir(mode=0o700)
     sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'scripts/desktop_catalog.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
