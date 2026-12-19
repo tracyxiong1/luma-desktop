@@ -10,14 +10,26 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json
 from validation import wait
+from validation_dock import drag_bottom_thumb
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 PINS = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Settings')]
+CHROME = Path('/opt/google/chrome/chrome')
 
 
-def exercise(desk, phase, path, base, record):
+def snapshot(desk, image):
+    if desk.remote:
+        frame = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
+        size = desk.remote.handshake
+        frame(desk.remote, 0, size['width'], size['height']).save(image)
+    else:
+        session = desk.session
+        capture(session['display'], session['xauthority'], image, session['host_window'])
+
+
+def exercise(desk, phase, path, base, record, system_chrome):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -71,14 +83,7 @@ def exercise(desk, phase, path, base, record):
     layout(PINS)
     assert not any(w['role'] == 'application' for w in desk.state()['windows'])
     if phase == 'create':
-        image = base/'desktop.png'
-        if desk.remote:
-            frame = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
-            size = desk.remote.handshake
-            frame(desk.remote, 0, size['width'], size['height']).save(image)
-        else:
-            session = desk.session
-            capture(session['display'], session['xauthority'], image, session['host_window'])
+        snapshot(desk, base/'desktop.png')
         record('three installed pins on the first desktop, no application windows')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')
@@ -111,6 +116,25 @@ def exercise(desk, phase, path, base, record):
                              for r in rows()), 'running pin owns its new window')
             assert [r['pin_id'] for r in rows()] == PINS
             record(entry+' shows its name and launches in place without a duplicate')
+        if system_chrome:
+            browser = 'org.luma.Chromium.desktop'
+            chrome = desk.open_app('Chrome', 'google-chrome', desktop_id=browser)
+            assert chrome['backend'] == 'wayland' and Path('/proc', str(chrome['pid']), 'exe').samefile(CHROME)
+            wait(lambda: any(r['desktop_id'] == browser and r['name'] == 'Google Chrome'
+                             and chrome['id'] in r['window_ids'] and not r['pinned'] for r in rows()),
+                 'the installed browser owns the fourth Dock button')
+            assert [r['pin_id'] for r in rows()] == [*PINS, browser]
+            desk.click(dock, target(PINS[1])[1])
+            wait(lambda: desk.window('org.luma.Terminal')['active'], 'Terminal returns to the foreground')
+            drag_bottom_thumb(desk, dock, ui, to_end=True)
+            assert desk.window('org.luma.Terminal')['active']
+            desk.click(dock, target(browser)[1])
+            wait(lambda: (w := desk.window('google-chrome')) and w['id'] == chrome['id'] and w['active'],
+                 'the original Chrome window comes to the foreground')
+            assert read_private_json(path, 4096)['entries'] == PINS
+            wait(lambda: named('Google Chrome', 'pointer'), 'Chrome name on hover')
+            snapshot(desk, base/'chrome.png')
+            record('the fourth button returns to the original system Chrome window and keeps all three pins')
         return
 
     for index, entry in enumerate(PINS):
@@ -134,6 +158,7 @@ def exercise(desk, phase, path, base, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
+    parser.add_argument('--system-chrome', action='store_true', help='launch the installed Chrome as the fourth app')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-defaults-', dir=ROOT/'.local/verification'))
@@ -160,7 +185,8 @@ def main():
                 if phase == 'legacy':
                     path.unlink()  # Model an existing profile predating the initial layout.
                 run = base/phase
-                with launch(run, home, profile, demo=False, remote=args.headless, extra_args=flags) as (_, session):
+                browser = ['--chromium-executable', str(CHROME)] if args.system_chrome and phase == 'create' else []
+                with launch(run, home, profile, demo=False, remote=args.headless, extra_args=flags+browser) as (_, session):
                     if args.installed_bundle:
                         assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
                         assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
@@ -168,7 +194,8 @@ def main():
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.headless else None
                         try:
-                            exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record)
+                            exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record,
+                                     args.system_chrome)
                         finally:
                             if remote:
                                 remote.close(control)

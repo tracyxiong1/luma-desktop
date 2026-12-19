@@ -5,6 +5,39 @@ import time
 from validation import wait
 
 
+def drag_bottom_thumb(desk, dock, view, *, to_end):
+    """Scroll using the live thumb without changing application focus."""
+    before = view()
+    area, scroll = before['dock_area'], before['dock_scroll']
+    track, thumb = scroll['track'], scroll['thumb']
+    assert track['visible'] and thumb['visible'] and 0 < thumb['width'] < track['width']
+    assert area['y'] + area['height'] <= track['y']
+    assert track['y'] + track['height'] <= dock['height']
+    destination = scroll['content_width'] - scroll['viewport_width'] if to_end else 0
+    scale = desk.state()['outputs'][0]['scale']
+    x = round((dock['x'] + thumb['x'] + thumb['width']/2)*scale)
+    y = round((dock['y'] + thumb['y'] + thumb['height']/2)*scale)
+    end = round((dock['x'] + track['x'] + (track['width'] - 1 if to_end else 1))*scale)
+
+    def active():
+        return [w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']]
+
+    original = active()
+    desk.send('mousemove', x, y, 'mousedown', 1)
+    try:
+        wait(lambda: view()['dock_scroll']['thumb_pressed'], 'real press grabs the scroll thumb')
+        desk.send('mousemove', end, y)
+        wait(lambda: abs(view()['dock_scroll']['position'] - destination) < .01,
+             'the thumb moves the application strip to the selected edge')
+    finally:
+        desk.send('mouseup', 1)
+    wait(lambda: not view()['dock_scroll']['thumb_pressed'], 'release ends the thumb drag')
+    current = view()
+    assert abs(current['dock_scroll']['position'] - destination) < .01
+    assert active() == original
+    return current
+
+
 def activate_window(control, run, window_id, send_input, *, overflow='drag'):
     """Use observed Dock geometry or keyboard navigation for the original target.
 
