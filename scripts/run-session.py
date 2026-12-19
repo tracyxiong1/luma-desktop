@@ -33,6 +33,7 @@ import keyboard_profile
 from logind_supervision import LogindMonitor
 from mime_preferences import prepare as prepare_mime_preferences
 from orca_runtime import ORCA_RUNTIME, OrcaRuntime, ScreenReader, verify_stock_orca
+from profile_record import write_private_json
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -934,10 +935,12 @@ def launch_generation(parser, args, core_recovery=None):
             remote_files = FileTransfer(run / 'remote-files')
             remote_files.prepare()
             env['LUMA_REMOTE_FILE_ROOT'] = str(remote_files.path)
+        new_profile = False
         if args.session_profile:
             if session_profile is None:
                 try:
                     session_profile = SessionProfile(args.session_profile)
+                    new_profile = session_profile.created
                 except (OSError, RuntimeError) as error:
                     parser.error(f'Cannot use session profile: {error}')
                 if core_recovery:
@@ -1351,6 +1354,17 @@ def launch_generation(parser, args, core_recovery=None):
             shell_stop_reason = None
             return process
 
+        install_terminal(run, env, backend=args.terminal_backend)
+        # Only the generation that acquired a brand-new profile owns its
+        # initial layout. A missing file on an older profile means no pins.
+        if new_profile:
+            pins = ['org.luma.Files.desktop']
+            if (Path(env['XDG_DATA_HOME'])/'applications/org.luma.Terminal.desktop').is_file():
+                pins.append('org.luma.Terminal.desktop')
+            pins.append('org.luma.Settings.desktop')
+            pin_file = Path(env['XDG_CONFIG_HOME'])/'luma/dock-pins.json'
+            pin_file.parent.mkdir(mode=0o700, exist_ok=True)
+            write_private_json(pin_file, dict(version=1, entries=pins))
         if not modern_portal:
             shell = launch_shell("shell")
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)
@@ -1407,7 +1421,6 @@ def launch_generation(parser, args, core_recovery=None):
             install_fixture_entry(env['XDG_DATA_HOME'], 'org.luma.Continuity.desktop', 'Luma Transfer',
                                   transfer_command, visible=True, app_ids=['org.luma.Continuity'],
                                   keywords=['pair devices', 'continuity', '跨设备', '传输'])
-        install_terminal(run, env, backend=args.terminal_backend)
         env.pop('LUMA_MANAGED_NOTES', None)
         env.pop('LUMA_MANAGED_FILES_TABS', None)
         demo = None

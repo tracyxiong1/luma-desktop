@@ -963,7 +963,9 @@ XWayland 退出后，合成器会在原显示号启动新的 X11 服务。原有
 scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 ```
 
-首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
+首次使用空目录。以后用同一路径重开即可。新建个人配置时，Dock 会固定 Files、可用的 Luma Terminal 和 System Settings。点击图标可启动应用，右键选择 **Remove from Dock** 可取消固定。全部移除后，重开仍会保留空布局。已有配置和不带 `--session-profile` 的临时会话不会自动添加这些图标。
+
+实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
 
 在持久会话中添加 `--recover-core` 后，合成器、私有 Xvfb 或私有 D-Bus 退出时，监督进程会沿用原配置、启动选项和会话目录，重建显示服务、合成器和应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[会话自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
 

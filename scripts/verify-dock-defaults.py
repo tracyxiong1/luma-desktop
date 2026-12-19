@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Exercise first-login Dock pins, actual app launch and persistent removal."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from profile_record import read_private_json
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+PINS = ['org.luma.'+app+'.desktop' for app in ('Files', 'Terminal', 'Settings')]
+
+
+def exercise(desk, phase, path, base, record):
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    def rows():
+        return shell().get('dock_applications', [])
+
+    def panel():
+        return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
+                     and w['mapped'] and w['visible'] and w['buffer']), None)
+
+    def layout(expected):
+        def ready():
+            snapshot = shell()
+            apps = snapshot.get('dock_applications')
+            ui = snapshot.get('switcher_ui', {})
+            buttons = ui.get('dock_buttons', [])
+            # The model change can precede the next QML layout pass.
+            if buttons and buttons[0]['geometry']['x'] != ui['dock_area']['x']:
+                return False
+            return (apps is not None and [r['pin_id'] for r in apps] == expected
+                    and all(r['pinned'] and r['launch_state'] == 'stopped' and r['icon_url'] for r in apps)
+                    and ui.get('dock_controls') and [b['pin_id'] for b in buttons] == expected)
+        wait(ready, 'visible stopped pins '+str(expected))
+        if phase == 'legacy':
+            assert not path.exists()
+        else:
+            assert read_private_json(path, 4096) == dict(version=1, entries=expected)
+
+    def target(entry):
+        snapshot = shell()
+        row = next(r for r in snapshot['dock_applications'] if r['pin_id'] == entry)
+        button = next(b for b in snapshot['switcher_ui']['dock_controls']
+                      if b['key'] == 'application:'+str(row['id']))
+        assert button['in_view'], button
+        return row['id'], button['geometry']
+
+    dock = wait(panel, 'mapped Dock')
+    if phase in ('empty', 'legacy'):
+        layout([])
+        record(phase+' profile stays unpinned')
+        return
+    layout(PINS)
+    assert not any(w['role'] == 'application' for w in desk.state()['windows'])
+    if phase == 'create':
+        image = base/'desktop.png'
+        if desk.remote:
+            frame = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
+            size = desk.remote.handshake
+            frame(desk.remote, 0, size['width'], size['height']).save(image)
+        else:
+            session = desk.session
+            capture(session['display'], session['xauthority'], image, session['host_window'])
+        record('three installed pins on the first desktop, no application windows')
+        for entry in PINS:
+            identity, box = target(entry)
+            desk.click(dock, box)
+            window = wait(lambda: w if (w := desk.window(entry.removesuffix('.desktop'))) and w['active']
+                          else None, 'active window for '+entry)
+            wait(lambda: any(r['id'] == identity and r['pin_id'] == entry and r['pinned']
+                             and r['launch_state'] == 'running' and window['id'] in r['window_ids']
+                             for r in rows()), 'running pin owns its new window')
+            assert [r['pin_id'] for r in rows()] == PINS
+            record(entry+' launches in place without a duplicate')
+        return
+
+    scale = desk.state()['outputs'][0]['scale']
+    for index, entry in enumerate(PINS):
+        identity, box = target(entry)
+        desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
+                  round((dock['y'] + box['y'] + box['height']/2)*scale), 'click', 3)
+
+        def menu():
+            return next((m for m in shell()['switcher_ui']['window_menus']
+                         if m['dock_id'] == identity and m['visible']), {})
+
+        action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
+                      and m['pin_action']['in_view'] else None, 'visible pin action')
+        assert action['name'] == 'Remove from Dock'
+        desk.click(dock, action)
+        wait(lambda: not menu(), 'closed pin menu')
+        layout(PINS[index+1:])
+    record('reopened profile allows removing all three pins through their menus')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--headless', action='store_true', help='use remote input on a display-free session')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='dock-defaults-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    result = dict(passed=False, checks=[], headless=args.headless)
+    launch = SESSION['launch']
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+        result['bundle'] = manifest
+
+    def record(label):
+        print(label, flush=True)
+        result['checks'].append(label)
+
+    try:
+        with tempfile.TemporaryDirectory(dir=base) as private:
+            home, profile = Path(private)/'home', Path(private)/'profile'
+            home.mkdir(mode=0o700)
+            path = profile/'config/luma/dock-pins.json'
+            flags = ['--profile', 'release']
+            if args.headless:
+                flags.append('--headless')
+            for phase in ('create', 'remove', 'empty', 'legacy'):
+                if phase == 'legacy':
+                    path.unlink()  # Model an existing profile predating the initial layout.
+                run = base/phase
+                with launch(run, home, profile, demo=False, remote=args.headless, extra_args=flags) as (_, session):
+                    if args.installed_bundle:
+                        assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
+                        assert Path('/proc', str(session['compositor_pid']), 'exe').resolve().is_relative_to(product)
+                    result['compositor'] = session['compositor_build']
+                    with ControlClient(session['runtime']) as control:
+                        remote = RemoteInput(session, run, control) if args.headless else None
+                        try:
+                            exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record)
+                        finally:
+                            if remote:
+                                remote.close(control)
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

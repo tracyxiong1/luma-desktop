@@ -41,7 +41,8 @@ class SessionProfile:
             except BlockingIOError:
                 raise RuntimeError('Session profile is already in use') from None
             version = os.read(lease, len(PROFILE_VERSION) + 1)
-            if not existing and not version and set(os.listdir(directory)) == {PROFILE_LOCK}:
+            self.created = not existing and not version and set(os.listdir(directory)) == {PROFILE_LOCK}
+            if self.created:
                 if os.write(lease, PROFILE_VERSION) != len(PROFILE_VERSION):
                     raise RuntimeError('Could not initialize the session profile version')
                 os.fsync(lease)
