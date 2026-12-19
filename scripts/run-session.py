@@ -387,6 +387,8 @@ def session_options():
                         help="allow direct video to this private IPv4 address on the browser's machine")
     parser.add_argument("--remote-video-turn-config", type=Path,
                         help="use the private TURN configuration file for relayed video")
+    parser.add_argument("--headless", action="store_true",
+                        help="render the desktop offscreen with surfaceless EGL, without a host display")
     remote_mode.add_argument("--host-wayland", type=Path,
                              help="nest the session on this Wayland socket with native touchpad gestures")
     remote_mode.add_argument("--remote-input-source",
@@ -431,6 +433,8 @@ def main():
     for option, value in (('--keyboard-layout', args.keyboard_layout), ('--keyboard-variant', args.keyboard_variant)):
         if value is not None and not keyboard_profile.KEYBOARD_NAME.fullmatch(value):
             parser.error(f'{option} expects one XKB name')
+    if args.headless and (args.with_remote or args.host_wayland is not None):
+        parser.error('--headless cannot use an X11 exporter or host Wayland window')
     if not args.recover_core:
         return launch_generation(parser, args)
     if args.session_profile is None:
@@ -448,6 +452,7 @@ def main():
 
 
 def launch_generation(parser, args, core_recovery=None):
+    use_xvfb = args.host_wayland is None and not args.headless
     if args.terminal_backend is None:
         try:
             manifest = ROOT/'bundle.json'
@@ -481,14 +486,14 @@ def launch_generation(parser, args, core_recovery=None):
     reader_runtime = None
     reader_path = args.with_orca_runtime or args.orca_runtime
     stock_orca = ROOT/ORCA_RUNTIME
-    use_stock_orca = args.with_orca or (reader_path is None and args.host_wayland is None
+    use_stock_orca = args.with_orca or (reader_path is None and use_xvfb
                                       and os.path.lexists(stock_orca))
     if use_stock_orca:
         if not stock_orca.is_dir():
             parser.error('The Debian Orca runtime is not prepared; run scripts/bootstrap-orca.sh')
         reader_path = stock_orca
     if reader_path is not None:
-        if args.host_wayland is not None:
+        if not use_xvfb:
             parser.error('Orca requires the private X11 display backend')
         try:
             if use_stock_orca:
@@ -699,6 +704,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_QT_GUI_LIBRARY_SHA256', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
+    env.pop('LUMA_HEADLESS', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
@@ -733,6 +739,8 @@ def launch_generation(parser, args, core_recovery=None):
         env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
     for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "IBUS_ADDRESS"):
         env.pop(name, None)
+    if args.headless:
+        env.pop("WINIT_UNIX_BACKEND", None)
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("WAYLAND_SOCKET", None)
     env.pop("DISPLAY", None)
@@ -1014,8 +1022,8 @@ def launch_generation(parser, args, core_recovery=None):
         # larger private backing screen so that its native pixels can grow.
         maximum_output = '3200x2400' if args.with_remote else (args.max_output_size or '1280x800')
         env['LUMA_MAX_OUTPUT_SIZE'] = maximum_output
-        host_keyboard = {'schema': 1, 'status': 'disabled_wayland'}
-        if args.host_wayland is None:
+        host_keyboard = {'schema': 1, 'status': 'disabled_headless' if args.headless else 'disabled_wayland'}
+        if use_xvfb:
             display_lease = DisplayLease(100, 200)
             display_leases.append(display_lease)
             display = display_lease.number
@@ -1048,9 +1056,9 @@ def launch_generation(parser, args, core_recovery=None):
                     (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
                     raise
         (run / 'host-keyboard.json').write_text(json.dumps(host_keyboard, indent=2) + '\n')
-        if args.host_wayland is None and source_epoch is None and host_keyboard['status'] != 'enabled':
+        if use_xvfb and source_epoch is None and host_keyboard['status'] != 'enabled':
             raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
-        if source_epoch is not None:
+        if source_epoch is not None and use_xvfb:
             run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3, *keyboard_layout,
                             check_stop=check_stop)
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
@@ -1078,7 +1086,7 @@ def launch_generation(parser, args, core_recovery=None):
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
-        if args.remote_stock_capture:
+        if args.remote_stock_capture or (args.headless and source_epoch is not None):
             compositor_env['LUMA_REMOTE_INPUT_DELIVERY'] = 'control'
         elif args.remote_input_source is None:
             compositor_env.pop('LUMA_REMOTE_INPUT_DELIVERY', None)
@@ -1129,7 +1137,9 @@ def launch_generation(parser, args, core_recovery=None):
             compositor_env['LUMA_WINDOW_PLACEMENT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'window-placements.json')
             if source_epoch is None:
                 compositor_env['LUMA_DISPLAY_PROFILE_DIR'] = env['XDG_CONFIG_HOME']
-        if args.host_wayland is not None:
+        if args.headless:
+            compositor_env['LUMA_HEADLESS'] = '1'
+        elif args.host_wayland is not None:
             compositor_env.update(WAYLAND_DISPLAY=str(args.host_wayland), WINIT_UNIX_BACKEND='wayland')
         else:
             compositor_env['LUMA_PRIVATE_SHM_PRESENT'] = '1'
@@ -1180,7 +1190,7 @@ def launch_generation(parser, args, core_recovery=None):
                      if line.startswith("LUMA_READY "))
         env["WAYLAND_DISPLAY"] = ready.split()[1]
         host_window = None
-        if args.host_wayland is None:
+        if use_xvfb:
             host_window = subprocess.check_output(['xdotool', 'search', '--pid', str(compositor.pid),
                                                    '--name', '^Luma Desktop$'], env=env, text=True).strip()
             if not host_window.isdecimal():
@@ -1814,8 +1824,13 @@ def launch_generation(parser, args, core_recovery=None):
         reader = (ScreenReader(runtime, reader_runtime, env, launch, children.remove, enabled=reader_enabled)
                   if reader_runtime else None)
         reader_state = reader.state if reader else dict(status='disabled')
+        host_backend, backend_label = (
+            ('headless', 'Mesa software / Smithay surfaceless EGL') if args.headless else
+            ('x11', 'Xvfb + Mesa software / Smithay winit') if use_xvfb else
+            ('wayland', 'Wayland + Mesa software / Smithay winit')
+        )
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
-                    "host_backend": "wayland" if args.host_wayland is not None else "x11",
+                    "host_backend": host_backend,
                     "session_status": "running", "session_failure": None,
                     "session_profile": str(session_profile.path) if session_profile else None,
                     "usage_time_pid": usage_process.pid if usage_process else None,
@@ -1863,7 +1878,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "remote_exporter": exporter_identity,
                     "remote_pids": remote_pids(),
                     "dbus_address": env.get('DBUS_SESSION_BUS_ADDRESS'),
-                    "backend": "Xvfb + Mesa software / Smithay winit", "gpu_validation": False}
+                    "backend": backend_label, "gpu_validation": False}
         manifest["shell_restarts"] = 0
         manifest["shell_status"] = "starting"
         manifest["shell_last_exit"] = None

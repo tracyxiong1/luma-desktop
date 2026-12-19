@@ -127,7 +127,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let schedule_redraw = crate::winit::init_winit(&mut event_loop, &mut data)?;
+    let schedule_redraw = crate::winit::init_output(&mut event_loop, &mut data)?;
     let recovery_lock_ready = match std::env::var("LUMA_RECOVERY_START_LOCKED").as_deref() {
         Ok("1") => data.start_session_lock(),
         Ok("wait_for_logind") => data.wait_for_logind_in_recovery(),

@@ -8,11 +8,8 @@ use std::{
 
 use smithay::{
     backend::{
-        renderer::{
-            element::texture::TextureBuffer,
-            gles::{GlesRenderer, GlesTexture},
-        },
-        winit::{self, WinitEvent},
+        renderer::{element::texture::TextureBuffer, gles::GlesTexture},
+        winit::WinitEvent,
     },
     desktop::Window,
     input::pointer::{CursorIcon, MotionEvent},
@@ -30,10 +27,12 @@ use smithay::{
 
 use crate::{remote_input::InputSource, window_state::fit_window_origin, Luma};
 
+mod backend;
 mod display_profile;
 mod render;
 mod shm_present;
 mod virtual_secondary;
+use backend::{Events, OutputBackend};
 use display_profile::DisplayMode;
 pub(crate) use display_profile::DisplayProfile;
 pub(crate) use virtual_secondary::VirtualSecondary;
@@ -78,7 +77,7 @@ struct VirtualOutputMode {
 }
 
 struct RedrawScheduler {
-    backend: Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
+    backend: Rc<RefCell<OutputBackend>>,
     next_frame: Cell<Option<Instant>>,
     timer: Cell<Option<RegistrationToken>>,
     requested: Cell<bool>,
@@ -173,7 +172,7 @@ impl RedrawScheduler {
     fn request(&self, state: &mut Luma) {
         self.requested.set(true);
         state.frame_trace.requested();
-        self.backend.borrow().window().request_redraw();
+        self.backend.borrow().request_redraw();
     }
 
     fn begin(&self, state: &Luma) {
@@ -188,7 +187,7 @@ impl RedrawScheduler {
 /// XWayland may destroy a window's wl_surface when the XWM iconifies it.
 /// Copy the last available frame before that request can retire the buffer.
 pub(crate) struct DockThumbnailCache {
-    backend: Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
+    backend: Rc<RefCell<OutputBackend>>,
     images: VecDeque<(Window, RetainedDockThumbnail)>,
 }
 
@@ -1099,7 +1098,12 @@ fn create_output(
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
             make: "Smithay".into(),
-            model: "Winit".into(),
+            model: if std::env::var_os("LUMA_HEADLESS").is_some() {
+                "Headless"
+            } else {
+                "Winit"
+            }
+            .into(),
         },
     );
     update_mode(&output, size, scale, x, transform);
@@ -1107,7 +1111,7 @@ fn create_output(
     (output, global)
 }
 
-pub fn init_winit(
+pub fn init_output(
     event_loop: &mut EventLoop<'static, Luma>,
     data: &mut Luma,
 ) -> Result<impl Fn(&mut Luma), Box<dyn std::error::Error>> {
@@ -1138,11 +1142,7 @@ pub fn init_winit(
                 DisplayProfile::open(directory.into(), dual_output, state.output_max_size);
         }
     }
-    let mut attributes = smithay::reexports::winit::window::Window::default_attributes()
-        .with_title("Luma Desktop")
-        .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
-            1280.0, 800.0,
-        ));
+    let mut saved_size = None;
     let mut primary_scale = 1.0;
     let (mut secondary_connected, mut saved_secondary_scale, mut rotation) =
         (dual_output, 1.0, Transform::Normal);
@@ -1152,11 +1152,7 @@ pub fn init_winit(
             height,
             scale,
         }) => {
-            let size =
-                checked_output_size(width, height, scale, 640, state.output_max_size).unwrap();
-            attributes = attributes.with_inner_size(
-                smithay::reexports::winit::dpi::PhysicalSize::new(size.w as u32, size.h as u32),
-            );
+            saved_size = checked_output_size(width, height, scale, 640, state.output_max_size);
             primary_scale = scale;
         }
         Some(DisplayMode::Virtual {
@@ -1172,12 +1168,7 @@ pub fn init_winit(
         }
         None => {}
     }
-    if dual_output {
-        attributes = attributes.with_min_inner_size(
-            smithay::reexports::winit::dpi::PhysicalSize::new(MIN_DUAL_CANVAS_WIDTH as u32, 480),
-        );
-    }
-    let (mut backend, mut winit) = winit::init_from_attributes::<GlesRenderer>(attributes)?;
+    let (mut backend, mut events) = OutputBackend::init(saved_size, dual_output)?;
 
     // The owned-session launcher selects one XTEST keyboard on its new Xvfb.
     // This opt-in is a launcher contract, not a client-provided input receipt.
@@ -1195,17 +1186,27 @@ pub fn init_winit(
         if source == 0 {
             return Err("Invalid private host keyboard source".into());
         }
+        let Events::Windowed(winit) = &mut events else {
+            return Err("Headless output has no host keyboard".into());
+        };
         winit.enable_private_x11_host_keyboard_observation(source)?;
         state.native_host_keys.enable(source);
     }
 
-    let color = backend.egl_surface().pixel_format();
+    let rgba_host = match &backend {
+        OutputBackend::Windowed(host) => {
+            let color = host.egl_surface().pixel_format();
+            (color.color_bits, color.alpha_bits) == (24, 8)
+        }
+        OutputBackend::Headless { .. } => false,
+    };
+    let headless = backend.window().is_none();
     let egl = backend.renderer().egl_context().display();
     let retain_host = !egl.supports_damage()
-        && (color.color_bits, color.alpha_bits) == (24, 8)
+        && rgba_host
         && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").as_deref() == Some(std::ffi::OsStr::new("1"));
     state.render_backend = serde_json::json!({
-        "kind": "winit",
+        "kind": if headless { "headless" } else { "winit" },
         "damage_policy": if retain_host { "retained_scene" } else { "full_repaint" },
         "egl_version": egl.get_egl_version(),
         "supports_damage": egl.supports_damage(),
@@ -1214,7 +1215,7 @@ pub fn init_winit(
         )).collect::<Vec<_>>(),
     });
 
-    let size = backend.window_size();
+    let size = backend.size();
     let split = if secondary_connected {
         size.w / 2
     } else {
@@ -1247,22 +1248,27 @@ pub fn init_winit(
         });
         state.virtual_secondary = Some(VirtualSecondary::new(global, scale, rotation));
     }
-    let presenter = (retain_host
-        && std::env::var_os("LUMA_PRIVATE_SHM_PRESENT").as_deref()
-            == Some(std::ffi::OsStr::new("1")))
-    .then(|| shm_present::Presenter::new(backend.window()))
-    .and_then(|presenter| {
-        presenter
+    let presenter = backend
+        .window()
+        .filter(|_| {
+            retain_host
+                && std::env::var_os("LUMA_PRIVATE_SHM_PRESENT").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+        })
+        .map(shm_present::Presenter::new)
+        .and_then(|presenter| {
+            presenter
             .map_err(
                 |error| tracing::warn!(%error, "Cannot initialize private Xvfb SHM presentation"),
             )
             .ok()
-    });
+        });
     let remote_redraw_available = presenter.is_some() && state.remote_input.enabled();
     let key_redraw_enabled = remote_redraw_available
         && std::env::var_os("LUMA_REMOTE_KEY_REDRAW").as_deref() != Some(std::ffi::OsStr::new("0"));
     let pointer_redraw_enabled = remote_redraw_available
-        && std::env::var_os("LUMA_REMOTE_POINTER_REDRAW").as_deref()
+        && std::env::var_os("LUMA_REMOTE_POINTER_REDRAW")
+            .as_deref()
             .is_none_or(|value| value == "1");
     let input_redraw_enabled = key_redraw_enabled || pointer_redraw_enabled;
     let mut canvas = render::Canvas::new(retain_host, presenter);
@@ -1302,18 +1308,22 @@ pub fn init_winit(
             data.expire_xwayland_file_drag();
             data.discard_finished_fullscreen_dock_drag();
             if let Some(request) = data.pending_output {
-                let backend = frame_backend.borrow();
-                if !request.submitted
-                    && (request.force_submit || backend.window_size() != request.size)
-                {
+                let mut backend = frame_backend.borrow_mut();
+                if !request.submitted && (request.force_submit || backend.size() != request.size) {
                     data.pending_output.as_mut().unwrap().submitted = true;
-                    let _ = backend.window().request_inner_size(
-                        smithay::reexports::winit::dpi::PhysicalSize::new(
-                            request.size.w as u32,
-                            request.size.h as u32,
-                        ),
-                    );
-                } else if backend.window_size() == request.size {
+                    match backend.request_size(request.size) {
+                        Ok(true) => {
+                            drop(backend);
+                            data.apply_output_size(request.size);
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::error!(%error, "Cannot resize headless output");
+                            data.loop_signal.stop();
+                        }
+                    }
+                } else if backend.size() == request.size {
+                    drop(backend);
                     data.apply_output_size(request.size);
                 }
             }
@@ -1324,24 +1334,23 @@ pub fn init_winit(
                     }
                 } else {
                     data.frame_trace.requested();
-                    frame_backend.borrow().window().request_redraw();
+                    frame_backend.borrow().request_redraw();
                 }
             }
             TimeoutAction::ToDuration(Duration::from_millis(16))
         },
     )?;
 
-    let redraw_event = redraw.clone();
-    let mut applied_cursor = Some(CursorIcon::Default);
-    let wayland_host = backend
-        .borrow()
-        .window()
-        .window_handle()
-        .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
-    let mut host_scale = backend.borrow().scale_factor();
-    event_loop
-        .handle()
-        .insert_source(winit, move |event, _, data| {
+    events.register(event_loop, {
+        let redraw_event = redraw.clone();
+        let mut applied_cursor = Some(CursorIcon::Default);
+        let wayland_host = backend
+            .borrow()
+            .window()
+            .and_then(|window| window.window_handle().ok())
+            .is_some_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
+        let mut host_scale = backend.borrow().window().map_or(1.0, |w| w.scale_factor());
+        move |event, data| {
             let mut display = data.display_handle.clone();
             let state = data;
 
@@ -1420,13 +1429,15 @@ pub fn init_winit(
                         state.host_cursor_icon()
                     };
                     if applied_cursor != icon {
-                        if let Some(icon) = icon {
-                            backend.window().set_cursor(icon);
+                        if let Some(window) = backend.window() {
+                            if let Some(icon) = icon {
+                                window.set_cursor(icon);
+                            }
+                            window.set_cursor_visible(icon.is_some());
                         }
-                        backend.window().set_cursor_visible(icon.is_some());
                         applied_cursor = icon;
                     }
-                    let size = backend.window_size();
+                    let size = backend.size();
                     let damage = Rectangle::from_size(size);
 
                     let mut presented: Vec<_> = state
@@ -1533,7 +1544,7 @@ pub fn init_winit(
                     }
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     if frame_render.host_shm_pixels.is_none() {
-                        backend.submit(Some(&[damage])).unwrap();
+                        backend.submit(&[damage]).unwrap();
                     }
                     if state.overview.scene.is_none() {
                         state.observe_screencast_review(&presented);
@@ -1691,7 +1702,8 @@ pub fn init_winit(
                 }
                 _ => (),
             };
-        })?;
+        }
+    })?;
 
     Ok(move |state: &mut Luma| {
         if schedule_after_dispatch {
