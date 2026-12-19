@@ -59,6 +59,7 @@ struct FilterShape {
     radius: f32,
     corner_radius: f32,
     menu_bar: bool,
+    dock_scale: f32,
 }
 
 struct FilteredBackdrop {
@@ -202,6 +203,7 @@ impl Backdrop {
                             UniformName::new("shape", UniformType::_4f),
                             UniformName::new("corner_radius", UniformType::_1f),
                             UniformName::new("menu_bar", UniformType::_1f),
+                            UniformName::new("dock_scale", UniformType::_1f),
                         ],
                     )
                     .map_err(|error| error.to_string())?,
@@ -276,6 +278,11 @@ impl Backdrop {
             radius: (BLUR_RADIUS * scale).ceil() as f32,
             corner_radius: (shape.corner_radius as f64 * scale) as f32,
             menu_bar: matches!(shape.kind, BackdropKind::MenuBar),
+            dock_scale: if matches!(shape.kind, BackdropKind::Dock) {
+                scale as f32
+            } else {
+                0.0
+            },
         };
         let program = self.program.as_ref().unwrap();
         let changed = changed || target.shape.replace(filter) != Some(filter);
@@ -376,6 +383,7 @@ impl FilterShape {
             vec![
                 Uniform::new("sample_step", [step / tex_size[0], step / tex_size[1]]),
                 Uniform::new("texture_size", tex_size),
+                Uniform::new("dock_scale", self.dock_scale),
                 Uniform::new("shape", shape_uniform),
                 Uniform::new("corner_radius", self.corner_radius),
                 Uniform::new("menu_bar", if self.menu_bar { 1.0f32 } else { 0.0 }),

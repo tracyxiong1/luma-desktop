@@ -1395,7 +1395,7 @@ ApplicationWindow {
         readonly property color dockColor: theme.tokens.colors.dock
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
                        glass ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.dockTintAlpha) : 1)
-        border.color: glass ? "#60ffffff" : theme.tokens.colors.border
+        border.color: glass ? "#32ffffff" : theme.tokens.colors.border
         Rectangle {
             visible: parent.glass
             opacity: theme.scheme === "dark" ? 0.65 : 1
@@ -1403,13 +1403,12 @@ ApplicationWindow {
             anchors.margins: 1
             radius: parent.radius - 1
             gradient: Gradient {
-                // Keep reflections near the rim so the backdrop shows through the center.
-                GradientStop { position: 0; color: "#88ffffff" }
-                GradientStop { position: 0.035; color: "#28ffffff" }
-                GradientStop { position: 0.24; color: "#0affffff" }
-                GradientStop { position: 0.70; color: "#00ffffff" }
-                GradientStop { position: 0.94; color: "#11081528" }
-                GradientStop { position: 1; color: "#44ffffff" }
+                // The compositor follows the curved rim. Keep the inner wash
+                // broad so it does not draw a second line along the top edge.
+                GradientStop { position: 0; color: "#20ffffff" }
+                GradientStop { position: 0.28; color: "#09ffffff" }
+                GradientStop { position: 0.64; color: "#00ffffff" }
+                GradientStop { position: 1; color: "#18081528" }
             }
         }
         Repeater {

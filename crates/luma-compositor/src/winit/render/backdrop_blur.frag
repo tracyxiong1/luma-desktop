@@ -23,6 +23,7 @@ uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
 uniform float menu_bar;
+uniform float dock_scale;
 varying vec2 v_coords;
 
 #if defined(DEBUG_FLAGS)
@@ -36,20 +37,35 @@ float weight(int index) {
 }
 
 void main() {
+    vec2 uv = v_coords;
+    float coverage = 1.0;
+    float glint = 0.0;
+    if (corner_radius > 0.0) {
+        vec2 p = v_coords * texture_size - shape.xy;
+        vec2 q = abs(p) - shape.zw + corner_radius;
+        vec2 arc = max(q, 0.0);
+        float distance = length(arc) + min(max(q.x, q.y), 0.0) - corner_radius;
+        coverage = 1.0 - smoothstep(-0.5, 0.5, distance);
+        if (dock_scale > 0.0 && distance > -6.0 * dock_scale) {
+            // Bend the existing blur taps inward along the rounded rim. This
+            // keeps all samples within the compositor's original damage pad.
+            vec2 normal = sign(p) * arc / max(length(arc), 0.001);
+            float depth = max(0.0, -distance / dock_scale);
+            float edge = 1.0 - smoothstep(0.0, 6.0, depth);
+            uv -= normal * (3.0 * dock_scale * edge * edge) / texture_size;
+            float light = dot(normal, vec2(-0.60, -0.80));
+            float shine = max(light, 0.0) + 0.55 * max(-light, 0.0);
+            glint = (0.08 + 0.56 * shine * shine) * (1.0 - smoothstep(0.5, 2.1, depth));
+        }
+    }
     vec3 color = vec3(0.0);
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
             vec2 offset = vec2(float(x), float(y)) * sample_step;
-            color += texture2D(tex, v_coords + offset).rgb * weight(x) * weight(y);
+            color += texture2D(tex, uv + offset).rgb * weight(x) * weight(y);
         }
     }
-    float coverage = 1.0;
-    if (corner_radius > 0.0) {
-        vec2 q = abs(v_coords * texture_size - shape.xy) - shape.zw + corner_radius;
-        float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner_radius;
-        coverage = 1.0 - smoothstep(-0.5, 0.5, distance);
-    }
-    color /= 256.0;
+    color = mix(color / 256.0, vec3(1.0), glint);
     if (menu_bar > 0.5) {
         // Leave dark scenes intact. Limit bright backgrounds under white text
         // before applying the panel tint, preserving the sampled hue.

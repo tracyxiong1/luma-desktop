@@ -138,6 +138,17 @@ def main():
         click('dock_material_control')
         wait(lambda: helpers.read(preference).get('translucent_dock') is True, 'Dock preference is saved')
         initial = points('dock-only', lambda p: gradient(p) and p[4:] == [LEFT, RIGHT])
+        if not args.installed_bundle:
+            x, y, width, height = dock_rect()
+            frame = shot('rounded-rim')
+            # Both left corners cover the same blue wallpaper. Compare the
+            # directional glint against the inner wash at matching depths.
+            def lift(offset):
+                return (frame.getpixel((x+offset, y+offset))[0]
+                        - frame.getpixel((x+offset, y+height-1-offset))[0])
+            rim, inside = lift(7), lift(9)
+            assert rim > inside + 40, (rim, inside)
+            record('directional reflection follows the rounded Dock edge', rim=rim, inside=inside)
         points('bar-stays-solid', lambda p: p == [normal['header']]*4, panel=True)
         record('Dock blurs through the real wallpaper and clips both corners without changing the menu bar',
                pixels=initial)
@@ -194,7 +205,7 @@ def main():
         reset_trace()
         menu['wallpaper'](target, RIGHT, LEFT)
         points('wallpaper-dock', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
-        points('wallpaper-bar', lambda p: gradient(p, True), panel=True)
+        flipped_bar = points('wallpaper-bar', lambda p: gradient(p, True), panel=True)
         direct = wait(lambda: next((row for row in filter_samples() if row['direct_layers'] == 2), None),
                       'the changed wallpaper goes through both current filters directly')
         desk.send('key', 'Right', 'sleep', .12, 'key', 'Right')
@@ -208,10 +219,18 @@ def main():
         activate_window_menu(desk.control, run, settings['id'], desk.send)
         click('dark')
         dark_dock = points('dark-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) < 115)
-        dark_menu = points('dark-bar', lambda p: gradient(p, True) and max(c[0] for c in p) < 115, panel=True)
+        # Current menu bars use white text and the same luminance limit in both schemes.
+        fixed_bar = not args.installed_bundle or tokens['material']['menuBarTintAlpha'] == 0.04
+        def same_bar(values):
+            # A cached RGBA8 pass may round a channel by one level.
+            return gradient(values, True) and all(abs(a-b) <= 1 for actual, expected in zip(values, flipped_bar)
+                                                  for a, b in zip(actual, expected))
+        dark_menu = points('dark-bar', lambda p: same_bar(p) if fixed_bar else
+                           gradient(p, True) and max(c[0] for c in p) < 115, panel=True)
         click('light')
         points('light-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) > max(c[0] for c in dark_dock[:4]) + 60)
-        points('light-bar', lambda p: gradient(p, True) and max(c[0] for c in p) > max(c[0] for c in dark_menu[:4]) + 60, panel=True)
+        points('light-bar', lambda p: same_bar(p) if fixed_bar else
+               gradient(p, True) and max(c[0] for c in p) > max(c[0] for c in dark_menu[:4]) + 60, panel=True)
         record('switching light and dark changes the tint while preserving both underlying gradients',
                dark_dock=dark_dock, dark_menu=dark_menu)
         click('contrast_control')
