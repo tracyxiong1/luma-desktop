@@ -1479,6 +1479,8 @@ def launch_generation(parser, args, core_recovery=None):
             app_env['QT_WAYLAND_DISABLE_WINDOWDECORATION'] = os.environ['QT_WAYLAND_DISABLE_WINDOWDECORATION']
         if args.with_portal:
             app_env.setdefault('QT_WAYLAND_DECORATION', 'adwaita')
+            if app_env['QT_WAYLAND_DECORATION'] == 'adwaita':
+                app_env['XDG_DATA_DIRS'] = os.pathsep.join((str(ROOT / 'ui/qt'), app_env['XDG_DATA_DIRS']))
         if popup_preedit:
             app_env['FCITX_NO_PREEDIT_APPS'] = bus_env['FCITX_NO_PREEDIT_APPS']
         app_env.pop("LUMA_CONTROL_TOKEN", None)

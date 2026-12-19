@@ -9,6 +9,7 @@ import tempfile
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from validation import wait
 from validation_dock import activate_window
 
@@ -17,7 +18,7 @@ SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 APP_ID = 'org.luma.LauncherProbe'
 
 
-def exercise(desk, portal):
+def exercise(desk, portal, dark):
     run, live = desk.run, desk.session
     install_fixture_entry(run / 'data', APP_ID + '.desktop', 'WidgetTrial',
                           [ROOT / '.local/venv/bin/python', ROOT / 'tests/clients/launcher_probe.py'],
@@ -27,6 +28,9 @@ def exercise(desk, portal):
         return SESSION['read'](run / 'shell-state.json')
 
     wait(lambda: shell().get('application_service_ready'), 'catalog')
+    if dark:
+        (run / 'config/luma').mkdir(parents=True, exist_ok=True)
+        write_private_json(run / 'config/luma/appearance.json', dict(version=1, scheme='dark'))
     desk.send('key', 'Super_L+F6')
     wait(lambda: shell()['switcher_ui']['dock_focus'] == 'launcher', 'Launcher button')
     desk.send('key', 'space')
@@ -49,6 +53,16 @@ def exercise(desk, portal):
             # Qt 6.11 Adwaita with Settings, or the stock default without it.
             x = w['x'] + (24 + 36 * index if portal else w['width'] - (17, 63, 40)[index])
             y = w['y'] + (20 if portal else 15)
+            if portal:
+                expected = ((255, 96, 89), (255, 189, 68), (40, 200, 64))
+                for offset, color in enumerate(expected):
+                    cx = w['x'] + 24 + 36 * offset
+                    patch = frame.crop((cx - 8, y - 8, cx + 8, y + 8)).convert('RGB')
+                    if sum(n for n, rgb in patch.getcolors(256) if rgb == color) < 55:
+                        return None
+                if (frame.convert('L').getpixel((w['x'] + 135, y)) < 128) != dark:
+                    return None
+                return frame, x, y
             region = frame.crop((x - 6, y - 6, x + 6, y + 6)).convert('L')
             low, high = region.getextrema()
             return (frame, x, y) if high - low > 75 else None
@@ -71,7 +85,10 @@ def exercise(desk, portal):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--with-portal', action='store_true')
+    parser.add_argument('--dark', action='store_true')
     args = parser.parse_args()
+    if args.dark and not args.with_portal:
+        parser.error('--dark requires --with-portal')
     directory = ROOT / '.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='qt-decorations-', dir=directory))
@@ -81,11 +98,11 @@ if __name__ == '__main__':
     flags = ['--profile', 'release']
     if args.with_portal:
         flags.append('--with-portal')
-    result = dict(passed=False, portal=args.with_portal)
+    result = dict(passed=False, portal=args.with_portal, dark=args.dark)
     try:
         with SESSION['launch'](run, home, None, demo=False, extra_args=flags) as (_, live):
             with ControlClient(live['runtime']) as control:
-                exercise(SESSION['Desktop'](run, live, control, None), args.with_portal)
+                exercise(SESSION['Desktop'](run, live, control, None), args.with_portal, args.dark)
         result['passed'] = True
     finally:
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
