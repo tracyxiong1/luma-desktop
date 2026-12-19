@@ -47,7 +47,8 @@ def main():
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
-              'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.frag']
+              'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
+              'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
     package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
     locked = package/'protocols/staging/ext-background-effect/ext-background-effect-v1.xml'
@@ -138,6 +139,31 @@ def main():
 
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
+        # Sample the unobstructed side on the blue half of the wallpaper.
+        # The contact line is dark, but the diffuse tail must fade smoothly.
+        offsets = (1, 5, 12, 24, 36, 49)
+        side = [LEFT[2] - before.getpixel((x-d, y+height//2))[2] for d in offsets]
+        assert all(a > b for a, b in zip(side, side[1:])), side
+        assert 8 <= side[3] <= 16 and side[-1] == 0, side
+        bottom = LEFT[2] - before.getpixel((x+50, y+height+11))[2]
+        assert bottom > side[2] + 10, (bottom, side)
+        record('floating Settings casts a gradual shadow weighted below the window',
+               distances=offsets, side=side, below_at_12=bottom)
+        # Leave the probe point clear of both the new window and its shadow.
+        other = desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
+        if other['x'] < x + 60:
+            placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
+                              x + 80 - other['x'], 0, window=other)
+        wait(lambda: (note := desk.window(NOTES)) and note['active'] and note['x'] >= x + 60,
+             'Notes takes focus clear of the Settings shadow')
+        def side_loss(label):
+            return LEFT[2] - shot(label).getpixel((x-12, y+height//2))[2]
+        inactive = wait(lambda: loss if 10 <= (loss := side_loss('settings-inactive')) <= 20 else None,
+                        'inactive Settings retains a lighter shadow')
+        close(NOTES)
+        wait(lambda: window(SETTINGS)['active'] and side_loss('settings-refocused') == side[2],
+             'refocusing Settings restores the original shadow')
+        record('focus changes shadow strength on the same surface', active=side[2], inactive=inactive)
         body = (x+width-24, y+height-55)
         assert clear_corner(before.getpixel((x+2, y+2)), LEFT), before.getpixel((x+2, y+2))
         wallpaper(SETTINGS, RIGHT, LEFT)

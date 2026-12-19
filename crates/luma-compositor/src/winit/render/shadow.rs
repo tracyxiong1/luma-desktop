@@ -9,7 +9,7 @@ struct Program(Option<GlesPixelProgram>);
 struct Shadow {
     element: PixelShaderElement,
     parameters: [f32; 4],
-    radius: f32,
+    profile: [f32; 2],
 }
 
 pub(super) enum Style {
@@ -26,7 +26,12 @@ pub(super) fn append(
     style: Style,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
-    let padding = (scale * 36.0).ceil() as i32;
+    // Leave enough room for the diffuse lobe to fade below one alpha step.
+    let extent = match style {
+        Style::Window(_) => 48.0,
+        Style::Popup(_) => 36.0,
+    };
+    let padding = (scale * extent).ceil() as i32;
     let area = Rectangle::new(
         (bounds.loc - Point::from((padding, padding))).to_logical(1),
         (bounds.size.w + 2 * padding, bounds.size.h + 2 * padding).into(),
@@ -42,7 +47,7 @@ pub(super) fn append(
                 include_str!("shadow.frag"),
                 &[
                     UniformName::new("params", UniformType::_4f),
-                    UniformName::new("corner_radius", UniformType::_1f),
+                    UniformName::new("profile", UniformType::_2f),
                 ],
             )
             .map_err(|error| eprintln!("Window shadows unavailable: {error}"))
@@ -60,16 +65,16 @@ pub(super) fn append(
     else {
         return;
     };
-    let (radius, strength, offset) = match style {
-        Style::Window(true) => (14.0, 0.27, 9.0),
-        Style::Window(false) => (14.0, 0.14, 4.0),
-        Style::Popup(radius) => (radius as f32, 0.19, 5.0),
+    let (profile, strength, offset) = match style {
+        Style::Window(true) => ([14.0, 0.0028], 0.225, 10.0),
+        Style::Window(false) => ([14.0, 0.0042], 0.115, 4.0),
+        Style::Popup(radius) => ([radius as f32, 0.006], 0.19, 5.0),
     };
     let parameters = [padding as f32, scale as f32, strength, offset];
     let uniforms = || {
         vec![
             Uniform::new("params", parameters),
-            Uniform::new("corner_radius", radius),
+            Uniform::new("profile", profile),
         ]
     };
     // Keep the element identity stable for the damage tracker. The window
@@ -87,13 +92,13 @@ pub(super) fn append(
                     Kind::Unspecified,
                 ),
                 parameters,
-                radius,
+                profile,
             })
         })
         .borrow_mut();
     cached.element.resize(area, None);
-    if cached.parameters != parameters || cached.radius != radius {
-        cached.radius = radius;
+    if cached.parameters != parameters || cached.profile != profile {
+        cached.profile = profile;
         cached.parameters = parameters;
         cached.element.update_uniforms(uniforms());
     }
