@@ -128,8 +128,18 @@ builtins.__import__=importing
             diagnostic.get('result_generation')==model().get('generation')and bounds.get('y',-1)>=viewport.get('y',0)and
             bounds.get('y',0)+bounds.get('height',0)<=viewport.get('y',0)+viewport.get('height',0)+1)
     def choose_type(mime):
-        click('search');ev('key','ctrl+a');ev('type','--clearmodifiers',mime)
-        wait(lambda:len(model().get('filtered_types',[]))==1 and model()['filtered_types'][0]['mime_type']==mime,'actual MIME search '+mime)
+        click('search')
+        def focused():
+            ui = settings().get('ui', {})
+            return ui.get('native_focused') and ui.get('defaults', {}).get('search', {}).get('focused')
+
+        wait(focused, 'MIME search receives keyboard focus')
+        if model().get('query'):
+            ev('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: model().get('query') == '', 'the previous MIME query is cleared')
+        ev('type', '--clearmodifiers', mime)
+        wait(lambda: (v := model()).get('query') == mime
+             and [item['mime_type'] for item in v['filtered_types']] == [mime], 'actual MIME search '+mime)
         previous_generation = model()['generation']
         ev('key','Down')
         wait(lambda: (v := model()).get('mime_type') == mime and v['generation'] > previous_generation
