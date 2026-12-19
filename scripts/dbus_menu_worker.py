@@ -60,6 +60,10 @@ def read_rows(children, commands, submenus, seen, depth=0, parent_enabled=True):
         label = attributes.get('label', '')
         if not isinstance(label, str) or not label.strip():
             continue
+        # Some native menus append a display-only accelerator after a tab.
+        label, _, hint = label.partition('\t')
+        if not label.strip():
+            continue
         label = re.sub(r'_(.)', r'\1', label).strip()[:160]
         enabled = parent_enabled and attributes.get('enabled') is not False
         # Keep separator geometry on the following item, never a focus target.
@@ -74,6 +78,8 @@ def read_rows(children, commands, submenus, seen, depth=0, parent_enabled=True):
         row = dict(**group, kind='action', label=label, enabled=enabled, action=identity)
         if shortcut := shortcut_label(attributes.get('shortcut')):
             row['shortcut'] = shortcut
+        elif hint and len(hint) <= 48 and hint.isprintable():
+            row['shortcut'] = hint.strip()
         indicator = {'checkmark': 'check', 'radio': 'radio'}.get(attributes.get('toggle-type'))
         if indicator:
             row.update(indicator=indicator, checked=attributes.get('toggle-state') == 1)

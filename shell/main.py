@@ -24,7 +24,7 @@ from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
-from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtGui import QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtNetwork import QLocalSocket
@@ -2944,6 +2944,11 @@ class Probe(QObject):
     @Property(bool, constant=True)
     def diagnostics(self):
         return self.ime_destination is not None
+
+    @Slot(int, result=str)
+    def shortcutHint(self, standard_key):
+        keys = QKeySequence.keyBindings(QKeySequence.StandardKey(standard_key))
+        return keys[0].toString(QKeySequence.NativeText) if keys else ''
 
     def record_ime(self):
         if destination := self.ime_destination:

@@ -173,6 +173,7 @@ ApplicationWindow {
         }
     }
 
+    Shortcut { enabled: root.documentMode; sequences: [StandardKey.Close]; onActivated: root.close() }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.New]; onActivated: root.requestDocumentAction("new") }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Open]; onActivated: root.requestDocumentAction("open") }
     Shortcut { enabled: root.canEditDocument; sequences: [StandardKey.Save]; onActivated: root.saveNote() }
@@ -221,6 +222,7 @@ ApplicationWindow {
             }
         }
         onDiscarded: root.runDocumentAction(root.discardAction)
+        onRejected: Qt.callLater(() => editor.forceActiveFocus())
     }
 
     Connections {
@@ -238,6 +240,14 @@ ApplicationWindow {
     Action { id: saveNoteAction; text: "Save"; enabled: root.canEditDocument; onTriggered: root.saveNote() }
     Action { id: saveNoteAs; text: "Save As…"; enabled: root.canEditDocument; onTriggered: saveDialog.open() }
     Action { id: findInNote; text: qsTr("Find…"); enabled: root.canEditDocument; onTriggered: root.openFind() }
+    // Qt platform menu shortcuts also register keys across windows. Publish
+    // a display-only accelerator and leave handling to the focused editor.
+    component NoteMenuItem: Platform.MenuItem {
+        required property string label
+        required property var keyHint
+        text: label + "\t" + (typeof keyHint === "string" ? keyHint : probe.shortcutHint(keyHint))
+    }
+
     // Only managed documents publish actions. The input probe has no document.
     Loader {
         active: root.documentMode
@@ -245,26 +255,26 @@ ApplicationWindow {
             window: root
             Platform.Menu {
                 title: qsTr("File")
-                Platform.MenuItem { text: newNote.text; enabled: newNote.enabled; onTriggered: newNote.trigger() }
-                Platform.MenuItem { text: createWindow.text; enabled: createWindow.enabled; onTriggered: createWindow.trigger() }
-                Platform.MenuItem { text: openNote.text; enabled: openNote.enabled; onTriggered: openNote.trigger() }
+                NoteMenuItem { label: newNote.text; keyHint: StandardKey.New; enabled: newNote.enabled; onTriggered: newNote.trigger() }
+                NoteMenuItem { label: createWindow.text; keyHint: "Ctrl+Shift+N"; enabled: createWindow.enabled; onTriggered: createWindow.trigger() }
+                NoteMenuItem { label: openNote.text; keyHint: StandardKey.Open; enabled: openNote.enabled; onTriggered: openNote.trigger() }
                 Platform.MenuSeparator {}
-                Platform.MenuItem { text: saveNoteAction.text; enabled: saveNoteAction.enabled; onTriggered: saveNoteAction.trigger() }
-                Platform.MenuItem { text: saveNoteAs.text; enabled: saveNoteAs.enabled; onTriggered: saveNoteAs.trigger() }
+                NoteMenuItem { label: saveNoteAction.text; keyHint: StandardKey.Save; enabled: saveNoteAction.enabled; onTriggered: saveNoteAction.trigger() }
+                NoteMenuItem { label: saveNoteAs.text; keyHint: StandardKey.SaveAs; enabled: saveNoteAs.enabled; onTriggered: saveNoteAs.trigger() }
                 Platform.MenuSeparator {}
-                Platform.MenuItem { text: qsTr("Close Window"); onTriggered: root.close() }
+                NoteMenuItem { label: qsTr("Close Window"); keyHint: StandardKey.Close; onTriggered: root.close() }
             }
             Platform.Menu {
                 title: qsTr("Edit")
-                Platform.MenuItem { text: qsTr("Undo"); enabled: root.canEditDocument && editor.canUndo; onTriggered: editor.undo() }
-                Platform.MenuItem { text: qsTr("Redo"); enabled: root.canEditDocument && editor.canRedo; onTriggered: editor.redo() }
+                NoteMenuItem { label: qsTr("Undo"); keyHint: StandardKey.Undo; enabled: root.canEditDocument && editor.canUndo; onTriggered: editor.undo() }
+                NoteMenuItem { label: qsTr("Redo"); keyHint: StandardKey.Redo; enabled: root.canEditDocument && editor.canRedo; onTriggered: editor.redo() }
                 Platform.MenuSeparator {}
-                Platform.MenuItem { text: qsTr("Cut"); enabled: root.canEditDocument && !!editor.selectedText; onTriggered: editor.cut() }
-                Platform.MenuItem { text: qsTr("Copy"); enabled: !!editor.selectedText; onTriggered: editor.copy() }
-                Platform.MenuItem { text: qsTr("Paste"); enabled: root.canEditDocument && editor.canPaste; onTriggered: editor.paste() }
-                Platform.MenuItem { text: qsTr("Select All"); enabled: editor.length > 0; onTriggered: editor.selectAll() }
+                NoteMenuItem { label: qsTr("Cut"); keyHint: StandardKey.Cut; enabled: root.canEditDocument && !!editor.selectedText; onTriggered: editor.cut() }
+                NoteMenuItem { label: qsTr("Copy"); keyHint: StandardKey.Copy; enabled: !!editor.selectedText; onTriggered: editor.copy() }
+                NoteMenuItem { label: qsTr("Paste"); keyHint: StandardKey.Paste; enabled: root.canEditDocument && editor.canPaste; onTriggered: editor.paste() }
+                NoteMenuItem { label: qsTr("Select All"); keyHint: StandardKey.SelectAll; enabled: editor.length > 0; onTriggered: editor.selectAll() }
                 Platform.MenuSeparator {}
-                Platform.MenuItem { text: findInNote.text; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
+                NoteMenuItem { label: findInNote.text; keyHint: StandardKey.Find; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
             }
         }
     }

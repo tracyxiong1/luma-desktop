@@ -17,10 +17,13 @@ Popup {
     property string labelPrefix: ""
     readonly property bool preparing: pending !== null
     property bool showLoading: false
+    // A direct header already identifies the branch. Use its cached layout
+    // during AboutToShow, but only make it interactive after preparation.
+    readonly property bool previewRoot: !!directRoot && path.length === 0
     readonly property var page: {
         let rows = source.entries
         let title = ""
-        for (const step of path) {
+        for (const step of (previewRoot ? [directRoot] : path)) {
             const row = step.menuId === undefined ? rows[step.index]
                 : rows.find(item => item.menu_id === step.menuId)
             if (!row || row.kind !== "submenu" || !isSelectable(row))
@@ -111,7 +114,8 @@ Popup {
             close()
             return
         }
-        openSubmenu(index)
+        if (row.menu_id === undefined) visit(index, undefined)
+        else beginPreparation(index, row.menu_id)
     }
     function openPair(press, release, root = null) {
         directRoot = root
@@ -309,6 +313,7 @@ Popup {
         }
         ListView {
             id: list
+            enabled: !menu.previewRoot
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -389,7 +394,7 @@ Popup {
                     layoutRevision = menu.layoutRevision
                 }
                 function submit() {
-                    if (!enabled || menu.preparing || !menu.bridge.windowMenuFocused(menu)) return
+                    if (!enabled || menu.previewRoot || menu.preparing || !menu.bridge.windowMenuFocused(menu)) return
                     if (submenu) menu.openSubmenu(index)
                     else if (menu.source.activate(menu.originalWindow, menu.source.generation, entry.action))
                         menu.close()
@@ -420,7 +425,7 @@ Popup {
                         Accessible.ignored: true
                     }
                     Label {
-                        color: row.ink
+                        color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
                         visible: row.shortcut.length > 0
                         Layout.maximumWidth: row.width * 0.45
                         text: row.shortcut

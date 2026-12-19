@@ -33,6 +33,11 @@ def exercise(desk, first):
     exported = wait(ready, 'Notes exports File and Edit for the active surface')
     assert desk.window(NOTES['APP'])['dbus_menu']['menu']
     assert not exported['entries'][1]['children'][0]['enabled']
+    shortcuts = [[row.get('shortcut') for row in group['children']] for group in exported['entries']]
+    assert shortcuts == [
+        ['Ctrl+N', 'Ctrl+Shift+N', 'Ctrl+O', 'Ctrl+S', 'Ctrl+Shift+S', 'Ctrl+W'],
+        ['Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+X', 'Ctrl+C', 'Ctrl+V', 'Ctrl+A', 'Ctrl+F'],
+    ], shortcuts
     assert [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')] == [
         'Save', 'Close Window']
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
@@ -41,14 +46,18 @@ def exercise(desk, first):
         header = next(h for h in menu()['headers'] if h['label'] == title)
         desk.click(bar, header)
         wait(lambda: (m := menu())['opened'] and m['title'] == title and m['focused']
-             and not m['preparing'], 'native '+title+' submenu')
+             and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0, 'native '+title+' submenu')
         session = desk.session
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
-            if not box:
+            if not box or box['height'] < 192:
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
-            if min(frame.getpixel((box['x']+200, box['y']+54))[:3]) > 130:
+            # Require the enabled selection, not the cached layout shown during preparation.
+            selected = menu()['selection']
+            x, y = box['x'] + 130, box['y'] + 22 + selected*32
+            red, _, blue = frame.getpixel((x, y))[:3]
+            if selected >= 0 and blue - red > 80:
                 frame.save(desk.run/(title+'.png'))
                 return True
         wait(painted, 'painted '+title+' menu')
@@ -66,6 +75,18 @@ def exercise(desk, first):
         open_menu('Edit')
         desk.send('key', 'Return')
         wait(lambda: ready() and menu()['entries'][1]['children'][1]['enabled'], 'Undo enables Redo')
+        NOTES['note_state'](desk.run, note, '')
+        def editor_ready():
+            return desk.window(NOTES['APP'])['active'] and NOTES['diagnostic'](desk.run, note)[1].get('focused')
+        wait(editor_ready, 'Undo restores the editor focus')
+        desk.send('key', 'ctrl+shift+z')
+        NOTES['note_state'](desk.run, note, 'D', dirty=True)
+        desk.send('key', 'ctrl+w')
+        wait(lambda: chrome().get('cancelDiscard'), 'Close shortcut respects unsaved edits')
+        NOTES['click_button'](desk, note, 'cancelDiscard')
+        wait(lambda: not chrome().get('cancelDiscard'), 'cancel returns to original window')
+        wait(editor_ready, 'Cancel restores the editor focus')
+        desk.send('key', 'ctrl+z')
         NOTES['note_state'](desk.run, note, '')
     else:
         open_menu('Edit')
