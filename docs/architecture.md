@@ -154,6 +154,7 @@ flowchart TB
 | 默认体验包 `candidate-bc8400f` | 使用系统浏览器、Debian 原版 VNC 和 noVNC，Portal 沿用该包封存的历史实现。[默认版验收](verification/2026-12-10-default-stock-vnc-bc8400f.md) |
 | 开发候选包 `candidate-3e8a0d20` | 使用系统浏览器、原版 VNC 和 Portal 1.22.1，清单包含 VTE、Backports Fcitx、Orca、远程视频和屏幕共享运行时。各项能力按会话选项启用。[候选版验收](verification/2026-12-10-portal-path-hints-3e8a0d20.md) |
 | 开发候选包 `candidate-681ee919` | 新增可选离屏输出和直接采集，保留原来的 Xvfb 路径。[离屏与远程回归](verification/2026-12-19-headless-remote-681ee919.md) |
+| 开发候选包 `candidate-5a2865b5` | 离屏模式切换键盘布局时保留采集进程，重新建立远程输入连接。支持系统 Chrome 的窗口归属和窄屏 Dock。[合包复验](verification/2026-12-19-dock-5a2865b5.md) |
 
 新增兼容逻辑放在 Luma 自有代码中，浏览器通过标准桌面入口、Wayland 和 Portal 接入。存量依赖仍在迁移。该提交的构建锁记录 Smithay 66 个补丁、winit 4 个、smithay-client-toolkit 1 个、Qt 22 个。系统设置等应用已使用原版 Qt，Shell 仍依赖固定的 Qt 输入接口。补丁数量按构建锁统计，单个进程实际加载的组件取决于启动配置。[依赖迁移记录](research/06-upstream-dependency-migration.md) · [Rust 依赖](../Cargo.toml) · [Qt 运行时](../scripts/qt_runtime.py)
 

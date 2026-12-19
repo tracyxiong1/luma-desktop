@@ -894,6 +894,8 @@ scripts/run-session.sh --profile release --with-ime
 
 认证 RFB 会话可点击 **Apply and Reconnect**，然后在原浏览器页面点 **Reconnect**。设置会应用到当前会话，原应用窗口继续运行。[远程即时切换验证](docs/verification/2026-12-02-m1-rfb-keyboard-layout.md)
 
+离屏远程会话也支持上述操作，原采集程序保持运行。底部 Dock 根据可用宽度安排完整的应用按钮，矮屏侧栏并排显示工具按钮。[键盘和 Dock 实测](docs/verification/2026-12-19-dock-5a2865b5.md)
+
 **Keyboard Shortcuts** 可更改显示桌面、锁屏、停止共享、工作区总览和应用总览的组合。设置会检查重复绑定，其他固定系统组合仍保留。使用持久会话配置时，下次启动可恢复已保存的选择。[系统快捷键配置](docs/verification/2026-12-02-m1-shortcut-settings.md) · [总览快捷键验收](docs/verification/2026-12-09-overview-shortcuts-584ec53.md)
 
 应用切换预览和窗口总览打开时，当前锁屏快捷键仍可锁定会话。解锁会回到原编辑器。锁屏前未提交的拼音会清除，已提交文字保留。[预览中锁屏验证](docs/verification/2026-12-02-m1-preview-lock-priority.md)
