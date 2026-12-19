@@ -197,6 +197,32 @@ def main():
                            for name, color in active_colors.items())
             wait(rendered_buttons, 'actual active window button colors')
             record('active titlebar buttons render the shared color tokens', colors=active_colors)
+            ev('mousemove', *position(chrome()['chrome']['drag']), 'key', 'Super_L+F2')
+            def inactive_group(hover):
+                title = chrome()['chrome']
+                if title['active'] or title['minimize']['hovered'] != hover:
+                    return False
+                if any(title[key]['symbol']['progress'] != int(hover) for key in active_colors):
+                    return False
+                image = capture(session['display'], session['xauthority'],
+                                run/('hover-group.png' if hover else 'inactive-group.png'), session['host_window'])
+                for key, color in active_colors.items():
+                    x, y = position(title[key])
+                    pixels = [image.getpixel((i, j)) for i in range(x-5, x+5) for j in range(y-5, y+5)]
+                    expected = color if hover else light['chromeInactive']
+                    if pixels.count(tuple(bytes.fromhex(expected[1:]))) < 25:
+                        return False
+                    if hover and not any(max(rgb) < 125 for rgb in pixels):
+                        return False
+                return True
+            wait(lambda: inactive_group(False), 'three inactive neutral controls')
+            ev('mousemove', *position(chrome()['chrome']['minimize']))
+            wait(lambda: inactive_group(True), 'three colored controls with dark symbols on inactive hover')
+            ev('mousemove', *position(chrome()['chrome']['drag']))
+            wait(lambda: inactive_group(False), 'leaving restores all neutral controls without activation')
+            ev('key', 'Escape')
+            wait(rendered_buttons, 'keyboard focus returns to Notes')
+            record('hovering one inactive control reveals all three colors and symbols without activation')
             click_title()
             work=output()['work_area'];fill_rect=[work[k] for k in ['x','y','width','height']]
             mode(True,False,fill_rect)
@@ -208,8 +234,20 @@ def main():
 
             wait(lambda: not chrome().get('resizeFrame', {}).get('visible', True), 'resize handles hidden in filled mode')
             x, y = position(chrome()['chrome']['drag'])
-            ev('mousemove', x, y, 'mousedown', 1, 'sleep', .1, 'mousemove', x + 150, y + 66, 'mouseup', 1)
-            assert rect(note())==fill_rect and not control.request('metrics')['pointer_grabbed']
+            ev('mousemove', x, y, 'mousedown', 1, 'mousemove', x + 24, y + 10)
+            try:
+                wait(lambda: control.request('metrics')['pointer_move_window'] == original['id'],
+                     'the filled title acquires a move grab')
+                ev('mousemove', x + 150, y + 166)
+                wait(lambda: not note()['maximized'] and not note()['layout_pending']
+                     and rect(note())[2:] == original_rect[2:], 'held drag restores the floating size')
+                ev('key', 'Escape')
+                mode(True, False, fill_rect)
+            finally:
+                ev('mouseup', 1)
+            wait(lambda: not control.request('metrics')['pointer_grabbed']
+                 and control.request('metrics')['pointer_buttons_pressed'] == 0, 'cancelled move releases input')
+            mode(True, False, fill_rect)
             click_chrome('fullscreen'); mode(False,True,[0,0,output()['width'],output()['height']])
             wait(lambda: not chrome().get('resizeFrame', {}).get('visible', True)
                  and not chrome()['chrome']['minimize']['enabled'], 'fullscreen chrome restricts resize and minimize')
@@ -222,7 +260,7 @@ def main():
             text('-full','geometry-fill-full')
             ev('key','F11');mode(True,False,fill_rect)
             click_title();mode(False,False,original_rect)
-            record('fill rejects interactive movement; fullscreen covers output and exits through fill to the original rectangle')
+            record('Escape cancels dragging out of fill; fullscreen covers output and exits through fill to the original rectangle')
 
             def move_or_resize(x, y, dx, dy):
                 ev('mousemove', x, y, 'mousedown', 1)

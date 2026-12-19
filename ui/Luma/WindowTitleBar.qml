@@ -162,7 +162,7 @@ Rectangle {
         ChromeButton {
             id: closeControl
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
-            text: "Close " + chrome.caption; symbol: "×"
+            text: "Close " + chrome.caption; symbol: "close"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canClose && !chrome.modalBlocked
             onClicked: chrome.targetWindow.close()
@@ -170,7 +170,7 @@ Rectangle {
         ChromeButton {
             id: minimizeControl
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
-            text: "Minimize " + chrome.caption; symbol: "−"
+            text: "Minimize " + chrome.caption; symbol: "minimize"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
@@ -179,7 +179,7 @@ Rectangle {
             id: fullscreenControl
             x: 42; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
             text: (chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen — " : "Enter fullscreen — ") + chrome.caption
-            symbol: chrome.targetWindow.visibility === Window.FullScreen ? "↙" : "↗"
+            symbol: chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             onClicked: chrome.fullscreen()
