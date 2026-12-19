@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Exercise the Files global menu through the native panel and real keyboard."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
+SESSION, FILES = APP['helpers'], APP['FILES']
+
+
+def exercise(desk, home):
+    window = desk.open_app('Files', FILES)
+    bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+
+    def menu():
+        return SESSION.read(desk.run/'shell-state.json')['top_panel']['application_menu']
+
+    def row(group, label):
+        return next((r for g in menu()['entries'] if g['label'] == group
+                     for r in g['children'] if r['label'] == label), {})
+
+    def ui():
+        return APP['files_state'](desk.run).get('ui', {})
+
+    def expect(*paths, active=0):
+        APP['expect_tabs'](desk.run, paths, active)
+
+    def choose(group, label):
+        wait(lambda: row(group, label).get('enabled'), label+' is enabled')
+        # The startup label and the exported menus are laid out on separate frames.
+        samples = []
+        def stable_header():
+            m = menu()
+            samples.append((m['headers'], m['entries']))
+            if len(samples) >= 4 and samples[-4:] == [samples[-1]] * 4:
+                return next((h for h in m['headers'] if h['label'] == group), None)
+        desk.click(bar, wait(stable_header, group+' header settles'))
+        def opened():
+            m = menu()
+            return (m['opened'] and m['title'] == group and m['focused']
+                    and m['depth'] == 1 and not m['preparing'] and m['selection'] >= 0)
+        try:
+            wait(opened, group+' opens')
+        except AssertionError:
+            (desk.run/'menu-failure.json').write_text(json.dumps(menu(), indent=2))
+            raise
+        rows = next(g['children'] for g in menu()['entries'] if g['label'] == group)
+        index = next(i for i, item in enumerate(rows) if item['label'] == label)
+        desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
+        wait(lambda: menu()['selection'] == index, label+' is selected')
+        session = desk.session
+        def painted():
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            if not box:
+                return None
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            x, y = box['x']+40, box['y']+22+32*index
+            pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
+            if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
+                frame.save(desk.run/(group+'.png'))
+                return True
+        wait(painted, 'painted selection for '+label)
+        desk.send('key', 'Return')
+        wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus')
+        print(label, flush=True)
+
+    expect(home)
+    wait(lambda: (m := menu())['window'] == str(window['id'])
+         and [h['label'] for h in m['headers']] == ['File', 'Edit', 'View', 'Go'], 'four Files menus')
+    assert not row('Go', 'Back')['enabled']
+    selected = bool(APP['files_state'](desk.run)['selected_rows'])
+    wait(lambda: row('Edit', 'Copy Files').get('enabled') is selected, 'Copy reflects selection')
+    choose('File', 'New Tab')
+    expect(home, home, active=1)
+    folder = home/'Documents'
+    APP['navigate'](desk, folder)
+    expect(home, folder, active=1)
+    choose('Go', 'Back')
+    expect(home, home, active=1)
+    choose('Go', 'Forward')
+    expect(home, folder, active=1)
+    for icons, name in [(True, 'As Icons'), (True, 'As Icons'), (False, 'As List')]:
+        choose('View', name)
+        wait(lambda: ui().get('iconView') is icons and row('View', 'As Icons').get('checked') is icons
+             and row('View', 'As List').get('checked') is not icons, 'view and menu agree')
+    for hidden in (True, False):
+        choose('View', 'Show Hidden Files')
+        wait(lambda: APP['files_state'](desk.run)['hidden'] is hidden
+             and row('View', 'Show Hidden Files').get('checked') is hidden, 'hidden files state')
+    choose('Edit', 'Find by Name')
+    wait(lambda: ui().get('nameFilterInput', {}).get('focused'), 'filter gets focus')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['nameFilterOpen'], 'Escape hides the filter')
+    choose('File', 'Close Tab')
+    expect(home)
+    wait(lambda: row('File', 'Close Window').get('enabled'), 'single-tab menu update')
+    choose('File', 'Reopen Closed Tab')
+    expect(home, folder, active=1)
+    assert desk.window(FILES)['id'] == window['id']
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='files-menu-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'session'
+    (home/'Documents').mkdir(parents=True)
+    for name in ('Archive', 'Invoices', 'Projects'):
+        (home/'Documents'/name).mkdir()
+    with SESSION.launch(run, home, base/'profile', demo=False, remote=args.remote_input,
+                        extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+        remote = RemoteInput(session, run, control) if args.remote_input else None
+        try:
+            exercise(SESSION.Desktop(run, session, control, remote), home)
+        finally:
+            if remote:
+                remote.close(control)
+    (base/'result.json').write_text(json.dumps(dict(passed=True, remote=args.remote_input))+'\n')
+
+
+if __name__ == '__main__':
+    main()

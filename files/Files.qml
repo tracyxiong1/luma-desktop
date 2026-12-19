@@ -1,3 +1,4 @@
+import Qt.labs.platform as Platform
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
@@ -180,10 +181,10 @@ ApplicationWindow {
         trashBrowser.close()
         Qt.callLater(root.focusFiles)
     }
-    function openNameFilter() {
+    function openNameFilter(fromMenu = false) {
         nameFilterOpen = true
         Qt.callLater(() => {
-            if (!nameFilterOpen || !root.active) return
+            if (!nameFilterOpen || (!root.active && !fromMenu)) return
             nameFilterInput.forceActiveFocus(Qt.ShortcutFocusReason)
             nameFilterInput.selectAll()
         })
@@ -193,8 +194,8 @@ ApplicationWindow {
         browser.setNameFilter("")
         if (restoreFocus) focusFiles()
     }
-    function changeView(icons) {
-        if (!canChangeView) return
+    function changeView(icons, fromMenu = false) {
+        if (fromMenu ? !menuAvailable : !canChangeView) return
         fileWindows.setIconView(icons)
         Qt.callLater(root.focusFiles)
     }
@@ -4410,6 +4411,83 @@ ApplicationWindow {
         onTriggered: fileTasks.pasteFiles()
     }
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
+    // The native menu temporarily takes keyboard focus. Keep availability
+    // tied to the owning window's dialogs and drags through that transition.
+    readonly property bool menuAvailable: !chromeBlocked && !previewDialog.visible
+        && !placesDrawer.visible && !actionsMenu.visible && !listing.Drag.active
+        && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
+
+    component FileCommand: Platform.MenuItem {
+        property string hint: ""
+        property Action command: null
+        property string label: command ? command.text : ""
+        property bool available: !command || command.enabled
+        enabled: root.menuAvailable && available
+        // A platform shortcut would compete with the window's existing binding.
+        text: label + (hint ? "\t" + hint : "")
+        onTriggered: if (enabled && command) command.trigger()
+    }
+
+    component ViewCommand: FileCommand {
+        required property bool icons
+        readonly property bool chosen: fileWindows.iconView === icons
+        checkable: true
+        Component.onCompleted: checked = chosen
+        onChosenChanged: checked = chosen
+        onTriggered: {
+            root.changeView(icons, true)
+            // Qt toggles the native check even when reselecting the current mode.
+            checked = chosen
+        }
+    }
+    Platform.MenuBar {
+        window: root
+        Platform.Menu {
+            title: qsTr("File")
+            FileCommand { command: newWindowAction; hint: "Ctrl+N" }
+            FileCommand { label: qsTr("New Tab"); hint: "Ctrl+T"; available: browser.canAddTab; onTriggered: browser.newTab() }
+            FileCommand { command: newFolderAction; hint: "Ctrl+Shift+N" }
+            Platform.MenuSeparator {}
+            FileCommand { command: openWithAction; hint: "Ctrl+O" }
+            FileCommand { command: propertiesAction; hint: "Alt+Enter" }
+            Platform.MenuSeparator {}
+            FileCommand { label: qsTr("Reopen Closed Tab"); hint: "Ctrl+Shift+T"; available: root.canReopenTab; onTriggered: root.reopenTab(false) }
+            FileCommand { label: browser.tabs.length > 1 ? qsTr("Close Tab") : qsTr("Close Window"); hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
+        }
+        Platform.Menu {
+            title: qsTr("Edit")
+            FileCommand { command: cutFilesAction; hint: "Ctrl+X" }
+            FileCommand { command: copyFilesAction; hint: "Ctrl+C" }
+            FileCommand { command: pasteFilesAction; hint: "Ctrl+V" }
+            Platform.MenuSeparator {}
+            FileCommand { command: duplicateAction; hint: "Ctrl+Shift+D" }
+            FileCommand { command: renameAction; hint: "F2" }
+            Platform.MenuSeparator {}
+            FileCommand { label: qsTr("Find by Name"); hint: "Ctrl+F"; onTriggered: root.openNameFilter(true) }
+        }
+        Platform.Menu {
+            title: qsTr("View")
+            ViewCommand { label: qsTr("As Icons"); hint: "Ctrl+1"; icons: true }
+            ViewCommand { label: qsTr("As List"); hint: "Ctrl+2"; icons: false }
+            Platform.MenuSeparator {}
+            FileCommand {
+                label: qsTr("Show Hidden Files"); hint: "Ctrl+H"
+                checkable: true
+                checked: browser.showHidden
+                onTriggered: browser.setHidden(!browser.showHidden)
+            }
+            FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
+        }
+        Platform.Menu {
+            title: qsTr("Go")
+            FileCommand { label: qsTr("Back"); hint: "Alt+Left"; available: browser.canBack; onTriggered: browser.back() }
+            FileCommand { label: qsTr("Forward"); hint: "Alt+Right"; available: browser.canForward; onTriggered: browser.forward() }
+            FileCommand { label: qsTr("Parent Folder"); hint: "Alt+Up"; onTriggered: browser.up() }
+            Platform.MenuSeparator {}
+            FileCommand { label: qsTr("Go to Folder…"); hint: "Ctrl+L"; onTriggered: root.locate() }
+            FileCommand { command: browseTrashAction }
+        }
+    }
     component CompactMenuItem: ContextAction {
         included: true
         keyboardMenu: actionsMenu

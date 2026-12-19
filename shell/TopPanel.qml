@@ -127,7 +127,7 @@ Window {
     readonly property var exportedRoots: bridge.gtkMenu.entries
         .map((row, index) => ({row, index})).filter(entry => entry.row.kind === "submenu" && entry.row.label)
     readonly property int rootLimit: appMenuButton.namedHeader && !statusLabel.reportingStartup
-        ? Math.min(5, Math.max(0, Math.floor((width - 860) / 110))) : 0
+        ? Math.min(5, Math.max(0, Math.floor((width - 860) / 105))) : 0
     function headerAt(index) {
         if (index === systemIndex) return systemButton
         return index < 6 ? menuHeaders[index] : exportedButtons.itemAt(index - 6)

@@ -36,6 +36,7 @@ Popup {
     readonly property int depth: path.length
     readonly property bool showParent: depth > (directRoot ? 1 : 0)
     readonly property int rowCount: page.rows.length
+    readonly property bool indicatorColumn: page.rows.some(row => row.indicator === "radio" || row.indicator === "check")
     readonly property int rowHeight: 32
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
@@ -240,13 +241,27 @@ Popup {
         path = []
         pending = null
     }
+    // A fast AboutToShow reply can arrive before Wayland grants focus.
+    // Start once, when this opening can actually accept its response.
+    property bool awaitingFocus: false
+    Connections {
+        target: menu.bridge
+        function onNativeFocusChanged() { Qt.callLater(menu.prepareOpening) }
+    }
     onOpened: {
         Qt.callLater(reposition)
+        awaitingFocus = true
+        prepareOpening()
+    }
+    function prepareOpening() {
+        if (!awaitingFocus || !opened || !bridge.windowMenuFocused(menu)) return
+        awaitingFocus = false
         beginPreparation(-1, 0)
         if (!preparing || !directRoot) enterRoot()
     }
     onPathChanged: clearLabelPrefix()
     onClosed: {
+        awaitingFocus = false
         pending = null
         clearLabelPrefix()
     }
@@ -409,10 +424,10 @@ Popup {
                 contentItem: RowLayout {
                     Label {
                         color: row.ink
-                        visible: row.hasIndicator
+                        visible: menu.indicatorColumn
                         Layout.preferredWidth: 16
                         horizontalAlignment: Text.AlignHCenter
-                        text: row.radio ? (row.checked ? "●" : "○") : (row.checked ? "✓" : "□")
+                        text: row.hasIndicator && row.checked ? (row.radio ? "●" : "✓") : ""
                         Accessible.ignored: true
                     }
                     Label {
