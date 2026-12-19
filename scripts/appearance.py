@@ -211,6 +211,13 @@ class Appearance(QObject):
         return self.fonts['code']
 
     @Property('QVariantMap', notify=changed)
+    def menuSelection(self):
+        # Use the saturated fill and light ink together on both menu surfaces.
+        scheme = self._scheme if self.highContrast else 'light'
+        colors = palette_colors(self.source, self._preference, scheme)
+        return dict(fill=colors['accent'], ink=colors['onAccent'])
+
+    @Property('QVariantMap', notify=changed)
     def tokens(self):
         return dict(colors=palette_colors(self.source, self._preference, self._scheme),
                     **{key: self.source[key] for key in ('space', 'radius', 'font', 'layer', 'motion', 'material')})

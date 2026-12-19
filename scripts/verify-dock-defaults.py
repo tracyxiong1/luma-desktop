@@ -10,7 +10,7 @@ from PIL import Image
 
 from capture import capture
 from control_client import ControlClient
-from profile_record import read_private_json
+from profile_record import read_private_json, write_private_json
 from validation import wait
 from validation_dock import bottom_dock_width, drag_bottom_thumb
 from validation_remote import RemoteInput
@@ -125,6 +125,41 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     corner = frame.getpixel((x+1, y+1))[:3]
                     return selected[2]-selected[0] > 80 and max(corner) < 140 and 165 < panel[0] < 200 and panel[2] > panel[0]+7
             wait(painted_menu, 'translucent Go with a clear corner and solid selection')
+            preference = path.with_name('appearance.json')
+            tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+            def menu_scheme(scheme, accent='default'):
+                name = base/f'desktop-go-{scheme}-{accent}.png'
+                palette = tokens['colors']['light'] | tokens['accents'][accent].get('colors', {}).get('light', {})
+                snapshot(desk, name)
+                with Image.open(name) as frame:
+                    x, y = bounds['x'], bounds['y']
+                    selected = frame.getpixel((x+208, y+19))[:3]
+                    if selected != tuple(bytes.fromhex(palette['accent'][1:])):
+                        return False
+                    for left, right in ((13, 29), (36, 75)):
+                        selected_ink = frame.crop((x+left, y+11, x+right, y+27)).convert('L')
+                        if sum(selected_ink.histogram()[200:]) < 12:
+                            return False
+                    dark = scheme == 'dark'
+                    panel = frame.getpixel((x+208, y+45))[:3]
+                    if (max(panel) < 100) != dark:
+                        return False
+                    for center in (45, 71):
+                        for left, right in ((13, 29), (36, 75)):
+                            ink = frame.crop((x+left, y+center-8, x+right, y+center+8)).convert('L')
+                            bins = ink.histogram()
+                            if sum(bins[160:] if dark else bins[:110]) < 12:
+                                return False
+                    return ui()['catalog_actions']['focused'] == 'NewWindow'
+            try:
+                write_private_json(preference, dict(appearance, scheme='dark'))
+                wait(lambda: menu_scheme('dark'), 'open Go repaints the selected row, labels and symbols in dark mode')
+                write_private_json(preference, dict(appearance, scheme='dark', accent='rose'))
+                wait(lambda: menu_scheme('dark', 'rose'), 'Go uses the selected rose accent with light ink')
+            finally:
+                write_private_json(preference, appearance)
+            wait(lambda: menu_scheme('light'), 'Go returns to light mode without losing keyboard focus')
+            record('the open desktop menu follows dark and light appearances without reopening')
             desk.send('key', 'Escape')
             wait(lambda: not shell().get('catalog_popup_visible'), 'Go closes before Dock input')
             record('Go paints over the first-login wallpaper and closes without opening a window')

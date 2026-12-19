@@ -2598,7 +2598,7 @@ ApplicationWindow {
                                 background: Rectangle {
                                     radius: applicationDirectory.systemMenu && theme.highContrast ? 7 : 10
                                     color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
-                                        ? theme.tokens.colors.accent : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
+                                        ? theme.menuSelection.fill : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
                                     border.width: applicationResult.activeFocus && !applicationDirectory.systemMenu ? (theme.highContrast ? 2 : 1)
                                         : theme.highContrast ? 1 : 0
@@ -2645,7 +2645,7 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                         wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                         maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
-                                        color: applicationResult.menuHighlight ? theme.tokens.colors.onAccent
+                                        color: applicationResult.menuHighlight ? theme.menuSelection.ink
                                             : applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         TextMetrics {
                                             id: naturalTitle
