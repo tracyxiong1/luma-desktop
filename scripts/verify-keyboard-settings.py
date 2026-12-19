@@ -28,6 +28,7 @@ APP_ID = 'org.luma.Settings'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--headless', action='store_true', help='change the live keymap without an X11 host')
     parser.add_argument('--live', action='store_true', help='exercise changing the active layout')
     remote_faults = parser.add_mutually_exclusive_group()
     remote_faults.add_argument('--missing-terminal', action='store_true',
@@ -36,6 +37,8 @@ def main():
                                help='make the test layout installation helper fail to start')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.headless and (not args.live or not args.remote_input or args.restore_layout or args.missing_terminal):
+        parser.error('--headless requires --live --remote-input without X11 fault injection')
     if (args.missing_terminal or args.restore_layout) and not (args.live and args.remote_input):
         parser.error('remote layout fault checks require --live --remote-input')
     base = Path(tempfile.mkdtemp(prefix='keyboard-settings-', dir=ROOT/'.local/verification'))
@@ -64,8 +67,14 @@ def main():
     @contextmanager
     def desktop(name, *flags, selected_profile=profile):
         run = base/name
+        if args.headless:
+            flags = (*flags, '--headless')
         with launch(run, home, selected_profile, remote=args.remote_input,
                     extra_args=('--profile', 'release', *flags)) as (process, session):
+            result['host_backend'] = session['host_backend']
+            if args.headless:
+                assert session['host_backend'] == 'headless' and session['display'] is None
+                assert not (run/'backend-display.json').exists()
             result['launches'][name] = {key: session[key] for key in (
                 'keyboard_layout', 'keyboard_variant', 'keyboard_layout_origin', 'keyboard_layout_invalid')}
             result['compositor_builds'].append(session['compositor_build']['sha256'])
@@ -285,14 +294,20 @@ def main():
             try:
                 next_session = wait(lambda: data if (data := SESSION['read'](run/'session.json')).get(
                     'remote_keyboard_layout', {}).get('revision') == revision and data.get('remote_status') == 'running'
-                    else None, 'new exporter and gateway at the original address', 18)
+                    else None, 'new gateway at the original address', 18)
                 wait(lambda: old.socket.error, 'old WebSocket closed')
             finally:
                 old.socket.close()
             assert next_session['compositor_pid'] == reference_core
             assert next_session['remote']['url'] == session['remote']['url']
             assert next_session['remote_input_source'] != previous['source_epoch']
-            assert next_session['remote']['exporter_pid'] != session['remote']['exporter_pid']
+            assert next_session['remote']['pid'] != desk.session['remote']['pid']
+            replaced = next_session['remote']['exporter_pid'] != desk.session['remote']['exporter_pid']
+            assert replaced != args.headless
+            if args.headless:
+                assert next_session['remote_exporter'] == dict(session['remote_exporter'],
+                                                               source_epoch=next_session['remote_input_source'])
+            desk.session = next_session
             fenced = remote_state()
             assert fenced['phase'] == 'fenced' and not fenced['changing_layout']
             assert fenced['terminal_count'] == previous['expected_terminal']
@@ -307,7 +322,7 @@ def main():
                 'owner_generation': desk.remote.active['owner_generation'],
                 'lease_generation': desk.remote.active['lease_generation'],
                 'keyboard_layout': next_session['remote_keyboard_layout'],
-                'exporter_replaced': True,
+                'exporter_replaced': replaced,
                 'same_compositor_and_url': True,
             })
 
@@ -362,8 +377,13 @@ def main():
                       and 'Layout applied' in data['status'] else None, 'Settings confirms the new layout')
         assert german['live'] and desk.window(APP_ID)['id'] == window['id']
         assert not record_path.exists()
-        check('a new exporter and lease use the old browser origin and cookie after the verified terminal')
-        capture(session['display'], session['xauthority'], base/'keyboard-settings.png', window=session['host_window'])
+        check('a new gateway and lease use the old browser origin and cookie after the verified terminal')
+        if args.headless:
+            strip = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
+            frame = strip(desk.remote, 0, desk.remote.handshake['width'], desk.remote.handshake['height'])
+            frame.save(base/'keyboard-settings.png')
+        else:
+            capture(session['display'], session['xauthority'], base/'keyboard-settings.png', window=session['host_window'])
 
         assert activate(session['demo_pid'], (100,180,0,0)) == qt_id
         wait(lambda: notes().get('focused') and desk.state()['input_method_keyboard_grabbed'], 'new German grab')

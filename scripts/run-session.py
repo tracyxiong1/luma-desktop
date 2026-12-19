@@ -1104,7 +1104,7 @@ def launch_generation(parser, args, core_recovery=None):
             compositor_env.pop('LUMA_REMOTE_INPUT_DELIVERY', None)
         if 'LUMA_COMPOSITOR_LOG' in os.environ:
             compositor_env['RUST_LOG'] = os.environ['LUMA_COMPOSITOR_LOG']
-        if args.with_remote and use_xvfb:
+        if args.with_remote and (use_xvfb or args.headless):
             compositor_env['LUMA_REMOTE_LAYOUT_CHANGES'] = '1'
         else:
             compositor_env.pop('LUMA_REMOTE_LAYOUT_CHANGES', None)
@@ -1758,6 +1758,39 @@ def launch_generation(parser, args, core_recovery=None):
                 raise SourceFailure('exporter_exited', 'The retiring exporter exited before the supervised stop')
             if reported_source_fault() is not None:
                 raise SourceFailure('source_identity_mismatch', 'The old gateway reported an exporter identity fault')
+            next_source = secrets.token_hex(16)
+            if args.headless:
+                # This adapter only reads pixels. Keep its private frame channel,
+                # but verify the same process and socket before rotating input.
+                if exporter_build.verify_process(exporter, rfb_socket, source_epoch) != identity:
+                    raise SourceFailure('source_identity_mismatch', 'The headless capture process changed')
+                exporter_identity = dict(identity, source_epoch=next_source)
+                remote_environment['LUMA_REMOTE_INPUT_SOURCE'] = next_source
+                applied = True
+            else:
+                applied = replace_x11_layout(identity, current, change, next_source)
+            layout = supervisor.commit_keyboard_layout(next_source, revision, applied)
+            source_epoch = next_source
+            supervisor_metadata['source_epoch'] = source_epoch
+            supervisor_metadata['remote_input'] = supervisor.snapshot
+            gateway_port, gateway_token = port, match[1]
+            manifest.update(remote_input_source=source_epoch, remote_keyboard_layout=layout,
+                            remote_exporter=exporter_identity)
+            try:
+                manifest.update(remote=start_gateway(), remote_status='running', remote_error=None)
+            except SourceFailure:
+                raise
+            except (RuntimeError, TimeoutError, OSError, ValueError, subprocess.SubprocessError) as error:
+                # An already verified exporter can wait for the normal gateway retry.
+                stop_gateway()
+                manifest.update(remote_status='recovering_gateway', remote_error=type(error).__name__)
+            manifest['remote_pids'] = remote_pids()
+            persist_supervisor()
+            save_manifest()
+
+        def replace_x11_layout(identity, current, change, next_source):
+            nonlocal exporter, exporter_identity
+            revision = change['revision']
             exporter.terminate()
             try:
                 exporter.wait(timeout=2)
@@ -1786,26 +1819,8 @@ def launch_generation(parser, args, core_recovery=None):
                 install_layout(current, 'restore')
                 applied = False
             # Only the new, verified exporter may give the next source its owner.
-            next_source = secrets.token_hex(16)
             start_exporter(next_source)
-            layout = supervisor.commit_keyboard_layout(next_source, revision, applied)
-            source_epoch = next_source
-            supervisor_metadata['source_epoch'] = source_epoch
-            supervisor_metadata['remote_input'] = supervisor.snapshot
-            gateway_port, gateway_token = port, match[1]
-            manifest.update(remote_input_source=source_epoch, remote_keyboard_layout=layout,
-                            remote_exporter=exporter_identity)
-            try:
-                manifest.update(remote=start_gateway(), remote_status='running', remote_error=None)
-            except SourceFailure:
-                raise
-            except (RuntimeError, TimeoutError, OSError, ValueError, subprocess.SubprocessError) as error:
-                # An already verified exporter can wait for the normal gateway retry.
-                stop_gateway()
-                manifest.update(remote_status='recovering_gateway', remote_error=type(error).__name__)
-            manifest['remote_pids'] = remote_pids()
-            persist_supervisor()
-            save_manifest()
+            return applied
 
         def reported_source_fault():
             path = run / 'remote-source-fault.json'
@@ -2257,7 +2272,7 @@ def launch_generation(parser, args, core_recovery=None):
                     manifest['remote_source_fault'] = fault
                     manifest['remote_pids'] = remote_pids()
                     save_manifest()
-            if (args.with_remote and use_xvfb and not remote_source_failed and not remote_circuit_open
+            if (args.with_remote and (use_xvfb or args.headless) and not remote_source_failed and not remote_circuit_open
                     and time.monotonic() >= remote_layout_poll):
                 remote_layout_poll = time.monotonic() + .5
                 try:
