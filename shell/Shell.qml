@@ -816,6 +816,20 @@ ApplicationWindow {
                 pen.moveTo(3, 7); pen.lineTo(3, 16); pen.lineTo(7, 16)
                 pen.lineTo(7, 11); pen.lineTo(11, 11); pen.lineTo(11, 16)
                 pen.lineTo(15, 16); pen.lineTo(15, 7)
+            } else if (action === "folder") {
+                pen.moveTo(1.5, 5.5); pen.lineTo(1.5, 4)
+                pen.quadraticCurveTo(1.5, 2.5, 3, 2.5)
+                pen.lineTo(7, 2.5); pen.lineTo(9, 5); pen.lineTo(15, 5)
+                pen.quadraticCurveTo(16.5, 5, 16.5, 6.5)
+                pen.lineTo(16.5, 14); pen.quadraticCurveTo(16.5, 15.5, 15, 15.5)
+                pen.lineTo(3, 15.5); pen.quadraticCurveTo(1.5, 15.5, 1.5, 14)
+                pen.closePath()
+                pen.moveTo(2, 7.5); pen.lineTo(16, 7.5)
+            } else if (action === "steps") {
+                for (let y of [4, 9, 14]) {
+                    pen.roundedRect(1.5, y-1.5, 3, 3, 1, 1)
+                    pen.moveTo(8, y); pen.lineTo(16, y)
+                }
             } else if (action === "OpenDocuments") {
                 pen.moveTo(4, 1.5); pen.lineTo(10, 1.5); pen.lineTo(14.5, 6)
                 pen.lineTo(14.5, 16.5); pen.lineTo(4, 16.5); pen.closePath()
@@ -1820,6 +1834,10 @@ ApplicationWindow {
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
                             result_popup_geometry: surface && opened ? shellWindow.buttonGeometry(item, true, surface) : null,
                             status_popup_geometry: surface && opened ? shellWindow.buttonGeometry(catalogStatus, true, surface) : null,
+                            scope_hint: scopeHint.visible ? scopeHint.text : "",
+                            search_scopes: headerSurface && opened && scopes.visible
+                                ? Array.from({length: scopeButtons.count}, (_, i) =>
+                                    shellWindow.buttonGeometry(scopeButtons.itemAt(i), true, headerSurface)) : [],
                             result_focused: item !== null && item.activeFocus,
                             result_viewport: shellWindow.buttonGeometry(applicationList, opened),
                             result_in_view: item !== null && item.y >= applicationList.contentY
@@ -2099,6 +2117,22 @@ ApplicationWindow {
                                 readonly property bool wide: applicationDirectory.wideSearch
                                 readonly property string searchHelp: qsTr("Search apps, > actions, >> plans, ? files, ?? text")
                                 placeholderText: wide ? qsTr("Search applications") : searchHelp
+                                Label {
+                                    id: scopeHint
+                                    readonly property string prefix: applicationSearch.text.trim()
+                                    text: prefix.length && prefix.length <= 2
+                                        ? scopes.options.find(option => option.prefix === prefix)?.hint ?? "" : ""
+                                    visible: text.length > 0 && !applicationSearch.inputMethodComposing
+                                        && applicationSearch.cursorPosition === applicationSearch.length
+                                        && !applicationSearch.selectedText.length && width > 80
+                                    x: applicationSearch.leftPadding + applicationSearch.contentWidth + 6
+                                    width: Math.max(0, applicationSearch.width - x - applicationSearch.rightPadding)
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    font: applicationSearch.font
+                                    color: theme.tokens.colors.muted
+                                    elide: Text.ElideRight
+                                    Accessible.ignored: true
+                                }
                                 Layout.preferredHeight: wide ? 46 : implicitHeight
                                 Binding on leftPadding { when: applicationSearch.wide; value: 42 }
                                 Binding on font.pixelSize { when: applicationSearch.wide; value: 19 }
@@ -2280,7 +2314,7 @@ ApplicationWindow {
                             visible: applicationDirectory.automationMode
                                 && (applicationDirectory.automation.status === "draft" || applicationDirectory.automation.status === "ready"
                                     || (applicationDirectory.browsingHistory && applicationDirectory.automation.historyCount > 1))
-                            Layout.row: applicationDirectory.shortPlanLayout ? 4 : 2
+                            Layout.row: applicationDirectory.shortPlanLayout ? 5 : 2
                             Layout.column: applicationDirectory.shortPlanLayout ? 1 : 0
                             Layout.columnSpan: applicationDirectory.shortPlanLayout ? 1 : 2
                             Layout.fillWidth: !applicationDirectory.shortPlanLayout
@@ -2755,8 +2789,81 @@ ApplicationWindow {
                             }
                         }
                         RowLayout {
-                            visible: !applicationDirectory.systemMenu || applicationDirectory.actionError.length > 0
+                            id: scopes
                             Layout.row: 4
+                            Layout.columnSpan: 2
+                            Layout.fillWidth: true
+                            spacing: theme.tokens.space.md
+                            visible: applicationDirectory.wideSearch && !applicationDirectory.systemMenu
+                                && applicationDirectory.width >= 460 && applicationDirectory.height >= 400
+                                && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
+                            onVisibleChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
+                            readonly property var options: [
+                                {label: qsTr("Files"), symbol: "folder", prefix: "?", hint: qsTr("Search filenames")},
+                                {label: qsTr("Text"), symbol: "OpenDocuments", prefix: "??", hint: qsTr("Search document text")},
+                                {label: qsTr("System"), symbol: "", prefix: ">", hint: qsTr("Search desktop actions")},
+                                {label: qsTr("Plans"), symbol: "steps", prefix: ">>", hint: qsTr("Browse automation plans")}
+                            ]
+                            Repeater {
+                                id: scopeButtons
+                                model: scopes.options
+                                delegate: ToolButton {
+                                    id: scope
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 36
+                                    focusPolicy: Qt.NoFocus
+                                    hoverEnabled: true
+                                    padding: 0
+                                    text: modelData.label
+                                    Accessible.name: modelData.hint
+                                    ToolTip.visible: hovered && !down
+                                    ToolTip.delay: 500
+                                    ToolTip.text: modelData.hint + "  " + modelData.prefix
+                                    onClicked: {
+                                        applicationSearch.text = modelData.prefix + " "
+                                        applicationSearch.cursorPosition = applicationSearch.length
+                                        applicationSearch.forceActiveFocus()
+                                    }
+                                    background: Rectangle {
+                                        radius: height / 2
+                                        color: scope.down ? theme.tokens.colors.selection
+                                            : scope.hovered ? theme.tokens.colors.surface : theme.tokens.colors.header
+                                        border.color: scope.hovered ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                        border.width: theme.highContrast || scope.hovered ? 1 : 0
+                                    }
+                                    contentItem: Item {
+                                        Row {
+                                            anchors.centerIn: parent
+                                            spacing: theme.tokens.space.sm
+                                            Item {
+                                                width: 18
+                                                height: 18
+                                                SystemMenuSymbol {
+                                                    anchors.centerIn: parent
+                                                    action: scope.modelData.symbol
+                                                    ink: theme.tokens.colors.accent
+                                                }
+                                            }
+                                            Label {
+                                                text: scope.text
+                                                width: Math.min(implicitWidth, Math.max(0, scope.width - 38))
+                                                height: 18
+                                                verticalAlignment: Text.AlignVCenter
+                                                font.pixelSize: theme.tokens.font.body
+                                                color: theme.tokens.colors.text
+                                                elide: Text.ElideRight
+                                                Accessible.ignored: true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            visible: !applicationDirectory.systemMenu || applicationDirectory.actionError.length > 0
+                            Layout.row: 5
                             Layout.columnSpan: applicationDirectory.shortPlanLayout && planControls.visible ? 1 : 2
                             Layout.fillWidth: true
                             Item {
@@ -2914,7 +3021,7 @@ ApplicationWindow {
                                 }
                             }
                             Label {
-                                visible: applicationDirectory.wideSearch && applicationDirectory.width >= 460
+                                visible: !scopes.visible && applicationDirectory.wideSearch && applicationDirectory.width >= 460
                                     && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
                                 text: qsTr("> System   >> Plans   ? Files   ?? Text")
                                 textFormat: Text.PlainText

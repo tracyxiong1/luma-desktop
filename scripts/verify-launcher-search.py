@@ -448,6 +448,43 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     targets = {EXACT, PREFIX, KEYWORD, COMMENT, CHINESE, MIXED, LITERAL, HAN_NAME, TRADITIONAL}
     wait(lambda: targets <= {e['desktop_id'] for e in shell().get('application_catalog', [])}, 'localized fixture catalog')
 
+    if not installed:
+        def scope_buttons():
+            state = shell()
+            ui = state['switcher_ui']['catalog_actions']
+            buttons = ui.get('search_scopes', [])
+            if (state['catalog_query'] == '' and ui['search_focused'] and len(buttons) == 4
+                    and all(b['visible'] and b['width'] >= 90 for b in buttons)):
+                return buttons
+
+        for index, prefix in enumerate(('?', '??', '>', '>>')):
+            buttons = wait(scope_buttons, 'four search categories with an empty query')
+            assert all(a['x']+a['width'] < b['x'] for a, b in zip(buttons, buttons[1:]))
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            if not index:
+                capture(desk.session['display'], desk.session['xauthority'], run/'search-categories.png',
+                        desk.session['host_window'])
+            button = buttons[index]
+            desk.send('mousemove', *(round(popup[k]+button[k]+button[size]/2)
+                                     for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)
+            def switched():
+                state = shell()
+                ui = state['switcher_ui']['catalog_actions']
+                return (state['catalog_query'].strip() == prefix and ui['search_focused']
+                        and ui['scope_hint'] and not ui['search_scopes'] and state['catalog_popup_visible'])
+            wait(switched, 'category focuses the search field for '+prefix)
+            if prefix == '?':
+                desk.send('key', 'a')
+                wait(lambda: (s := shell())['catalog_query'] == '? a'
+                     and not s['switcher_ui']['catalog_actions']['scope_hint'],
+                     'typing replaces the hint without overwriting the filename prefix')
+            if prefix == '??':
+                capture(desk.session['display'], desk.session['xauthority'], run/'text-category.png',
+                        desk.session['host_window'])
+            desk.send('key', 'ctrl+a', 'key', 'BackSpace')
+        wait(scope_buttons, 'clearing the last category restores application search')
+        record('four clickable categories select files, text, system and plans without closing Search')
+
     def search(query, expected):
         desk.send('key', 'ctrl+a')
         desk.send('type', '--clearmodifiers', query)
