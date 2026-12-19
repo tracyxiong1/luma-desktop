@@ -125,9 +125,31 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                                                          vertical=ui.get('dock_scroll', {}).get('vertical'),
                                                          button=button)
                 return None
-            if button.get('visible') and button['width'] == expected and button['height'] == height:
+            width = expected
+            if side == 'bottom' and panel['width'] >= round(496*SIZES[size][1]/88) and not result.get('bundle'):
+                # Full-width bottom tools share a cell size, independently of button height.
+                tools = [row['geometry'] for row in ui.get('dock_controls', []) if row['key'] in ('apps', 'windows')]
+                if len(tools) != 2 or tools[0]['x'] + tools[0]['width'] > tools[1]['x']:
+                    return None
+                width = tools[0]['width']
+                if width < round(48*SIZES[size][1]/88) or abs(width-tools[1]['width']) > 1:
+                    return None
+            if button.get('visible') and abs(button['width']-width) <= 1 and button['height'] == height:
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
+        if not result.get('bundle') and (side != 'bottom' and panel['height'] >= 376 or size == 'small') and phase == 'create':
+            move(panel['x'] + box['x'] + box['width']/2, panel['y'] + box['y'] + box['height']/2)
+            def positioned_hint():
+                hint = shell()['switcher_ui'].get('dock_name_hint', {})
+                if hint.get('text') != 'Applications':
+                    return None
+                if side != 'bottom':
+                    if abs(hint['y'] + hint['height']/2 - box['y'] - box['height']/2) > 2:
+                        return None
+                return hint
+            wait(positioned_hint, 'Applications hint follows the launcher on '+side)
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}.png',
+                    desk.session['host_window'])
         desk.click(panel, box)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
              'the actual new Launcher hitbox opens a focused popup')

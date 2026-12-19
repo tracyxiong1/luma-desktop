@@ -450,11 +450,22 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
         preview = switcher() if name in ('previous', 'next', 'confirm', 'cancel') else None
 
         def target():
-            layout = view()
+            snapshot = SESSION['read'](desk.run/'shell-state.json')
+            layout = snapshot.get('switcher_ui', {})
             box = layout.get('buttons', {}).get(name)
             dock = dock_frame()
             if not dock or not box or not box['visible'] or not box['enabled']:
                 return None
+            # A resized Wayland buffer can precede the Shell's updated hit boxes.
+            published = next((w for w in snapshot['state']['windows'] if w['id'] == dock['id']), None)
+            if not published or any(published[k] != dock[k] for k in ('x', 'y', 'width', 'height')):
+                return None
+            if name == 'apps':
+                other = layout['buttons']['windows']
+                if sidebar and dock['height'] < 280 and box['y'] != other['y']:
+                    return None
+                if not sidebar and dock['width'] < 496 and box['x'] != other['x']:
+                    return None
             if preview is not None:
                 if (not layout['active'] or layout['generation'] != preview['generation']
                         or layout['selected'] != preview['selected']):

@@ -82,6 +82,8 @@ ApplicationWindow {
     // Give the labelled controls the empty app viewport on a wide contrast Dock.
     readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(496)
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
+    readonly property bool dockArtwork: iconStrip || (verticalDock && !pairedUtilities
+        && !theme.highContrast && !switcherState.active)
     readonly property int stripIconSize: dockMetric(48)
     readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
@@ -153,7 +155,9 @@ ApplicationWindow {
     function dockNameHintPosition(button, hintWidth, hintHeight) {
         const dock = desktop.dockGeometry
         if (button instanceof ToolArtwork) {
-            const center = button.mapToItem(shellWindow.contentItem, button.width / 2, 0)
+            const center = button.mapToItem(shellWindow.contentItem, button.width / 2, button.height / 2)
+            if (verticalDock)
+                return dockPopupPosition(0, dock.y + center.y - hintHeight / 2, hintWidth)
             return dockPopupPosition(dock.x + center.x - hintWidth / 2,
                                      dock.y - hintHeight - theme.tokens.space.md, hintWidth)
         }
@@ -1536,7 +1540,9 @@ ApplicationWindow {
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             }
             anchors.fill: parent
-            columns: shellWindow.verticalDock ? 1 : 5
+            // Explicit cells keep the app viewport out of the launcher's row
+            // when switching between the bottom strip and a sidebar.
+            columns: 5
             anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
             anchors.topMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.pairedUtilities ? theme.tokens.space.sm
@@ -1549,8 +1555,8 @@ ApplicationWindow {
             DockButton {
                 id: launcherButton
                 readonly property real toolScale: launcherButtonArtwork.scale
-                Layout.column: shellWindow.iconStrip ? 1 : -1
-                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.column: shellWindow.iconStrip ? 1 : 0
+                Layout.row: 0
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
@@ -1562,7 +1568,7 @@ ApplicationWindow {
                 padding: 0
                 background: Rectangle {
                     radius: shellWindow.dockMetric(theme.tokens.radius.panel)
-                    color: shellWindow.iconStrip ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                    color: shellWindow.dockArtwork ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
                 }
                 contentItem: Item {
                     ToolArtwork {
@@ -1571,10 +1577,10 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         width: shellWindow.stripIconSize
                         height: width
-                        glyph: shellWindow.iconStrip ? "launcher" : ""
+                        glyph: shellWindow.dockArtwork ? "launcher" : ""
                     }
                     Grid {
-                        visible: !shellWindow.switcherState.active && !shellWindow.iconStrip
+                        visible: !shellWindow.switcherState.active && !shellWindow.dockArtwork
                         anchors.centerIn: parent
                         columns: 3
                         spacing: shellWindow.dockMetric(3)
@@ -2902,8 +2908,8 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
-                Layout.column: shellWindow.iconStrip ? 2 : -1
-                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.column: shellWindow.verticalDock ? 0 : shellWindow.iconStrip ? 2 : 1
+                Layout.row: shellWindow.verticalDock ? 1 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
@@ -2956,8 +2962,8 @@ ApplicationWindow {
                 visible: !shellWindow.compactSwitcher
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
-                Layout.column: shellWindow.iconStrip ? 3 : -1
-                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.column: shellWindow.verticalDock ? 0 : shellWindow.iconStrip ? 3 : shellWindow.switcherState.active ? 1 : 2
+                Layout.row: shellWindow.verticalDock ? 2 : 0
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
@@ -2999,8 +3005,8 @@ ApplicationWindow {
             }
             Flickable {
                 id: dockApplications
-                Layout.column: shellWindow.iconStrip ? 0 : -1
-                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.column: shellWindow.verticalDock || shellWindow.iconStrip ? 0 : 3
+                Layout.row: shellWindow.verticalDock ? 3 : 0
                 // Keep the whole lower margin interactive without covering
                 // any application, menu or drag handle in the clipped strip.
                 ScrollBar.horizontal: ScrollBar {
@@ -3253,6 +3259,8 @@ ApplicationWindow {
                             required property string applicationTarget
                             required property var desktopActions
                             onApplicationInfoChanged: {
+                                // Catalog reassociation can change the window owner without moving the pin.
+                                Qt.callLater(shellWindow.recordSwitcherUi)
                                 if (applicationInfo && !applicationInfo.pinned
                                         && shellWindow.pendingUnpinRow === String(applicationInfo.id))
                                     shellWindow.pendingUnpinRow = ""
@@ -3517,7 +3525,7 @@ ApplicationWindow {
                                         DockArtwork {
                                             id: artwork
                                             anchors.fill: parent
-                                            glyph: shellWindow.iconStrip
+                                            glyph: shellWindow.dockArtwork
                                                 ? (applicationInfo.pin_id || "").replace(/^org[.]luma[.]/, "").replace(/[.]desktop$/, "") : ""
                                         }
                                     }
@@ -5026,8 +5034,8 @@ ApplicationWindow {
             DockButton {
                 id: trashButton
                 readonly property real toolScale: trashButtonArtwork.scale
-                Layout.column: shellWindow.iconStrip ? 4 : -1
-                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.column: shellWindow.verticalDock ? 0 : 4
+                Layout.row: shellWindow.verticalDock ? 4 : 0
                 Layout.leftMargin: shellWindow.stripDividerGap
                 dockKey: "trash"
                 visible: !shellWindow.switcherState.active
@@ -5043,7 +5051,7 @@ ApplicationWindow {
                 Accessible.description: desktop.dockTrash.message || contentsLabel || qsTr("Drop files here to move them to Trash")
                 ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
                 ToolTip.visible: enabled && !trashDrop.containsDrag
-                    && ((!shellWindow.iconStrip && hovered) || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
+                    && ((!shellWindow.dockArtwork && hovered) || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
                 ToolTip.delay: 500
                 readonly property string windowTarget: desktop.dockTrashTarget
                 readonly property string launchTarget: "org.luma.Files.desktop"
@@ -5263,13 +5271,13 @@ ApplicationWindow {
                         button: trashButton
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(53)
+                        width: shellWindow.dockMetric(shellWindow.verticalDock ? 44 : 53)
                         height: width
-                        glyph: shellWindow.iconStrip ? (trashButton.hasItems ? "full" : "trash") : ""
+                        glyph: shellWindow.dockArtwork ? (trashButton.hasItems ? "full" : "trash") : ""
                     }
                     Item {
                         id: trashGlyph
-                        visible: !shellWindow.iconStrip
+                        visible: !shellWindow.dockArtwork
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(18)
                         height: shellWindow.dockMetric(21)
@@ -5357,6 +5365,8 @@ ApplicationWindow {
             }
             Loader {
                 id: switcherLoader
+                Layout.column: shellWindow.compactSwitcher ? 0 : 2
+                Layout.row: 0
                 property bool loadedOnce: false
                 visible: shellWindow.switcherState.active
                 active: visible || loadedOnce
