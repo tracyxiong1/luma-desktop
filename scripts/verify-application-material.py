@@ -13,6 +13,7 @@ import tempfile
 from PIL import Image, ImageDraw
 
 from capture import capture
+from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -70,6 +71,8 @@ def main():
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'live'
     home.mkdir(mode=0o700)
+    # Existing profiles without appearance preferences start with blur off.
+    SessionProfile(profile).close()
     binary, protocol = build(base)
     target = profile/'config/wallpaper.png'
     preferences = profile/'config/luma/appearance.json'
@@ -144,7 +147,7 @@ def main():
                 return (ui.get('section') == 'appearance' and ui.get('native_focused')
                         and ui['application_blur_control']['x'] >= ui['viewport']['x'])
             wait(ready, 'real Appearance control coordinates')
-            desk.control_click('display-settings.json', SETTINGS, control)
+            desk.appearance_click(SETTINGS, control)
             desk.control_click('display-settings.json', SETTINGS, 'close')
             wait(lambda: not desk.window(SETTINGS), 'Settings closes')
 
@@ -173,7 +176,10 @@ def main():
             sample = samples('masked-effect', lambda p: gradient(p[0]) and raw(p[1]) and raw(p[2]))
             x, y, width, _ = rect()
             image = shot('clipped-effect')
-            assert image.getpixel((x+width+8, y+42)) == RIGHT
+            outside = (x+width+8, y+42)
+            # Compare with the same active window after clearing the region.
+            # Opening Settings earlier changes focus and therefore shadow density.
+            filtered_outside = image.getpixel(outside)
             record('the committed region clips to the real surface and respects subtraction and untouched rows',
                    rows=sample)
 
@@ -182,6 +188,9 @@ def main():
             samples('pending-clear', lambda p: gradient(p[0], True) and raw(p[1]))
             issue('commit')
             samples('committed-clear', lambda p: all(map(raw, p)))
+            wallpaper()
+            assert shot('outside-disabled').getpixel(outside) == filtered_outside
+            wallpaper(RIGHT, LEFT)
             issue('stage')
             wallpaper()
             samples('pending-add', lambda p: all(map(raw, p)))
