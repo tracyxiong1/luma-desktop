@@ -188,7 +188,7 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
         path = home/'after-store-error.txt'
         path.write_text('A new document after store recovery\n')
         healthy = verify_stock_failed_write(actors, database, session, store_binary, original,
-                                            original_uri, exported(session, new_two, extra_b), path, record)
+                                            original_uri, new_two, exported(session, new_two, extra_b), path, record)
         expected.append((healthy, path, False, True))
     elif not (stock_worker_recovery or store_recovery_only):
         verify_failed_write(actors, database, session, source, deleted, original, original_uri,
@@ -231,7 +231,7 @@ def observe_document_changes(session):
             runner.run(bus.wait_for_disconnect())
 
 
-def verify_stock_failed_write(actors, database, session, store_binary, original, original_uri, existing_uri, path, record):
+def failed_grant(actors, database, session, store_binary, document, app_id, permission):
     bridge = sender_pid(session, STORE)
     worker = stock_store_child(bridge, store_binary)
     assert worker is not None
@@ -243,19 +243,23 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
         current = stock_store_child(bridge, store_binary)
         return current if current is not None and current != worker else None
 
+    source_dir.rename(saved_dir)
+    try:
+        source_dir.touch()
+        response = actors.call('GrantPermissions', 'ssas', [document, app_id, [permission]])
+        replacement = wait(replaced, 'the bridge retires the worker that failed to write', 5)
+    finally:
+        source_dir.unlink(missing_ok=True)
+        saved_dir.rename(source_dir)
+    assert database.read_bytes() == old_bytes and sender_pid(session, STORE) == bridge
+    return dict(bridge=bridge, previous_worker=worker, current_worker=replacement, documents_response=response)
+
+
+def verify_stock_failed_write(actors, database, session, store_binary, original, original_uri,
+                              existing, existing_uri, path, record):
     with observe_document_changes(session) as (changes, lookup):
-        source_dir.rename(saved_dir)
-        try:
-            source_dir.touch()
-            response = actors.call('GrantPermissions', 'ssas', [original, actors.a.app_id, ['read']])
-            actors.result['stock_write_recovery'] = dict(bridge=bridge, previous_worker=worker,
-                                                        documents_response=response)
-            replacement = wait(replaced, 'the bridge retires the worker that failed to write', 5)
-            actors.result['stock_write_recovery']['current_worker'] = replacement
-        finally:
-            source_dir.unlink(missing_ok=True)
-            saved_dir.rename(source_dir)
-        assert database.read_bytes() == old_bytes and sender_pid(session, STORE) == bridge
+        recovery = actors.result['stock_write_recovery'] = failed_grant(
+            actors, database, session, store_binary, original, actors.a.app_id, 'read')
         assert lookup(original) == {} and original not in changes
         live_after_failure = actors.access(actors.a, 'digest', original_uri)['allowed']
         existing_after_failure = actors.access(actors.b, 'digest', existing_uri)['allowed']
@@ -263,6 +267,15 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
             failed_grant=live_after_failure, previous_grant=existing_after_failure)
         assert existing_after_failure
         record('a failed durable write retires the dirty worker without publishing the failed permission change')
+
+        assert not actors.access(actors.b, 'writable', existing_uri)['allowed']
+        recovery['upgrade'] = failed_grant(actors, database, session, store_binary,
+                                           existing, actors.b.app_id, 'write')
+        assert lookup(existing) == {actors.b.app_id: ['read']} and existing not in changes
+        recovery['upgrade']['read'] = actors.access(actors.b, 'digest', existing_uri)['allowed']
+        recovery['upgrade']['write'] = actors.access(actors.b, 'writable', existing_uri)['allowed']
+        assert recovery['upgrade']['read']
+        record('a failed upgrade leaves the original read grant on disk and readable on the live mount')
 
         healthy, = add(session, [path], actors.b.app_id)
 
@@ -283,6 +296,8 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
             new_grant=actors.access(actors.b, 'digest', exported(session, healthy, path))['allowed'])
         assert actors.result['stock_write_recovery']['live_after_healthy_save']['previous_grant']
         assert actors.result['stock_write_recovery']['live_after_healthy_save']['new_grant']
+        recovery['upgrade']['write_after_save'] = actors.access(actors.b, 'writable', existing_uri)['allowed']
+        assert existing not in changes
         record('the next successful save publishes its own grant without committing the earlier failed grant')
     return healthy
 
@@ -452,6 +467,9 @@ def main():
             assert not (live['live_after_failure']['failed_grant'] or live['live_after_healthy_save']['failed_grant']), (
                 'The grant whose durable write failed remains readable in the original mount')
             record('the original mount continues to deny the grant after the store recovers and writes again')
+            assert not (live['upgrade']['write'] or live['upgrade']['write_after_save']), (
+                'The read-only document remains writable after a failed permission upgrade')
+            record('the original mount denies the failed write upgrade before and after a later save')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

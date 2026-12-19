@@ -22,6 +22,7 @@ from dbus_next.aio import MessageBus
 STORE = 'org.freedesktop.impl.portal.PermissionStore'
 PATH = '/org/freedesktop/impl/portal/PermissionStore'
 DOCUMENTS = 'org.freedesktop.portal.Documents'
+DOCUMENTS_PATH = '/org/freedesktop/portal/documents'
 FRONTEND = 'org.freedesktop.portal.Desktop'
 BUS = 'org.freedesktop.DBus'
 WRITE = {'Set': 'sbsa{sas}v', 'Delete': 'ss', 'SetValue': 'sbsv',
@@ -133,12 +134,52 @@ class Bridge:
             return Message.new_error(message, BUS+'.Error.UnknownMethod', 'Unknown permission store request')
         return await self.upstream(message)
 
+    async def stored_permissions(self, owner, message):
+        # Only an existing persistent document has a known state to restore.
+        table, create, document, app, _ = message.body
+        if create:
+            return None
+        reply = await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
+            member='Lookup', signature='ss', body=[table, document]))
+        if reply.message_type == MessageType.METHOD_RETURN and reply.signature == 'a{sas}v':
+            return set(reply.body[0].get(app, ()))
+        return None
+
+    async def revoke_failed_grant(self, message, changed, before):
+        # Documents updates the live FUSE mount before the asynchronous save.
+        # Use its public API on the same authenticated owner. Never regrant a
+        # revoked permission or roll a different application back with it.
+        table, _, document, app, permissions = message.body
+        added = set(permissions) - before
+        if (not added or changed[:3] != [table, document, False]
+                or set(changed[4].get(app, ())) != set(permissions)):
+            return
+        async with asyncio.timeout(1):
+            info = await self.session.call(Message(destination=message.sender, path=DOCUMENTS_PATH,
+                interface=DOCUMENTS, member='Info', signature='s', body=[document]))
+            if (info.message_type != MessageType.METHOD_RETURN or info.signature != 'aya{sas}'
+                    or set(info.body[1].get(app, ())) != set(permissions)):
+                return
+            result = await self.session.call(Message(destination=message.sender, path=DOCUMENTS_PATH,
+                interface=DOCUMENTS, member='RevokePermissions', signature='ssas',
+                body=[document, app, sorted(added)]))
+            if result.message_type != MessageType.METHOD_RETURN:
+                print('Documents could not revoke a failed grant', file=sys.stderr, flush=True)
+
     async def upstream(self, message, *, document_write=False):
         previous = None
         while True:
             async with self.worker_changed:
                 await self.worker_changed.wait_for(lambda: self.worker_owner and self.worker_owner != previous)
                 owner = self.worker_owner
+            before = None
+            if document_write and message.member == 'SetPermission':
+                before = await self.stored_permissions(owner, message)
+                # RevokePermissions queues a SetPermission of its own. If it
+                # restores exactly the durable state, there is nothing to save
+                # or signal, even if the filesystem is still unavailable.
+                if before == set(message.body[4]):
+                    return Message.new_method_return(message)
             if document_write:
                 self.document_change = None
             try:
@@ -153,7 +194,11 @@ class Bridge:
                 if reply.message_type == MessageType.METHOD_RETURN:
                     self.publish_change(changed)
                 else:
-                    self.retire_worker(owner)
+                    try:
+                        if before is not None:
+                            await self.revoke_failed_grant(message, changed, before)
+                    finally:
+                        self.retire_worker(owner)
             if reply.message_type != MessageType.ERROR or reply.sender != BUS or reply.error_name not in UNDELIVERED:
                 break
             # Only the broker can prove that a request never reached the old
