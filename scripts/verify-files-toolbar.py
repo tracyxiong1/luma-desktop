@@ -107,6 +107,12 @@ def exercise(desk, home, record, screenshot):
         wait(lambda: view()['addressVisible'] and view()['address']['focused'], 'path button opens editor')
         key('Escape')
         wait(lambda: view()['singleToolbar'] and view()['listingFocused'], 'Escape restores the one-row toolbar')
+    simplified = wide.get('singleToolbar') and not wide['newTab']
+    if simplified:
+        previous = state()['generation']
+        action('refresh')
+        wait(lambda: state()['generation'] > previous and not state()['busy'], 'Refresh reloads the directory')
+        record('Refresh in Actions reloads the single-tab folder')
     click(wide['listing'])
     wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
     key('Escape')
@@ -118,6 +124,9 @@ def exercise(desk, home, record, screenshot):
         'openWithFiles', 'copyFiles', 'cutFiles', 'pasteFiles', 'copyTask', 'moveTask', 'renameTask', 'trashTask',
     )), commands
     assert not {'newFolderTask', 'undoTask', 'taskHistory'}.intersection(commands)
+
+    if simplified:
+        assert not wide['refresh'] and commands['refresh'] and commands['newTab']
     key('Escape')
     wait(lambda: not view()['compactActionsOpen'], 'Escape dismisses the disabled commands')
     record('selection and clipboard commands are disabled before use and direct controls are not duplicated')
@@ -190,7 +199,7 @@ def exercise(desk, home, record, screenshot):
         if wide.get('singleToolbar'):
             key('ctrl+1')
             wait(lambda: view()['iconView'], 'switch to icon view')
-            click(view()['newTab'])
+            action('newTab')
             def two_tabs():
                 snapshot = state()
                 ui = snapshot['ui']
@@ -207,7 +216,7 @@ def exercise(desk, home, record, screenshot):
             controls = [restored[name] for name in (
                 'up', 'locationButton', 'refresh', 'nameFilterButton', 'sort', 'descending', 'hidden',
                 'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
-                'undoTask', 'queueButton', 'taskHistory')]
+                'undoTask', 'queueButton', 'taskHistory') if name not in ('refresh', 'newTab') or restored[name]]
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96

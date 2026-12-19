@@ -90,7 +90,7 @@ ApplicationWindow {
             width: historyPair.width + 4
         }
         HeaderGroup {
-            x: tabToolbar.x + (chrome.packed ? newTab.x : inlineTaskSlot.x) - 3
+            x: tabToolbar.x + inlineTaskSlot.x - 3
             width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
@@ -4891,7 +4891,7 @@ ApplicationWindow {
                 ToolbarSymbol {
                     glyph: "refresh"
                     id: refresh
-                    visible: !root.shortBrowser
+                    visible: !root.shortBrowser && !chrome.packed
                     text: "↻"
                     Accessible.name: "Refresh folder"
                     onClicked: browser.refresh()
@@ -5276,7 +5276,7 @@ ApplicationWindow {
                         onClicked: root.reopenTab(true)
                     }
                 }
-                ToolbarSymbol { id: newTab; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
+                ToolbarSymbol { id: newTab; visible: !chrome.packed; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton {
                     id: tabPicker
@@ -5605,7 +5605,7 @@ ApplicationWindow {
                     MenuSeparator { visible: root.compactWidth; height: visible ? implicitHeight : 0 }
                     CompactActionItem { objectName: "undoTask"; included: root.compactWidth; command: undoAction }
                     CompactActionItem { objectName: "taskHistory"; included: root.compactWidth; command: historyAction }
-                    CompactMenuItem { included: root.shortBrowser; text: qsTr("Refresh"); onTriggered: browser.refresh() }
+                    CompactMenuItem { objectName: "refresh"; included: root.shortBrowser || chrome.packed; text: qsTr("Refresh"); onTriggered: browser.refresh() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
                     CompactMenuItem {
@@ -5645,6 +5645,13 @@ ApplicationWindow {
                         enabled: root.canChangeView && fileWindows.iconSize < 2
                         text: qsTr("Larger Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
+                    }
+                    CompactMenuItem {
+                        objectName: "newTab"
+                        included: chrome.packed
+                        enabled: browser.canAddTab
+                        text: qsTr("New Tab")
+                        onTriggered: browser.newTab()
                     }
                     CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth || chrome.packed; command: newWindowAction }
                     ContentMenuAction {
@@ -7428,7 +7435,7 @@ ApplicationWindow {
             propertiesScroll: propertiesDialog.visible ? propertiesScroll.contentY : 0,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
-            up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
+            up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: box(hidden),
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             sortColumns: sortColumns,
