@@ -667,6 +667,7 @@ ApplicationWindow {
         if (switcherState.active) launcherPopup?.close()
     }
     readonly property Popup launcherPopup: topPanel.systemPopup?.visible ? topPanel.systemPopup
+        : topPanel.goPopup?.visible ? topPanel.goPopup
         : topPanel.filePopup?.visible ? topPanel.filePopup
         : topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
@@ -794,7 +795,16 @@ ApplicationWindow {
             pen.lineJoin = "round"
             pen.lineCap = "round"
             pen.beginPath()
-            if (action === "NewWindow") {
+            if (action === "Home") {
+                pen.moveTo(1, 8.5); pen.lineTo(9, 1.5); pen.lineTo(17, 8.5)
+                pen.moveTo(3, 7); pen.lineTo(3, 16); pen.lineTo(7, 16)
+                pen.lineTo(7, 11); pen.lineTo(11, 11); pen.lineTo(11, 16)
+                pen.lineTo(15, 16); pen.lineTo(15, 7)
+            } else if (action === "OpenFilesystem") {
+                pen.roundedRect(1.5, 3, 15, 12, 2, 2)
+                pen.moveTo(2, 10); pen.lineTo(16, 10)
+                pen.moveTo(12, 12.5); pen.lineTo(14, 12.5)
+            } else if (action === "NewWindow") {
                 pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
                 pen.moveTo(2, 6)
                 pen.lineTo(16, 6)
@@ -1659,10 +1669,12 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    readonly property bool filesMenu: topPanel.filePopup === applicationDirectory
+                    readonly property bool goMenu: topPanel.goPopup === applicationDirectory
+                    readonly property bool filesMenu: goMenu || topPanel.filePopup === applicationDirectory
+                    readonly property Item filesAnchor: goMenu ? topPanel.goAnchor : topPanel.fileAnchor
                     readonly property bool systemMenu: filesMenu || topPanel.systemPopup === applicationDirectory
                     readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
-                    parent: filesMenu ? topPanel.fileAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
+                    parent: filesMenu ? filesAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     width: systemMenu ? Math.min(276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
@@ -1670,7 +1682,7 @@ ApplicationWindow {
                         12 + Math.max(1, applicationList.count) * 32 + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
                     readonly property point parentPosition: filesMenu
-                        ? Qt.point(topPanel.fileAnchor.x + topPanel.fileAnchor.parent.x, topPanel.height)
+                        ? Qt.point(filesAnchor.x + filesAnchor.parent.x, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
@@ -1922,7 +1934,7 @@ ApplicationWindow {
                         // Each surface owns its text field, but the directory is shared.
                         desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu)
                         desktop.directory.popup(true)
-                        if (filesMenu && !desktop.directory.showFilesMenu()) {
+                        if (filesMenu && !desktop.directory.showFilesMenu(goMenu)) {
                             close()
                             return
                         }
@@ -2337,7 +2349,7 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: applicationDirectory.filesMenu ? qsTr("File")
+                            Accessible.name: applicationDirectory.goMenu ? qsTr("Go") : applicationDirectory.filesMenu ? qsTr("File")
                                 : applicationDirectory.systemMenu ? qsTr("Desktop Actions")
                                 : desktop.directory.contentSearch ? "Document text results"
                                 : desktop.directory.fileMode ? "Filename results"
@@ -2458,7 +2470,10 @@ ApplicationWindow {
                                 highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
                                 Accessible.role: applicationDirectory.systemMenu ? Accessible.MenuItem : Accessible.ListItem
-                                Accessible.name: fileResult && detailText ? catalogInfo.name + ", in " + detailText : catalogInfo.name
+                                readonly property string displayName: applicationDirectory.goMenu && launchDesktopAction === "NewWindow"
+                                    ? qsTr("Home") : applicationDirectory.goMenu && launchDesktopAction === "OpenTrash"
+                                    ? qsTr("Trash") : catalogInfo.name
+                                Accessible.name: fileResult && detailText ? displayName + ", in " + detailText : displayName
                                 Accessible.description: fileResult ? "Open With" : actionDescription
                                 Accessible.focusable: enabled
                                 Accessible.focused: activeFocus
@@ -2613,13 +2628,14 @@ ApplicationWindow {
                                             SystemMenuSymbol {
                                                 anchors.centerIn: parent
                                                 ink: resultTitle.color
-                                                action: applicationResult.systemAction || applicationResult.launchDesktopAction
+                                                action: applicationDirectory.goMenu && applicationResult.launchDesktopAction === "NewWindow"
+                                                    ? "Home" : applicationResult.systemAction || applicationResult.launchDesktopAction
                                             }
                                         }
                                     }
                                     Label {
                                         id: resultTitle
-                                        text: catalogInfo.name
+                                        text: applicationResult.displayName
                                         textFormat: Text.PlainText
                                         Layout.row: 0
                                         Layout.column: 1
@@ -3943,10 +3959,11 @@ ApplicationWindow {
                                 property var windowInfo: ({available: false})
                                 readonly property var applicationActions: {
                                     const actions = applicationEntry.desktopActions
-                                    if (!windowItems.count || dockActionDesktop !== "org.luma.Files.desktop") return actions
-                                    const operations = windowInfo.enabled_operations || []
+                                    if (dockActionDesktop !== "org.luma.Files.desktop") return actions
+                                    const operations = windowItems.count ? windowInfo.enabled_operations || [] : []
                                     return Array.from(actions).filter(action =>
-                                        !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
+                                        action.desktop_action !== "OpenFilesystem"
+                                        && !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
                                         && !(action.desktop_action === "OpenTrash" && operations.includes("open_files_trash")))
                                 }
                                 readonly property bool needsActionToggle: showingDesktopActions ? windowItems.count > 0

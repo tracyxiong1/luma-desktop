@@ -242,6 +242,7 @@ class ApplicationDirectory(QObject):
         self.query = self.error = ''
         self.system_menu = False
         self.action_desktop_id = ''
+        self.files_menu = ''
         self.popup_visible = False
         self.assistant_draft = None
         self.seen_assistant_draft = ''
@@ -283,9 +284,9 @@ class ApplicationDirectory(QObject):
         return self.ready and any(entry['desktop_id'] == FOLDER_HANDLER and entry.get('actions')
                                   for entry in self.entries)
 
-    @Slot(result=bool)
-    def showFilesMenu(self):
-        return self.showActions(FOLDER_HANDLER)
+    @Slot(bool, result=bool)
+    def showFilesMenu(self, locations):
+        return self.showActions(FOLDER_HANDLER, 'go' if locations else 'file')
 
     @Property(str, notify=changed)
     def dockTrashFingerprint(self):
@@ -406,11 +407,12 @@ class ApplicationDirectory(QObject):
         return self.dock_pin(entry) if entry else {}
 
     @Slot(str, result=bool)
-    def showActions(self, desktop_id):
+    def showActions(self, desktop_id, files_menu=''):
         entry = next((entry for entry in self.entries if entry['desktop_id'] == desktop_id), None)
         if (not self.ready or not self.popup_visible or self.fileMode or self.systemMode
                 or not entry or not (entry.get('actions') or self.dock_pin(entry))):
             return False
+        self.files_menu = files_menu
         self.action_desktop_id = desktop_id
         self.filter()
         self.changed.emit()
@@ -422,6 +424,7 @@ class ApplicationDirectory(QObject):
         if not previous:
             return -1
         self.action_desktop_id = ''
+        self.files_menu = ''
         self.filter()
         self.changed.emit()
         return next((index for index, row in enumerate(self._model.rows) if row['desktop_id'] == previous), 0)
@@ -497,7 +500,13 @@ class ApplicationDirectory(QObject):
                                    if entry['desktop_id'] == 'org.luma.Settings.desktop')
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
-            entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
+            actions = entry.get('actions', [])
+            if self.files_menu:
+                order = (('NewWindow', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
+                         else ('NewWindow', 'OpenTrash', 'ReviewEmptyTrash'))
+                by_id = {action['desktop_action']: action for action in actions}
+                actions = [by_id[key] for key in order if key in by_id]
+            entries = [dict(action, desktop_id=self.action_desktop_id) for action in actions]
         else:
             entries = [dict(entry, can_pin=bool(self.dock_pin(entry)))
                        for entry in ranked_entries(self.entries, self.query)]

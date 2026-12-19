@@ -1459,6 +1459,7 @@ def launch_generation(parser, args, core_recovery=None):
             keywords=['file manager', '文件', 'wenjian'], icon=ROOT/'ui/icons/files.png',
             desktop_actions=[
                 ('NewWindow', 'New Window', [*files_command, '--new-window']),
+                ('OpenFilesystem', 'Filesystem', [*files_command, '--directory', '/']),
                 ('OpenTrash', 'Open Trash', [*files_command, '--trash']),
                 ('ReviewEmptyTrash', 'Empty Trash…', [*files_command, '--review-empty-trash']),
             ])

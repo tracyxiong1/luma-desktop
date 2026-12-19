@@ -258,6 +258,10 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
                       and m['pin_action']['in_view'] else None, 'visible pin action')
         assert action['name'] == 'Remove from Dock'
+        if entry == 'org.luma.Files.desktop' and not installed:
+            actions = wait(lambda: menu().get('desktop_actions'), 'Files pin actions')
+            assert [row['action'] for row in actions] == ['NewWindow', 'OpenTrash', 'ReviewEmptyTrash'], actions
+            record('the Go location does not displace actions on the Files pin')
         if 'popup_geometry' in action:
             # The popup is a separate Wayland surface, not a child of the Dock.
             output = desk.state()['outputs'][0]

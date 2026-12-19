@@ -12,6 +12,9 @@ Window {
     readonly property var systemPopup: systemButton.popup
     readonly property Item fileAnchor: fileButton
     readonly property var filePopup: fileButton.popup
+    readonly property Item goAnchor: goButton
+    readonly property var goPopup: goButton.popup
+    readonly property int goIndex: 13
     readonly property int fileIndex: 12
     readonly property int systemIndex: 11
     readonly property Item searchAnchor: searchButton
@@ -44,10 +47,10 @@ Window {
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
-    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton]
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton, goButton]
     readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
-    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || (systemPopup?.visible ?? false) || (filePopup?.visible ?? false)
+    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || (systemPopup?.visible ?? false) || (filePopup?.visible ?? false) || (goPopup?.visible ?? false)
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
@@ -133,6 +136,7 @@ Window {
         ? Math.min(5, Math.max(0, Math.floor((width - 860) / 105))) : 0
     function headerAt(index) {
         if (index === systemIndex) return systemButton
+        if (index === goIndex) return goButton
         if (index === fileIndex) return fileButton
         return index < 6 ? menuHeaders[index] : exportedButtons.itemAt(index - 6)
     }
@@ -153,7 +157,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, fileIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -214,7 +218,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === goIndex ? "go" : selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -235,6 +239,8 @@ Window {
                 quiet_until_ms: notifications.quietUntilMs,
                 search_open: notificationCenter?.searchOpen ?? false,
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
+            go_button: {visible: goButton.visible, x: goButton.x + goButton.parent.x,
+                y: goButton.y + goButton.parent.y, width: goButton.width, height: goButton.height},
             file_button: {visible: fileButton.visible, x: fileButton.x + fileButton.parent.x,
                 y: fileButton.y + fileButton.parent.y, width: fileButton.width, height: fileButton.height},
             system_button: {visible: systemButton.visible, x: systemButton.x + systemButton.parent.x,
@@ -626,6 +632,13 @@ Window {
             visible: panel.width >= 720 && !panel.bridge.menuInfo.window && !appMenuButton.visible
                 && panel.bridge.directory.filesMenuAvailable
             Accessible.name: qsTr("File")
+        }
+        CatalogHeader {
+            id: goButton
+            menuIndex: panel.goIndex
+            text: qsTr("Go")
+            visible: fileButton.visible && panel.width >= 800
+            Accessible.name: qsTr("Go")
         }
         MenuHeader {
             id: desktopButton

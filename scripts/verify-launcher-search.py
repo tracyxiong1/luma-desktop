@@ -112,9 +112,12 @@ def exercise(desk, record, menu_bar=False, installed=False):
              'Luma menu shows the desktop')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
+        if shell()['top_panel'].get('go_button', {}).get('visible'):
+            desk.send('key', 'Left')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'go', 'Go precedes Spaces')
         if shell()['top_panel'].get('file_button', {}).get('visible'):
             desk.send('key', 'Left')
-            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File precedes Spaces')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File follows the system menu')
         desk.send('key', 'Left')
         wait(lambda: shell()['top_panel']['selected_menu'] == 'system', 'arrow keys reach Luma')
         desk.send('key', 'Down')
@@ -161,13 +164,45 @@ def exercise(desk, record, menu_bar=False, installed=False):
                 header = shell()['top_panel']['file_button']
                 return header if header['visible'] else None
 
-            header = wait(file_header, 'desktop File menu after Settings closes')
+            go = wait(lambda: (g := shell()['top_panel']['go_button'])['visible'] and g, 'desktop Go header')
+            if desk.remote:
+                desk.click(bar, go)
+            else:
+                desk.send('key', 'Super_L+F2')
+                wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces focus')
+                desk.send('key', 'Left', 'Down')
+            wait(lambda: system_ready('org.luma.Files.desktop')
+                 and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'Go opens on Home')
+            assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
+                'NewWindow', 'OpenFilesystem', 'OpenTrash']
+            bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                          and b['height'] == 108 and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
+            desk.send('key', 'Down')
+            wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem', 'Go selects Filesystem')
+            def painted_go():
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                red, _, blue = image.getpixel((bounds['x']+220, bounds['y']+54))[:3]
+                if blue-red < 80:
+                    return False
+                image.save(run/'desktop-go-menu.png')
+                return True
+            wait(painted_go, 'Go paints the Filesystem row')
+            if desk.remote:
+                desk.send('mousemove', bounds['x']+90, bounds['y']+54, 'click', 1)
+            else:
+                desk.send('key', 'Return')
+            wait(lambda: desk.window('org.luma.Files') and not shell()['top_panel']['go_button']['visible']
+                 and helpers.read(run/'files-state.json').get('path') == '/', 'Go opens the filesystem root')
+            desk.send('key', 'ctrl+w')
+            wait(lambda: not desk.window('org.luma.Files') and file_header(), 'desktop menus return')
+            record('Go opens the actual filesystem root and yields to application menus')
+            header = wait(file_header, 'desktop File menu after Files closes')
             if desk.remote:
                 desk.click(bar, header)
             else:
                 desk.send('key', 'Super_L+F2')
                 wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces focus')
-                desk.send('key', 'Left', 'Down')
+                desk.send('key', 'Left', 'Left', 'Down')
             wait(lambda: system_ready('org.luma.Files.desktop')
                  and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'File opens on New Window')
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
@@ -334,7 +369,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 3 + [EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 4 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
