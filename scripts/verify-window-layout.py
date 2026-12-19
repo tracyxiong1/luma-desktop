@@ -28,6 +28,7 @@ def main():
     parser.add_argument('--remote-input',action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--rapid-restore', action='store_true', help='click Restore immediately after the Window menu gains focus')
     parser.add_argument('--resize-cancel', action='store_true')
     parser.add_argument('--title-keyboard-menu', action='store_true',
                         help='exercise the shared title menu through real keyboard navigation')
@@ -504,26 +505,29 @@ def main():
                 assert enabled.intersection(modes)=={'Restore from Fill', 'Full Screen'}, enabled
                 restore = next(item for item in opened['actions'] if item['name']=='Restore from Fill')
                 assert restore['visible'] and restore['window']==str(original['id']), restore
-                # A popup may own keyboard focus before its first frame is presented.
-                def ready_menu():
-                    metrics = control.request('metrics')
-                    popup = metrics.get('shell_popup_geometry')
-                    if not popup or menu()['opening'] != opened['opening']:
-                        return False
+                if args.rapid_restore:
+                    click_box(restore['geometry'])
+                else:
+                    # A popup may own keyboard focus before its first frame is presented.
+                    def ready_menu():
+                        metrics = control.request('metrics')
+                        popup = metrics.get('shell_popup_geometry')
+                        if not popup or menu()['opening'] != opened['opening']:
+                            return False
+                        box = restore['geometry']
+                        return (popup['x'] <= box['x'] and popup['y'] <= box['y']
+                                and box['x'] + box['width'] <= popup['x'] + popup['width']
+                                and box['y'] + box['height'] <= popup['y'] + popup['height']
+                                and not menu()['pointer_gesture'])
+                    wait(ready_menu, 'the original menu covers the complete restore action after header release')
                     box = restore['geometry']
-                    return (popup['x'] <= box['x'] and popup['y'] <= box['y']
-                            and box['x'] + box['width'] <= popup['x'] + popup['width']
-                            and box['y'] + box['height'] <= popup['y'] + popup['height']
-                            and not menu()['pointer_gesture'])
-                wait(ready_menu, 'the original menu covers the complete restore action after header release')
-                box = restore['geometry']
-                scale = output()['scale']
-                ev('mousemove', round((box['x'] + box['width']/2)*scale),
-                   round((box['y'] + box['height']/2)*scale))
-                wait(lambda: (panel := menu())['opening'] == opened['opening'] and any(
-                    row['name'] == 'Restore from Fill' and row['hovered'] and row['enabled']
-                    for row in panel['actions']), 'the same popup receives the pointer over Restore from Fill')
-                ev('click', 1)
+                    scale = output()['scale']
+                    ev('mousemove', round((box['x'] + box['width']/2)*scale),
+                       round((box['y'] + box['height']/2)*scale))
+                    wait(lambda: (panel := menu())['opening'] == opened['opening'] and any(
+                        row['name'] == 'Restore from Fill' and row['hovered'] and row['enabled']
+                        for row in panel['actions']), 'the same popup receives the pointer over Restore from Fill')
+                    ev('click', 1)
 
                 def submitted():
                     current = diagnostic()
@@ -533,12 +537,25 @@ def main():
                                      and reply.get('window')==str(original['id']) and reply.get('consumed')
                                      and reply.get('action_state')=='submitted') else None
 
-                result['top_panel_pending_restore'] = wait(submitted, 'the top Window menu submits the inverse request')
+                try:
+                    reply = wait(submitted, 'the top Window menu submits the inverse request', 5)
+                    assert reply['opening'] == opened['opening'].split(':')[-1], reply
+                    result['top_panel_pending_restore'] = reply
+                except AssertionError:
+                    current = diagnostic()
+                    metrics = control.request('metrics')
+                    result['miss'] = dict(opened=opened, menu=menu(), actions=current['window_actions'],
+                        popup=metrics.get('shell_popup_geometry'), pointer=metrics.get('pointer_window'),
+                        arm=current.get('pointer_menu_arm'), press=current['popup_authority'].get('pointer_press_last'))
+                    raise
                 window = note()
                 assert window['layout_pending'] and 'requested_mode' not in window and rect(window)==original_rect, window
 
-            paused(undo_from_bar);mode(False,False,original_rect)
-            record('the top Window menu cancels a pending Dock Fill on the original paused window')
+            for cycle in range(8 if args.rapid_restore else 1):
+                paused(undo_from_bar)
+                mode(False, False, original_rect)
+                record('the top Window menu cancels a pending Dock Fill on the original paused window',
+                       cycle=cycle, reply=result['top_panel_pending_restore'])
             cycle_started=time.monotonic_ns()
             for _ in range(5):
                 for name in ['maximize','fullscreen','unfullscreen','unmaximize']:command(name)
