@@ -971,7 +971,7 @@ ApplicationWindow {
         }
         transformOrigin: Item.Bottom
         readonly property real wave: {
-            const pointer = toolPointer
+            const pointer = stripPointer
             if (!visible || !pointer.hovered || desktop.dockKeyboard.active || button.down)
                 return 0
             const point = button.mapFromItem(pointer.parent, pointer.point.position)
@@ -1428,7 +1428,7 @@ ApplicationWindow {
             id: dockLayout
             // Keep tracking through gaps without extending click or hint targets.
             HoverHandler {
-                id: toolPointer
+                id: stripPointer
                 enabled: shellWindow.iconStrip && theme.dockMagnification
                 blocking: false
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -3122,21 +3122,24 @@ ApplicationWindow {
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
                                 && applicationButton.showPointerFeedback && !applicationButton.down
-                            readonly property real pointerX: x + applicationButton.x + dockIconHover.point.position.x
                             readonly property real hoverFraction: Math.min(1, Math.max(0,
                                 shellWindow.dockAxis(dockIconHover.point.position)
                                     / Math.max(1, shellWindow.dockExtent(applicationButton))))
                             readonly property real magnificationWeight: {
                                 const anchor = dockApplications.magnificationAnchor
-                                if (!anchor?.canMagnify || !applicationButton.showPointerFeedback) return 0
+                                if (!applicationButton.showPointerFeedback) return 0
                                 if (shellWindow.iconStrip) {
-                                    if (applicationInfo.recent !== anchor.applicationInfo.recent) return 0
-                                    // Use stationary cell centers, including the gap. Both icons
-                                    // reach the same height where the pointer changes owners.
-                                    const pitch = anchor.width + apps.spacing
-                                    const distance = Math.abs(x + width / 2 - anchor.pointerX) / pitch
-                                    return shellWindow.stripWeight(distance)
+                                    if (!stripPointer.hovered || applicationButton.down) return 0
+                                    // Follow the layout pointer beyond the clipped app viewport.
+                                    // Inside it, preserve the grip, chooser and recent-section rules.
+                                    const localX = stripPointer.point.position.x - dockApplications.x
+                                    if (localX < dockApplications.width
+                                            && (!anchor?.canMagnify || applicationInfo.recent !== anchor.applicationInfo.recent))
+                                        return 0
+                                    const pointerX = localX + dockApplications.contentX - apps.x
+                                    return shellWindow.stripWeight(Math.abs(x + width / 2 - pointerX) / (width + apps.spacing))
                                 }
+                                if (!anchor?.canMagnify) return 0
                                 if (anchor === applicationEntry) return 1
                                 if (compactRow || applicationInfo.recent !== anchor.applicationInfo.recent
                                         || Math.abs(index - anchor.index) !== 1) return 0

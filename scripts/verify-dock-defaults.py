@@ -124,6 +124,28 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             record('the pointer crosses between Files and Terminal without shrinking both')
             tools = ['launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash']
             boxes = {c['key']: c['geometry'] for c in controls if c['key'] in tools}
+            settings = buttons[-1]['geometry']
+            grid = boxes['launcher']
+            divider = (settings['x'] + settings['width'] + grid['x']) / 2
+            for dx, app_min, app_max, grid_min, grid_max in (
+                    (-16, 1.22, 1.26, 1.02, 1.08),
+                    (0, 1.17, 1.22, 1.08, 1.115),
+                    (16, 1.10, 1.17, 1.115, 1.14)):
+                desk.send('mousemove', round((dock['x'] + divider + dx)*scale),
+                          round((dock['y'] + dock['height']/2)*scale))
+
+                def crossover():
+                    view = ui()
+                    app = view['dock_buttons'][-1]
+                    launcher = next(c for c in view['dock_controls'] if c['key'] == 'launcher')
+                    assert app['geometry'] == settings and launcher['geometry'] == grid
+                    return (app_min < app['icon_scale'] < app_max
+                            and grid_min < launcher['tool_scale'] < grid_max)
+
+                wait(crossover, f'continuous Settings and Applications magnification at offset {dx}', 4)
+                if dx == 0:
+                    snapshot(desk, base/'between-sections.png')
+            record('magnification transfers from Settings to Applications across the divider')
             for left, right in zip(tools, tools[1:]):
                 x = (boxes[left]['x'] + boxes[left]['width'] + boxes[right]['x']) / 2
                 desk.send('mousemove', round((dock['x'] + x)*scale),
