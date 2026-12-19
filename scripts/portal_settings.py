@@ -11,6 +11,7 @@ from appearance_preferences import (TOKENS_PATH, Preferences, palette_colors,
 
 INTERFACE = 'org.freedesktop.impl.portal.Settings'
 NAMESPACE = 'org.freedesktop.appearance'
+WM_NAMESPACE = 'org.gnome.desktop.wm.preferences'
 VERSION = 1
 XML = f'''
 <interface name="{INTERFACE}">
@@ -33,6 +34,7 @@ class PortalSettings:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.preference = Preferences()
         self.values = {}
+        self.window_defaults = {'button-layout': Variant('s', 'close,minimize,maximize:')}
         self.clock = None
         self.file_state = object()
         self.poll_preferences()
@@ -89,21 +91,27 @@ class PortalSettings:
             self.clock = self.loop.call_later(max(.001, seconds_until_local_minute(now)), self.refresh)
 
     def read(self, namespace, key):
+        if namespace == WM_NAMESPACE:
+            return self.window_defaults.get(key)
         if namespace != NAMESPACE:
             return None
         self.check_preference()
         return self.values.get(key)
 
     def read_all(self, selectors):
-        matches = not selectors or any(
-            not pattern or pattern == NAMESPACE or (
-                pattern.endswith('.*') and NAMESPACE.startswith(pattern[:-1]))
-            for pattern in selectors
-        )
-        if not matches:
-            return {}
-        self.check_preference()
-        return {NAMESPACE: self.values}
+        def matches(namespace):
+            return not selectors or any(
+                not pattern or pattern == namespace or (
+                    pattern.endswith('.*') and namespace.startswith(pattern[:-1]))
+                for pattern in selectors
+            )
+        result = {}
+        if matches(NAMESPACE):
+            self.check_preference()
+            result[NAMESPACE] = self.values
+        if matches(WM_NAMESPACE):
+            result[WM_NAMESPACE] = self.window_defaults
+        return result
 
     def close(self):
         self.preference_timer.cancel()

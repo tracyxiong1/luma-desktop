@@ -561,6 +561,7 @@ class Displays(QObject):
 
 
 def main():
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     app = SettingsApplication(sys.argv) if os.environ.get('LUMA_AUDIO_SERVER') else QGuiApplication(sys.argv)
     # On Wayland, compressed pointer frames can be dispatched after the
     # following Ctrl+A, clearing the selection. Set this after Qt initializes

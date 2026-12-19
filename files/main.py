@@ -2298,6 +2298,7 @@ class FilesWindows(QObject):
 
 
 def main():
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     parser = argparse.ArgumentParser()
     parser.add_argument('--directory')
     parser.add_argument('--reveal-selection')

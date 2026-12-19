@@ -737,7 +737,13 @@ def main():
                      'reset restores the last saved schedule')
                 record('equal start times are rejected and Reset restores the saved fields')
 
+                # Reset hides the conflict message before the next layout pass.
+                # Record the row gap without it, independent of scroll position.
+                def contrast_gap(ui):
+                    return ui['contrast_control']['y'] - ui['reset_schedule']['y']
+
                 edit_schedule('08:20', '20:20')
+                normal_gap = contrast_gap(settings()['ui'])
                 replace_schedule('08:15', '20:15')
                 live_path = run/'appearance'/f'{app_pid}.json'
                 wait(lambda: json.loads(live_path.read_text())['light_at'] == '08:15', 'open Settings receives the newer schedule')
@@ -747,8 +753,9 @@ def main():
                 wait(lambda: 'changed elsewhere' in settings()['ui']['theme_error'], 'stale draft displays a conflict')
                 assert preference.read_bytes() == before
                 click('reset_schedule')
-                wait(lambda: settings()['ui']['schedule_draft'] == dict(light='08:15', dark='20:15', dirty=False),
-                     'reset reloads the newer saved times')
+                wait(lambda: (ui := settings()['ui'])['schedule_draft'] == dict(light='08:15', dark='20:15', dirty=False)
+                     and not ui['theme_error'] and contrast_gap(ui) == normal_gap,
+                     'reset reloads the newer saved times and removes the conflict row')
                 record('a newer saved schedule is kept when the original editor saves a stale draft')
 
                 click('contrast_control')

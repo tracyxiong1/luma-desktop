@@ -2987,6 +2987,7 @@ class Probe(QObject):
 
 
 def main():
+    os.environ["QT_WAYLAND_DISABLE_WINDOWDECORATION"] = "1"
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()

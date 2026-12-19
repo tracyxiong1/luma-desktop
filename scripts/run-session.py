@@ -1471,6 +1471,14 @@ def launch_generation(parser, args, core_recovery=None):
                           hold_application=True)
             application_model.track(demo, 'org.luma.Notes.desktop', 'default', 'Luma Notes', ['org.luma.Probe'])
         app_env = dict(env)
+        # Only Luma's own clients draw their title bars. Let other Qt apps
+        # use the decorations shipped with their own Wayland platform plugin.
+        if 'QT_WAYLAND_DISABLE_WINDOWDECORATION' not in os.environ:
+            app_env.pop('QT_WAYLAND_DISABLE_WINDOWDECORATION', None)
+        else:
+            app_env['QT_WAYLAND_DISABLE_WINDOWDECORATION'] = os.environ['QT_WAYLAND_DISABLE_WINDOWDECORATION']
+        if args.with_portal:
+            app_env.setdefault('QT_WAYLAND_DECORATION', 'adwaita')
         if popup_preedit:
             app_env['FCITX_NO_PREEDIT_APPS'] = bus_env['FCITX_NO_PREEDIT_APPS']
         app_env.pop("LUMA_CONTROL_TOKEN", None)

@@ -57,7 +57,11 @@ class SettingsClient:
         assert version.signature == 'u' and version.value in (1, 2), version
         initial = self.read_all([NAMESPACE])
         assert initial.keys() == {NAMESPACE}
-        assert initial == self.read_all([]) == self.read_all(['']) == self.read_all(['org.freedesktop.*'])
+        assert initial == self.read_all(['org.freedesktop.*'])
+        wm = 'org.gnome.desktop.wm.preferences'
+        layout = {wm: {'button-layout': ('s', 'close,minimize,maximize:')}}
+        assert self.read_all([wm]) == layout == self.read_all(['org.gnome.*'])
+        assert self.read_all([]) == self.read_all(['']) == {**initial, **layout}
         assert not self.read_all(['org.invalid.*', 'org.freedesktop', 'org.*.appearance'])
         for key, (signature, value) in initial[NAMESPACE].items():
             reply = self.call('Read', 'ss', [NAMESPACE, key])
