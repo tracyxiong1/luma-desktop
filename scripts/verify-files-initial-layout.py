@@ -693,6 +693,11 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         return next((row for row in ui()['compactActions'] if row['name'] == name and row['geometry']['focused']
                      and row['geometry']['enabled'] and row['inView']), None)
 
+    # Terminal integration adds a command after New Window when available.
+    terminal = any(row['name'] == 'openFolderInTerminal' and row['geometry']['enabled']
+                   for row in ui()['compactActions'])
+    last_action = 'openFolderInTerminal' if terminal else 'newWindowTask'
+
     def check_action_colors(enabled):
         state = 'enabled' if enabled else 'disabled'
         samples = result.setdefault('actions_colors', {})[state] = {}
@@ -731,9 +736,13 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
         actor.node('New Folder…', focused=True)
         desk.send('key', 'End')
+        if terminal:
+            result['terminal_end_focus'] = actor.node('Open Current Folder in Terminal', focused=True)
+            wait(lambda: focused_action(last_action), 'End reveals the terminal command')
+            desk.send('key', 'Up')
         result['actions_end_focus'] = actor.node('New Window', focused=True)
         result['actions_end_geometry'] = wait(lambda: focused_action('newWindowTask'),
-                                              'End reveals the final command in the viewport')
+                                              'New Window is visible in the viewport')
         if not desk.remote:
             screenshot = desk.run/'compact-actions-keyboard.png'
             capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -788,7 +797,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     desk.send('key', 'space')
     wait(lambda: ui()['compactActionsOpen'], 'the real Actions menu is open during expansion')
     desk.send('key', 'End')
-    wait(lambda: focused_action('newWindowTask'), 'the last command is focused before expansion')
+    wait(lambda: focused_action(last_action), 'the last command is focused before expansion')
     locate_from_popup('Actions', created)
     navigate(destination)
     wait(lambda: at(destination) and ui()['listingFocused'], 'the address can return to the original folder')
@@ -799,7 +808,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     desk.send('key', 'space')
     wait(lambda: ui()['compactActionsOpen'], 'Actions reopens after leaving the draft address')
     desk.send('key', 'End')
-    wait(lambda: focused_action('newWindowTask'), 'the reopened menu reaches the last command')
+    wait(lambda: focused_action(last_action), 'the reopened menu reaches the last command')
     check_action_colors(True)
     resize(1280, 800)
     wait(lambda: not ui()['compactWidth'] and not ui()['compactActionsOpen'] and ui()['listingFocused'],
