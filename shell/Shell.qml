@@ -920,6 +920,8 @@ ApplicationWindow {
             }
         }
     }
+    // Sample the stationary button, so growing artwork cannot move the hover target.
+    readonly property var toolStrip: [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
     component ToolArtwork: DockArtwork {
         id: toolArtwork
         required property var button
@@ -931,6 +933,25 @@ ApplicationWindow {
             else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
         }
         transformOrigin: Item.Bottom
+        HoverHandler {
+            id: toolPointer
+            parent: toolArtwork.button
+            enabled: toolArtwork.visible && theme.dockMagnification
+        }
+        readonly property real pointerFraction: Math.max(0, Math.min(1,
+            toolPointer.point.position.x / Math.max(1, button.width)))
+        readonly property real wave: {
+            if (!visible || !theme.dockMagnification || desktop.dockKeyboard.active || button.down)
+                return 0
+            const anchor = dockHint.pointerAnchor
+            if (!anchor || anchor.pointerFraction === undefined) return 0
+            if (anchor === toolArtwork && button === trashButton) return 1
+            const origin = shellWindow.toolStrip.indexOf(anchor.button)
+            const index = shellWindow.toolStrip.indexOf(button)
+            if (origin < 0 || index < 0) return 0
+            const distance = Math.abs(index - origin + 0.5 - anchor.pointerFraction)
+            return distance < 1.5 ? (1 + Math.cos(distance * Math.PI / 1.5)) / 2 : 0
+        }
         scale: hoverMotion.value
         opacity: button.down ? 0.72 : 1
         Luma.MotionValue {
@@ -939,9 +960,7 @@ ApplicationWindow {
             animated: theme.dockMagnification && !theme.reduceMotion
             // Tools have closer centers than pinned entries. Limit expansion
             // to their gutter and leave the pointer target stationary.
-            targetValue: toolArtwork.visible && theme.dockMagnification
-                && !desktop.dockKeyboard.active && toolArtwork.button.hovered
-                && !toolArtwork.button.down ? 1.12 : 1
+            targetValue: 1 + 0.18 * toolArtwork.wave
         }
     }
     component DockUtilityButton: DockButton {
