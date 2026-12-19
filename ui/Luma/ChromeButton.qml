@@ -95,7 +95,7 @@ Button {
     }
     ToolTip {
         id: hint
-        visible: button.hovered
+        visible: button.hovered && button.symbol !== "expand" && button.symbol !== "restore"
         delay: 600
         // Hidden tooltip objects must not publish another copy of the button name.
         text: button.hovered || visible ? button.text : ""

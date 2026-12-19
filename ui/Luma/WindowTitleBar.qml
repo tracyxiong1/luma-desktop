@@ -57,6 +57,7 @@ Rectangle {
     }
 
     function zoom() {
+        layoutPopup.close()
         if (modalBlocked || !canFullscreen || targetWindow.visibility === Window.FullScreen) return
         if (targetWindow.visibility === Window.Maximized) targetWindow.showNormal()
         else targetWindow.showMaximized()
@@ -72,6 +73,7 @@ Rectangle {
         }
     }
     function fullscreen() {
+        layoutPopup.close()
         if (modalBlocked || !canFullscreen) return
         if (targetWindow.visibility === Window.FullScreen) {
             if (filledBeforeFullscreen) targetWindow.showMaximized()
@@ -97,6 +99,11 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
+            layoutActions: layoutPopup.opened ? [fillRow, fullRow].filter(row => row.visible).map(row => {
+                const point = row.mapToItem(targetWindow.contentItem, 0, 0)
+                return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
+                        width: row.width, height: row.height, name: row.text}
+            }) : [],
             menuOpened: menuOpened,
             menuSelection: selected ? selected.text : "",
             menuSelectionFocused: selected ? selected.activeFocus : false,
@@ -114,6 +121,7 @@ Rectangle {
         return false
     }
     function openWindowMenu(anchor, x, y, keyboard) {
+        layoutPopup.close()
         if (windowMenu) return
         // A new accessible popup and rows let readers distinguish rapid reopenings.
         windowMenu = windowMenuComponent.createObject(chrome, {
@@ -182,7 +190,156 @@ Rectangle {
             symbol: chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
+            onHoveredChanged: {
+                if (hovered && chrome.layoutAllowed) layoutDelay.restart()
+                else layoutDelay.stop()
+            }
+            onPressed: layoutDelay.stop()
             onClicked: chrome.fullscreen()
+        }
+    }
+    readonly property bool layoutAllowed: targetWindow.active && fullscreenControl.enabled
+        && !windowMenu && !modalBlocked && !popupHasFocus()
+    onLayoutAllowedChanged: {
+        if (!layoutAllowed) {
+            layoutDelay.stop()
+            layoutPopup.close()
+        }
+    }
+    Connections {
+        target: chrome.targetWindow
+        function onVisibilityChanged() {
+            layoutDelay.stop()
+            layoutPopup.close()
+        }
+    }
+    Timer {
+        id: layoutDelay
+        interval: 500
+        onTriggered: {
+            if (chrome.layoutAllowed && fullscreenControl.hovered && !fullscreenControl.down)
+                layoutPopup.open()
+        }
+    }
+    Timer {
+        interval: 220
+        running: layoutPopup.visible && !fullscreenControl.hovered && !layoutHover.hovered
+        onTriggered: layoutPopup.close()
+    }
+    Shortcut {
+        sequence: "Escape"
+        enabled: layoutPopup.visible
+        onActivated: layoutPopup.close()
+    }
+    component LayoutAction: Button {
+        id: entry
+        required property bool expand
+        width: parent.width
+        height: 32
+        hoverEnabled: true
+        focusPolicy: Qt.NoFocus
+        Accessible.name: text
+        padding: 0
+        readonly property color ink: hovered || down ? chrome.appearance.tokens.colors.onAccent
+            : chrome.appearance.tokens.colors.text
+        background: Rectangle {
+            radius: 7
+            color: entry.hovered || entry.down ? chrome.appearance.tokens.colors.accent : "transparent"
+        }
+        contentItem: Item {
+            Rectangle {
+                visible: entry !== fullRow
+                x: 9
+                anchors.verticalCenter: parent.verticalCenter
+                width: 17
+                height: 13
+                radius: 3
+                color: "transparent"
+                border.color: entry.ink
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: entry.expand ? 11 : 7
+                    height: entry.expand ? 7 : 5
+                    radius: 1
+                    color: entry.ink
+                }
+            }
+            Item {
+                visible: entry === fullRow
+                x: 10
+                anchors.verticalCenter: parent.verticalCenter
+                width: 15
+                height: 15
+                Repeater {
+                    model: 4
+                    delegate: Item {
+                        required property int index
+                        anchors.fill: parent
+                        rotation: index * 90
+                        Item {
+                            width: 6
+                            height: 6
+                            rotation: entry.expand ? 0 : 180
+                            Rectangle { width: 6; height: 2; radius: 1; color: entry.ink }
+                            Rectangle { width: 2; height: 6; radius: 1; color: entry.ink }
+                        }
+                    }
+                }
+            }
+            Label {
+                anchors.left: parent.left
+                anchors.leftMargin: 35
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.verticalCenter: parent.verticalCenter
+                color: entry.ink
+                text: entry.text
+                elide: Text.ElideRight
+                font.pixelSize: chrome.appearance.tokens.font.body
+            }
+        }
+    }
+    Popup {
+        id: layoutPopup
+        parent: chrome
+        x: 12
+        y: controls.y + controls.height
+        width: Math.min(200, chrome.width - 24)
+        padding: 5
+        focus: false
+        modal: false
+        closePolicy: Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 12
+            color: chrome.appearance.tokens.colors.panel
+            border.color: chrome.appearance.tokens.colors.border
+            border.width: chrome.appearance.highContrast ? 2 : 1
+            Rectangle {
+                z: -1
+                anchors.fill: parent
+                anchors.margins: -1
+                anchors.bottomMargin: -3
+                radius: 14
+                color: "#19000000"
+            }
+        }
+        contentItem: Column {
+            Accessible.name: qsTr("Window layout")
+            Accessible.role: Accessible.Grouping
+            HoverHandler { id: layoutHover; margin: 5 }
+            LayoutAction {
+                id: fillRow
+                visible: chrome.targetWindow.visibility !== Window.FullScreen
+                expand: chrome.targetWindow.visibility !== Window.Maximized
+                text: expand ? qsTr("Fill work area") : qsTr("Restore size")
+                onClicked: chrome.zoom()
+            }
+            LayoutAction {
+                id: fullRow
+                expand: chrome.targetWindow.visibility !== Window.FullScreen
+                text: expand ? qsTr("Enter fullscreen") : qsTr("Exit fullscreen")
+                onClicked: chrome.fullscreen()
+            }
         }
     }
     Item {
@@ -245,7 +402,6 @@ Rectangle {
         id: windowMenuComponent
         Menu {
             id: popup
-            Accessible.name: qsTr("Window actions")
             property bool keyboardOpening: false
             property bool waitingForOpeningAltRelease: false
             property bool pointerNavigation: true
@@ -273,6 +429,7 @@ Rectangle {
                 function onPressed(event) { popup.handleBoundaryKey(event) }
             }
             onOpened: {
+                contentItem.Accessible.name = qsTr("Window actions")
                 if (keyboardOpening) focusBoundary(false)
                 else contentItem.forceActiveFocus(Qt.PopupFocusReason)
             }

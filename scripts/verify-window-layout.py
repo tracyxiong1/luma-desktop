@@ -96,7 +96,7 @@ def main():
             def text(value,expected,scale=1):
                 w=note();ev('mousemove',round((w['x']+100)*scale),round((w['y']+180)*scale),'click',1)
                 ev('key','ctrl+End');ev('type','--clearmodifiers','--',value)
-                wait(lambda:(run/'input.txt').read_text()==expected,'Notes input')
+                wait(lambda: (run/'input.txt').exists() and (run/'input.txt').read_text() == expected, 'Notes input')
             def chrome():
                 path = run / 'qt-ime.json'
                 return json.loads(path.read_text()).get('chrome', {}) if path.exists() else {}
@@ -223,6 +223,39 @@ def main():
             ev('key', 'Escape')
             wait(rendered_buttons, 'keyboard focus returns to Notes')
             record('hovering one inactive control reveals all three colors and symbols without activation')
+            def actions():
+                return chrome()['chrome']['layoutActions']
+
+            def open_layout(names):
+                ev('mousemove', *position(chrome()['chrome']['fullscreen']))
+                return wait(lambda: rows if (rows := actions()) and [r['name'] for r in rows] == names else None,
+                            'hover shows the available layout actions')
+
+            def choose_layout(names, index):
+                rows = open_layout(names)
+                ev('mousemove', *position(rows[index]), 'sleep', .32, 'click', 1)
+                wait(lambda: not actions(), 'choosing an action closes the layout panel')
+
+            floating_actions = ['Fill work area', 'Enter fullscreen']
+            open_layout(floating_actions)
+            capture(session['display'], session['xauthority'], run/'green-layout.png', session['host_window'])
+            ev('key', 'Escape')
+            wait(lambda: not actions(), 'Escape dismisses the hover menu')
+            ev('mousemove', *position(chrome()['chrome']['drag']))
+            wait(lambda: not chrome()['chrome']['fullscreen']['hovered'], 'pointer leaves the green control')
+            open_layout(floating_actions)
+            ev('mousemove', *position(chrome()['chrome']['drag']))
+            wait(lambda: not actions(), 'leaving the menu cancels without selecting')
+            mode(False, False, original_rect)
+            choose_layout(floating_actions, 0)
+            mode(True, False)
+            choose_layout(['Restore size', 'Enter fullscreen'], 0)
+            mode(False, False, original_rect)
+            choose_layout(floating_actions, 1)
+            mode(False, True)
+            choose_layout(['Exit fullscreen'], 0)
+            mode(False, False, original_rect)
+            record('green control hover supports cancellation, fill, restore and a fullscreen roundtrip')
             click_title()
             work=output()['work_area'];fill_rect=[work[k] for k in ['x','y','width','height']]
             mode(True,False,fill_rect)
