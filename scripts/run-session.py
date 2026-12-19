@@ -131,6 +131,38 @@ def core_answers_stop_probe(channel):
     return False
 
 
+def configure_gtk_decorations(env, defaults):
+    """Provide per-session defaults without writing to GTK or dconf profiles."""
+    for version in ('gtk-3.0', 'gtk-4.0'):
+        folder = defaults / version
+        folder.mkdir(mode=0o700)
+        (folder / 'settings.ini').write_text(
+            '[Settings]\ngtk-decoration-layout=close,minimize,maximize:\ngtk-theme-name=Luma\n')
+    # On Wayland, GTK obtains these defaults from GSettings ahead of settings.ini.
+    # Keep the distribution's overrides and the user's explicit settings.
+    compiler = shutil.which('glib-compile-schemas') or '/usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas'
+    system = Path('/usr/share/glib-2.0/schemas')
+    names = ('org.gnome.desktop.enums.xml', 'org.gnome.desktop.interface.gschema.xml',
+             'org.gnome.desktop.wm.preferences.gschema.xml')
+    if os.access(compiler, os.X_OK) and all((system / name).is_file() for name in names):
+        schemas = defaults / 'glib-2.0/schemas'
+        schemas.mkdir(parents=True)
+        for name in names:
+            (schemas / name).symlink_to(system / name)
+        for override in system.glob('*.gschema.override'):
+            if override.name != 'zz-luma-session.gschema.override':
+                (schemas / override.name).symlink_to(override)
+        (schemas / 'zz-luma-session.gschema.override').write_text(
+            "[org.gnome.desktop.wm.preferences]\nbutton-layout='close,minimize,maximize:'\n"
+            "[org.gnome.desktop.interface]\ngtk-theme='Luma'\n")
+        try:
+            subprocess.run([compiler, str(schemas)], check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'GTK desktop defaults unavailable: {error}', file=sys.stderr)
+    env['XDG_DATA_DIRS'] = os.pathsep.join((
+        str(defaults), str(ROOT / 'ui/gtk'), env.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share'))
+
+
 def private_x11_keyboard_profile(environment, lease, server):
     """Inspect only this launcher's new Xvfb; never enumerate a shared display.
 
@@ -953,6 +985,7 @@ def launch_generation(parser, args, core_recovery=None):
         desktop_defaults.mkdir(mode=0o700)
         (desktop_defaults / 'luma-mimeapps.list').write_text(
             '[Default Applications]\ninode/directory=org.luma.Files.desktop;\n')
+        configure_gtk_decorations(env, desktop_defaults)
         env['XDG_CONFIG_DIRS'] = os.pathsep.join((
             str(desktop_defaults), env.get('XDG_CONFIG_DIRS') or '/etc/xdg'))
         try:

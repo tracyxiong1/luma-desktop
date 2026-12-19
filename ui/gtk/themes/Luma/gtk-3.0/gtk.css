@@ -1,0 +1,7 @@
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk.css");
+@import url("../controls.css");
+/* GTK 3 paints the window background below its separate header bar. */
+window.csd:not(.maximized):not(.fullscreen) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}

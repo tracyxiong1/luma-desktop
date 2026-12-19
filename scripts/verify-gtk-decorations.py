@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Find the three native GTK controls in rendered pixels and use real input."""
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window
+
+ROOT = Path(__file__).resolve().parents[1]
+session = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
+
+
+def exercise(base, version):
+    run = base / version
+    home = base / (version + '-home')
+    home.mkdir(mode=0o700)
+    with session['launch'](run, home, None, demo=False, extra_args=('--profile', 'release', '--with-' + version)) as (_, live):
+        with ControlClient(live['runtime']) as control:
+            desk = session['Desktop'](run, live, control, None)
+
+            def window():
+                return next((w for w in desk.state()['windows'] if w['role'] == 'application' and w['mapped']), None)
+
+            first = wait(lambda: (w if (w := window()) and w['buffer'] else None), 'GTK window')
+            target = first['id']
+            if not first['active']:
+                activate_window(control, run, target, desk.send)
+
+            def controls():
+                w = window()
+                if not w or w['id'] != target or not w['active'] or w['layout_pending']:
+                    return None
+                frame = capture(live['display'], live['xauthority'], None, live['host_window'])
+                x, y = w['x'], w['y']
+                pixels = frame.crop((x, y, x + 110, y + 48)).convert('RGB').load()
+                centers = []
+                for rgb in [(255, 96, 89), (255, 189, 68), (40, 200, 64)]:
+                    points = [(i, j) for j in range(48) for i in range(110) if pixels[i, j] == rgb]
+                    if len(points) < 40:
+                        return None
+                    centers.append((x + round(sum(p[0] for p in points) / len(points)),
+                                    y + round(sum(p[1] for p in points) / len(points))))
+                assert centers[0][0] < centers[1][0] < centers[2][0]
+                assert len({p[1] for p in centers}) == 1
+                return frame, centers
+
+            def click(index):
+                frame, centers = wait(controls, 'left-aligned native controls')
+                if not (run / 'controls.png').exists():
+                    frame.save(run / 'controls.png')
+                desk.send('mousemove', *centers[index], 'click', 1)
+
+            for maximized in (True, False):
+                click(2)
+                wait(lambda: (w := window()) and w['id'] == target and w['maximized'] == maximized
+                     and not w['layout_pending'], 'green toggles maximize')
+            click(1)
+            wait(lambda: (w := window()) and w['id'] == target and w['minimized'], 'yellow minimizes')
+            activate_window(control, run, target, desk.send)
+            click(0)
+            wait(lambda: not window(), 'red closes')
+            return dict(target=target, actions=['maximize', 'restore', 'minimize', 'dock restore', 'close'])
+
+
+if __name__ == '__main__':
+    directory = ROOT / '.local/verification'
+    directory.mkdir(parents=True, exist_ok=True)
+    base = Path(tempfile.mkdtemp(prefix='gtk-decorations-', dir=directory))
+    print(base, flush=True)
+    result = dict(passed=False)
+    try:
+        for toolkit in ('gtk', 'gtk4'):
+            result[toolkit] = exercise(base, toolkit)
+        result['passed'] = True
+    finally:
+        (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

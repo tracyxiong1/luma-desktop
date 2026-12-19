@@ -1,0 +1,68 @@
+/* Leave content widgets and native window actions to GTK. */
+window.csd headerbar.titlebar {
+  background-color: @theme_bg_color;
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  background-image: none;
+  box-shadow: none;
+}
+window.csd:not(.maximized):not(.fullscreen),
+window.csd:not(.maximized):not(.fullscreen) decoration { border-radius: 12px; }
+window.csd.maximized headerbar.titlebar,
+window.csd.fullscreen headerbar.titlebar { border-radius: 0; }
+window.csd headerbar button.titlebutton.close,
+window.csd headerbar button.titlebutton.minimize,
+window.csd headerbar button.titlebutton.maximize,
+window.csd headerbar windowcontrols button.close,
+window.csd headerbar windowcontrols button.minimize,
+window.csd headerbar windowcontrols button.maximize {
+  min-width: 18px;
+  min-height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: none;
+}
+window.csd headerbar button.titlebutton.close image,
+window.csd headerbar button.titlebutton.minimize image,
+window.csd headerbar button.titlebutton.maximize image,
+window.csd headerbar windowcontrols button.close image,
+window.csd headerbar windowcontrols button.minimize image,
+window.csd headerbar windowcontrols button.maximize image {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+  margin: 0;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 14px 14px;
+  color: transparent;
+  background-color: transparent;
+}
+window.csd headerbar button.close image {
+  background-image: url("close.svg");
+}
+window.csd headerbar button.minimize image {
+  background-image: url("minimize.svg");
+}
+window.csd headerbar button.maximize image {
+  background-image: url("maximize.svg");
+}
+window.csd:backdrop headerbar button.titlebutton.close image,
+window.csd:backdrop headerbar button.titlebutton.minimize image,
+window.csd:backdrop headerbar button.titlebutton.maximize image,
+window.csd:backdrop headerbar windowcontrols button.close image,
+window.csd:backdrop headerbar windowcontrols button.minimize image,
+window.csd:backdrop headerbar windowcontrols button.maximize image {
+  background-image: url("inactive.svg");
+}
+window.csd headerbar button.titlebutton.close:hover image,
+window.csd headerbar button.titlebutton.minimize:hover image,
+window.csd headerbar button.titlebutton.maximize:hover image,
+window.csd headerbar windowcontrols button.close:hover image,
+window.csd headerbar windowcontrols button.minimize:hover image,
+window.csd headerbar windowcontrols button.maximize:hover image {
+  color: #382a27;
+}
