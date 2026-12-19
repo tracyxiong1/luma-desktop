@@ -176,19 +176,19 @@ def exercise(desk, record, menu_bar=False, installed=False):
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
                 'NewWindow', 'OpenFilesystem', 'OpenTrash']
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and b['height'] == 108 and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
+                          and (b['width'], b['height']) == (240, 90) and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
             desk.send('key', 'Down')
             wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem', 'Go selects Filesystem')
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                red, _, blue = image.getpixel((bounds['x']+220, bounds['y']+54))[:3]
+                red, _, blue = image.getpixel((bounds['x']+204, bounds['y']+45))[:3]
                 if blue-red < 80:
                     return False
                 image.save(run/'desktop-go-menu.png')
                 return True
             wait(painted_go, 'Go paints the Filesystem row')
             if desk.remote:
-                desk.send('mousemove', bounds['x']+90, bounds['y']+54, 'click', 1)
+                desk.send('mousemove', bounds['x']+90, bounds['y']+45, 'click', 1)
             else:
                 desk.send('key', 'Return')
             wait(lambda: desk.window('org.luma.Files') and not shell()['top_panel']['go_button']['visible']
@@ -208,28 +208,28 @@ def exercise(desk, record, menu_bar=False, installed=False):
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
                 'NewWindow', 'OpenTrash', 'ReviewEmptyTrash']
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and b['height'] == 108 else None, 'three visible Files actions')
+                          and (b['width'], b['height']) == (240, 90) else None, 'three visible Files actions')
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
                 x, y = bounds['x'], bounds['y']
-                red, _, blue = image.getpixel((x+220, y+22))[:3]
-                if blue-red < 80 or min(image.getpixel((x+220, y+86))[:3]) < 160:
+                red, _, blue = image.getpixel((x+204, y+19))[:3]
+                if blue-red < 80 or min(image.getpixel((x+204, y+71))[:3]) < 160:
                     return False
-                for center in (54, 86):
+                for center in (45, 71):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
                     histogram = symbol.histogram()
-                    if center == 54 and sum(histogram[:125]) < 20:
+                    if center == 45 and sum(histogram[:125]) < 20:
                         return False
-                    if center == 86 and (sum(histogram[:125]) or sum(histogram[125:200]) < 20):
+                    if center == 71 and (sum(histogram[:125]) or sum(histogram[125:200]) < 20):
                         return False
                 image.save(run/'desktop-file-menu.png')
                 return True
 
             wait(painted_files_menu, 'File paints the selected row and both Trash symbols')
             if desk.remote:
-                desk.send('mousemove', bounds['x']+90, bounds['y']+22, 'click', 1)
+                desk.send('mousemove', bounds['x']+90, bounds['y']+19, 'click', 1)
             else:
                 desk.send('key', 'Return')
             wait(lambda: desk.window('org.luma.Files') and not file_header()
@@ -256,6 +256,30 @@ def exercise(desk, record, menu_bar=False, installed=False):
                 desk.send('key', 'Escape', 'key', 'ctrl+q')
                 wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Trash to desktop')
 
+            for action, center in [('NewWindow', 19), ('OpenTrash', 71)]:
+                desk.click(bar, go)
+                wait(lambda: system_ready('org.luma.Files.desktop') and focused_file_action() == 'NewWindow',
+                     'Go returns to Home')
+                if desk.remote:
+                    box = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                               and b['height'] == 90 and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
+                    desk.send('mousemove', box['x']+90, box['y']+center, 'click', 1)
+                else:
+                    if action == 'OpenTrash':
+                        desk.send('key', 'End')
+                        wait(lambda: focused_file_action() == action, 'Go ends on Trash')
+                    desk.send('key', 'Return')
+                if action == 'OpenTrash':
+                    wait(lambda: (ui := trash_state().get('ui', {})).get('trashVisible')
+                         and not ui['trashLoading'] and not ui['trashDeleteVisible'], 'Go browses Trash safely')
+                    close_trash()
+                else:
+                    wait(lambda: (w := desk.window('org.luma.Files')) and w['active'] and not w.get('showing_trash')
+                         and helpers.read(run/'files-state.json').get('path') == str(run.parent/'home'),
+                         'Go opens the isolated Home directory')
+                    desk.send('key', 'ctrl+w')
+                    wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Home')
+            record('Go opens Home and browses Trash without a delete prompt')
             wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'empty private Trash')
             open_files_menu()
             desk.send('key', 'End')
@@ -369,7 +393,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 4 + [EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 6 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')

@@ -1677,9 +1677,10 @@ ApplicationWindow {
                     parent: filesMenu ? filesAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
-                    width: systemMenu ? Math.min(276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
+                    readonly property int menuRowHeight: filesMenu && !theme.highContrast ? 26 : 32
+                    width: systemMenu ? Math.min(filesMenu && !theme.highContrast ? 240 : 276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
                     height: systemMenu ? Math.min(shellWindow.launcherPopupHeight,
-                        12 + Math.max(1, applicationList.count) * 32 + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
+                        12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
                     readonly property point parentPosition: filesMenu
                         ? Qt.point(filesAnchor.x + filesAnchor.parent.x, topPanel.height)
@@ -2455,7 +2456,7 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
-                                height: applicationDirectory.systemMenu ? 32 : applicationDirectory.compactResultRows ? implicitHeight
+                                height: applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight : applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
                                     : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
                                     ? applicationList.appRowHeight : 62
