@@ -878,7 +878,13 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 ev('type','--clearmodifiers','--','-filled');wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled','original maximized Notes editor input')
                 record('actual work-area fill leaves the bar and Dock uncovered and original editor usable')
                 wait(lambda:bar['id']in control.request('metrics')['presented_windows'],'actual top panel is presented before the pointer probe')
-                ev('mousemove',20,14)
+                # The former x=20 target now opens the system menu. Probe the
+                # spacer between the last window action and status controls.
+                panel=read('shell-state.json')['top_panel']
+                left=panel['window_button']['x']+panel['window_button']['width']
+                right=panel['search_button']['x']
+                assert right-left>100
+                ev('mousemove',round((left+right)/2),14)
                 wait(lambda:control.request('metrics')['pointer_window']==bar['id'],'actual interactive panel owns its visible pointer region')
                 before=control.request('metrics')['shell_input']['issued']
                 ev('click',1)
@@ -886,6 +892,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 result['panel_pointer_probe']=dict(before=before,after=control.request('metrics')['shell_input']['issued'],
                     pointer_window=control.request('metrics')['pointer_window'],presented=control.request('metrics')['presented_windows'])
                 assert result['panel_pointer_probe']['after']>result['panel_pointer_probe']['before']and result['panel_pointer_probe']['pointer_window']==bar['id']
+                assert not read('shell-state.json')['catalog_popup_visible']
                 activate_window_menu(control,run,nid,ev);ev('type','--clearmodifiers','--','-panel-click')
                 wait(lambda:(run/'input.txt').read_text()=='desktop-one-filled-panel-click','original Notes resumes after the actual interactive bar background click')
                 record('actually presented interactive bar receives its own pointer input without performing a desktop action')

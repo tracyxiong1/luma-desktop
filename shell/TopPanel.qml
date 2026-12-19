@@ -119,16 +119,18 @@ Window {
         if (hintHeader) hintLoader.active = true
         Qt.callLater(panel.record)
     }
-    property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd MMM d  HH:mm")
+    readonly property string clockText: clock.text
+    PanelClock {
+        id: clock
+        compact: panel.width < 720
+        running: panel.visible
+    }
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
         const overlapsDock = bridge.dockPosition === "bottom" && dock.visible
             && left < dock.x + dock.width && left + popupWidth > dock.x
         return overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
     }
-    function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd MMM d  HH:mm") }
-    onWidthChanged: refreshClock()
-    Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     // Keep the delegates stable while the exporter refreshes action states.
     readonly property var exportedRoots: bridge.gtkMenu.entries
         .map((row, index) => ({row, index})).filter(entry => entry.row.kind === "submenu" && entry.row.label)
@@ -1039,6 +1041,7 @@ Window {
             contentItem: Label {
                 text: timeLabel.text
                 font.weight: Font.Medium
+                font.features: { "tnum": 1 }
                 color: panel.foreground
                 verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true
