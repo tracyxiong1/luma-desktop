@@ -188,7 +188,7 @@ GTK 和 Qt 应用导出的菜单快捷键会显示在命令右侧，并提供读
 
 通过 XWayland 运行的 GTK 3 和 GTK 4 应用导出菜单后，也可从 **App Menu** 使用。Shell 通过 XRes 核对菜单所属进程。用 `scripts/run-session.sh --with-gtk4-x11` 启动 XWayland 上的 GTK 4 样例。[动作命名空间和条件隐藏验证](docs/verification/2026-11-20-m3-gtk-menu-visibility.md)
 
-用 `scripts/run-session.sh --with-qt-appmenu` 启用 Qt Widgets 全局菜单。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。支持导出菜单的 Qt 6.11.3 应用可在顶部栏使用 **App Menu**，默认会话使用应用自己的菜单。禁用的子菜单仍显示在原位置，键盘导航会跳过。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md) · [禁用子菜单验证](docs/verification/2026-11-20-m3-qt-lazy-submenus.md#禁用子菜单的显示与焦点)
+新建的持久配置默认启用 Qt 全局菜单。打开备忘录后，宽屏顶部栏显示 **File** 和 **Edit**，窄屏可从应用菜单进入。旧配置和无持久配置的会话保留原行为。用 `scripts/run-session.sh --with-qt-appmenu` 或 `--without-qt-appmenu` 可在单次会话中开启或关闭导出，偏好文件为配置目录下的 `config/luma/qt-appmenu.json`。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。[备忘录菜单验证](docs/verification/2026-12-20-notes-menu-e30186d9.md) 禁用的子菜单仍显示在原位置，键盘导航会跳过。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md) · [禁用子菜单验证](docs/verification/2026-11-20-m3-qt-lazy-submenus.md#禁用子菜单的显示与焦点)
 
 这两个选项也启用旧式 X11 应用的 Registrar 菜单。应用只登记 D-Bus 菜单、没有设置窗口菜单属性时，仍可以在顶部栏使用 **App Menu**。XWayland 重建后，重新打开的 X11 应用可重新登记菜单，原 Shell 保持运行。[Registrar 菜单验证](docs/verification/2026-11-20-m3-registrar-application-menu.md)
 
