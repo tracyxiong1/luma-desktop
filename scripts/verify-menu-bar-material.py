@@ -148,6 +148,13 @@ def main():
         blended = sampled('translucency', gradient)
         record('real menu bar pixels blend both wallpaper colors across the edge', pixels=blended)
 
+        # A dark sky should flow through the bar without a visible navy band.
+        sky = (36, 68, 105)
+        wallpaper(target, sky, sky)
+        sky_pixels = sampled('sky', lambda points: all(
+            max(abs(a-b) for a, b in zip(pixel, sky)) <= 5 for pixel in points))
+        record('dark wallpaper stays within five levels per channel', pixels=sky_pixels)
+
         white = (255, 255, 255)
         wallpaper(target, white, white)
         # Wait for a neutral frame before measuring contrast against white text.

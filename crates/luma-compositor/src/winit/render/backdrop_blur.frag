@@ -54,7 +54,7 @@ void main() {
         // Leave dark scenes intact. Limit bright backgrounds under white text
         // before applying the panel tint, preserving the sampled hue.
         float brightness = dot(color * color, vec3(0.2126, 0.7152, 0.0722));
-        const float limit = 0.54;
+        const float limit = 0.45;
         color *= limit * inversesqrt(max(brightness, limit * limit));
     }
     gl_FragColor = vec4(color, 1.0) * alpha * coverage;
