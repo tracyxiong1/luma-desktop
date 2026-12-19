@@ -68,6 +68,8 @@ class Bridge:
         self.documents_program = documents_program
         self.supervisor = supervisor
         self.pending = set()
+        self.restrictions = {}
+        self.retry_ready = asyncio.Event()
         self.writes = asyncio.Lock()
         self.document_change = None
         self.recovery_documents = None
@@ -128,12 +130,81 @@ class Bridge:
                 async with self.writes:
                     if documents and writing and not await self.document_writer(message.sender):
                         return Message.new_error(message, ERROR+'NotAllowed', 'The document service owns that table')
-                    return await self.upstream(message, document_write=documents and writing)
+                    if documents and writing:
+                        return await self.write_document(message)
+                    return await self.upstream(message)
         elif not ((message.interface == PROPERTIES and message.member in ('Get', 'GetAll'))
                   or (message.interface == 'org.freedesktop.DBus.Introspectable' and
                       message.member == 'Introspect')):
             return Message.new_error(message, BUS+'.Error.UnknownMethod', 'Unknown permission store request')
         return await self.upstream(message)
+
+    async def write_document(self, message):
+        # A newer operation supersedes a queued restriction on the same grant.
+        member, body = message.member, message.body
+        document = body[1] if member in ('Delete', 'DeletePermission') else body[2]
+        app = body[3] if member == 'SetPermission' else body[2] if member == 'DeletePermission' else None
+        for key in list(self.restrictions):
+            if key[0] == document and (app is None or key[1] in (None, app)):
+                del self.restrictions[key]
+        return await self.upstream(message, document_write=True, recovery_key=(document, app))
+
+    def queue_restriction(self, key, message):
+        member, body = message.member, message.body
+        if member in ('Delete', 'DeletePermission') or (member == 'SetPermission' and not body[1]):
+            self.restrictions[key] = message
+            self.retry_ready.set()
+
+    async def retry_restriction(self, document, app, message):
+        owner = self.worker_owner
+        if not owner:
+            return False
+        stored = await self.stored_document(owner, document)
+        if stored.sender != owner or stored.signature != 'a{sas}v':
+            return stored.sender == owner and stored.error_name == ERROR+'NotFound'
+        # Never reconstruct an export or add rights, even when the original
+        # worker could not read its table during the outage.
+        target = set(message.body[4]) if message.member == 'SetPermission' else set()
+        if app is not None and not target < set(stored.body[0].get(app, ())):
+            return True
+        if not await self.document_writer(message.sender):
+            return True
+        deleting = app is None
+        info = await self.session.call(Message(destination=message.sender, path=DOCUMENTS_PATH,
+            interface=DOCUMENTS, member='List' if deleting else 'Info', signature='s',
+            body=['' if deleting else document]))
+        if info.sender != message.sender or info.signature != ('a{say}' if deleting else 'aya{sas}'):
+            return False
+        if deleting:
+            if document in info.body[0]:
+                return True
+        elif set(info.body[1].get(app, ())) != target:
+            return True
+        if self.worker_owner != owner or not await self.document_writer(message.sender):
+            return False
+        reply = await self.upstream(message, document_write=True)
+        return reply.error_name != ERROR+'Failed'
+
+    async def recover_restrictions(self):
+        delay = 0.1
+        while True:
+            await self.retry_ready.wait()
+            self.retry_ready.clear()
+            await asyncio.sleep(delay)
+            for key in list(self.restrictions):
+                async with self.writes:
+                    message = self.restrictions.get(key)
+                    if message is None:
+                        continue
+                    with suppress(OSError, EOFError, TimeoutError):
+                        async with asyncio.timeout(2):
+                            if await self.retry_restriction(*key, message):
+                                del self.restrictions[key]
+            if self.restrictions:
+                self.retry_ready.set()
+                delay = min(delay * 2, 1)
+            else:
+                delay = 0.1
 
     async def stored_document(self, owner, document):
         return await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
@@ -200,7 +271,7 @@ class Bridge:
             if result.message_type != MessageType.METHOD_RETURN:
                 print('Documents could not revoke a failed grant', file=sys.stderr, flush=True)
 
-    async def upstream(self, message, *, document_write=False):
+    async def upstream(self, message, *, document_write=False, recovery_key=None):
         previous = None
         while True:
             async with self.worker_changed:
@@ -232,6 +303,8 @@ class Bridge:
                 self.recovery_documents = None
             failed_write = (document_write and reply.sender == owner and reply.message_type == MessageType.ERROR
                             and reply.error_name == ERROR+'Failed')
+            if failed_write and recovery_key is not None:
+                self.queue_restriction(recovery_key, message)
             if document_write and self.document_change is not None:
                 changed, self.document_change = self.document_change, None
                 if reply.message_type == MessageType.METHOD_RETURN:
@@ -345,7 +418,7 @@ async def run(program, runtime):
                 if await session.request_name(STORE, NameFlag.DO_NOT_QUEUE) != RequestNameReply.PRIMARY_OWNER:
                     raise RuntimeError('Could not own the session Permission Store name')
             tasks = [asyncio.create_task(wait) for wait in
-                     (stop.wait(), daemon.wait(), watch_worker(worker), session.wait_for_disconnect(), private.wait_for_disconnect())]
+                     (bridge.recover_restrictions(), stop.wait(), daemon.wait(), watch_worker(worker), session.wait_for_disconnect(), private.wait_for_disconnect())]
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             if not stop.is_set():
                 for task in done:

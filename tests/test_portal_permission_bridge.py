@@ -98,3 +98,40 @@ class ExportRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.bridge.upstream(export(), document_write=True)
         self.session.call.assert_not_awaited()
         self.bridge.worker.kill.assert_called_once()
+
+
+class RestrictionRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.bridge = Bridge(SimpleNamespace(call=AsyncMock()), Mock(), Mock(), OWNER, None, None)
+        self.bridge.document_writer = AsyncMock(return_value=True)
+        self.bridge.stored_document = AsyncMock(return_value=success(
+            'a{sas}v', [{'app': ['read', 'write']}, Variant('s', 'entry')]))
+        self.bridge.upstream = AsyncMock(return_value=success())
+        self.request = Message(sender=SENDER, serial=1, path=PATH, interface=STORE, member='SetPermission',
+                               signature=WRITE['SetPermission'], body=['documents', False, 'doc', 'app', ['read']])
+
+    async def test_owner_change_before_commit(self):
+        self.bridge.document_writer.side_effect = [True, False]
+        self.bridge.session.call.return_value = success('aya{sas}', [b'path', {'app': ['read']}], SENDER)
+        self.assertFalse(await self.bridge.retry_restriction('doc', 'app', self.request))
+        self.bridge.upstream.assert_not_awaited()
+
+    async def test_repeated_recovery_and_failed_upgrade_never_add_access(self):
+        for permissions in (['read'], []):
+            self.bridge.stored_document.return_value = success(
+                'a{sas}v', [{'app': permissions}, Variant('s', 'entry')])
+            self.assertTrue(await self.bridge.retry_restriction('doc', 'app', self.request))
+        self.bridge.upstream.assert_not_awaited()
+
+    async def test_live_regrant_prevents_stale_downgrade(self):
+        self.bridge.session.call.return_value = success('aya{sas}', [b'path', {'app': ['read', 'write']}], SENDER)
+        self.assertTrue(await self.bridge.retry_restriction('doc', 'app', self.request))
+        self.bridge.upstream.assert_not_awaited()
+
+    async def test_later_grant_supersedes_only_matching_application(self):
+        self.bridge.queue_restriction(('doc', 'app'), self.request)
+        self.bridge.queue_restriction(('doc', 'other'), self.request)
+        grant = Message(sender=SENDER, serial=2, path=PATH, interface=STORE, member='SetPermission',
+                        signature=WRITE['SetPermission'], body=['documents', False, 'doc', 'app', ['read', 'write']])
+        await self.bridge.write_document(grant)
+        self.assertEqual(list(self.bridge.restrictions), [('doc', 'other')])
