@@ -33,7 +33,7 @@ import keyboard_profile
 from logind_supervision import LogindMonitor
 from mime_preferences import prepare as prepare_mime_preferences
 from orca_runtime import ORCA_RUNTIME, OrcaRuntime, ScreenReader, verify_stock_orca
-from profile_record import write_private_json
+from profile_record import read_private_json, write_private_json
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -358,7 +358,11 @@ def session_options():
                         help="add this Chromium executable to Launcher with a private browser profile")
     parser.add_argument("--with-xwayland", action="store_true", help="enable X11 applications without starting a probe")
     parser.add_argument("--with-x11", action="store_true", help="enable XWayland and open the GTK X11 test client")
-    parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
+    qt_menus = parser.add_mutually_exclusive_group()
+    qt_menus.add_argument("--with-qt-appmenu", action="store_true", default=None,
+                          help="enable Qt global menu export on this session bus")
+    qt_menus.add_argument("--without-qt-appmenu", dest="with_qt_appmenu", action="store_false",
+                          help="keep Qt menus local for this session")
     parser.add_argument("--with-ime", action="store_true", help="enable Fcitx for this session")
     parser.add_argument("--terminal-backend", choices=("foot", "vte"),
                         help="select the client behind Luma Terminal")
@@ -1286,7 +1290,21 @@ def launch_generation(parser, args, core_recovery=None):
         subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
                         '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
                        env=bus_env, check=True, capture_output=True, timeout=3)
-        if args.with_qt_appmenu:
+        # Persist the first-login default across restarts. Existing profiles
+        # and unprofiled sessions keep local menus unless explicitly enabled.
+        export_menus = False
+        if session_profile:
+            menu_pref = Path(env['XDG_CONFIG_HOME'])/'luma/qt-appmenu.json'
+            if new_profile:
+                menu_pref.parent.mkdir(mode=0o700, exist_ok=True)
+                write_private_json(menu_pref, dict(version=1, enabled=True))
+            try:
+                export_menus = read_private_json(menu_pref, 1024) == dict(version=1, enabled=True)
+            except (OSError, ValueError):
+                pass
+        if args.with_qt_appmenu is not None:
+            export_menus = args.with_qt_appmenu
+        if export_menus:
             lib = ROOT/'.local/compat/usr/lib'
             registrar_env = dict(bus_env, PYTHONPATH=str(lib/'python3/dist-packages'),
                                  GI_TYPELIB_PATH=str(lib/'x86_64-linux-gnu/girepository-1.0'),

@@ -38,7 +38,18 @@ Popup {
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
-    readonly property int widthLimit: Math.max(1, Math.min(350, bridge.outputWidth - 24))
+    FontMetrics { id: metrics; font: menu.font }
+    readonly property int widthLimit: {
+        let preferred = 350
+        if (page.rows.some(row => row.divider_before)) {
+            preferred = 248
+            for (const row of page.rows) {
+                const text = metrics.advanceWidth(row.label) + metrics.advanceWidth(row.shortcut || "")
+                preferred = Math.max(preferred, Math.ceil(text) + 84)
+            }
+        }
+        return Math.max(1, Math.min(350, preferred, bridge.outputWidth - 24))
+    }
     readonly property real heightLimit: Math.max(1, Math.min(
         rowCount * rowHeight + (showParent ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
         330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
@@ -335,6 +346,15 @@ Popup {
                 readonly property string shortcut: entry.shortcut ?? ""
                 width: ListView.view.width
                 height: menu.rowHeight
+                Rectangle {
+                    visible: row.entry.divider_before === true && !row.highlighted
+                        && menu.selection !== row.index - 1
+                    x: 7
+                    width: parent.width - 14
+                    height: 1
+                    color: theme.tokens.colors.border
+                    Accessible.ignored: true
+                }
                 text: entry.label ?? ""
                 enabled: menu.isSelectable(entry)
                 checked: entry.checked === true

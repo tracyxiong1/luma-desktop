@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Exercise Notes' native exported actions across two logins."""
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from session_profile import SessionProfile
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
+SESSION = NOTES['helpers']
+
+
+def exercise(desk, first):
+    note = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
+
+    def menu():
+        return SESSION.read(desk.run/'shell-state.json')['top_panel']['application_menu']
+
+    def chrome():
+        return NOTES['diagnostic'](desk.run, note)[1].get('chrome', {})
+
+    def ready():
+        current = menu()
+        if current.get('window') == str(note['id']) and [h['label'] for h in current['headers']] == ['File', 'Edit']:
+            return current
+
+    exported = wait(ready, 'Notes exports File and Edit for the active surface')
+    assert desk.window(NOTES['APP'])['dbus_menu']['menu']
+    assert not exported['entries'][1]['children'][0]['enabled']
+    assert [row['label'] for row in exported['entries'][0]['children'] if row.get('divider_before')] == [
+        'Save', 'Close Window']
+    bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+
+    def open_menu(title):
+        header = next(h for h in menu()['headers'] if h['label'] == title)
+        desk.click(bar, header)
+        wait(lambda: (m := menu())['opened'] and m['title'] == title and m['focused']
+             and not m['preparing'], 'native '+title+' submenu')
+        session = desk.session
+        def painted():
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            if not box:
+                return None
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            if min(frame.getpixel((box['x']+200, box['y']+54))[:3]) > 130:
+                frame.save(desk.run/(title+'.png'))
+                return True
+        wait(painted, 'painted '+title+' menu')
+
+    if first:
+        desk.send('type', '--clearmodifiers', '--', 'D')
+        NOTES['note_state'](desk.run, note, 'D', dirty=True)
+        wait(lambda: ready() and menu()['entries'][1]['children'][0]['enabled'], 'Undo becomes available')
+        open_menu('File')
+        desk.send('key', 'Return')
+        wait(lambda: chrome().get('cancelDiscard'), 'New prompts before discarding edits')
+        NOTES['click_button'](desk, note, 'cancelDiscard')
+        wait(lambda: not chrome().get('cancelDiscard'), 'cancel restores the editor')
+        NOTES['note_state'](desk.run, note, 'D', dirty=True)
+        open_menu('Edit')
+        desk.send('key', 'Return')
+        wait(lambda: ready() and menu()['entries'][1]['children'][1]['enabled'], 'Undo enables Redo')
+        NOTES['note_state'](desk.run, note, '')
+    else:
+        open_menu('Edit')
+        desk.send('key', 'End', 'Return')
+        wait(lambda: chrome().get('find', {}).get('focused'), 'Find focuses the search field')
+        desk.send('key', 'Escape')
+        wait(lambda: not chrome().get('find'), 'Escape restores the editor')
+        desk.send('key', 'ctrl+f')
+        wait(lambda: chrome().get('find', {}).get('focused'), 'Find shortcut still works')
+
+
+def main():
+    base = Path(tempfile.mkdtemp(prefix='notes-menu-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home = base/'home'
+    home.mkdir(mode=0o700)
+    for name in ('fresh', 'relogin'):
+        run = base/name
+        remote = name == 'relogin'
+        with SESSION.launch(run, home, base/'profile', remote=remote, demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'},
+                            extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+            client = RemoteInput(session, run, control) if remote else None
+            try:
+                exercise(SESSION.Desktop(run, session, control, client), not remote)
+            finally:
+                if client:
+                    client.close(control)
+        print(name, 'passed', flush=True)
+    SessionProfile(base/'legacy-profile').close()
+    for name, profile, flags in [('local', 'profile', ('--without-qt-appmenu',)),
+                                 ('legacy', 'legacy-profile', ())]:
+        run = base/name
+        with SESSION.launch(run, home, base/profile, demo=False,
+                            extra_args=('--profile', 'release', *flags)) as (_, session), ControlClient(session['runtime']) as control:
+            desk = SESSION.Desktop(run, session, control, None)
+            note = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
+            desk.send('key', 'ctrl+f')
+            wait(lambda: NOTES['diagnostic'](run, note)[1].get('chrome', {}).get('find', {}).get('focused'),
+                 'Find shortcut works without the registrar')
+            assert not desk.window(NOTES['APP']).get('dbus_menu')
+            assert not (run/'appmenu-registrar.log').exists()
+        print(name, 'passed', flush=True)
+    assert json.loads((base/'profile/config/luma/qt-appmenu.json').read_text())['enabled'] is True
+    (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['fresh', 'relogin', 'local', 'legacy']))+'\n')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,3 +1,4 @@
+import Qt.labs.platform as Platform
 import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
@@ -237,6 +238,36 @@ ApplicationWindow {
     Action { id: saveNoteAction; text: "Save"; enabled: root.canEditDocument; onTriggered: root.saveNote() }
     Action { id: saveNoteAs; text: "Save As…"; enabled: root.canEditDocument; onTriggered: saveDialog.open() }
     Action { id: findInNote; text: qsTr("Find…"); enabled: root.canEditDocument; onTriggered: root.openFind() }
+    // Only managed documents publish actions. The input probe has no document.
+    Loader {
+        active: root.documentMode
+        sourceComponent: Platform.MenuBar {
+            window: root
+            Platform.Menu {
+                title: qsTr("File")
+                Platform.MenuItem { text: newNote.text; enabled: newNote.enabled; onTriggered: newNote.trigger() }
+                Platform.MenuItem { text: createWindow.text; enabled: createWindow.enabled; onTriggered: createWindow.trigger() }
+                Platform.MenuItem { text: openNote.text; enabled: openNote.enabled; onTriggered: openNote.trigger() }
+                Platform.MenuSeparator {}
+                Platform.MenuItem { text: saveNoteAction.text; enabled: saveNoteAction.enabled; onTriggered: saveNoteAction.trigger() }
+                Platform.MenuItem { text: saveNoteAs.text; enabled: saveNoteAs.enabled; onTriggered: saveNoteAs.trigger() }
+                Platform.MenuSeparator {}
+                Platform.MenuItem { text: qsTr("Close Window"); onTriggered: root.close() }
+            }
+            Platform.Menu {
+                title: qsTr("Edit")
+                Platform.MenuItem { text: qsTr("Undo"); enabled: root.canEditDocument && editor.canUndo; onTriggered: editor.undo() }
+                Platform.MenuItem { text: qsTr("Redo"); enabled: root.canEditDocument && editor.canRedo; onTriggered: editor.redo() }
+                Platform.MenuSeparator {}
+                Platform.MenuItem { text: qsTr("Cut"); enabled: root.canEditDocument && !!editor.selectedText; onTriggered: editor.cut() }
+                Platform.MenuItem { text: qsTr("Copy"); enabled: !!editor.selectedText; onTriggered: editor.copy() }
+                Platform.MenuItem { text: qsTr("Paste"); enabled: root.canEditDocument && editor.canPaste; onTriggered: editor.paste() }
+                Platform.MenuItem { text: qsTr("Select All"); enabled: editor.length > 0; onTriggered: editor.selectAll() }
+                Platform.MenuSeparator {}
+                Platform.MenuItem { text: findInNote.text; enabled: findInNote.enabled; onTriggered: findInNote.trigger() }
+            }
+        }
+    }
     Action {
         id: createWindow
         text: "New Window"

@@ -45,26 +45,33 @@ def read_rows(children, commands, submenus, seen, depth=0, parent_enabled=True):
     rows = []
     if depth >= MAX_DEPTH:
         return rows
+    divider = False
     for identity, attributes, children in children:
         if len(seen) >= MAX_ROWS:
             break
         if identity <= 0 or identity in seen:
             continue
         seen.add(identity)
-        if attributes.get('visible') is False or attributes.get('type') == 'separator':
+        if attributes.get('visible') is False:
+            continue
+        if attributes.get('type') == 'separator':
+            divider = bool(rows)
             continue
         label = attributes.get('label', '')
         if not isinstance(label, str) or not label.strip():
             continue
         label = re.sub(r'_(.)', r'\1', label).strip()[:160]
         enabled = parent_enabled and attributes.get('enabled') is not False
+        # Keep separator geometry on the following item, never a focus target.
+        group = {'divider_before': True} if divider else {}
+        divider = False
         if children or attributes.get('children-display') == 'submenu':
             if enabled:
                 submenus.add(identity)
-            rows.append(dict(kind='submenu', label=label, menu_id=identity, enabled=enabled,
+            rows.append(dict(**group, kind='submenu', label=label, menu_id=identity, enabled=enabled,
                              children=read_rows(children, commands, submenus, seen, depth+1, enabled)))
             continue
-        row = dict(kind='action', label=label, enabled=enabled, action=identity)
+        row = dict(**group, kind='action', label=label, enabled=enabled, action=identity)
         if shortcut := shortcut_label(attributes.get('shortcut')):
             row['shortcut'] = shortcut
         indicator = {'checkmark': 'check', 'radio': 'radio'}.get(attributes.get('toggle-type'))
