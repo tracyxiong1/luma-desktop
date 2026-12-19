@@ -14,6 +14,23 @@ def process(start, own, waited=0):
 
 
 class IdleCpuTests(unittest.TestCase):
+    def test_installed_measurement_separates_harness_from_runtime(self):
+        product = Path('/sealed')
+        workspace = Path('/workspace')
+        paths = IDLE['measured_sources'](workspace, product, True)
+        for name in ('scripts/measure-idle-resources.py', 'scripts/validation_remote.py',
+                     'scripts/releasectl.py', 'scripts/verify-release-bundle.py'):
+            self.assertEqual(paths[name], workspace/name)
+        for name in ('scripts/run-session.py', 'shell/Shell.qml', 'scripts/remote_exporter.py'):
+            self.assertEqual(paths[name], product/name)
+
+    def test_native_measurement_omits_remote_tools(self):
+        root = SCRIPTS.parent
+        paths = IDLE['measured_sources'](root, root, False)
+        self.assertIn('crates/luma-compositor/src/winit/backend.rs', paths)
+        self.assertNotIn('scripts/browser_fixture.py', paths)
+        self.assertNotIn('scripts/releasectl.py', paths)
+
     def test_waited_child_cpu_replaces_live_ticks_without_double_counting(self):
         groups = [
             {5: process(14, 10, 3), 6: process(16, 22, 8)},

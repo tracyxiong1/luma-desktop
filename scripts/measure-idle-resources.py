@@ -199,25 +199,39 @@ def port_closed(port):
         return probe.connect_ex(('127.0.0.1', port)) != 0
 
 
+def measured_sources(workspace, product, remote):
+    """Hash the running desktop's sources, and the tools driving the measurement."""
+    scripts = ['measure-idle-resources.py', 'control_client.py', 'validation.py']
+    if product != workspace:
+        scripts.extend(['releasectl.py', 'verify-release-bundle.py'])
+    runtime = [product/'scripts/run-session.py', product/'scripts/run-session.sh', product/'shell/Shell.qml',
+               *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
+    if remote:
+        scripts.extend(['browser_fixture.py', 'validation_remote.py', 'verify-remote-input-integration.py'])
+        runtime.extend([product/'scripts/remote_exporter.py', product/'dependencies/remote-exporter/source.json',
+                        *sorted((product/'remote').glob('*.py')), *sorted((product/'remote').glob('*.js')),
+                        *sorted((product/'remote').glob('*.c'))])
+    sources = {str(path.relative_to(product)): path for path in runtime}
+    sources.update({f'scripts/{name}': workspace/'scripts'/name for name in scripts})
+    return sources
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seconds', type=int, default=30)
     parser.add_argument('--interval', type=int, default=5)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--remote', action='store_true', help='measure with a real authenticated Chromium viewer connected')
+    parser.add_argument('--headless', action='store_true',
+                        help='measure the remote desktop with direct headless capture')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.headless and not args.remote:
+        parser.error('--headless requires --remote for browser input')
     if args.seconds < 10 or not 1 <= args.interval <= args.seconds:
         parser.error('Use a measurement of at least 10 seconds and an interval within that measurement')
     run = ROOT / '.local/verification' / f'idle-resources-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT / 'scripts/run-session.py', ROOT / 'scripts/run-session.sh',
-               ROOT / 'scripts/control_client.py', ROOT / 'scripts/validation.py', ROOT / 'shell/Shell.qml',
-               *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))]
-    if args.remote:
-        sources.extend([ROOT / 'scripts/browser_fixture.py', ROOT / 'scripts/validation_remote.py',
-                        ROOT / 'scripts/remote_exporter.py', ROOT / 'dependencies/remote-exporter/source.json',
-                        *sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js'))])
-    hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
+    sources, hashes = {}, {}
     result = dict(scope='software-rendered single output, original Qt, GTK, Chromium and XWayland clients',
                   passed=False, connected_browser=args.remote, samples=[], source_sha256=hashes,
                   clock_ticks=CLOCK_TICKS, load_average_before=os.getloadavg())
@@ -241,7 +255,11 @@ def main():
                 chromium_executable = product/'.local/chromium/chrome'
             launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'),
                       '--store', str(releases.store), 'launch', '--bundle', bundle_name, '--']
+        sources = measured_sources(ROOT, product, args.remote)
+        hashes.update({name: digest(path) for name, path in sources.items()})
         flags = ['--with-remote'] if args.remote else []
+        if args.headless:
+            flags.append('--headless')
         process = subprocess.Popen([*launch, '--with-demo', '--with-gtk', '--with-chromium',
                                     '--with-x11', *flags, '--output-dir', str(run)], cwd=product,
                                    start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -251,7 +269,12 @@ def main():
             raise RuntimeError('Isolated desktop exited before measurement')
         session = json.loads(manifest.read_text())
         roots = {name: session[f'{name}_pid'] for name in COMPONENTS}
-        roots['xvfb'] = json.loads((run/'backend-display.json').read_text())['server_pid']
+        result['host_backend'] = session['host_backend']
+        if args.headless:
+            assert session['host_backend'] == 'headless' and session['display'] is None
+            assert not (run/'backend-display.json').exists()
+        else:
+            roots['xvfb'] = json.loads((run/'backend-display.json').read_text())['server_pid']
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'], roots=roots)
         if bundle:
             proof['verify_compositor'](session, product, bundle)
@@ -334,7 +357,7 @@ def main():
             (run / 'launcher.log').write_bytes(out + err)
         cleanup = False
         if session:
-            displays = [session[key].lstrip(':') for key in ('display', 'xwayland_display')]
+            displays = [session[key].lstrip(':') for key in ('display', 'xwayland_display') if session[key]]
             ports = [session['remote']['port']] if args.remote and session['remote'] else []
             owned = list(roots.values())
             if 'display' in browser_resources:
@@ -346,7 +369,8 @@ def main():
                        and all(not Path(f'/tmp/.X11-unix/X{display}').exists() for display in displays)
                        and all(not Path(f'/tmp/.X{display}-lock').exists() for display in displays)
                        and all(process_stat(pid) is None for pid in owned) and all(port_closed(port) for port in ports))
-        unchanged = all(digest(ROOT / path) == value for path, value in hashes.items())
+        unchanged = bool(hashes) and all(sources[name].is_file() and digest(sources[name]) == value
+                                         for name, value in hashes.items())
         reference_unchanged = tuple(map(path_identity, references)) == reference_before
         result.update(cleanup=cleanup, sources_unchanged=unchanged, reference_display_unchanged=reference_unchanged,
                       passed=result['passed'] and cleanup and unchanged and reference_unchanged)
