@@ -36,7 +36,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, record):
+def exercise(desk, record, menu_bar=False):
     run = desk.run
 
     def shell():
@@ -72,7 +72,24 @@ def exercise(desk, record):
         desk.send('key', 'space')
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'real Launcher popup focus')
 
-    open_launcher()
+    if menu_bar:
+        button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
+        assert button['visible']
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
+        desk.send('key', 'Right', 'Right')
+        wait(lambda: shell()['top_panel']['selected_menu'] == 'search', 'arrow keys reach Search')
+        desk.send('key', 'Down')
+        wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'keyboard Search holds native focus')
+        desk.send('key', 'Escape')
+        wait(lambda: not shell()['catalog_popup_visible'], 'Escape dismisses Search')
+        record('keyboard opens menu bar Search and Escape dismisses it')
+        desk.click(bar, button)
+        wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'menu bar search gets native focus')
+        record('a real pointer click on menu bar Search opens the application catalog')
+    else:
+        open_launcher()
     targets = {EXACT, PREFIX, KEYWORD, COMMENT, CHINESE, MIXED, LITERAL, HAN_NAME, TRADITIONAL}
     wait(lambda: targets <= {e['desktop_id'] for e in shell().get('application_catalog', [])}, 'localized fixture catalog')
 
@@ -129,6 +146,8 @@ def exercise(desk, record):
     record('Return launches only the highest-ranked target and the real client receives keyboard input')
 
     open_launcher()
+    if menu_bar:
+        wait(lambda: shell()['catalog_query'] == '', 'Dock starts with its own empty query')
     before, = search('cqdt', [CHINESE])
     temporary = chinese_entry.with_suffix('.tmp')
     temporary.write_text(chinese_entry.read_text().replace('Name[zh_CN]=重庆地图', 'Name[zh_CN]=重庆公交'))
@@ -588,6 +607,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
     modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
     modes.add_argument('--live-resize', action='store_true')
     modes.add_argument('--short-output', action='store_true', help='resize the live Launcher and return from Actions on a 320x240 native output')
@@ -603,11 +623,11 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt']
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes,
-                  layout='short-output' if args.short_output else 'live-resize' if args.live_resize
+                  layout='menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -642,7 +662,7 @@ def main():
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock)
                     else:
-                        exercise(desk, record)
+                        exercise(desk, record, args.menu_bar)
                 finally:
                     if remote:
                         remote.close(control)

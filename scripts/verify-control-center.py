@@ -118,6 +118,8 @@ def exercise(desk, a11y, audio, record, configured):
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'real menu bar focus')
         send('key', 'Right', 'Right')
+        if panel().get('search_button', {}).get('visible'):
+            send('key', 'Right')
         wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
         send('key', 'Down')
         wait(lambda: center().get('native_focused') and center().get('opening'), 'actual Controls popup is focused')

@@ -20,7 +20,11 @@ ApplicationWindow {
         requested: desktop.ready && desktopItems.hasContent
         sourceComponent: DesktopItemsWindow { bridge: desktop }
     }
-    TopPanel { id: topPanel; bridge: desktop }
+    TopPanel {
+        id: topPanel
+        bridge: desktop
+        searchComponent: launcherButton.launcherComponent
+    }
     DeferredWindow {
         requested: desktop.screenSharingGeneration.length > 0
         sourceComponent: ScreenSharingIndicator { bridge: desktop }
@@ -629,7 +633,7 @@ ApplicationWindow {
     onSwitcherStateChanged: {
         if (switcherState.active) launcherPopup?.close()
     }
-    readonly property Popup launcherPopup: launcherLoader.item
+    readonly property Popup launcherPopup: topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
 
@@ -1472,7 +1476,7 @@ ApplicationWindow {
                 }
                 function ensureLauncher() {
                     if (!launcherLoader.active) launcherLoader.active = true
-                    return shellWindow.launcherPopup
+                    return launcherLoader.item
                 }
                 onPressed: {
                     cancelPopupPress()
@@ -1531,13 +1535,16 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    parent: launcherButton
+                    readonly property bool fromPanel: topPanel.searchPopup === applicationDirectory
+                    parent: fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     width: shellWindow.launcherPopupWidth
                     height: shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
-                    readonly property point parentPosition: shellWindow.popupAlongDockButton(
+                    readonly property point parentPosition: fromPanel
+                        ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
+                        : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     function reposition() {
                         if (opened) desktop.repositionPopup(applicationDirectory)
@@ -1545,6 +1552,7 @@ ApplicationWindow {
                     onParentPositionChanged: if (opened) Qt.callLater(reposition)
                     readonly property rect layoutGeometry: {
                         const dock = desktop.dockGeometry
+                        if (fromPanel) return Qt.rect(parentPosition.x, parentPosition.y, width, height)
                         return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, height)
                     }
                     onLayoutGeometryChanged: {
@@ -1761,6 +1769,12 @@ ApplicationWindow {
                         }
                     }
                     Component.onCompleted: desktop.registerPopup(applicationDirectory)
+                    function identifyLauncher() {
+                        if (!fromPanel && opened) desktop.identifyDockLauncher(applicationDirectory)
+                    }
+                    function openKey() {
+                        if (desktop.beginPopupInput(applicationDirectory, 1, desktop.capturePopupInput(), "")) open()
+                    }
                     function openPair(press, release, query) {
                         if (!desktop.beginPopupInput(applicationDirectory, 0, press, release)) return
                         if (query !== undefined) applicationSearch.text = query
@@ -1776,10 +1790,12 @@ ApplicationWindow {
                         pendingAction = ""
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
+                        // Each surface owns its text field, but the directory is shared.
+                        desktop.directory.search(applicationSearch.text)
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
-                        Qt.callLater(desktop.identifyDockLauncher, applicationDirectory)
+                        Qt.callLater(applicationDirectory.identifyLauncher)
                         if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
                     }
@@ -1966,7 +1982,7 @@ ApplicationWindow {
                                 selectionColor: theme.tokens.colors.accent
                                 selectedTextColor: theme.tokens.colors.onAccent
                                 onTextChanged: {
-                                    if (applicationDirectory.opened) desktop.identifyDockLauncher(applicationDirectory)
+                                    if (applicationDirectory.opened) applicationDirectory.identifyLauncher()
                                     applicationDirectory.cancelAttempt()
                                     applicationDirectory.actionError = ""
                                     applicationDirectory.unavailableTarget = ""
@@ -1980,7 +1996,7 @@ ApplicationWindow {
                                 onActiveFocusChanged: {
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                     if (activeFocus && applicationDirectory.opened)
-                                        Qt.callLater(desktop.identifyDockLauncher, applicationDirectory)
+                                        Qt.callLater(applicationDirectory.identifyLauncher)
                                     else if (!activeFocus) {
                                         applicationDirectory.unavailableTarget = ""
                                         applicationDirectory.cancelKeyboard()
@@ -2211,7 +2227,7 @@ ApplicationWindow {
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
-                                desktop.identifyDockLauncher(applicationDirectory)
+                                applicationDirectory.identifyLauncher()
                                 if (applicationDirectory.compactLayout) Qt.callLater(revealFocusedResult)
                             }
                             onCurrentItemChanged: {

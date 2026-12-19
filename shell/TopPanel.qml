@@ -7,6 +7,9 @@ import "../ui/Luma" as Luma
 Window {
     id: panel
     required property var bridge
+    required property Component searchComponent
+    readonly property Item searchAnchor: searchButton
+    readonly property var searchPopup: searchLoader.item
     palette: Luma.ControlPalette { appearance: theme }
     visible: bridge.ready
     transientParent: null
@@ -35,10 +38,10 @@ Window {
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
-    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton]
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton]
     readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
-    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen
+    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false)
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
@@ -124,8 +127,8 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const count = desktopMenuOpen ? 2 : appMenuButton.visible ? 5 : 4
-        const next = (selectedMenu + direction + count) % count
+        const order = desktopMenuOpen ? [0, 1] : [4, 0, 1, 5, 2, 3].filter(i => menuHeaders[i].visible)
+        const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
             selectedMenu = next
             desktopMenu.alternatePage = selectedMenu === 1
@@ -181,7 +184,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: ["desktops", "window", "controls", "notifications", "application"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {visible: appMenuButton.visible, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -202,6 +205,8 @@ Window {
                 quiet_until_ms: notifications.quietUntilMs,
                 search_open: notificationCenter?.searchOpen ?? false,
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
+            search_button: {visible: searchButton.visible, x: searchButton.x + searchButton.parent.x,
+                y: searchButton.y + searchButton.parent.y, width: searchButton.width, height: searchButton.height},
             control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,
                 width: controlButton.width, height: controlButton.height, focused: controlButton.activeFocus},
             control_center: {visible: controlCenter?.visible ?? false,
@@ -272,7 +277,7 @@ Window {
             event.accepted = true
             if (!event.isAutoRepeat) header.openFromKeyboard()
         }
-        readonly property bool showIcon: compactIcon === "controls" || compactIcon === "notifications"
+        readonly property bool showIcon: compactIcon === "search" || compactIcon === "controls" || compactIcon === "notifications"
             || (panel.iconHeaders && compactIcon.length > 0)
         palette.buttonText: panel.foreground
         palette.windowText: panel.foreground
@@ -304,6 +309,12 @@ Window {
                 pen.lineJoin = "round"
                 pen.beginPath()
                 switch (header.compactIcon) {
+                case "search":
+                    pen.lineWidth = 1.8
+                    pen.arc(7.5, 7.5, 5.25, 0, 2 * Math.PI)
+                    pen.moveTo(11.4, 11.4)
+                    pen.lineTo(16, 16)
+                    break
                 case "desktops":
                     pen.rect(2.5, 3.5, 5, 4)
                     pen.rect(10.5, 3.5, 5, 4)
@@ -536,6 +547,56 @@ Window {
             Accessible.focusable: false
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
+        }
+        MenuHeader {
+            id: searchButton
+            compactIcon: "search"
+            visible: panel.width >= 720
+            onVisibleChanged: if (!visible) {
+                searchPress.cancel()
+                if (panel.selectedMenu === 5 && panel.bridge.panelRootFocused(panel))
+                    panel.focusHeader(2, Qt.TabFocusReason)
+            }
+            Accessible.name: qsTr("Search")
+            hoverEnabled: true
+            PopupTrigger { id: searchPress; bridge: panel.bridge }
+            function ensurePopup() {
+                searchLoader.active = true
+                return searchLoader.item
+            }
+            onPressed: { panel.selectedMenu = 5; searchPress.begin() }
+            onClicked: {
+                const press = searchPress.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
+            onCanceled: searchPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) searchPress.cancel()
+                else panel.selectedMenu = 5
+                panel.record()
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            onOpenFromKeyboard: ensurePopup()?.openKey()
+            Accessible.onPressAction: { searchPress.cancel(); ensurePopup()?.openAccessible() }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: searchButton.down || searchButton.visualFocus || panel.searchPopup?.visible
+                    ? panel.selectedTint : searchButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
+            }
+            Loader {
+                id: searchLoader
+                active: false
+                sourceComponent: panel.searchComponent
+            }
         }
         MenuHeader {
             id: controlButton
