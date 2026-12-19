@@ -243,13 +243,22 @@ def exercise(desk, home, record, screenshot):
         wait(lambda: view()['shortBrowser'], 'a short output moves Actions beside the address')
         output_size(1120, 760)
         wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'the wider output is presented')
-        click(view()['chrome']['fullscreen'])
+        def restored_button():
+            ui = view()
+            window = desk.window(FILES)
+            if (window and not window['layout_pending'] and not ui['shortBrowser']
+                    and ui['resizeFrame']['width'] == window['width'] == wide['resizeFrame']['width']
+                    and ui['resizeFrame']['height'] == window['height']):
+                return ui['chrome']['fullscreen']
+
+        click(wait(restored_button, 'the original floating size and title controls are restored'))
+
         def fullscreen_toolbar():
             # The client and compositor publish the intermediate windowed
             # width separately before committing the fullscreen surface.
             ui = view()
             window = desk.window(FILES)
-            if (window['fullscreen'] and not window['layout_pending'] and not ui['compactWidth']
+            if (window and window['fullscreen'] and not window['layout_pending'] and not ui['compactWidth']
                     and ui['resizeFrame']['width'] == window['width'] == 1120):
                 return ui
 
