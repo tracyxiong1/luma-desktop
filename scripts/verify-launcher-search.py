@@ -215,20 +215,23 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             wait(lambda: system_ready('org.luma.Files.desktop')
                  and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'Go opens on Home')
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
-                'NewWindow', 'OpenFilesystem', 'OpenTrash']
+                'NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash']
+            go_size = (menu_width, 12 + 5 * row_height)
+            root_y = first_y + 3 * row_height
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and (b['width'], b['height']) == menu_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
-            desk.send('key', 'Down')
-            wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem', 'Go selects Filesystem')
+                          and (b['width'], b['height']) == go_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
+            for action in ('OpenDocuments', 'OpenDownloads', 'OpenFilesystem'):
+                desk.send('key', 'Down')
+                wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == action, 'Go selects '+action)
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                if image.getpixel((bounds['x']+204, bounds['y']+second_y))[:3] != selected_rgb:
+                if image.getpixel((bounds['x']+204, bounds['y']+root_y))[:3] != selected_rgb:
                     return False
                 image.save(run/'desktop-go-menu.png')
                 return True
             wait(painted_go, 'Go paints the Filesystem row')
             if desk.remote:
-                desk.send('mousemove', bounds['x']+90, bounds['y']+second_y, 'click', 1)
+                desk.send('mousemove', bounds['x']+90, bounds['y']+root_y, 'click', 1)
             else:
                 desk.send('key', 'Return')
             wait(lambda: desk.window('org.luma.Files') and not shell()['top_panel']['go_button']['visible']
@@ -301,15 +304,22 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 desk.send('key', 'Escape', 'key', 'ctrl+q')
                 wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Trash to desktop')
 
-            for action, center in [('NewWindow', first_y), ('OpenTrash', third_y)]:
+            for index, action in enumerate(('NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash')):
+                if action == 'OpenFilesystem':
+                    continue  # Already exercised above.
+                center = first_y + index * row_height
                 desk.click(bar, go)
                 wait(lambda: system_ready('org.luma.Files.desktop') and focused_file_action() == 'NewWindow',
                      'Go returns to Home')
                 if desk.remote:
                     box = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                               and b['height'] == menu_size[1] and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
+                               and b['height'] == go_size[1] and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
                     desk.send('mousemove', box['x']+90, box['y']+center, 'click', 1)
                 else:
+                    if action in ('OpenDocuments', 'OpenDownloads'):
+                        for _ in range(index):
+                            desk.send('key', 'Down')
+                        wait(lambda: focused_file_action() == action, 'Go selects '+action)
                     if action == 'OpenTrash':
                         desk.send('key', 'End')
                         wait(lambda: focused_file_action() == action, 'Go ends on Trash')
@@ -319,12 +329,15 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                          and not ui['trashLoading'] and not ui['trashDeleteVisible'], 'Go browses Trash safely')
                     close_trash()
                 else:
+                    destination = run.parent/'home'
+                    if action != 'NewWindow':
+                        destination /= action.removeprefix('Open')
                     wait(lambda: (w := desk.window('org.luma.Files')) and w['active'] and not w.get('showing_trash')
-                         and helpers.read(run/'files-state.json').get('path') == str(run.parent/'home'),
-                         'Go opens the isolated Home directory')
+                         and helpers.read(run/'files-state.json').get('path') == str(destination),
+                         'Go opens '+str(destination))
                     desk.send('key', 'ctrl+w')
                     wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Home')
-            record('Go opens Home and browses Trash without a delete prompt')
+            record('Go opens Home, Documents, Downloads and browses Trash without a delete prompt')
             wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'empty private Trash')
             open_files_menu()
             desk.send('key', 'End')
@@ -438,7 +451,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 6 + [EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 8 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
@@ -924,6 +937,9 @@ def main():
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
+    if args.menu_bar and not args.installed_bundle:
+        for folder in ('Documents', 'Downloads'):
+            (home/folder).mkdir(mode=0o700)
     sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'scripts/desktop_catalog.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',

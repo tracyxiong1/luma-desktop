@@ -502,7 +502,7 @@ class ApplicationDirectory(QObject):
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             actions = entry.get('actions', [])
             if self.files_menu:
-                order = (('NewWindow', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
+                order = (('NewWindow', 'OpenDocuments', 'OpenDownloads', 'OpenFilesystem', 'OpenTrash') if self.files_menu == 'go'
                          else ('NewWindow', 'OpenTrash', 'ReviewEmptyTrash'))
                 by_id = {action['desktop_action']: action for action in actions}
                 actions = [by_id[key] for key in order if key in by_id]

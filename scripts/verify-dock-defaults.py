@@ -410,6 +410,11 @@ def main():
             if args.headless:
                 flags.append('--headless')
             for phase in ('create', 'remove', 'empty', 'legacy'):
+                if phase == 'remove' and not args.installed_bundle:
+                    # Go gains both shortcuts on next login. They must not
+                    # displace any of the three actions on the Files pin.
+                    for folder in ('Documents', 'Downloads'):
+                        (home/folder).mkdir(mode=0o700)
                 if phase == 'legacy':
                     path.unlink()  # Model an existing profile predating the initial layout.
                 run = base/phase

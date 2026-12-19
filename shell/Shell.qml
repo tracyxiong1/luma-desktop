@@ -816,6 +816,16 @@ ApplicationWindow {
                 pen.moveTo(3, 7); pen.lineTo(3, 16); pen.lineTo(7, 16)
                 pen.lineTo(7, 11); pen.lineTo(11, 11); pen.lineTo(11, 16)
                 pen.lineTo(15, 16); pen.lineTo(15, 7)
+            } else if (action === "OpenDocuments") {
+                pen.moveTo(4, 1.5); pen.lineTo(10, 1.5); pen.lineTo(14.5, 6)
+                pen.lineTo(14.5, 16.5); pen.lineTo(4, 16.5); pen.closePath()
+                pen.moveTo(10, 1.5); pen.lineTo(10, 6); pen.lineTo(14.5, 6)
+                pen.moveTo(6.5, 9.5); pen.lineTo(12, 9.5)
+                pen.moveTo(6.5, 12.5); pen.lineTo(10.5, 12.5)
+            } else if (action === "OpenDownloads") {
+                pen.arc(9, 9, 7.5, 0, 2*Math.PI)
+                pen.moveTo(9, 5); pen.lineTo(9, 13)
+                pen.moveTo(5.5, 9.5); pen.lineTo(9, 13); pen.lineTo(12.5, 9.5)
             } else if (action === "OpenFilesystem") {
                 pen.roundedRect(1.5, 3, 15, 12, 2, 2)
                 pen.moveTo(2, 10); pen.lineTo(16, 10)
@@ -3992,7 +4002,7 @@ ApplicationWindow {
                                     if (dockActionDesktop !== "org.luma.Files.desktop") return actions
                                     const operations = windowItems.count ? windowInfo.enabled_operations || [] : []
                                     return Array.from(actions).filter(action =>
-                                        action.desktop_action !== "OpenFilesystem"
+                                        !["OpenFilesystem", "OpenDocuments", "OpenDownloads"].includes(action.desktop_action)
                                         && !(action.desktop_action === "NewWindow" && operations.includes("new_files_window"))
                                         && !(action.desktop_action === "OpenTrash" && operations.includes("open_files_trash")))
                                 }
