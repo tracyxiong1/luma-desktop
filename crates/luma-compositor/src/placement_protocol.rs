@@ -1,6 +1,8 @@
 //! The owning Wayland connection declares a stable slot before mapping.
 use smithay::{
-    reexports::wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New},
+    reexports::wayland_server::{
+        Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    },
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -33,7 +35,7 @@ pub(crate) struct ProfileSlot {
 }
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaWindowPlacementV1, _>(2, ());
+    display.create_global::<Luma, LumaWindowPlacementV1, _>(3, ());
 }
 
 impl GlobalDispatch<LumaWindowPlacementV1, ()> for Luma {
@@ -81,14 +83,22 @@ impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
                 (Layout::Right, Tile::Right),
                 (Layout::Top, Tile::Top),
                 (Layout::Bottom, Tile::Bottom),
+                (Layout::TopLeft, Tile::TopLeft),
+                (Layout::TopRight, Tile::TopRight),
+                (Layout::BottomLeft, Tile::BottomLeft),
+                (Layout::BottomRight, Tile::BottomRight),
             ];
             if let Some(window) = &window {
+                let current = state.window_tile(window);
                 for (flag, tile) in tiles {
-                    if state.tile_refusal(window, tile).is_none() {
+                    if manager.version() < 3 && flag.bits() > Layout::Restore.bits() {
+                        continue;
+                    }
+                    if current != Some(tile) && state.tile_refusal(window, tile).is_none() {
                         available |= flag;
                     }
                 }
-                if state.window_tile(window).is_some() {
+                if current.is_some() {
                     available |= Layout::Restore;
                 }
             }

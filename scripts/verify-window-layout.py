@@ -226,8 +226,8 @@ def main():
             def actions():
                 return chrome()['chrome']['layoutActions']
 
-            def open_layout(names):
-                ev('mousemove', *position(chrome()['chrome']['fullscreen']))
+            def open_layout(names, scale=1):
+                ev('mousemove', *position(chrome()['chrome']['fullscreen'], scale))
                 return wait(lambda: rows if (rows := actions()) and [r['name'] for r in rows] == names else None,
                             'hover shows the available layout actions')
 
@@ -247,7 +247,9 @@ def main():
             ev('mousemove', *position(chrome()['chrome']['drag']))
             wait(lambda: not actions(), 'leaving the menu cancels without selecting')
             mode(False, False, original_rect)
-            for index, direction in enumerate(('left', 'right', 'top', 'bottom')):
+            directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
+            x0, y0, width, height = rect(output()['work_area'])
+            for index, direction in enumerate(directions):
                 open_layout(floating_actions)
                 tile = chrome()['chrome']['tileActions'][index]
                 assert tile['enabled'], (direction, tile, note()['tile_refusals'])
@@ -256,10 +258,17 @@ def main():
                              else None, 'green button tiles ' + direction)
                 assert tiled['id'] == original['id']
                 assert tiled['buffer']['width'] == tiled['width'] and tiled['buffer']['height'] == tiled['height']
-                choose_layout(['Restore size', 'Enter fullscreen'], 0)
+                x = width // 2 if 'right' in direction else 0
+                y = height // 2 if 'bottom' in direction else 0
+                w = width // 2 if 'left' in direction else width - x
+                h = height // 2 if 'top' in direction else height - y
+                assert rect(tiled) == [x0+x, y0+y, w, h], (direction, tiled)
+                rows = open_layout(['Restore size', 'Enter fullscreen'])
+                assert not chrome()['chrome']['tileActions'][index]['enabled']
+                ev('mousemove', *position(rows[0]), 'sleep', .32, 'click', 1)
                 mode(False, False, original_rect)
                 assert note()['tile'] is None
-            record('all four green menu tiles commit matching buffers and restore the original floating rectangle')
+            record('all eight green menu tiles commit exact geometry and matching buffers and restore the original floating rectangle')
             choose_layout(floating_actions, 0)
             mode(True, False)
             choose_layout(['Restore size', 'Enter fullscreen'], 0)
@@ -553,6 +562,21 @@ def main():
             capture(session['display'],session['xauthority'],run/'restored-2x.png',session['host_window'])
             assert note()['id']==original['id'] and note()['pid']==original['pid']
             record('output shrink reconfigures fullscreen/fill at 2x and restores a fitted floating window with editable content',restored=restored)
+            open_layout(floating_actions, 2)
+            corner = chrome()['chrome']['tileActions'][7]
+            assert corner['enabled'] and corner['visible']
+            ev('mousemove', *position(corner, 2), 'click', 1)
+            tiled = wait(lambda: w if (w := note())['tile'] == 'bottom_right' and not w['layout_pending']
+                         else None, '2x bottom right corner commits')
+            assert rect(tiled) == [work_x + work_width//2, work_y + work_height//2,
+                                   work_width - work_width//2, work_height - work_height//2]
+            rows = open_layout(['Restore size', 'Enter fullscreen'], 2)
+            assert all(0 <= row['y'] and row['y'] + row['height'] <= tiled['height'] for row in rows), rows
+            assert not chrome()['chrome']['tileActions'][7]['enabled']
+            capture(session['display'], session['xauthority'], run/'green-compact-2x.png', session['host_window'])
+            ev('mousemove', *position(rows[0], 2), 'click', 1)
+            mode(False, False, restored)
+            record('the 2x corner menu fits the short tile and restores its fitted floating rectangle')
             if args.title_keyboard_menu:
                 text('!', 'geometry-fill-full-serial-2x!', 2)
                 ev('key', 'BackSpace')

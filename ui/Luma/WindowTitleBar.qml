@@ -99,11 +99,11 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
-            tileActions: layoutPopup.opened ? Array.from({length: tileButtons.count}, (_, index) => {
+            tileActions: layoutPopup.opened && tileGrid.visible ? Array.from({length: tileButtons.count}, (_, index) => {
                 const button = tileButtons.itemAt(index)
                 const point = button.mapToItem(targetWindow.contentItem, 0, 0)
                 return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
-                        width: button.width, height: button.height, enabled: button.enabled}
+                        width: button.width, height: button.height, enabled: button.enabled, visible: button.visible}
             }) : [],
             layoutActions: layoutPopup.opened ? [fillRow, fullRow].filter(row => row.visible).map(row => {
                 const point = row.mapToItem(targetWindow.contentItem, 0, 0)
@@ -244,7 +244,7 @@ Rectangle {
         id: entry
         required property bool expand
         width: parent.width
-        height: 32
+        height: tileGrid.compact ? 24 : 32
         hoverEnabled: true
         focusPolicy: Qt.NoFocus
         Accessible.name: text
@@ -341,29 +341,37 @@ Rectangle {
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
             HoverHandler { id: layoutHover; margin: 5 }
-            Row {
-                visible: (layoutPopup.choices & 15) !== 0
+            Grid {
+                id: tileGrid
+                columns: 4
+                readonly property bool hasCorners: (layoutPopup.choices & 0x1e0) !== 0
+                readonly property bool compact: chrome.targetWindow.height < 190
+                visible: hasCorners || (layoutPopup.choices & 15) !== 0
                 width: parent.width
-                height: 38
                 spacing: 2
                 Repeater {
                     id: tileButtons
-                    model: [qsTr("Tile left"), qsTr("Tile right"), qsTr("Tile top"), qsTr("Tile bottom")]
+                    model: [qsTr("Tile left"), qsTr("Tile right"), qsTr("Tile top"), qsTr("Tile bottom"),
+                            qsTr("Tile top left"), qsTr("Tile top right"),
+                            qsTr("Tile bottom left"), qsTr("Tile bottom right")]
                     delegate: Button {
                         id: tile
                         required property int index
                         required property string modelData
                         width: (parent.width - 6) / 4
-                        height: 36
+                        height: tileGrid.compact ? 26 : 36
                         padding: 0
-                        enabled: !!(layoutPopup.choices & (1 << index))
+                        // Bit 4 is reserved for restoring the floating rectangle.
+                        readonly property int choice: 1 << (index < 4 ? index : index + 1)
+                        visible: index < 4 || tileGrid.hasCorners
+                        enabled: !!(layoutPopup.choices & choice)
                         hoverEnabled: true
                         focusPolicy: Qt.NoFocus
                         Accessible.name: modelData
                         ToolTip.text: modelData
                         ToolTip.visible: hovered
                         ToolTip.delay: 600
-                        onClicked: layoutPopup.apply(1 << index)
+                        onClicked: layoutPopup.apply(choice)
                         readonly property color ink: hovered ? chrome.appearance.tokens.colors.onAccent
                             : chrome.appearance.tokens.colors.text
                         background: Rectangle {
@@ -380,9 +388,9 @@ Rectangle {
                                 border.color: tile.ink
                                 color: "transparent"
                                 Rectangle {
-                                    x: tile.index === 1 ? 16 : 3
-                                    y: tile.index === 3 ? 12 : 3
-                                    width: tile.index < 2 ? 11 : 24
+                                    x: [1, 5, 7].includes(tile.index) ? 16 : 3
+                                    y: [3, 6, 7].includes(tile.index) ? 12 : 3
+                                    width: tile.index === 2 || tile.index === 3 ? 24 : 11
                                     height: tile.index < 2 ? 16 : 7
                                     radius: 2
                                     color: tile.ink
