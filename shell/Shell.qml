@@ -74,19 +74,21 @@ ApplicationWindow {
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
     readonly property int stripIconSize: dockMetric(48)
-    readonly property int stripGap: dockMetric(6)
+    readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
-    readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 6 : 8) : 0
+    readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 5 : 8) : 0
     // Five utilities and Trash share the app pitch. Preserve full-size
     // icons at capacity, then let the app viewport handle overflow.
     readonly property int stripCell: {
         if (!iconStrip) return 0
-        const slots = 6 + Math.max(3, dockRepeater.count + minimizedRepeater.count)
+        // An unpinned desktop should not reserve three blank app positions.
+        const entries = dockRepeater.count + minimizedRepeater.count
+        const slots = 6 + entries
         const available = width - 2 * (dockMetric(8) + stripDividerGap)
-        const uniform = Math.floor((available + stripGap) / slots) - stripGap
+        const uniform = Math.floor((available + (entries ? stripGap : 0)) / slots) - stripGap
         // Reserve enough space for 25% growth inside each app hit target.
         const appPitch = dockMetric(60) + stripGap - 2 * stripBleed
-        const utilities = Math.floor((available + stripGap - (slots - 6) * appPitch) / 6) - stripGap
+        const utilities = Math.floor((available + stripGap - entries * appPitch) / 6) - stripGap
         return Math.max(stripIconSize, theme.dockMagnification ? Math.min(uniform, utilities) : uniform)
     }
     readonly property bool shortSidebar: verticalDock && height < 280
@@ -316,8 +318,9 @@ ApplicationWindow {
         return entries
     }
     function dockControls() {
-        const controls = [launcherButton, switchApps, switchWindows, workspaceButton, topMenusButton]
+        const controls = iconStrip ? [] : [...toolStrip]
         for (const entry of dockEntries()) controls.push(entry.activationButton, entry.chooserButton)
+        if (iconStrip) controls.push(...toolStrip)
         controls.push(trashButton)
         return controls.filter(control => control && control.visible && control.enabled)
     }
@@ -376,6 +379,12 @@ ApplicationWindow {
             (!betweenRows || !control.dockEntry || control === control.parent.activationButton)
             && (current !== null || !betweenRows || control !== trashButton))
         if (!controls.length) return false
+        // Preserve Home (Applications) and End (last app) across layouts.
+        // Arrow and Tab traversal follow the visual order.
+        if (current === null && direction < 0 && betweenRows && iconStrip) {
+            const last = controls.filter(control => control.dockEntry).pop()
+            if (last) return focusDockControl(last, direction)
+        }
         const row = betweenRows && current?.dockEntry ? current.parent.activationButton : current
         const index = controls.indexOf(row)
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
@@ -383,6 +392,7 @@ ApplicationWindow {
         if (current === null && direction > 0) {
             dockApplications.cancelFlick()
             dockApplications.scrollTo(0)
+            if (betweenRows && iconStrip) return focusDockControl(launcherButton, direction)
         }
         return focusDockControl(controls[next], direction)
     }
@@ -1403,12 +1413,11 @@ ApplicationWindow {
             }
         }
         Repeater {
-            model: shellWindow.iconStrip ? [dockApplications, trashButton] : []
+            model: shellWindow.iconStrip ? [launcherButton, trashButton] : []
             delegate: Rectangle {
                 required property Item modelData
-                visible: dockApplications.visible && dockApplications.contentWidth > 0
-                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2
-                              + (modelData === dockApplications ? shellWindow.stripBleed : 0))
+                visible: modelData === trashButton || dockApplications.contentWidth > 0
+                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2)
                 anchors.verticalCenter: parent.verticalCenter
                 width: theme.tokens.space.hairline
                 height: shellWindow.dockMetric(42)
@@ -1431,6 +1440,8 @@ ApplicationWindow {
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
+                Layout.column: shellWindow.iconStrip ? 1 : -1
+                Layout.row: shellWindow.iconStrip ? 0 : -1
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
@@ -2734,11 +2745,13 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
+                Layout.column: shellWindow.iconStrip ? 2 : -1
+                Layout.row: shellWindow.iconStrip ? 0 : -1
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6) : theme.tokens.space.xxs
+                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockUtilityButton {
                     id: switchApps
@@ -2785,11 +2798,13 @@ ApplicationWindow {
                 visible: !shellWindow.compactSwitcher
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
+                Layout.column: shellWindow.iconStrip ? 3 : -1
+                Layout.row: shellWindow.iconStrip ? 0 : -1
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6) : theme.tokens.space.xxs
+                columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockWorkspaceMenuButton {
                     id: workspaceButton
@@ -2825,6 +2840,8 @@ ApplicationWindow {
             }
             Flickable {
                 id: dockApplications
+                Layout.column: shellWindow.iconStrip ? 0 : -1
+                Layout.row: shellWindow.iconStrip ? 0 : -1
                 // Keep the whole lower margin interactive without covering
                 // any application, menu or drag handle in the clipped strip.
                 ScrollBar.horizontal: ScrollBar {
@@ -2870,9 +2887,9 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                // Give magnified icons the inter-cell space without changing their centers.
-                Layout.leftMargin: shellWindow.stripDividerGap - shellWindow.stripBleed
-                Layout.rightMargin: Layout.leftMargin
+                // Keep the leading edge on the 8px inset (12 physical pixels at 1.5×).
+                // Reserve the extra magnification space at the trailing divider.
+                Layout.rightMargin: shellWindow.stripDividerGap - 2 * shellWindow.stripBleed
                 contentWidth: shellWindow.verticalDock ? width : apps.implicitWidth
                 contentHeight: shellWindow.verticalDock ? apps.implicitHeight : height
                 flickableDirection: shellWindow.verticalDock ? Flickable.VerticalFlick : Flickable.HorizontalFlick
@@ -3683,6 +3700,7 @@ ApplicationWindow {
                                 }
                                 function preferenceSnapshot(button) {
                                     const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
+                                    geometry.popup_geometry = shellWindow.buttonGeometry(button, windowsMenu.visible, null)
                                     geometry.focused = button.activeFocus
                                     geometry.down = button.down
                                     geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
@@ -4833,6 +4851,9 @@ ApplicationWindow {
             }
             DockButton {
                 id: trashButton
+                Layout.column: shellWindow.iconStrip ? 4 : -1
+                Layout.row: shellWindow.iconStrip ? 0 : -1
+                Layout.leftMargin: shellWindow.stripDividerGap
                 dockKey: "trash"
                 visible: !shellWindow.switcherState.active
                 enabled: windowTarget.length > 0 || launchFingerprint.length > 0

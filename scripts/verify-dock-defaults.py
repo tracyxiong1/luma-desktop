@@ -80,6 +80,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
     scale = desk.state()['outputs'][0]['scale']
     if phase in ('empty', 'legacy'):
         layout([])
+        if not installed:
+            wait(lambda: ui()['buttons']['launcher']['x'] < 32, 'empty strip gives space back to utilities')
+            snapshot(desk, base/(phase+'.png'))
         record(phase+' profile stays unpinned')
         return
     layout(PINS)
@@ -93,6 +96,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         if not installed:
             buttons = ui()['dock_buttons']
             assert all(b['icon_size'] == 48 and b['geometry']['width'] >= 60 for b in buttons), buttons
+            controls = ui()['dock_controls']
+            assert controls[0]['key'] == buttons[0]['key'] and controls[-1]['key'] == 'trash'
+            assert all(a['geometry']['x'] < b['geometry']['x'] for a, b in zip(controls, controls[1:]))
+            assert buttons[0]['geometry']['x'] <= 10
+            record('Files leads the strip and keyboard order follows the icons through Trash')
         snapshot(desk, base/'desktop.png')
         with Image.open(base/'desktop.png') as frame:
             # Inspect the first frame with all three pins, without a settling sleep.
@@ -195,7 +203,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
                       and m['pin_action']['in_view'] else None, 'visible pin action')
         assert action['name'] == 'Remove from Dock'
-        desk.click(dock, action)
+        if 'popup_geometry' in action:
+            # The popup is a separate Wayland surface, not a child of the Dock.
+            popup = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
+                         'native pin menu geometry')
+            button = action['popup_geometry']
+            desk.send('mousemove', *(round((popup[axis]+button[axis]+button[extent]/2)*scale)
+                                    for axis, extent in [('x', 'width'), ('y', 'height')]), 'click', 1)
+        else:
+            desk.click(dock, action)
         wait(lambda: not menu(), 'closed pin menu')
         layout(PINS[index+1:])
     record('reopened profile allows removing all three pins through their menus')
