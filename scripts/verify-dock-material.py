@@ -148,7 +148,11 @@ def main():
                         - frame.getpixel((x+offset, y+height-1-offset))[0])
             rim, inside = lift(7), lift(9)
             assert rim > inside + 40, (rim, inside)
-            record('directional reflection follows the rounded Dock edge', rim=rim, inside=inside)
+            # On the blue half, compare the narrow shaded band against the
+            # same wallpaper farther inside, clear of icons and separators.
+            lip = [frame.getpixel((x+width//2-60, y+height-i)) for i in (1, 4, 8)]
+            assert lip[0][0] > lip[2][0] + 30 and lip[1][2] < lip[2][2] - 15, lip
+            record('directional reflection follows the rounded Dock edge', rim=rim, inside=inside, lip=lip)
         points('bar-stays-solid', lambda p: p == [normal['header']]*4, panel=True)
         record('Dock blurs through the real wallpaper and clips both corners without changing the menu bar',
                pixels=initial)

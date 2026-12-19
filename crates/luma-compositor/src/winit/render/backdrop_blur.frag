@@ -40,6 +40,7 @@ void main() {
     vec2 uv = v_coords;
     float coverage = 1.0;
     float glint = 0.0;
+    float bevel = 0.0;
     if (corner_radius > 0.0) {
         vec2 p = v_coords * texture_size - shape.xy;
         vec2 q = abs(p) - shape.zw + corner_radius;
@@ -54,7 +55,10 @@ void main() {
             float edge = 1.0 - smoothstep(0.0, 6.0, depth);
             uv -= normal * (3.0 * dock_scale * edge * edge) / texture_size;
             float light = dot(normal, vec2(-0.60, -0.80));
-            float shine = max(light, 0.0) + 0.55 * max(-light, 0.0);
+            // A softer reflection from the opposite corner keeps the lower
+            // lip visible over dark wallpaper. Shade just inside the rim.
+            float shine = max(light, 0.0) + 0.82 * max(-light, 0.0);
+            bevel = smoothstep(1.0, 3.0, depth) * (1.0 - smoothstep(3.0, 6.0, depth));
             glint = (0.08 + 0.56 * shine * shine) * (1.0 - smoothstep(0.5, 2.1, depth));
         }
     }
@@ -65,7 +69,13 @@ void main() {
             color += texture2D(tex, uv + offset).rgb * weight(x) * weight(y);
         }
     }
-    color = mix(color / 256.0, vec3(1.0), glint);
+    color /= 256.0;
+    if (dock_scale > 0.0) {
+        // Restore chroma lost to blur and the translucent shell tint.
+        float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
+        color = clamp(mix(vec3(luma), color, 1.18), 0.0, 1.0);
+        color = mix(color * (1.0 - 0.16 * bevel), vec3(1.0), glint);
+    }
     if (menu_bar > 0.5) {
         // Leave dark scenes intact. Limit bright backgrounds under white text
         // before applying the panel tint, preserving the sampled hue.
