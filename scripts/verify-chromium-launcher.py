@@ -17,6 +17,7 @@ from application_model import install_fixture_entry
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,11 +141,28 @@ def exercise(portal, desk, profile, binary, url, record, *, zoom=None):
 
     window = wait(owned_window, 'the normal Launcher maps its owned Wayland browser')
     process = Path('/proc', str(window['pid']))
-    assert (process/'exe').resolve(strict=True) == binary
+    expected = (Path('/opt/google/chrome/chrome').resolve(strict=True)
+                if binary == Path('/opt/google/chrome/google-chrome').resolve() else binary)
+    assert (process/'exe').resolve(strict=True) == expected
     profile_lock = profile/'config/luma-chromium/SingletonLock'
     assert profile_lock.is_symlink(), profile_lock
     assert profile_lock.readlink().name.rsplit('-', 1)[-1] == str(window['pid'])
     record('the Launcher opens the chosen executable inside the independent profile')
+    if desk.session.get('host_backend') == 'headless':
+        def dock_item():
+            shell = json.loads((desk.run/'shell-state.json').read_text())
+            return next((row for row in shell['dock_applications']
+                         if row['desktop_id'] == DESKTOP_ID and window['id'] in row['window_ids']), None)
+
+        dock = wait(dock_item, 'browser Dock identity')
+        assert dock['identity_source'] == 'session_launch'
+        if window['app_id'] == 'google-chrome':
+            assert dock['name'] == 'Google Chrome'
+        notes = wait(lambda: desk.window('org.luma.Probe'), 'Notes for focus switch')
+        activate_window(desk.control, desk.run, notes['id'], desk.send)
+        activate_window(desk.control, desk.run, window['id'], desk.send)
+        assert wait(dock_item, 'original Dock item')['id'] == dock['id']
+        record('Dock switches to Notes and back to the original browser window')
     asyncio.run(open_link(portal, desk.session, url))
     destination = wait(lambda: next((w for w in desk.state()['windows']
                                     if TITLE in w['title'] and w['visible'] and w['buffer']), None),
@@ -205,6 +223,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('chromium', type=Path)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--headless', action='store_true', help='run the desktop without a host display')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--bundled-browser', action='store_true',
                         help='exercise the bundled browser without a session executable override')
@@ -212,6 +231,8 @@ def main():
                         help='launch the active selection and verify it matches --installed-bundle')
     parser.add_argument('--report', type=Path, help='new directory for the structured result')
     args = parser.parse_args()
+    if args.headless and not args.remote_input:
+        parser.error('--headless requires --remote-input')
     if args.bundled_browser and not args.installed_bundle:
         parser.error('--bundled-browser requires --installed-bundle')
     if args.use_active_bundle and not args.bundled_browser:
@@ -236,6 +257,11 @@ def main():
         result['bundle']['selection'] = 'active' if args.use_active_bundle else 'explicit'
 
     def verify_active_core(session):
+        result['host_backend'] = session['host_backend']
+        if args.headless:
+            assert session['host_backend'] == 'headless' and session['display'] is None
+            assert session['xwayland_pid'] is None
+            assert Path(session['remote_exporter']['binary']).name == 'headless-capture'
         if args.use_active_bundle:
             executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
             expected = directory/'target'/manifest['profile']/'luma-compositor'
@@ -260,6 +286,8 @@ def main():
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
             flags = ('--profile', 'release', '--with-portal')
+            if args.headless:
+                flags += ('--headless',)
             if not args.bundled_browser:
                 (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+
                                                           ''.join(f'{mime}={DESKTOP_ID};\n' for mime in WEB_TYPES))
@@ -268,7 +296,7 @@ def main():
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             try:
-                with launch(run, home, profile, demo=False, remote=args.remote_input,
+                with launch(run, home, profile, demo=args.headless, remote=args.remote_input,
                             extra_args=flags) as (_, session):
                     verify_active_core(session)
                     with ControlClient(session['runtime']) as control:
@@ -276,6 +304,10 @@ def main():
                         try:
                             desktop = helpers['Desktop'](run, session, control, remote)
                             exercise(portal, desktop, profile, binary, url, record, zoom=zoom)
+                        except AssertionError:
+                            record_restart_failure(desktop, profile/'config/luma-chromium/SingletonLock',
+                                                   result.setdefault('launch_failure', {}))
+                            raise
                         finally:
                             if remote:
                                 remote.close(control)
@@ -290,6 +322,8 @@ def main():
                     assert zoom['exit_code'] == 0 and zoom['prefs_existed_after_stop'], zoom
                 reopened = base/'reopened'
                 reopen_flags = ('--profile', 'release')
+                if args.headless:
+                    reopen_flags += ('--headless',)
                 chosen_lock = None
                 if args.bundled_browser:
                     chosen_lock = install_explicit_default(profile, binary)

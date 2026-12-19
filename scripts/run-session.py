@@ -965,9 +965,17 @@ def launch_generation(parser, args, core_recovery=None):
             if args.with_ime:
                 browser_command.extend(("--enable-wayland-ime", "--wayland-text-input-version=3"))
             web_types = ("text/html", "x-scheme-handler/http", "x-scheme-handler/https")
-            browser_entry = install_fixture_entry(browser_catalog, "org.luma.Chromium.desktop", "Luma Chromium",
-                                                  browser_command, visible=True, icon="chromium",
-                                                  app_ids=("chromium", "chromium-browser", "org.chromium.Chromium"),
+            # Chrome and Chromium report different Wayland app IDs. Only
+            # recognize the installed Chrome binary and its distro launcher.
+            is_chrome = args.chromium_executable in (
+                Path('/opt/google/chrome/chrome').resolve(), Path('/opt/google/chrome/google-chrome').resolve())
+            browser_ids = (("google-chrome",) if is_chrome else
+                           ("chromium", "chromium-browser", "org.chromium.Chromium"))
+            browser_entry = install_fixture_entry(browser_catalog, "org.luma.Chromium.desktop",
+                                                  "Google Chrome" if is_chrome else "Luma Chromium",
+                                                  browser_command, visible=True,
+                                                  icon="google-chrome" if is_chrome else "chromium",
+                                                  app_ids=browser_ids,
                                                   keywords=("web browser", "浏览器"), try_exec=str(args.chromium_executable),
                                                   uri_argument=True, mime_types=web_types)
             # GIO uses MIME caches to discover fallback handlers for OpenURI.
