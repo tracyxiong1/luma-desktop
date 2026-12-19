@@ -5709,9 +5709,7 @@ ApplicationWindow {
                 // Continue the material below the window controls, alongside navigation.
                 anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : 0
                 Accessible.name: "Favorite folders and locations"
-                readonly property color tint: theme.tokens.colors.sidebar
-                color: chrome.materialActive && chrome.sidebarSize.width > 0
-                    ? Qt.rgba(tint.r, tint.g, tint.b, theme.tokens.material.sidebarTintAlpha) : tint
+                color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
                     ? theme.tokens.radius.large : 0
 

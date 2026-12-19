@@ -31,7 +31,29 @@ Rectangle {
     readonly property bool materialRequested: appearance.applicationBlur && !appearance.highContrast
         && !modalBlocked && targetWindow.visible && targetWindow.visibility === Window.Windowed
     readonly property real materialBottom: y + height
-    color: Qt.rgba(tint.r, tint.g, tint.b, materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
+    readonly property color headerFill: Qt.rgba(tint.r, tint.g, tint.b,
+        materialActive ? appearance.tokens.material.titleBarTintAlpha : 1)
+    readonly property color sidebarTint: appearance.tokens.colors.sidebar
+    readonly property color sidebarFill: Qt.rgba(sidebarTint.r, sidebarTint.g, sidebarTint.b,
+        materialActive ? appearance.tokens.material.sidebarTintAlpha : 1)
+    readonly property bool splitMaterial: materialActive && sidebarSize.width > 0
+    color: splitMaterial ? "transparent" : headerFill
+    // Paint each region once so the translucent sidebar continues behind the controls.
+    Rectangle {
+        visible: chrome.splitMaterial
+        width: chrome.sidebarSize.width
+        height: parent.height
+        topLeftRadius: chrome.radius
+        color: chrome.sidebarFill
+    }
+    Rectangle {
+        visible: chrome.splitMaterial
+        x: chrome.sidebarSize.width
+        width: Math.max(0, parent.width - x)
+        height: parent.height
+        topRightRadius: chrome.radius
+        color: chrome.headerFill
+    }
     radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.large : 0
     bottomLeftRadius: 0
     bottomRightRadius: 0

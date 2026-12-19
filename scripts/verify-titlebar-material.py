@@ -178,7 +178,10 @@ def main():
                 # The strip directly below the title belongs to the sidebar too.
                 top = [frame.getpixel((x + mid + dx, y + round(48 * scale))) for dx in (-60, -3, 3, 60)]
                 if gradient(pixels, reverse) and gradient(top, reverse):
-                    return pixels, frame.getpixel(body), frame.getpixel(corner), top
+                    # Compare empty strips across the title/sidebar boundary.
+                    cap = [frame.getpixel((x + mid + dx, y + round(39 * scale))) for dx in (-60, -3, 3, 60)]
+                    if all(abs(a-b) <= 2 for upper, lower in zip(cap, top) for a, b in zip(upper, lower)):
+                        return pixels, frame.getpixel(body), frame.getpixel(corner), top, cap
             return wait(painted, name)
 
         wallpaper(FILES, split=mid)

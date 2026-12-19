@@ -71,7 +71,9 @@ def exercise(desk, home, record, screenshot):
     if screenshot:
         desk.send('mousemove', 100, 100)
         if 'addressLabel' in wide:
+            previous_strip = None
             def ready_for_capture():
+                nonlocal previous_strip
                 shell = HELPERS.read(desk.run/'shell-state.json')
                 menu = shell.get('top_panel', {}).get('application_menu', {})
                 headers = menu.get('headers', [])
@@ -86,7 +88,19 @@ def exercise(desk, home, record, screenshot):
                     label = frame.crop((x+6, 4, x+round(header['width'])-6, round(header['height'])-4))
                     if sum(label.convert('L').histogram()[160:]) < 6:
                         return None
-                return frame
+                if 'vividSelection' in wide:
+                    window = desk.window(FILES)
+                    home_row = next(row['geometry'] for row in wide['visiblePlaces'] if row['index'] == 0)
+                    x = round(window['x'] - window['geometry_offset']['x'] + home_row['x'])
+                    y = round(window['y'] - window['geometry_offset']['y'] + home_row['y'])
+                    icon = frame.crop((x, y, x+28, y+round(home_row['height'])))
+                    colors = icon.convert('RGB').getcolors(icon.width * icon.height)
+                    if sum(count for count, (r, _, b) in colors if b-r > 75) < 8:
+                        return None
+                # A dismissed tooltip can still be visible in the last presented frame.
+                strip = frame.crop((0, frame.height-140, frame.width, frame.height-95)).tobytes()
+                previous, previous_strip = previous_strip, strip
+                return frame if previous == strip else None
             frame = wait(ready_for_capture, 'Files headers are painted and the launcher hint is gone')
             if 'vividSelection' in wide:
                 assert wide['vividSelection'] and wide['rowHeight'] == 26
@@ -211,8 +225,14 @@ def exercise(desk, home, record, screenshot):
             expanded = wait(two_tabs, 'two tabs and their commands fit after layout')
             assert expanded['chrome']['drag']['width'] >= 96
             click(expanded['closeTab'])
-            restored = wait(lambda: (ui := view())['singleToolbar'] and ui.get('reopenTab')
-                            and ui.get('iconSizeControl') and ui, 'one tab restores all view tools')
+            # A reparented picker reports the old navigation band's coordinates
+            # until Qt has laid out the single row again.
+            def restored_row():
+                ui = view()
+                if (ui['singleToolbar'] and ui.get('reopenTab') and ui.get('iconSizeControl')
+                        and ui['changeView']['x'] + ui['changeView']['width'] <= ui['reopenTab']['x']):
+                    return ui
+            restored = wait(restored_row, 'one tab restores all view tools before Reopen')
             controls = [restored[name] for name in (
                 'up', 'locationButton', 'refresh', 'nameFilterButton', 'sort', 'descending', 'hidden',
                 'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
