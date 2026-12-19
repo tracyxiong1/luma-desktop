@@ -432,6 +432,7 @@ class Appearance(QObject):
             temporary.write_text(json.dumps(dict(pid=os.getpid(), scheme=self._scheme, mode=self.mode,
                 light_at=self.lightTime, dark_at=self.darkTime, clock_active=self.clock.isActive(),
                 reduce_motion=self.reduceMotion, high_contrast=self.highContrast, accent=self.accent, revision=self.revision,
+                translucent_popups=self.translucentPopups,
                 token_sha256=self.digest, error=self._error, colors=self.tokens['colors'],
                 typography=self.typography_state,
                 palette={role: self.app.palette().color(getattr(QPalette.ColorRole, role)).name()

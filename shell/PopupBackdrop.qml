@@ -1,6 +1,7 @@
 import QtQuick
 
 Rectangle {
+    id: backdrop
     required property var appearance
     property bool desktopMenu: false
     readonly property bool glass: appearance.translucentPopups && !appearance.highContrast
@@ -10,12 +11,25 @@ Rectangle {
         ? appearance.tokens.material.desktopMenuTintAlpha : appearance.tokens.material.popupTintAlpha
     color: Qt.rgba(tint.r, tint.g, tint.b, glass ? tintAlpha : 1)
     border.color: glass ? "#38131a26" : appearance.tokens.colors.border
+    // Concentrate reflected light at the lip, keeping the middle transparent
+    // so the compositor's blurred scene still supplies the menu colour.
+    Gradient {
+        id: menuReflection
+        readonly property real span: Math.min(1, 88 / Math.max(1, backdrop.height - 2))
+        GradientStop { position: 0; color: appearance.scheme === "dark" ? "#32ffffff" : "#55ffffff" }
+        GradientStop { position: 0.08 * menuReflection.span; color: "#16ffffff" }
+        GradientStop { position: 0.48; color: "#08ffffff" }
+        GradientStop { position: 1 - 0.16 * menuReflection.span; color: "#00ffffff" }
+        GradientStop { position: 1 - 0.05 * menuReflection.span; color: "#120e1c32" }
+        GradientStop { position: 1; color: "#30ffffff" }
+    }
     Rectangle {
         visible: parent.glass
         anchors.fill: parent
         anchors.margins: 1
         radius: parent.radius - 1
         color: "transparent"
+        gradient: parent.desktopMenu && parent.glass ? menuReflection : null
         border.color: appearance.scheme === "dark" ? "#38ffffff" : "#99ffffff"
     }
 }

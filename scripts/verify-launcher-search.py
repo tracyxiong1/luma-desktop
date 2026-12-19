@@ -77,8 +77,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         colors = json.loads((ROOT/'ui/tokens.json').read_text())['highContrastColors' if contrast else 'colors']
         panel_rgb = tuple(bytes.fromhex(colors[scheme]['panel'][1:]))
         selected_rgb = tuple(bytes.fromhex(colors[scheme if contrast else 'light']['accent'][1:]))
+        from appearance_preferences import Preferences
         if contrast or dark:
-            from appearance_preferences import Preferences
             write_private_json(run/'config/luma/appearance.json', Preferences(mode=scheme, high_contrast=contrast).document())
             state = run/'appearance'/f"{desk.session['shell_pid']}.json"
             wait(lambda: (s := helpers.read(state)).get('scheme') == scheme and s.get('high_contrast') == contrast,
@@ -249,6 +249,29 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 image.save(run/'desktop-go-menu.png')
                 return True
             wait(painted_go, 'Go paints the Filesystem row')
+            preference = run/'config/luma/appearance.json'
+            state = run/'appearance'/f"{desk.session['shell_pid']}.json"
+            def popup_material(enabled):
+                write_private_json(preference, Preferences(mode=scheme, high_contrast=contrast,
+                                                          translucent_popups=enabled).document())
+                wait(lambda: helpers.read(state).get('translucent_popups', False) == enabled,
+                     'Shell applies popup transparency')
+            popup_material(True)
+            def reflected_go():
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                x, y = bounds['x']+204, bounds['y']
+                if image.getpixel((x, y+root_y))[:3] != selected_rgb:
+                    return False
+                lip, shoulder, body = [image.getpixel((x, y+dy))[:3] for dy in (3, 10, second_y)]
+                if contrast:
+                    if not lip == shoulder == body == panel_rgb:
+                        return False
+                elif not lip[0] > shoulder[0] >= body[0] or lip[0]-shoulder[0] < 5:
+                    return False
+                image.save(run/'desktop-go-material.png')
+                return True
+            wait(reflected_go, 'five-row Go keeps selection and reflects light only outside high contrast')
+            popup_material(False)
             if desk.remote:
                 desk.send('mousemove', bounds['x']+90, bounds['y']+root_y, 'click', 1)
             else:

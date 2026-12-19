@@ -179,6 +179,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     panel = frame.getpixel((x+208, y+45))[:3]
                     if (max(panel) < 100) != dark:
                         return False
+                    # Inside the rim, outside the selected row, the glass catches
+                    # light at the top and shades gently towards the lower edge.
+                    lip = frame.getpixel((x+208, y+3))[0]
+                    foot = frame.getpixel((x+208, y+bounds['height']-6))[0]
+                    rim = frame.getpixel((x+208, y+1))[0]
+                    if not panel[0]+6 <= lip < rim or foot >= panel[0]:
+                        return False
                     for center in (45, 71):
                         for left, right in ((13, 29), (36, 75)):
                             ink = frame.crop((x+left, y+center-8, x+right, y+center+8)).convert('L')
