@@ -2,13 +2,16 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-ColumnLayout {
+GridLayout {
+    columns: 4
+    uniformCellWidths: true
     id: content
     required property var bridge
     required property var menu
     required property string windowTarget
     property var targetInfo: ({available: false})
-    spacing: theme.tokens.space.md
+    columnSpacing: 4
+    rowSpacing: 2
     function refresh() { targetInfo = bridge.menuWindowInfo(windowTarget) }
     function focusEntry() {
         const first = actions.itemAt(0)
@@ -31,11 +34,14 @@ ColumnLayout {
             content.menu.actionError = accepted ? "" : (reason || "Window action did not finish.")
         }
     }
-    Label { text: "Window"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
     Label {
+        Layout.columnSpan: 4
         id: unavailable
         Layout.fillWidth: true
-        wrapMode: Text.Wrap
+        font.bold: true
+        elide: Text.ElideRight
+        leftPadding: 8
+        textFormat: Text.PlainText
         text: content.targetInfo.available ? content.targetInfo.window.title : "No selected window"
         Accessible.name: text
         onActiveFocusChanged: {
@@ -46,8 +52,13 @@ ColumnLayout {
         Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
     }
     Label {
+        Layout.columnSpan: 4
         Layout.fillWidth: true
         elide: Text.ElideRight
+        leftPadding: 8
+        textFormat: Text.PlainText
+        color: theme.tokens.colors.muted
+        font.pixelSize: theme.tokens.font.small
         readonly property var companion: content.targetInfo.companion
         visible: !!companion
         text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
@@ -73,13 +84,70 @@ ColumnLayout {
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
             property int confirmKey: 0
+            readonly property bool diagram: arranging || operation.startsWith("tile_")
+            Layout.columnSpan: diagram ? 1 : 4
             Layout.fillWidth: true
-            visible: operation === "move_to_other_display"
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: diagram ? 36 : 26
+            Layout.topMargin: operation === "tile_left" || arranging ? 3 : 0
+            visible: !content.targetInfo.available ? false : operation === "move_to_other_display"
                      ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
                      : arranging ? !!content.targetInfo.companion
                      : !(operation.startsWith("tile_") || operation === "untile")
                        || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
             text: modelData.label
+            ToolTip.visible: diagram && hovered && !content.menu.pointerGestureActive
+            ToolTip.delay: 500
+            ToolTip.text: text
+            readonly property color ink: !enabled ? colors.disabled : down ? colors.onAccent : colors.text
+            background: Rectangle {
+                radius: 6
+                color: action.down ? action.colors.accentPressed : action.hovered && action.enabled
+                    ? action.colors.selection : action.diagram ? action.colors.surface : "transparent"
+                border.width: action.diagram && theme.highContrast ? 1 : 0
+                border.color: action.colors.border
+            }
+            contentItem: Item {
+                Label {
+                    anchors.fill: parent
+                    visible: !action.diagram
+                    leftPadding: 4
+                    text: action.text
+                    color: action.ink
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
+                Rectangle {
+                    id: diagramFrame
+                    visible: action.diagram
+                    anchors.centerIn: parent
+                    width: 34
+                    height: 24
+                    radius: 4
+                    color: "transparent"
+                    border.color: action.ink
+                    readonly property var parts: action.operation.split("_").slice(1)
+                    Repeater {
+                        model: action.arranging ? 2 : action.diagram ? 1 : 0
+                        delegate: Rectangle {
+                            required property int index
+                            readonly property var sides: action.arranging
+                                ? [diagramFrame.parts[index]] : diagramFrame.parts
+                            x: sides.includes("right") ? 18 : 3
+                            y: sides.includes("bottom") ? 13 : 3
+                            width: sides.includes("left") || sides.includes("right") ? 13 : 28
+                            height: sides.includes("top") || sides.includes("bottom") ? 8 : 18
+                            radius: 2
+                            color: index === 1 ? "transparent" : action.enabled && !action.down
+                                ? action.colors.accent : action.ink
+                            border.width: index === 1 ? 1 : 0
+                            border.color: action.ink
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+            }
             Rectangle {
                 anchors.fill: parent
                 anchors.margins: 1
@@ -158,8 +226,10 @@ ColumnLayout {
         }
     }
     Label {
+        Layout.columnSpan: 4
         Layout.fillWidth: true
         wrapMode: Text.Wrap
+        visible: text.length > 0
         text: content.menu.actionError
         color: theme.tokens.colors.error
         Accessible.role: Accessible.AlertMessage

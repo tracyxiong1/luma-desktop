@@ -13,7 +13,7 @@ from desktop_catalog import read_entry
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('_a11y',ROOT/'scripts/verify-shell-accessibility.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-TILE_LABELS = {'left': 'Tile Left', 'right': 'Tile Right',
+TILE_LABELS = {'left': 'Tile Left', 'right': 'Tile Right', 'top': 'Tile Top', 'bottom': 'Tile Bottom',
                'top_left': 'Tile Top Left', 'top_right': 'Tile Top Right',
                'bottom_left': 'Tile Bottom Left', 'bottom_right': 'Tile Bottom Right'}
 
@@ -382,12 +382,25 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                                 'Fill':not minimized and not pending and not full and not(horizontal and vertical),
                                 'Restore from Fill':not minimized and not pending and not full and(horizontal or vertical),
                                 'Full Screen':not minimized and not pending and not full,
-                                'Exit Full Screen':not minimized and not pending and full}
+                                'Exit Full Screen':not minimized and not pending and full,
+                                'Center Window':not minimized and not pending and selected['can_center'],
+                                'Close Window':selected['can_close'] and not selected['restoring']}
                             if selected.get('can_tile'):
                                 tiling_ready=not minimized and not pending and not full
                                 expected.update({label: tiling_ready and not selected['tile_refusals'][slot]
                                                  and selected['tile'] != slot for slot, label in TILE_LABELS.items()})
                                 expected['Restore from Tile'] = tiling_ready and bool(selected['tile'])
+                            partners = [w for w in state()['windows'] if w['id'] != target and w.get('arrange_output')
+                                        and w['arrange_output'] == selected['arrange_output']
+                                        and w['workspace'] == selected['workspace']]
+                            if target != nid:
+                                assert partners and partners[-1]['id'] == nid
+                            if partners:
+                                companion = partners[-1]
+                                for first, second in [('left','right'), ('right','left'), ('top','bottom'), ('bottom','top')]:
+                                    expected[f'Arrange {first.title()} & {second.title()}'] = not (
+                                        selected['tile_refusals'][first] or companion['tile_refusals'][second]
+                                        or (selected['tile'], companion['tile']) == (first, second))
                             actual={row['name']:row['enabled']for row in menu_ui('bar')['actions']}
                             result.setdefault('bar_action_states',[]).append(dict(window=selected,expected=expected,actual=actual,ui=menu_ui('bar')))
                             assert actual==expected,(actual,expected,selected)

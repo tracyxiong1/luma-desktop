@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from capture import capture
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
@@ -129,6 +130,14 @@ def exercise(desk, client, record):
         def press():
             return SESSION['read'](desk.run / 'shell-state.json')['window_actions']['pending'] == 1
         wait(press, 'the original arrangement press is bound')
+        menu = SESSION['read'](desk.run / 'shell-state.json')['top_panel']['menu']
+        pairs = [row for row in menu['actions'] if row['name'].startswith('Arrange ')]
+        assert len(pairs) == 4 and all(row['visible'] for row in pairs), pairs
+        boxes = [row['geometry'] for row in pairs]
+        assert all(a['y'] == b['y'] and a['x'] + a['width'] <= b['x']
+                   for a, b in zip(boxes, boxes[1:])), boxes
+        capture(desk.session['display'], desk.session['xauthority'],
+                desk.run/'arrangement-menu.png', desk.session['host_window'])
         client.destroy(stale['x11_id'])
         wait(lambda: window(stale['id']) is None, 'the selected companion is withdrawn during the held key')
         ui = SESSION['read'](desk.run / 'shell-state.json')
@@ -174,7 +183,7 @@ def exercise(desk, client, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='window-arrangements-', dir=ROOT / '.local/verification'))
     print(target, flush=True)
@@ -184,7 +193,10 @@ def main():
     appearance = profile / 'config/luma/appearance.json'
     appearance.parent.mkdir(mode=0o700)
     write_private_json(appearance, dict(version=1, scheme='light', reduce_motion=True, tile_margins=True))
-    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    else:
+        product, manifest, launch = ROOT, None, SESSION['launch']
     result = dict(passed=False, remote_input=args.remote_input, bundle=manifest, builds=[], checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
@@ -200,7 +212,8 @@ def main():
                 exercise(desk, client, record)
             finally:
                 client.close()
-        assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
+        if args.installed_bundle:
+            assert SESSION['installed_launch'](*args.installed_bundle)[:2] == (product, manifest)
         result['passed'] = True
     finally:
         (target / 'result.json').write_text(json.dumps(result, indent=2) + '\n')

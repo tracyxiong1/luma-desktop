@@ -81,6 +81,7 @@ Popup {
     property bool navigationEnabled: false
     property bool alternatePage: false
     property Component alternateContent: null
+    readonly property real alternateHeight: (alternateLoader.item?.implicitHeight ?? 0) + topPadding + bottomPadding
     property string alternateTitle: "Window"
     readonly property string title: alternatePage ? alternateTitle : "Desktops"
     signal navigate(int direction)

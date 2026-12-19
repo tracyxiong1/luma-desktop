@@ -460,9 +460,10 @@ Window {
                     }
                     parent: desktopButton
                     explicitPosition: true
+                    readonly property Item anchorHeader: alternatePage ? windowButton : desktopButton
                     parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                        windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
-                    readonly property int heightLimit: Math.max(1, Math.min(480, panel.bridge.outputHeight - 48,
+                        anchorHeader.x + anchorHeader.parent.x)), panel.height)
+                    readonly property int heightLimit: Math.max(1, Math.min(480, alternatePage ? Math.ceil(alternateHeight) : 480, panel.bridge.outputHeight - 48,
                         panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                     height: heightLimit
                     function fitHeight() {
@@ -473,7 +474,10 @@ Window {
                             frame.height = heightLimit
                         Qt.callLater(revealFocus)
                     }
-                    onHeightLimitChanged: Qt.callLater(fitHeight)
+                    onHeightLimitChanged: {
+                        if (opened) panel.bridge.repositionPopup(barWorkspaceMenu, width, heightLimit)
+                        Qt.callLater(fitHeight)
+                    }
                     onDiagnosticsChanged: Qt.callLater(panel.record)
                     Connections {
                         target: barWorkspaceMenu.nativeMenuWindow
