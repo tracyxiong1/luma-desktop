@@ -8,13 +8,17 @@ Item {
     readonly property real fillFrom: targetWindow.header && targetWindow.header.materialActive
         ? targetWindow.header.materialBottom : 0
 
+    readonly property real inset: fillFrom > 0 ? targetWindow.header.sidebarSize.width : 0
+
     Item {
-        x: 0
+        // Files paints an opaque toolbar between the title and the sidebar.
+        x: backdrop.inset
         y: backdrop.fillFrom
-        width: backdrop.width
+        width: Math.max(0, backdrop.width - x)
         height: Math.max(0, backdrop.height - y)
         clip: y > 0
         Rectangle {
+            x: -backdrop.inset
             y: -backdrop.fillFrom
             width: backdrop.width
             height: backdrop.height

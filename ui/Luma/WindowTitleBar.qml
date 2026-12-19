@@ -25,6 +25,8 @@ Rectangle {
     implicitHeight: 44
     readonly property color tint: appearance.tokens.colors.header
     property bool materialActive: false
+    property size sidebarSize: Qt.size(0, 0)
+    onSidebarSizeChanged: Qt.callLater(updateMaterial)
     readonly property bool materialRequested: appearance.applicationBlur && !appearance.highContrast
         && !modalBlocked && targetWindow.visible && targetWindow.visibility === Window.Windowed
     readonly property real materialBottom: y + height
@@ -39,6 +41,8 @@ Rectangle {
         materialActive = appearance.updateWindowMaterial(targetWindow,
             Math.round(origin.x + content.x), Math.round(origin.y + content.y),
             Math.round(width), Math.round(height), Math.round(radius),
+            Math.round(sidebarSize.width), Math.round(targetWindow.height - sidebarSize.height),
+            Math.round(sidebarSize.height),
             materialRequested && width > 0 && height > 0)
     }
     Component.onCompleted: Qt.callLater(updateMaterial)

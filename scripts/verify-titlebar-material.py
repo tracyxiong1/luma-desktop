@@ -43,10 +43,11 @@ def main():
     header = tuple(bytes.fromhex(tokens['colors']['light']['header'][1:]))
     contrast = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
     dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
-    inputs = ['protocols/ext-background-effect-v1.xml', 'files/window_placement_client.c',
+    inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
-              'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs']
+              'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
+              'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.frag']
     protocol = ROOT/inputs[0]
     package = next((ROOT/'.local/cargo/registry/src').glob('*/wayland-protocols-0.32.13'))
     locked = package/'protocols/staging/ext-background-effect/ext-background-effect-v1.xml'
@@ -79,11 +80,11 @@ def main():
             x, y = w['x']-geometry['x'], w['y']-geometry['y']
             return tuple(round(value*scale) for value in (x, y, w['width'], w['height']))
 
-        def wallpaper(app, left=LEFT, right=RIGHT):
+        def wallpaper(app, left=LEFT, right=RIGHT, split=None):
             x, _, width, _ = bounds(app)
             info = output()
             image = Image.new('RGB', (info['physical_width'], info['physical_height']), left)
-            ImageDraw.Draw(image).rectangle((x+width//2, 0, image.width-1, image.height-1), fill=right)
+            ImageDraw.Draw(image).rectangle((x+(width//2 if split is None else split), 0, image.width-1, image.height-1), fill=right)
             file = target.with_suffix('.next')
             image.save(file, format='PNG')
             file.chmod(0o600)
@@ -105,6 +106,13 @@ def main():
             if reverse:
                 a, l, r, b = b, r, l, a
             return a < l < r < b and b-a > 30
+
+        def clear_corner(pixel, background):
+            # The compositor casts a black shadow under floating windows.
+            # The unpainted corner must retain the wallpaper chromaticity.
+            attenuation = max(pixel) / max(background)
+            return 0.6 <= attenuation <= 1 and all(
+                abs(c - b * attenuation) <= 2 for c, b in zip(pixel, background))
 
         def settings_ready():
             data = helpers.read(run/'display-settings.json').get('ui', {})
@@ -131,12 +139,12 @@ def main():
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
         body = (x+width-24, y+height-55)
-        assert before.getpixel((x+2, y+2)) == LEFT
+        assert clear_corner(before.getpixel((x+2, y+2)), LEFT), before.getpixel((x+2, y+2))
         wallpaper(SETTINGS, RIGHT, LEFT)
         samples('settings-flipped', SETTINGS, lambda p: gradient(p, True))
         after = shot('settings-after-wallpaper')
         assert after.getpixel(body) == before.getpixel(body)
-        assert after.getpixel((x+2, y+2)) == RIGHT
+        assert clear_corner(after.getpixel((x+2, y+2)), RIGHT), after.getpixel((x+2, y+2))
         record('Settings paints a blurred title bar, opaque body and unfiltered rounded corner',
                pixels=settings_pixels, body=after.getpixel(body))
 
@@ -155,6 +163,29 @@ def main():
         desk.open_app('Files', FILES)
         wallpaper(FILES)
         files_pixels = samples('files-blurred', FILES, gradient)
+        x, y, width, height = bounds(FILES)
+        scale = output()['scale']
+        mid = round(85 * scale)
+        row = y + height - round(80 * scale)
+        body = (x + round(194 * scale), row)
+        corner = (x + 2, y + height - 3)
+
+        def sidebar(reverse):
+            name = 'files-sidebar-flipped' if reverse else 'files-sidebar'
+            def painted():
+                frame = shot(name)
+                pixels = [frame.getpixel((x + mid + dx, row)) for dx in (-60, -3, 3, 60)]
+                if gradient(pixels, reverse):
+                    return pixels, frame.getpixel(body), frame.getpixel(corner)
+            return wait(painted, name)
+
+        wallpaper(FILES, split=mid)
+        first = sidebar(False)
+        wallpaper(FILES, RIGHT, LEFT, split=mid)
+        second = sidebar(True)
+        assert first[1] == second[1] and clear_corner(first[2], LEFT) and clear_corner(second[2], RIGHT), (first, second)
+        record('Files sidebar blurs a moving color boundary while the list stays opaque and the corner clear',
+               before=first, after=second)
         close(FILES)
         assert not desk.window(SETTINGS)
         record('an independently launched Files window negotiates blur on its own Wayland surface',

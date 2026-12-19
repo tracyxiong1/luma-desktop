@@ -34,7 +34,7 @@ class WindowMaterial(QObject):
             signatures = {
                 'connect': ((ctypes.c_void_p, CapabilityCallback), ctypes.c_void_p),
                 'create': ((ctypes.c_void_p, ctypes.c_void_p), ctypes.c_void_p),
-                'set': ((ctypes.c_void_p, ctypes.c_void_p, *([ctypes.c_int]*5)), ctypes.c_int),
+                'set_regions': ((ctypes.c_void_p, ctypes.c_void_p, *([ctypes.c_int]*8)), ctypes.c_int),
                 'release': ((ctypes.c_void_p,), None),
                 'disconnect': ((ctypes.c_void_p,), None),
             }
@@ -74,10 +74,10 @@ class WindowMaterial(QObject):
                 entry.effect = self._create(self.context, surface)
         if not entry.effect:
             return False
-        next_geometry = geometry if enabled else (0, 0, 0, 0, 0)
+        next_geometry = geometry if enabled else (0,) * 8
         if entry.geometry != next_geometry:
-            if not self._set(self.context, entry.effect, *next_geometry):
-                self._set(self.context, entry.effect, 0, 0, 0, 0, 0)
+            if not self._set_regions(self.context, entry.effect, *next_geometry):
+                self._set_regions(self.context, entry.effect, *((0,) * 8))
                 entry.geometry = None
                 return False
             entry.geometry = next_geometry

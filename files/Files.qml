@@ -83,6 +83,8 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
+        sidebarSize: unified && sidebar.parent === sidebarSlot
+            ? Qt.size(sidebarSlot.width, sidebarSlot.height) : Qt.size(0, 0)
         readonly property bool unified: taskToolbar.inlineActions
         displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
         Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
@@ -5394,7 +5396,9 @@ ApplicationWindow {
                     ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
                 Accessible.name: "Favorite folders and locations"
-                color: theme.tokens.colors.sidebar
+                readonly property color tint: theme.tokens.colors.sidebar
+                color: chrome.materialActive && chrome.sidebarSize.width > 0
+                    ? Qt.rgba(tint.r, tint.g, tint.b, theme.tokens.material.sidebarTintAlpha) : tint
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
                     ? theme.tokens.radius.large : 0
 

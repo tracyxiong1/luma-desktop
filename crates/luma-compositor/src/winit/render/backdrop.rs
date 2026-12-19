@@ -76,9 +76,38 @@ struct BackdropTarget {
 #[derive(Default)]
 pub(super) struct Backdrop {
     program: Option<GlesTexProgram>,
-    targets: HashMap<(Output, usize), BackdropTarget>,
+    targets: HashMap<(Output, usize, usize), BackdropTarget>,
     passes: BackdropFilters,
     unavailable: bool,
+}
+
+fn application_bands(shape: &BackdropShape) -> Option<Vec<BackdropShape>> {
+    if !matches!(shape.kind, BackdropKind::Application(_)) || shape.clips.len() < 2 {
+        return None;
+    }
+    let mut clips = shape.clips.clone();
+    clips.sort_unstable_by_key(|r| r.loc.y);
+    let mut bottom = clips[0].loc.y + clips[0].size.h;
+    let mut split = 0;
+    let mut gap = 0;
+    for (i, rect) in clips.iter().enumerate().skip(1) {
+        if rect.loc.y - bottom > gap {
+            gap = rect.loc.y - bottom;
+            split = i;
+        }
+        bottom = bottom.max(rect.loc.y + rect.size.h);
+    }
+    if split == 0 {
+        return None;
+    }
+    let lower = clips.split_off(split);
+    let band = |clips: Vec<Rectangle<i32, Physical>>| BackdropShape {
+        kind: shape.kind,
+        bounds: clips.iter().copied().reduce(Rectangle::merge).unwrap(),
+        clips,
+        corner_radius: 0,
+    };
+    Some(vec![band(clips), band(lower)])
 }
 
 impl Backdrop {
@@ -105,24 +134,38 @@ impl Backdrop {
         if self.unavailable {
             return None;
         }
-        let visible = shape.bounds.intersection(region)?;
+        // A title bar and a sidebar can enclose a large opaque document.
+        // Sample the two bands separately, sharing the original per-window
+        // pixel budget and application slot, but never the same texture.
+        let bands = application_bands(shape);
+        let shapes = bands
+            .as_deref()
+            .unwrap_or_else(|| std::slice::from_ref(shape));
         let radius = (BLUR_RADIUS * scale).ceil() as i32;
         let margin = Point::from((radius, radius));
-        let expanded = Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2);
-        let sample = expanded.intersection(region)?;
-        if matches!(shape.kind, BackdropKind::Application(_))
-            && i64::from(sample.size.w) * i64::from(sample.size.h) > MAX_APPLICATION_SAMPLE_PIXELS
-        {
-            return None;
-        }
-        match self.compose(renderer, above, below, (output, sample), shape, scale) {
-            Ok(layers) => Some(layers),
-            Err(error) => {
-                self.unavailable = true;
-                tracing::warn!(%error, "Backdrop sampling unavailable, using translucency");
-                None
+        let mut remaining = MAX_APPLICATION_SAMPLE_PIXELS;
+        let mut layers = Vec::new();
+        for (band, shape) in shapes.iter().enumerate() {
+            let visible = shape.bounds.intersection(region)?;
+            let expanded =
+                Rectangle::new(visible.loc - margin, visible.size + margin.to_size() * 2);
+            let sample = expanded.intersection(region)?;
+            if matches!(shape.kind, BackdropKind::Application(_)) {
+                remaining -= i64::from(sample.size.w) * i64::from(sample.size.h);
+                if remaining < 0 {
+                    return None;
+                }
+            }
+            match self.compose(renderer, above, below, (output, sample, band), shape, scale) {
+                Ok(part) => layers.extend(part),
+                Err(error) => {
+                    self.unavailable = true;
+                    tracing::warn!(%error, "Backdrop sampling unavailable, using translucency");
+                    return None;
+                }
             }
         }
+        Some(layers)
     }
 
     fn compose(
@@ -130,7 +173,7 @@ impl Backdrop {
         renderer: &mut GlesRenderer,
         above: &[CropRenderElement<DesktopElement>],
         below: &[CropRenderElement<DesktopElement>],
-        (output, sample): (&Output, Rectangle<i32, Physical>),
+        (output, sample, band): (&Output, Rectangle<i32, Physical>, usize),
         shape: &BackdropShape,
         scale: f64,
     ) -> Result<Vec<CropRenderElement<DesktopElement>>, String> {
@@ -151,7 +194,7 @@ impl Backdrop {
             );
         }
         let size = sample.size;
-        let key = (output.clone(), shape.kind.index());
+        let key = (output.clone(), shape.kind.index(), band);
         if self.targets.get(&key).is_none_or(|target| {
             // Layers already built for this frame still reference the old texture.
             target.used || target.source.size != size
@@ -355,5 +398,43 @@ impl FilteredBackdrop {
             None,
         ));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_and_sidebar_share_one_slot_without_sampling_the_document() {
+        let title = Rectangle::new((0, 0).into(), (940, 44).into());
+        let side = Rectangle::new((0, 88).into(), (170, 532).into());
+        let shape = BackdropShape {
+            kind: BackdropKind::Application(1),
+            bounds: title.merge(side),
+            clips: vec![side, title],
+            corner_radius: 0,
+        };
+        let bands = application_bands(&shape).unwrap();
+        assert_eq!(bands.len(), 2);
+        assert_eq!(bands[0].bounds, title);
+        assert_eq!(bands[1].bounds, side);
+        assert!(bands.iter().all(|b| b.kind.index() == shape.kind.index()));
+    }
+
+    #[test]
+    fn overlapping_vertical_spans_do_not_split_a_single_region() {
+        let body = Rectangle::new((0, 0).into(), (20, 100).into());
+        let shape = BackdropShape {
+            kind: BackdropKind::Application(0),
+            bounds: Rectangle::new((0, 0).into(), (80, 100).into()),
+            clips: vec![
+                body,
+                Rectangle::new((20, 0).into(), (60, 10).into()),
+                Rectangle::new((20, 90).into(), (60, 10).into()),
+            ],
+            corner_radius: 0,
+        };
+        assert!(application_bands(&shape).is_none());
     }
 }

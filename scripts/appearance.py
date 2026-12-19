@@ -176,14 +176,15 @@ class Appearance(QObject):
         surface = window.winId()
         return self._layout_request(int(native.display()), surface, choice) if surface else 0
 
-    @Slot(QObject, int, int, int, int, int, bool, result=bool)
-    def updateWindowMaterial(self, window, x, y, width, height, radius, requested):
+    @Slot(QObject, int, int, int, int, int, int, int, int, bool, result=bool)
+    def updateWindowMaterial(self, window, x, y, width, height, radius, side_width, side_y, side_height, requested):
         if self._window_material is None:
             if not requested:
                 return False
             self._window_material = WindowMaterial(self.app)
             self._window_material.changed.connect(self.windowMaterialChanged)
-        return self._window_material.update(window, (x, y, width, height, radius), requested)
+        geometry = (x, y, width, height, radius, side_width, side_y, side_height)
+        return self._window_material.update(window, geometry, requested)
 
     @Property(str, notify=changed)
     def accent(self):
