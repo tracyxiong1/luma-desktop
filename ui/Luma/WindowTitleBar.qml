@@ -8,6 +8,9 @@ Rectangle {
     required property var appearance
     property string caption: targetWindow.title
     property string displayCaption: caption
+    // A custom header can reserve both ends for interactive controls.
+    property real dragStart: controls.x + controls.width + 8
+    property real dragEnd: width - resizeHandles.corner
     property bool modalBlocked: false
     property bool canClose: true
     property bool canMinimize: true
@@ -418,10 +421,10 @@ Rectangle {
     }
     Item {
         id: dragZone
-        anchors.left: controls.right; anchors.leftMargin: 8
+        anchors.left: parent.left; anchors.leftMargin: chrome.dragStart
         anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
         anchors.topMargin: resizeHandles.edge
-        anchors.rightMargin: resizeHandles.corner
+        anchors.rightMargin: chrome.width - chrome.dragEnd
         enabled: !chrome.modalBlocked
         DragHandler {
             target: null; acceptedButtons: Qt.LeftButton

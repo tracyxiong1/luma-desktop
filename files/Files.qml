@@ -83,7 +83,10 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
-        displayCaption: browser.tabs[browser.activeTab]?.title || root.title
+        readonly property bool unified: taskToolbar.inlineActions
+        displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
+        Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
+        Binding on dragEnd { when: chrome.unified; value: tabToolbar.x + titleSpace.x + titleSpace.width }
         targetWindow: root
         appearance: theme
         height: root.shortBrowser ? 28 : implicitHeight
@@ -4498,10 +4501,21 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                     Keys.onEscapePressed: { browser.cancelAddress(); address.resetDraft(); listing.forceActiveFocus(); }
                 }
-                ToolButton { id: refresh; visible: !root.shortBrowser; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
+                ToolButton {
+                    id: refresh
+                    visible: !root.shortBrowser
+                    text: "↻"
+                    Accessible.name: "Refresh folder"
+                    onClicked: browser.refresh()
+                }
                 ToolbarSymbol {
                     glyph: root.nameFilterOpen ? "clear" : "search"
                     id: nameFilterButton
+                    // Keep the tab strip in the keyboard path when it moves into the header.
+                    Keys.onTabPressed: event => {
+                        event.accepted = chrome.unified && tabs.keyboardIndex >= 0
+                        if (event.accepted) tabs.focusTab(tabs.keyboardIndex)
+                    }
                     enabled: root.canChangeView
                     hoverEnabled: true
                     text: root.nameFilterOpen ? (root.shortBrowser ? "×" : qsTr("Clear Filter"))
@@ -4519,18 +4533,25 @@ ApplicationWindow {
         }
         Rectangle {
             Layout.fillWidth: true
-            visible: !root.shortBrowser
+            id: tabStrip
+            visible: !root.shortBrowser && !chrome.unified
             implicitHeight: root.compactHeight ? 32 : 40
             color: theme.tokens.colors.panel
             RowLayout {
                 id: tabToolbar
+                parent: chrome.unified ? chrome : tabStrip
                 anchors.fill: parent
-                anchors.leftMargin: 8
+                anchors.topMargin: chrome.unified ? 4 : 0
+                anchors.bottomMargin: anchors.topMargin
+                anchors.leftMargin: chrome.unified ? 86 : 8
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
-                    Layout.minimumWidth: taskToolbar.inlineActions ? 150 : 0
-                    Layout.fillWidth: true
+                    // Delegate widths are clipped to this viewport, so its size must
+                    // not depend on their combined contentWidth.
+                    Layout.preferredWidth: chrome.unified ? (tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220) : -1
+                    Layout.minimumWidth: chrome.unified ? 150 : 0
+                    Layout.fillWidth: !chrome.unified
                     Layout.fillHeight: true
                     contentWidth: tabRow.implicitWidth
                     contentHeight: height
@@ -4716,7 +4737,8 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.margins: 2
                                     radius: theme.tokens.radius.medium
-                                    color: tabButton.selected ? theme.tokens.colors.surface
+                                    color: chrome.unified && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
+                                        : tabButton.selected ? theme.tokens.colors.surface
                                         : tabButton.hovered ? theme.tokens.colors.sidebar : "transparent"
                                     border.width: tabButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
                                     border.color: tabButton.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
@@ -4736,6 +4758,10 @@ ApplicationWindow {
                                 Component.onCompleted: selectionEventsReady = true
                                 onClicked: tabs.activateTab(index)
                                 onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
+                                Keys.onBacktabPressed: event => {
+                                    event.accepted = chrome.unified
+                                    if (event.accepted) nameFilterButton.forceActiveFocus(Qt.BacktabFocusReason)
+                                }
                                 Keys.onLeftPressed: event => {
                                     if (event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
                                         tabs.moveFocused(tabButton, -1)
@@ -4761,6 +4787,8 @@ ApplicationWindow {
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
                                     text: tabButton.text
+                                    font.weight: chrome.unified && tabButton.selected ? Font.DemiBold : Font.Normal
+                                    verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
                                     color: theme.tokens.colors.text
                                     horizontalAlignment: Text.AlignHCenter
@@ -4822,6 +4850,12 @@ ApplicationWindow {
                             }
                         }
                     }
+                }
+                Item {
+                    id: titleSpace
+                    visible: chrome.unified
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 96
                 }
                 Item {
                     implicitWidth: reopenTabButton.implicitWidth
@@ -6887,7 +6921,7 @@ ApplicationWindow {
                 count: historyList.count, current: historyList.currentIndex, contentY: historyList.contentY,
                 rows: navigationChoices, viewport: box(historyList), filter: box(historyFilter),
                 query: historyFilter.text} : null,
-            compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
+            unifiedToolbar: chrome.unified, compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             fileActionsButton: box(actionsButton),
             compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),

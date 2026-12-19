@@ -44,13 +44,18 @@ def exercise(desk, home, record, screenshot):
     def action(name):
         invoke_file_action(name, view, click, key)
 
-    wide = wait(lambda: (ui := view()).get('fileActionsButton') and ui, 'the new Actions button is visible')
+    wide = wait(lambda: (ui := view()).get('fileActionsButton') and len(ui['visibleRows']) == 3 and ui, 'the new Actions button is visible')
     assert not wide['compactWidth']
     toolbar = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
     centers = [box['y'] + box['height']/2 for box in toolbar]
     assert max(centers) - min(centers) < 3
     assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(toolbar, toolbar[1:]))
     assert wide['listing']['y'] >= max(box['y'] + box['height'] for box in toolbar)
+    if wide.get('unifiedToolbar'):
+        drag = wide['chrome']['drag']
+        assert wide['tabs']['width'] >= 150 and wide['tabs']['x'] + wide['tabs']['width'] <= drag['x']
+        assert drag['width'] >= 96 and drag['x'] + drag['width'] <= toolbar[0]['x']
+        assert all(box['y'] + box['height'] <= wide['chrome']['close']['y'] + 32 for box in toolbar)
     record('New Folder, Actions, Undo, Queue and History share one row above the directory')
 
     if screenshot:

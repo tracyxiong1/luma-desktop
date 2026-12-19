@@ -100,7 +100,13 @@ def exercise(base, remote_input, report, record):
                 assert actor.request('focus', path=actor.node('Refresh folder')['path'])
                 wait(lambda: ui()['refresh']['focused'], 'refresh button focused before stepping into the tab strip')
                 desk.send('key', 'Tab')
+                wait(lambda: ui()['nameFilterButton']['focused'], 'name filter follows refresh')
+                desk.send('key', 'Tab')
                 wait(lambda: geometry(9, focused=True), 'last tab focused')
+                desk.send('key', 'shift+Tab')
+                wait(lambda: ui()['nameFilterButton']['focused'], 'backtab returns to the name filter')
+                desk.send('key', 'Tab')
+                wait(lambda: geometry(9, focused=True), 'return to the active tab')
                 desk.send('key', 'ctrl+shift+Left')
                 expect_state(folders[:8]+[folders[9], folders[8]], 8, initial)
                 assert actor.node(folders[9].name, 'page tab', focused=True)['path'] == node_by_name[folders[9].name]
