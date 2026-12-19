@@ -332,10 +332,21 @@ Rectangle {
                 }
             }
             Label {
+                id: accelerator
+                visible: entry === fullRow && entry.width >= 178
+                anchors.right: parent.right
+                anchors.rightMargin: 10
+                anchors.verticalCenter: parent.verticalCenter
+                text: "F11"
+                color: entry.hovered || entry.down ? entry.ink : chrome.appearance.tokens.colors.muted
+                font.pixelSize: chrome.appearance.tokens.font.small
+                Accessible.ignored: true
+            }
+            Label {
                 anchors.left: parent.left
                 anchors.leftMargin: 35
                 anchors.right: parent.right
-                anchors.rightMargin: 6
+                anchors.rightMargin: accelerator.visible ? accelerator.width + 18 : 6
                 anchors.verticalCenter: parent.verticalCenter
                 color: entry.ink
                 text: entry.text
@@ -359,24 +370,54 @@ Rectangle {
         focus: false
         modal: false
         closePolicy: Popup.CloseOnPressOutside
-        background: Rectangle {
-            radius: 12
-            color: chrome.appearance.tokens.colors.panel
-            border.color: chrome.appearance.tokens.colors.border
-            border.width: chrome.appearance.highContrast ? 2 : 1
+        background: Item {
+            // Keep the shadow inside the client surface on software renderers.
+            Repeater {
+                model: chrome.appearance.highContrast ? 0 : 9
+                delegate: Rectangle {
+                    required property int index
+                    anchors.fill: parent
+                    anchors.margins: -index - 1
+                    transform: Translate { y: 2 + index / 3 }
+                    radius: 15 + index
+                    color: "#071225"
+                    opacity: (10 - index) * 0.004
+                }
+            }
             Rectangle {
-                z: -1
                 anchors.fill: parent
-                anchors.margins: -1
-                anchors.bottomMargin: -3
                 radius: 14
-                color: "#19000000"
+                color: chrome.appearance.tokens.colors.panel
+                border.color: chrome.appearance.highContrast ? chrome.appearance.tokens.colors.border : "#310b1526"
+                border.width: chrome.appearance.highContrast ? 2 : 1
+                Rectangle {
+                    visible: !chrome.appearance.highContrast
+                    anchors.fill: parent
+                    anchors.margins: 1
+                    radius: 13
+                    color: "transparent"
+                    border.color: chrome.appearance.scheme === "dark" ? "#38ffffff" : "#b0ffffff"
+                }
             }
         }
         contentItem: Column {
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
             HoverHandler { id: layoutHover; margin: 5 }
+            Label {
+                id: moveHeading
+                visible: tileGrid.visible && chrome.targetWindow.height >= 224
+                width: parent.width
+                height: 22
+                leftPadding: 9
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("Move & Resize")
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: chrome.appearance.tokens.colors.muted
+                font.pixelSize: chrome.appearance.tokens.font.small
+                font.weight: Font.DemiBold
+            }
             Grid {
                 id: tileGrid
                 columns: 4
@@ -434,6 +475,18 @@ Rectangle {
                             }
                         }
                     }
+                }
+            }
+            Item {
+                visible: moveHeading.visible
+                width: parent.width
+                height: 7
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: parent.width - 16
+                    height: 1
+                    color: chrome.appearance.tokens.colors.text
+                    opacity: chrome.appearance.highContrast ? 1 : 0.16
                 }
             }
             LayoutAction {

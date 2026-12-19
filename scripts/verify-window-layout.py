@@ -259,6 +259,21 @@ def main():
             floating_actions = ['Fill work area', 'Enter fullscreen']
             open_layout(floating_actions)
             capture(session['display'], session['xauthority'], run/'green-layout.png', session['host_window'])
+            if not args.installed_bundle:
+                tile = chrome()['chrome']['tileActions'][0]
+                tx, ty = position(tile)
+                left = tx - round(tile['width']/2)
+                top = ty - round(tile['height']/2)
+                fx, fy = position(actions()[-1])
+                with Image.open(run/'green-layout.png') as frame:
+                    gray = frame.convert('L')
+                    heading = gray.crop((left+6, top-21, left+100, top-1))
+                    shortcut = gray.crop((fx+60, fy-9, fx+89, fy+9))
+                    assert sum(heading.histogram()[:170]) > 90
+                    assert sum(shortcut.histogram()[:170]) > 15
+                    # Compare the shadow to the same flat area of the editor.
+                    assert gray.getpixel((left-15, ty)) - gray.getpixel((left-8, ty)) > 10
+                record('Move & Resize heading, F11 shortcut and menu shadow are painted')
             ev('key', 'Escape')
             wait(lambda: not actions(), 'Escape dismisses the hover menu')
             ev('mousemove', *position(chrome()['chrome']['drag']))
