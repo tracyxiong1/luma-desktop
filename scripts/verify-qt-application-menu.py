@@ -89,7 +89,7 @@ def exercise(desk, record, xwayland, local_only, orca):
         if keyboard:
             desk.send('key', 'Super_L+F2')
             wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the menu bar gets focus')
-            desk.send('key', 'Left')
+            desk.send('key', 'Home')
             wait(lambda: panel().get('selected_menu') == 'application', 'App Menu is selected')
             desk.send('key', 'Down')
         else:
@@ -146,6 +146,19 @@ def exercise(desk, record, xwayland, local_only, orca):
         assert rows()[0].get('shortcut') == 'Ctrl+Shift+M', rows()[0]
         assert rows()[1]['children'][0].get('shortcut') == 'Ctrl+K, Ctrl+L', rows()[1]
 
+        if not orca and panel()['width'] >= 970:
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: panel()['desktop_focused'], 'menu bar receives keyboard focus')
+            desk.send('key', 'Home', 'Right')
+            wait(lambda: panel()['selected_menu'] == 'exported-0', 'first exported menu receives focus')
+            desk.send('key', 'Down')
+            page('Tools')
+            wait(lambda: not menu()['preparing'] and menu()['focused'], 'Qt Tools finishes preparation')
+            desk.send('key', 'Escape')
+            wait(lambda: not menu()['opened'] and panel()['native_focused'], 'return to menu bar')
+            desk.send('key', 'Escape')
+            wait(lambda: window(identity)['active'], 'return to Qt editor')
+            record('the direct keyboard header prepares and opens the Qt Tools submenu')
         checkpoint = orca.checkpoint() if orca else None
         open_menu(keyboard=bool(orca))
         if orca:

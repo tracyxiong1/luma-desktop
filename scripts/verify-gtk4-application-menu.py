@@ -159,7 +159,7 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
             desk.send('key', 'Super_L+F2')
             wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'),
                  'fresh panel focus has reached the Desktops header')
-            for _ in range(5):
+            for _ in range(7):
                 selected = panel().get('selected_menu')
                 if selected == 'application':
                     break

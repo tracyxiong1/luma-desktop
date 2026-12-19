@@ -249,7 +249,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
             desk.send('key', 'Super_L+F2')
             wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'panel keyboard entry')
         if panel().get('selected_menu') != 'application':
-            desk.send('key', 'Left')
+            desk.send('key', 'Home')
         wait(lambda: panel().get('selected_menu') == 'application', 'application menu button selected')
 
     def open_menu():
@@ -304,28 +304,50 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
     wait(lambda: (row := finish_action()) and row['enabled'], 'action enabled signal updates the menu')
     record('keyboard invokes the original typed GAction and the enabled state updates from the exporter')
 
-    pointer_open()
-    advanced()
+    if panel()['width'] >= 970:
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        tools = next(header for header in menu()['headers'] if header['label'] == 'Tools')
+        assert menu()['button']['x'] + menu()['button']['width'] <= tools['x']
+        assert tools['x'] + tools['width'] <= panel()['desktop_button']['x']
+        desk.click(bar, tools)
+        level(1, 'Tools')
+        wait(lambda: menu()['focused'] and menu()['selection'] == 0, 'Tools owns native focus')
+        wait(lambda: (bounds := desk.control.request('metrics').get('shell_popup_geometry'))
+             and bounds['x'] <= tools['x'] < bounds['x'] + bounds['width'] and bounds['height'] == 76, 'direct menu omits the duplicate heading')
+        capture(session['display'], session['xauthority'], desk.run/'tools-menu.png', session['host_window'])
+        desk.send('key', 'Down', 'Right')
+        level(2, 'Advanced')
+        record('the exported Tools header opens directly and retains nested navigation')
+    else:
+        pointer_open()
+        advanced()
     desk.send('key', 'Return')
     wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1'
                      for w in desk.state()['windows']), 'newly enabled action actually executes')
     record('the pointer opens the application menu and the newly enabled action can be selected')
 
-    pointer_open()
-    advanced()
-    desk.send('keydown', 'Return')
-    try:
-        assert menu()['opened']
-        activate_window(desk.control, desk.run, notes['id'], desk.send)
-    finally:
-        desk.send('keyup', 'Return')
-    wait(lambda: not menu().get('visible') and not menu().get('opened') and menu().get('window') == '',
-         'GTK actions withdraw as focus moves to an unsupported window')
-    assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1' for w in desk.state()['windows'])
-    record('switching windows while a submenu action is held withdraws the original popup and its actions')
+    for direct in ([False, True] if panel()['width'] >= 970 else [False]):
+        if direct:
+            desk.click(bar, next(header for header in menu()['headers'] if header['label'] == 'Tools'))
+            level(1, 'Tools')
+            desk.send('key', 'Down', 'Right')
+            level(2, 'Advanced')
+        else:
+            pointer_open()
+            advanced()
+        desk.send('keydown', 'Return')
+        try:
+            assert menu()['opened']
+            activate_window(desk.control, desk.run, notes['id'], desk.send)
+        finally:
+            desk.send('keyup', 'Return')
+        wait(lambda: not menu().get('visible') and not menu().get('opened') and menu().get('window') == '',
+             'GTK actions withdraw as focus moves to an unsupported window')
+        assert any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 1' for w in desk.state()['windows'])
+        record('switching windows revokes the held action from '+('Tools' if direct else 'the application menu'))
 
-    activate_window(desk.control, desk.run, window['id'], desk.send)
-    wait(finish_action, 'the GTK window advertises its menu again')
+        activate_window(desk.control, desk.run, window['id'], desk.send)
+        wait(finish_action, 'the GTK window advertises its menu again')
 
     pointer_open()
     advanced()

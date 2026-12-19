@@ -31,6 +31,7 @@ Popup {
         return {rows: rows, title: title, available: true}
     }
     readonly property int depth: path.length
+    readonly property bool showParent: depth > (directRoot ? 1 : 0)
     readonly property int rowCount: page.rows.length
     readonly property int rowHeight: 32
     readonly property int selection: list.currentIndex
@@ -39,7 +40,7 @@ Popup {
     focus: true
     readonly property int widthLimit: Math.max(1, Math.min(350, bridge.outputWidth - 24))
     readonly property real heightLimit: Math.max(1, Math.min(
-        rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
+        rowCount * rowHeight + (showParent ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
         330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
     readonly property var nativeMenuWindow: contentItem.Window.window
     width: widthLimit
@@ -50,7 +51,10 @@ Popup {
     // A wider output can leave the application header and its popup fixed.
     // Revoke held actions even when none of the popup bounds changed.
     readonly property int outputWidth: bridge.outputWidth
-    onOutputWidthChanged: layoutRevision += 1
+    onOutputWidthChanged: {
+        layoutRevision += 1
+        if (directRoot && visible) close()
+    }
     onParentPositionChanged: layoutChanged()
     onWidthLimitChanged: layoutChanged()
     onHeightLimitChanged: layoutChanged()
@@ -85,13 +89,29 @@ Popup {
     function revealSelection() {
         if (opened && list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
     }
-    function openPair(press, release) {
+    property var directRoot: null
+    function enterRoot() {
+        if (!directRoot) { focusFirst(); return }
+        const index = directRoot.menuId === undefined ? directRoot.index
+            : source.entries.findIndex(row => row.menu_id === directRoot.menuId)
+        const row = source.entries[index]
+        if (directRoot.window !== source.window || row?.kind !== "submenu"
+                || row.label !== directRoot.label || !isSelectable(row)) {
+            close()
+            return
+        }
+        openSubmenu(index)
+    }
+    function openPair(press, release, root = null) {
+        directRoot = root
         if (bridge.beginPopupInput(menu, 0, press, release)) open()
     }
-    function openKey() {
+    function openKey(root = null) {
+        directRoot = root
         if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open()
     }
-    function openAccessible() {
+    function openAccessible(root = null) {
+        directRoot = root
         if (bridge.beginPopupAccessible(menu)) open()
     }
     function isSelectable(row) {
@@ -189,6 +209,7 @@ Popup {
         else beginPreparation(index, menuId)
     }
     function back() {
+        if (directRoot && depth <= 1) { close(); return }
         if (preparing) {
             pending = null
             return
@@ -207,7 +228,7 @@ Popup {
     onOpened: {
         Qt.callLater(reposition)
         beginPreparation(-1, 0)
-        focusFirst()
+        if (!preparing || !directRoot) enterRoot()
     }
     onPathChanged: clearLabelPrefix()
     onClosed: {
@@ -235,7 +256,7 @@ Popup {
                         && menu.bridge.windowMenuFocused(menu)) {
                     menu.originalTopology = menu.source.topology
                     if (requested.index >= 0) menu.visit(requested.index, requested.menuId)
-                    else Qt.callLater(menu.focusFirst)
+                    else menu.enterRoot()
                     return
                 }
             }
@@ -251,7 +272,7 @@ Popup {
     contentItem: ColumnLayout {
         spacing: theme.tokens.space.xs
         RowLayout {
-            visible: menu.depth > 0
+            visible: menu.showParent
             Layout.preferredHeight: 32
             ToolButton {
                 text: "‹"

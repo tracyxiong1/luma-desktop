@@ -120,14 +120,33 @@ Window {
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd MMM d  HH:mm") }
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
+    // Keep the delegates stable while the exporter refreshes action states.
+    readonly property var exportedRoots: bridge.gtkMenu.entries
+        .map((row, index) => ({row, index})).filter(entry => entry.row.kind === "submenu" && entry.row.label)
+    readonly property int rootLimit: appMenuButton.namedHeader && !statusLabel.reportingStartup
+        ? Math.min(5, Math.max(0, Math.floor((width - 860) / 110))) : 0
+    function headerAt(index) {
+        return index < 6 ? menuHeaders[index] : exportedButtons.itemAt(index - 6)
+    }
+    function rootGeometry() {
+        const visible = []
+        for (let i = 0; i < exportedButtons.count; ++i) {
+            const button = exportedButtons.itemAt(i)
+            if (!button?.visible) continue
+            const pos = button.mapToItem(panel.contentItem, 0, 0)
+            visible.push({label: button.text, x: pos.x, y: pos.y, width: button.width, height: button.height})
+        }
+        return visible
+    }
     property int selectedMenu: 0
     function focusHeader(index, reason) {
         selectedMenu = index
-        menuHeaders[index].forceActiveFocus(reason)
+        headerAt(index).forceActiveFocus(reason)
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [4, 0, 1, 5, 2, 3].filter(i => menuHeaders[i].visible)
+        const order = desktopMenuOpen ? [0, 1] : [4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
+            .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
             selectedMenu = next
@@ -185,8 +204,8 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
-            application_menu: {visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
+            selected_menu: selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu?.depth ?? 0, title: appMenu?.page.title ?? "",
@@ -403,7 +422,7 @@ Window {
             }
             background: Rectangle {
                 radius: theme.tokens.radius.small
-                color: appMenuButton.down || appMenuButton.visualFocus || panel.appMenu?.visible
+                color: appMenuButton.down || appMenuButton.visualFocus || (panel.appMenu?.visible && !panel.appMenu.directRoot)
                     ? panel.selectedTint : appMenuButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Accessible.name: qsTr("Application Menu")
@@ -453,6 +472,63 @@ Window {
                         onSelectionChanged: Qt.callLater(panel.record)
                     }
                 }
+            }
+        }
+        Repeater {
+            id: exportedButtons
+            model: 5
+            delegate: MenuHeader {
+                id: rootButton
+                required property int index
+                readonly property var entry: panel.exportedRoots[index]
+                visible: index < panel.rootLimit && !!entry
+                enabled: visible && entry?.row.enabled !== false
+                text: entry?.row.label ?? ""
+                Accessible.name: text
+                Layout.maximumWidth: 100
+                contentItem: Text {
+                    text: rootButton.text
+                    font: rootButton.font
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    color: rootButton.enabled ? panel.foreground : theme.tokens.colors.disabled
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: theme.tokens.radius.small
+                    color: rootButton.down || rootButton.visualFocus
+                        || (panel.appMenu?.visible && panel.appMenu.directRoot?.index === rootButton.entry?.index)
+                        ? panel.selectedTint : rootButton.hovered ? panel.hoverTint : "transparent"
+                }
+                PopupTrigger { id: rootPress; bridge: panel.bridge }
+                function target() {
+                    return {index: entry.index, label: text, menuId: entry.row.menu_id,
+                            window: panel.bridge.gtkMenu.window}
+                }
+                onPressed: { panel.selectedMenu = 6 + index; rootPress.begin() }
+                onClicked: {
+                    const press = rootPress.take()
+                    if (press) appMenuButton.ensurePopup().openPair(press, panel.bridge.capturePopupInput(), target())
+                }
+                onCanceled: rootPress.cancel()
+                onEntryChanged: { rootPress.cancel(); Qt.callLater(panel.record) }
+                onEnabledChanged: {
+                    if (!enabled) {
+                        rootPress.cancel()
+                        if (panel.selectedMenu === 6 + index && panel.bridge.panelRootFocused(panel))
+                            panel.focusHeader(appMenuButton.visible ? 4 : 3, Qt.BacktabFocusReason)
+                    }
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus) panel.selectedMenu = 6 + index
+                    else rootPress.cancel()
+                }
+                Keys.onLeftPressed: panel.selectMenu(-1)
+                Keys.onRightPressed: panel.selectMenu(1)
+                Keys.onTabPressed: panel.selectMenu(1)
+                Keys.onBacktabPressed: panel.selectMenu(-1)
+                onOpenFromKeyboard: appMenuButton.ensurePopup().openKey(target())
+                Accessible.onPressAction: if (enabled) appMenuButton.ensurePopup().openAccessible(target())
             }
         }
         MenuHeader {
