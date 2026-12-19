@@ -78,6 +78,14 @@ def exercise(desk, home, record, screenshot):
     name_order = (folder, alpha, beta, gamma)
     ready(0, False, name_order)
     headings = wait(lambda: columns() if len(columns()) == 4 else None, 'all four sort headings are laid out')
+    wide = view()
+    area = wide['listing']
+    assert area['height'] >= 10 * wide['rowHeight'], area
+    assert wide['address']['x'] + wide['address']['width'] <= wide['sort']['x']
+    assert abs(wide['sort']['y'] - wide['address']['y']) <= 2
+    assert wide['crumbs'] and all(crumb['geometry']['y'] >= area['y'] + area['height']
+                                  for crumb in wide['crumbs'])
+    record('wide Files combines address and view tools, fits ten rows and keeps the path below the list')
     assert [item['field'] for item in headings] == [0, 3, 2, 1]
     assert [item['mark'] for item in headings] == ['↑', '', '', '']
     cells = wait(lambda: next((row['detailCells'] for row in view()['visibleRows']

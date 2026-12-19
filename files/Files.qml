@@ -7,6 +7,53 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
+
+    component PlaceSymbol: Canvas {
+        required property string location
+        required property color ink
+        width: 17
+        height: 17
+        Accessible.ignored: true
+        onInkChanged: requestPaint()
+        onLocationChanged: requestPaint()
+        onPaint: {
+            const p = getContext("2d")
+            p.reset()
+            p.strokeStyle = ink
+            p.lineWidth = 1.4
+            p.lineCap = "round"
+            p.lineJoin = "round"
+            p.beginPath()
+            switch (location) {
+            case "Home":
+                p.moveTo(1, 8); p.lineTo(8.5, 1.5); p.lineTo(16, 8)
+                p.moveTo(3, 7); p.lineTo(3, 15); p.lineTo(7, 15)
+                p.lineTo(7, 10); p.lineTo(10, 10); p.lineTo(10, 15)
+                p.lineTo(14, 15); p.lineTo(14, 7)
+                break
+            case "Desktop":
+                p.roundedRect(1, 2.5, 15, 10, 1.5, 1.5)
+                p.moveTo(8.5, 13); p.lineTo(8.5, 15)
+                p.moveTo(5, 15); p.lineTo(12, 15)
+                break
+            case "Documents":
+                p.moveTo(3.5, 1.5); p.lineTo(10, 1.5); p.lineTo(14, 5.5)
+                p.lineTo(14, 15.5); p.lineTo(3.5, 15.5); p.closePath()
+                p.moveTo(10, 2); p.lineTo(10, 5.5); p.lineTo(13.5, 5.5)
+                break
+            case "Downloads":
+                p.arc(8.5, 8.5, 7, 0, 2 * Math.PI)
+                p.moveTo(8.5, 4); p.lineTo(8.5, 12)
+                p.moveTo(5.5, 9); p.lineTo(8.5, 12); p.lineTo(11.5, 9)
+                break
+            default:
+                p.roundedRect(1.5, 3, 14, 11, 2, 2)
+                p.moveTo(2, 9); p.lineTo(15, 9)
+                p.moveTo(11, 11.5); p.lineTo(13, 11.5)
+            }
+            p.stroke()
+        }
+    }
     palette: Luma.ControlPalette { appearance: theme }
     visible: false
     width: 940
@@ -4356,6 +4403,12 @@ ApplicationWindow {
                     Accessible.name: root.nameFilterOpen ? qsTr("Clear name filter") : qsTr("Filter folder names")
                     onClicked: root.nameFilterOpen ? root.closeNameFilter(true) : root.openNameFilter()
                 }
+                Item {
+                    id: viewToolsSlot
+                    visible: viewTools.inlineTools
+                    implicitWidth: viewTools.implicitWidth
+                    implicitHeight: viewTools.implicitHeight
+                }
             }
         }
         Rectangle {
@@ -5116,6 +5169,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Label {
                             Layout.fillWidth: true
+                            font.pixelSize: theme.tokens.font.caption
+                            font.weight: Font.DemiBold
                             text: favoriteList.count ? "Favorites" : "Locations"
                             color: theme.tokens.colors.muted
                             padding: 8
@@ -5534,6 +5589,13 @@ ApplicationWindow {
                             Keys.onReturnPressed: clicked()
                             onClicked: { browser.place(index); root.returnFromPlaces(); }
                             contentItem: Label {
+                                leftPadding: root.compactWidth || width < 120 ? 0 : 24
+                                PlaceSymbol {
+                                    visible: parent.leftPadding > 0
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    location: placeRow.modelData.label
+                                    ink: placeRow.enabled ? theme.tokens.colors.accent : theme.tokens.colors.disabled
+                                }
                                 text: placeRow.text
                                 textFormat: Text.PlainText
                                 color: placeRow.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
@@ -5563,125 +5625,19 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
-                Flickable {
-                    id: breadcrumbs
+                Item {
+                    id: separateViewToolsSlot
                     Layout.fillWidth: true
-                    visible: !root.shortBrowser
-                    implicitHeight: 32
-                    contentWidth: trail.implicitWidth
-                    readonly property real endX: Math.max(0, contentWidth - width)
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
-                    function scrollTo(x) {
-                        cancelFlick()
-                        contentX = Math.max(0, Math.min(x, endX))
-                    }
-                    function reveal(button) {
-                        const right = button.x + button.width
-                        const nextX = button.x < contentX ? button.x : Math.max(contentX, right - width)
-                        if (nextX !== contentX)
-                            scrollTo(nextX)
-                    }
-                    function updateViewport() {
-                        const focused = root.activeFocusItem
-                        if (focused && focused.parent === trail)
-                            reveal(focused)
-                        else
-                            scrollTo(endX)
-                    }
-                    onContentWidthChanged: Qt.callLater(updateViewport)
-                    onWidthChanged: Qt.callLater(updateViewport)
-                    Connections {
-                        target: browser
-                        function onPathChanged() { Qt.callLater(breadcrumbs.updateViewport) }
-                    }
-                    WheelHandler {
-                        target: null
-                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                        onWheel: event => {
-                            if (!breadcrumbs.endX || event.pixelDelta.x || event.angleDelta.x) {
-                                event.accepted = false
-                                return
-                            }
-                            const delta = event.pixelDelta.y
-                                || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * breadcrumbs.height
-                            if (delta)
-                                breadcrumbs.scrollTo(breadcrumbs.contentX - delta)
-                            else
-                                event.accepted = false
-                        }
-                    }
-                    Row {
-                        id: trail
-                        Repeater {
-                            model: browser.crumbModel
-                            ToolButton {
-                                id: crumbButton
-                                objectName: "crumb-" + crumbEntry.depth
-                                required property var crumbEntry
-                                property bool pathChangedDuringPress: false
-                                readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
-                                text: crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
-                                width: Math.min(implicitWidth, breadcrumbs.width)
-                                Accessible.name: "Go to " + text
-                                onActiveFocusChanged: {
-                                    if (activeFocus && focusReason !== Qt.MouseFocusReason)
-                                        breadcrumbs.reveal(crumbButton)
-                                }
-                                Connections {
-                                    target: browser
-                                    enabled: crumbButton.pressed
-                                    function onPathChanged() { crumbButton.pathChangedDuringPress = true }
-                                }
-                                onPressed: pathChangedDuringPress = false
-                                onCanceled: pathChangedDuringPress = false
-                                onClicked: {
-                                    if (!pathChangedDuringPress) {
-                                        Qt.callLater(root.focusFiles)
-                                        browser.crumb(crumbEntry.depth)
-                                    }
-                                    pathChangedDuringPress = false
-                                }
-                                contentItem: Label {
-                                    text: crumbButton.text
-                                    textFormat: Text.PlainText
-                                    color: theme.tokens.colors.text
-                                    horizontalAlignment: Text.AlignHCenter
-                                    elide: Text.ElideRight
-                                }
-                                Rectangle {
-                                    anchors.fill: parent
-                                    color: "transparent"
-                                    border.color: theme.tokens.colors.focus
-                                    border.width: 2
-                                    radius: 3
-                                    visible: crumbButton.dropMode.length > 0
-                                }
-                                Label {
-                                    anchors.right: parent.right
-                                    anchors.bottom: parent.bottom
-                                    anchors.margins: 3
-                                    visible: crumbButton.dropMode === "move"
-                                    text: "Move"
-                                    font.pixelSize: theme.tokens.font.caption
-                                    color: theme.tokens.colors.text
-                                    background: Rectangle { color: theme.tokens.colors.surface }
-                                }
-                                FileDropArea {
-                                    id: crumbDrop
-                                    anchors.fill: parent
-                                    destinationKind: "breadcrumb"
-                                    destinationIndex: crumbButton.crumbEntry.depth
-                                }
-                            }
-                        }
-                    }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: !root.shortBrowser
+                    visible: !root.shortBrowser && !viewTools.inlineTools
                     Layout.leftMargin: 8
                     Layout.rightMargin: 8
+                    implicitHeight: viewTools.implicitHeight
+                }
+                RowLayout {
+                    id: viewTools
+                    readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + 460
+                    parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
+                    anchors.fill: parent
                     Label { text: "Sort"; color: theme.tokens.colors.muted }
                     ComboBox { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
                     ToolButton { id: descending; text: "↓"; checkable: true; checked: browser.descending; Accessible.name: "Descending order"; onClicked: browser.setDescending(checked) }
@@ -5798,7 +5754,7 @@ ApplicationWindow {
                     readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
                     readonly property int columnPadding: 8
                     readonly property int columnGap: 10
-                    readonly property int listIconWidth: root.shortBrowser ? 18 : 25
+                    readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 20 : 25
                     readonly property int kindColumnWidth: 142
                     readonly property int modifiedColumnWidth: 154
                     readonly property int sizeColumnWidth: 82
@@ -5813,7 +5769,7 @@ ApplicationWindow {
                     readonly property int columnCount: iconView
                         ? Math.max(1, Math.floor(width / iconMetrics.columnWidth)) : 1
                     readonly property int rowHeight: iconView
-                        ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : 48)
+                        ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : detailedColumns ? 34 : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
                     cellHeight: rowHeight
                     readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
@@ -6129,6 +6085,8 @@ ApplicationWindow {
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
                         width: listing.cellWidth - listing.tileGutter
                         height: listing.rowHeight - listing.tileGutter
+                        Binding on topPadding { when: listing.detailedColumns; value: 1 }
+                        Binding on bottomPadding { when: listing.detailedColumns; value: 1 }
                         Binding on leftPadding { when: listing.detailedColumns; value: listing.columnPadding }
                         Binding on rightPadding { when: listing.detailedColumns; value: listing.columnPadding }
                         highlighted: marquee.preview(index, entryInfo.selected)
@@ -6201,10 +6159,16 @@ ApplicationWindow {
                             onCanceled: { activationHandle = ""; doubleActivation = false; fileOpener.cancelDefault(); }
                         }
                         background: Rectangle {
-                            color: row.highlighted ? theme.tokens.colors.selection : (row.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                            anchors.fill: parent
+                            anchors.leftMargin: listing.detailedColumns ? 3 : 0
+                            anchors.rightMargin: anchors.leftMargin
+                            color: row.highlighted ? theme.tokens.colors.selection
+                                : row.hovered ? theme.tokens.colors.sidebar
+                                : !listing.detailedColumns || theme.highContrast ? "transparent"
+                                : row.index % 2 ? theme.tokens.colors.window : theme.tokens.colors.surface
                             border.width: row.dropTarget || row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
                             border.color: theme.tokens.colors.focus
-                            radius: listing.iconView ? 8 : 0
+                            radius: listing.iconView ? 8 : listing.detailedColumns ? 6 : 0
                         }
                         contentItem: GridLayout {
                             id: rowColumns
@@ -6217,7 +6181,7 @@ ApplicationWindow {
                                 Layout.alignment: listing.iconView ? Qt.AlignHCenter : Qt.AlignVCenter
                                 Layout.preferredWidth: listing.iconView ? listing.iconWidth : listing.listIconWidth
                                 Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
-                                                                        : (root.shortBrowser ? 20 : 29)
+                                                                        : (root.shortBrowser ? 20 : listing.detailedColumns ? 22 : 29)
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
@@ -6343,10 +6307,143 @@ ApplicationWindow {
                         color: theme.tokens.colors.muted
                     }
                 }
+                Flickable {
+                    id: breadcrumbs
+                    Layout.fillWidth: true
+                    visible: !root.shortBrowser
+                    implicitHeight: 30
+                    Rectangle {
+                        parent: breadcrumbs
+                        width: parent.width
+                        height: 1
+                        color: theme.tokens.colors.border
+                        opacity: theme.highContrast ? 1 : 0.55
+                    }
+                    contentWidth: trail.implicitWidth
+                    readonly property real endX: Math.max(0, contentWidth - width)
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    function scrollTo(x) {
+                        cancelFlick()
+                        contentX = Math.max(0, Math.min(x, endX))
+                    }
+                    function reveal(button) {
+                        const right = button.x + button.width
+                        const nextX = button.x < contentX ? button.x : Math.max(contentX, right - width)
+                        if (nextX !== contentX)
+                            scrollTo(nextX)
+                    }
+                    function updateViewport() {
+                        const focused = root.activeFocusItem
+                        if (focused && focused.parent === trail)
+                            reveal(focused)
+                        else
+                            scrollTo(endX)
+                    }
+                    onContentWidthChanged: Qt.callLater(updateViewport)
+                    onWidthChanged: Qt.callLater(updateViewport)
+                    Connections {
+                        target: browser
+                        function onPathChanged() { Qt.callLater(breadcrumbs.updateViewport) }
+                    }
+                    WheelHandler {
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            if (!breadcrumbs.endX || event.pixelDelta.x || event.angleDelta.x) {
+                                event.accepted = false
+                                return
+                            }
+                            const delta = event.pixelDelta.y
+                                || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * breadcrumbs.height
+                            if (delta)
+                                breadcrumbs.scrollTo(breadcrumbs.contentX - delta)
+                            else
+                                event.accepted = false
+                        }
+                    }
+                    Row {
+                        id: trail
+                        Repeater {
+                            model: browser.crumbModel
+                            ToolButton {
+                                id: crumbButton
+                                objectName: "crumb-" + crumbEntry.depth
+                                required property var crumbEntry
+                                property bool pathChangedDuringPress: false
+                                readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
+                                text: crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
+                                leftPadding: crumbEntry.depth ? 16 : 8
+                                width: Math.min(implicitWidth, breadcrumbs.width)
+                                Label {
+                                    visible: crumbButton.crumbEntry.depth > 0
+                                    anchors.left: parent.left
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "›"
+                                    font.pixelSize: 16
+                                    color: theme.tokens.colors.muted
+                                    Accessible.ignored: true
+                                }
+                                Accessible.name: "Go to " + text
+                                onActiveFocusChanged: {
+                                    if (activeFocus && focusReason !== Qt.MouseFocusReason)
+                                        breadcrumbs.reveal(crumbButton)
+                                }
+                                Connections {
+                                    target: browser
+                                    enabled: crumbButton.pressed
+                                    function onPathChanged() { crumbButton.pathChangedDuringPress = true }
+                                }
+                                onPressed: pathChangedDuringPress = false
+                                onCanceled: pathChangedDuringPress = false
+                                onClicked: {
+                                    if (!pathChangedDuringPress) {
+                                        Qt.callLater(root.focusFiles)
+                                        browser.crumb(crumbEntry.depth)
+                                    }
+                                    pathChangedDuringPress = false
+                                }
+                                contentItem: Label {
+                                    text: crumbButton.text
+                                    textFormat: Text.PlainText
+                                    color: theme.tokens.colors.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    color: "transparent"
+                                    border.color: theme.tokens.colors.focus
+                                    border.width: 2
+                                    radius: 3
+                                    visible: crumbButton.dropMode.length > 0
+                                }
+                                Label {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 3
+                                    visible: crumbButton.dropMode === "move"
+                                    text: "Move"
+                                    font.pixelSize: theme.tokens.font.caption
+                                    color: theme.tokens.colors.text
+                                    background: Rectangle { color: theme.tokens.colors.surface }
+                                }
+                                FileDropArea {
+                                    id: crumbDrop
+                                    anchors.fill: parent
+                                    destinationKind: "breadcrumb"
+                                    destinationIndex: crumbButton.crumbEntry.depth
+                                }
+                            }
+                        }
+                    }
+                }
                 Label {
                     Layout.fillWidth: true
                     visible: !root.compactHeight && !root.compactWidth
-                    padding: 8
+                    padding: 4
+                    horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: theme.tokens.font.caption
                     text: root.browsingStatus
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
