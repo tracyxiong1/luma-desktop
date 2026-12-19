@@ -995,7 +995,7 @@ ApplicationWindow {
                 parent: utilityButton
                 explicitPosition: true
                 width: shellWindow.dockWorkspaceMenuWidth
-                height: shellWindow.dockWorkspaceMenuHeight
+                height: Math.min(shellWindow.dockWorkspaceMenuHeight, Math.ceil(desktopHeight))
                 parentPosition: utilityButton.menuPosition
                 onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
             }
@@ -2666,7 +2666,7 @@ ApplicationWindow {
                     Accessible.name: "Desktops"
                     Accessible.description: activeName ? qsTr("%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
-                        shellWindow.dockWorkspaceMenuWidth, shellWindow.dockWorkspaceMenuHeight)
+                        shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight)
                     TextMetrics {
                         id: workspaceButtonMetrics
                         font: workspaceButton.font

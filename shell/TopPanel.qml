@@ -467,7 +467,7 @@ Window {
                     readonly property Item anchorHeader: alternatePage ? windowButton : desktopButton
                     parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
                         anchorHeader.x + anchorHeader.parent.x)), panel.height)
-                    readonly property int heightLimit: Math.max(1, Math.min(480, alternatePage ? Math.ceil(alternateHeight) : 480, panel.bridge.outputHeight - 48,
+                    readonly property int heightLimit: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight), panel.bridge.outputHeight - 48,
                         panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                     height: heightLimit
                     function fitHeight() {

@@ -81,6 +81,7 @@ Popup {
     property bool navigationEnabled: false
     property bool alternatePage: false
     property Component alternateContent: null
+    readonly property real desktopHeight: desktopsPage.implicitHeight + topPadding + bottomPadding
     readonly property real alternateHeight: (alternateLoader.item?.implicitHeight ?? 0) + topPadding + bottomPadding
     property string alternateTitle: "Window"
     readonly property string title: alternatePage ? alternateTitle : "Desktops"
@@ -323,6 +324,93 @@ Popup {
         property string handle: ""
         property int confirmKey: 0
         Layout.fillWidth: true
+        readonly property bool selected: enabled && (down || hovered)
+        readonly property color ink: !enabled ? colors.disabled : selected ? colors.onAccent : colors.text
+        leftPadding: 32
+        rightPadding: 8
+        contentItem: Label {
+            text: desktopAction.text
+            textFormat: Text.PlainText
+            font: desktopAction.font
+            verticalAlignment: Text.AlignVCenter
+            wrapMode: desktopAction.wrapLabel ? Text.Wrap : Text.NoWrap
+            elide: desktopAction.wrapLabel ? Text.ElideNone : Text.ElideRight
+            color: desktopAction.ink
+            Accessible.ignored: true
+        }
+        background: Rectangle {
+            implicitHeight: 28
+            radius: 6
+            color: desktopAction.down ? desktopAction.colors.accentPressed
+                : desktopAction.selected ? desktopAction.colors.accent
+                : !desktopAction.enabled && menu.dockMenu ? desktopAction.colors.panel : "transparent"
+            border.width: desktopAction.activeFocus && (!desktopAction.hovered || theme.highContrast) ? 2 : 0
+            border.color: desktopAction.colors.focus
+        }
+        Canvas {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: 32
+            height: 32
+            scale: 0.5
+            Accessible.ignored: true
+            readonly property color ink: desktopAction.ink
+            readonly property string glyph: desktopAction.operation
+            readonly property bool checkedDesktop: glyph === "switch"
+                && desktopAction.destination === menu.bridge.workspaces.active
+            onCheckedDesktopChanged: requestPaint()
+            onInkChanged: requestPaint()
+            onGlyphChanged: requestPaint()
+            onPaint: {
+                const p = getContext("2d")
+                p.reset()
+                p.scale(2, 2)
+                p.strokeStyle = ink
+                p.lineWidth = 1.35
+                p.lineJoin = "round"
+                p.lineCap = "round"
+                p.beginPath()
+                function line(x, y, u, v) { p.moveTo(x, y); p.lineTo(u, v) }
+                switch (glyph) {
+                case "create":
+                    line(2.5,8,13.5,8); line(8,2.5,8,13.5)
+                    break
+                case "edit_desktop_name":
+                    p.moveTo(2,14); p.lineTo(3,10); p.lineTo(11,2)
+                    p.lineTo(14,5); p.lineTo(6,13); p.closePath()
+                    line(9,4,12,7)
+                    break
+                case "show_desktop":
+                case "hide_desktop":
+                    p.roundedRect(1,2,14,10,2,2)
+                    line(6,14,10,14)
+                    if (glyph === "hide_desktop") p.rect(4,5,7,4)
+                    break
+                case "show_window_overview":
+                    p.roundedRect(1,2,6,12,1,1)
+                    p.roundedRect(9,2,6,5,1,1)
+                    p.roundedRect(9,9,6,5,1,1)
+                    break
+                case "show_application_overview":
+                    p.roundedRect(1,6,10,8,1,1)
+                    p.moveTo(5,3); p.lineTo(15,3); p.lineTo(15,10)
+                    break
+                case "move":
+                    line(2,8,14,8); line(9,3,14,8); line(9,13,14,8)
+                    break
+                case "close":
+                case "cancel_desktop_name":
+                    line(4,4,12,12); line(4,12,12,4)
+                    break
+                case "rename":
+                case "switch":
+                    if (glyph === "switch" && !checkedDesktop) break
+                    line(2,8,6,12); line(6,12,14,4)
+                    break
+                }
+                p.stroke()
+            }
+        }
         enabled: menu.currentOpening && !menu.pendingAction.length
         function cancel() {
             if (handle.length) menu.bridge.cancelWorkspaceAction(handle)
@@ -411,15 +499,7 @@ Popup {
                 Layout.fillWidth: true
                 visible: !menu.alternatePage
                 onVisibleChanged: if (visible) menu.preparePageFocus()
-                spacing: theme.tokens.space.md
-                Label { text: "Desktops"; font.pixelSize: theme.tokens.font.heading; font.bold: true }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    wrapMode: Text.WordWrap
-                    text: "Super + ← / → to switch\nSuper + Shift + ← / → to move a window"
-                    font.pixelSize: theme.tokens.font.caption
-                }
+                spacing: 2
                 Label {
                     Layout.fillWidth: true
                     visible: menu.storageError.length > 0
@@ -482,6 +562,7 @@ Popup {
                         }
                     }
                 }
+                MenuSeparator { Layout.fillWidth: true }
                 DesktopAction {
                     text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
                     operation: menu.bridge.workspaces.desktop_shown ? "hide_desktop" : "show_desktop"
@@ -500,6 +581,29 @@ Popup {
                         && menu.openingOverviewRevision === menu.bridge.workspaces.overview_revision
                         && menu.bridge.menuInfo.window === windowTarget
                 }
+                MenuSeparator { Layout.fillWidth: true }
+                GridLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    columns: 2
+                    rowSpacing: 2
+                    Repeater {
+                        model: [qsTr("Switch desktops"), "Super + ← / →", qsTr("Move window"), "Super + Shift + ← / →"]
+                        Label {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth: index % 2 === 0
+                            Layout.minimumWidth: 0
+                            Layout.alignment: index % 2 ? Qt.AlignRight : Qt.AlignLeft
+                            horizontalAlignment: index % 2 ? Text.AlignRight : Text.AlignLeft
+                            font.pixelSize: theme.tokens.font.small
+                            color: theme.tokens.colors.muted
+                            text: modelData
+                            wrapMode: Text.WordWrap
+                        }
+                    }
+                }
                 Repeater {
                     id: desktopRows
                     model: menu.bridge.workspaceEntries
@@ -512,7 +616,7 @@ Popup {
                         DesktopAction {
                             id: switchEntry
                             wrapLabel: true
-                            text: (workspaceInfo.active ? "✓  " : "") + workspaceInfo.name
+                            text: workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
                             Accessible.name: "Switch to " + workspaceInfo.name
                             Accessible.description: qsTr("Press F2 to rename this desktop")
@@ -525,12 +629,13 @@ Popup {
                         }
                     }
                 }
+                MenuSeparator { Layout.fillWidth: true }
                 DesktopAction {
                     text: "Close current Desktop"; operation: "close"
                     destination: menu.bridge.workspaces.active || ""
                     enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length > 1
                 }
-                Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: menu.actionError; color: theme.tokens.colors.error; Accessible.role: Accessible.AlertMessage }
+                Label { Layout.fillWidth: true; visible: text.length > 0; wrapMode: Text.WordWrap; text: menu.actionError; color: theme.tokens.colors.error; Accessible.role: Accessible.AlertMessage }
             }
             Loader {
                 id: alternateLoader

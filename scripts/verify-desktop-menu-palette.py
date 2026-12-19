@@ -122,11 +122,17 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
         desk.send('keydown', 'Return')
         try:
             desk.send('key', 'Tab')
+            wait(lambda: workspace_menu()['focused_action'] == 'Rename Current Desktop…',
+                 'Tab reaches the rename action without submitting the held confirmation')
+            desk.send('key', 'Tab')
             wait(lambda: workspace_menu()['focused_action'] == 'Show Desktop',
                  'Tab moves focus away from the held New Desktop confirmation')
             assert desk.state()['workspaces']['revision'] == revision
         finally:
             desk.send('keyup', 'Return')
+        desk.send('key', 'shift+Tab')
+        wait(lambda: workspace_menu()['focused_action'] == 'Rename Current Desktop…',
+             'reverse navigation returns through Rename')
         desk.send('key', 'shift+Tab')
         wait(menu, 'the original New Desktop control regains focus')
         assert desk.state()['workspaces']['revision'] == revision
