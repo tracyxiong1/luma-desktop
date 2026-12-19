@@ -129,6 +129,11 @@ class Notifications(QObject):
         self.history.update(rows)
         return True
 
+    @Property(bool, notify=historyChanged)
+    def hasNotices(self):
+        # Includes live notices, unlike hasHistory (clearable records only).
+        return bool(self.notice_rows)
+
     @Property(bool, notify=filterChanged)
     def filtering(self):
         return bool(self.query)

@@ -126,7 +126,14 @@ def main():
         assert denied['status'] == 'rejected' and denied['reason'] == 'shell_registration_required'
         record('opaque legacy profile and transparent corners retain their original pixels')
 
-        desk.open_app('System Settings', SETTINGS)
+        settings = desk.open_app('System Settings', SETTINGS)
+        # The floating shadow extends below Settings. Keep it out of the
+        # wallpaper samples used to prove that Dock corners are transparent.
+        frame = wait(lambda: helpers.read(run/'display-settings.json').get('ui', {}).get('chrome', {}).get('drag'),
+                     'Settings title bar')
+        if settings['y'] > 42:
+            placement['drag'](desk, frame, 0, 42-settings['y'], window=settings)
+            wait(lambda: desk.window(SETTINGS)['y'] == 42, 'Settings clears the Dock samples')
         click('appearance')
         click('dock_material_control')
         wait(lambda: helpers.read(preference).get('translucent_dock') is True, 'Dock preference is saved')
@@ -164,11 +171,20 @@ def main():
         dy = y-window['height']-window['y']
         scale = output()['scale']
         point = (round((dock()['x']+58)*scale), round((y+4)*scale))
-        background = shot('before-window').getpixel(point)
+        # Both points see the new window shadow. Only the upper sample also
+        # picks up the bright body of Notes through the blur kernel.
+        inner = (point[0], round((y+8)*scale))
+        before = shot('before-window')
+        background = before.getpixel(point)
+        baseline = background[0] - before.getpixel(inner)[0]
         placement['drag'](desk, frame, 0, dy, window=window)
         wait(lambda: note()['y']+note()['height'] == y, 'Notes reaches the Dock edge')
-        changed = wait(lambda: value if (value := shot('window-backdrop').getpixel(point))[0] > background[0]+9 else None,
-                       'visible Notes contributes through the edge of the rounded Dock')
+        def edge_contribution():
+            frame = shot('window-backdrop')
+            value = frame.getpixel(point)
+            return value if value[0] - frame.getpixel(inner)[0] > baseline + 9 else None
+
+        changed = wait(edge_contribution, 'visible Notes contributes through the edge of the rounded Dock')
         placement['drag'](desk, frame, 0, -dy, window=note())
         wait(lambda: note()['y'] == window['y'], 'Notes leaves the Dock sampling region')
         wait(lambda: shot('window-retired').getpixel(point) == background, 'moved Notes leaves no backdrop residue')

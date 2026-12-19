@@ -148,6 +148,22 @@ def main():
         blended = sampled('translucency', gradient)
         record('real menu bar pixels blend both wallpaper colors across the edge', pixels=blended)
 
+        white = (255, 255, 255)
+        wallpaper(target, white, white)
+        # Wait for a neutral frame before measuring contrast against white text.
+        neutral = sampled('white-wallpaper', lambda points: all(
+            min(pixel) > 80 and max(pixel) - min(pixel) < 16 for pixel in points))
+        def contrast(pixel):
+            rgb = [c / 255 for c in pixel]
+            linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in rgb]
+            luminance = sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+            return 1.05 / (luminance + .05)
+        ratio = min(map(contrast, neutral))
+        assert ratio >= 4.5, (ratio, neutral)
+        record('white menu text retains contrast over a white wallpaper', pixels=neutral, ratio=ratio)
+        wallpaper(target, LEFT, RIGHT)
+        sampled('color-restored', gradient)
+
         window = wait(note, 'actual Notes window')
         activate_window_menu(desk.control, run, window['id'], desk.send)
         frame = wait(lambda: helpers.read(run/'qt-ime.json').get('chrome', {}).get('chrome', {}).get('drag'),

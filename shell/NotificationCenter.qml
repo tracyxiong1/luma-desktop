@@ -25,8 +25,10 @@ Popup {
     onSearchOpenChanged: diagnosticsChanged()
     popupType: Popup.Window
     focus: true
-    width: Math.min(420, bridge.outputWidth - 24)
-    readonly property real heightLimit: Math.max(1, Math.min(500, bridge.outputHeight - 48,
+    readonly property int widthLimit: Math.min(420, bridge.outputWidth - 24)
+    width: widthLimit
+    readonly property int preferredHeight: controller.hasNotices || searchOpen ? 500 : 204
+    readonly property real heightLimit: Math.max(1, Math.min(preferredHeight, bridge.outputHeight - 48,
         bottomLimit - parentPosition.y - theme.tokens.space.sm))
     height: heightLimit
     readonly property bool scrollHeader: heightLimit < 180
@@ -34,7 +36,8 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Component.onCompleted: bridge.registerPopup(center)
     onParentPositionChanged: if (opened) Qt.callLater(reposition)
-    onHeightLimitChanged: Qt.callLater(fitHeight)
+    onWidthLimitChanged: Qt.callLater(reposition)
+    onHeightLimitChanged: Qt.callLater(reposition)
     onHeightChanged: Qt.callLater(fitHeight)
 
     function fitHeight() {
@@ -48,7 +51,7 @@ Popup {
     function reposition() {
         if (!opened) return
         fitHeight()
-        bridge.repositionPopup(center)
+        bridge.repositionPopup(center, widthLimit, heightLimit)
     }
     function openPair(press, release) {
         if (bridge.beginPopupInput(center, 0, press, release)) open()
@@ -82,7 +85,9 @@ Popup {
     }
     Connections {
         target: center.nativeMenuWindow
-        function onHeightChanged() { Qt.callLater(center.fitHeight) }
+        function onXChanged() { Qt.callLater(center.reposition) }
+        function onWidthChanged() { Qt.callLater(center.reposition) }
+        function onHeightChanged() { Qt.callLater(center.reposition) }
     }
     Connections {
         target: center.controller
@@ -401,8 +406,10 @@ Popup {
             }
         }
         background: Rectangle {
-            radius: theme.tokens.radius.small
-            color: button.down || button.visualFocus ? theme.tokens.colors.selection : theme.tokens.colors.header
+            radius: Math.min(height / 2, theme.tokens.radius.large)
+            color: button.down || button.visualFocus || button.hovered
+                ? theme.tokens.colors.selection : theme.tokens.colors.surface
+            border.width: button.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: button.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
         contentItem: Label {

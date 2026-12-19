@@ -22,6 +22,7 @@ uniform vec2 sample_step;
 uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
+uniform float menu_bar;
 varying vec2 v_coords;
 
 #if defined(DEBUG_FLAGS)
@@ -48,7 +49,15 @@ void main() {
         float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - corner_radius;
         coverage = 1.0 - smoothstep(-0.5, 0.5, distance);
     }
-    gl_FragColor = vec4(color / 256.0, 1.0) * alpha * coverage;
+    color /= 256.0;
+    if (menu_bar > 0.5) {
+        // Leave dark scenes intact. Limit bright backgrounds under white text
+        // before applying the panel tint, preserving the sampled hue.
+        float brightness = dot(color * color, vec3(0.2126, 0.7152, 0.0722));
+        const float limit = 0.54;
+        color *= limit * inversesqrt(max(brightness, limit * limit));
+    }
+    gl_FragColor = vec4(color, 1.0) * alpha * coverage;
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
         gl_FragColor = vec4(0.0, 0.2, 0.0, 0.2) + gl_FragColor * 0.8;

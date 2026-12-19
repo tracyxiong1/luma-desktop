@@ -487,7 +487,20 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
             equal = sum(frame.getpixel((x+offset, y+30)) == frame.getpixel((x+offset, bottom))
                         for offset in range(3, 9))
             live_center['width_only']['backdrop_pixels_matching'] = equal
-            return equal >= 4
+            if not helpers.read(desk.run.parent/'profile/config/luma/appearance.json').get('translucent_popups'):
+                return equal >= 4
+            # Under glass the wallpaper and app differ. Check the opaque
+            # vertical border and the full range of legal panel tint values.
+            tokens = helpers.read(ROOT/'ui/tokens.json')
+            colors = tokens['colors']['light']
+            tint = bytes.fromhex(colors['panel'][1:])
+            alpha = tokens['material']['popupTintAlpha']
+            samples = [frame.getpixel((x+offset, row)) for row in (y+30, bottom) for offset in range(3, 9)]
+            edge = [frame.getpixel((x, row)) for row in (y+30, bottom)]
+            live_center['width_only'].update(edge=edge, samples=samples)
+            return edge[0] == edge[1] and all(
+                t*alpha-2 <= v <= t*alpha + 255*(1-alpha)+2
+                for pixel in samples for v, t in zip(pixel, tint))
 
         wait(painted_to_bottom, 'the notification background covers the resized native window')
         x, y, w, h = visible_action(wider, 'width_only')
@@ -1181,6 +1194,17 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     send('key', 'a')
     wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'a', 'original Notes accepts text')
     record('real keyboard opening, empty center, focused switch and Escape restore the original editor')
+
+    clock = panel()['clock_geometry']
+    scale = state()['outputs'][0]['scale']
+    send('mousemove', round((clock['x'] + clock['width']/2)*scale),
+         round((clock['y'] + clock['height']/2)*scale), 'click', 1)
+    wait_mouse_opening()
+    popup = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'clock popup geometry')
+    assert 0 < popup['height'] <= 204, popup
+    assert abs(popup['x'] + popup['width'] - clock['x'] - clock['width']) <= 1
+    leave_center()
+    record('clicking the clock opens the center at the right edge and Escape restores Notes')
 
     withdrawing = await notify('Banner withdrawn during a held menu click')
     shown('Banner withdrawn during a held menu click')

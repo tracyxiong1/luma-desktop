@@ -19,8 +19,8 @@ Window {
     readonly property bool glass: theme.translucentMenuBar && !theme.highContrast
     readonly property color headerColor: glass ? "#071529" : theme.tokens.colors.header
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
-    readonly property color hoverTint: glass ? "#28ffffff" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#50ffffff" : theme.tokens.colors.selection
+    readonly property color hoverTint: glass ? "#70536b82" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#bb51657d" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     Rectangle {
@@ -176,7 +176,7 @@ Window {
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: currentApp.width},
-            clock_geometry: {x: clock.x, width: timeLabel.width},
+            clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width, height: timeLabel.height},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
@@ -605,8 +605,11 @@ Window {
                 return notificationLoader.item
             }
             onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
-            onClicked: {
-                const press = notificationPress.take()
+            property bool fromClock: false
+            onClicked: openNotifications(notificationPress, false)
+            function openNotifications(trigger, clock) {
+                fromClock = clock
+                const press = trigger.take()
                 const release = panel.bridge.capturePopupInput()
                 const popup = ensurePopup()
                 if (popup) popup.openPair(press, release)
@@ -629,7 +632,7 @@ Window {
             Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
-                color: notificationButton.down || notificationButton.visualFocus || panel.notificationCenterOpen
+                color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
                     ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
                 Rectangle {
                     visible: notifications.doNotDisturb
@@ -651,18 +654,44 @@ Window {
                         bridge: panel.bridge
                         controller: notifications
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, notificationButton.x + notificationButton.parent.x
-                            + notificationButton.width - width), panel.height)
+                        readonly property Item anchorButton: notificationButton.fromClock ? timeLabel : notificationButton
+                        parentPosition: Qt.point(Math.max(0, anchorButton.x + anchorButton.parent.x
+                            + anchorButton.width - widthLimit), panel.height)
+                        onClosed: notificationButton.fromClock = false
                         onDiagnosticsChanged: Qt.callLater(panel.record)
                     }
                 }
             }
         }
-        Label {
+        ToolButton {
             id: timeLabel
+            Layout.fillHeight: true
+            Layout.maximumHeight: panel.height
+            padding: 0
+            focusPolicy: Qt.NoFocus
+            hoverEnabled: true
             text: panel.clockText
-            color: panel.foreground
-            Accessible.name: "Time: " + text
+            Accessible.name: qsTr("Time: %1").arg(text)
+            Accessible.description: qsTr("Open Notification Center")
+            PopupTrigger { id: clockPress; bridge: panel.bridge }
+            onPressed: clockPress.begin()
+            onCanceled: clockPress.cancel()
+            onClicked: notificationButton.openNotifications(clockPress, true)
+            Accessible.onPressAction: {
+                clockPress.cancel()
+                notificationButton.ensurePopup()?.openAccessible()
+            }
+            contentItem: Label {
+                text: timeLabel.text
+                color: panel.foreground
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
+            }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: timeLabel.down || (notificationButton.fromClock && panel.notificationCenterOpen)
+                    ? panel.selectedTint : timeLabel.hovered ? panel.hoverTint : "transparent"
+            }
         }
     }
 }
