@@ -53,6 +53,7 @@ pub(crate) struct DockOutputLayout {
     pub scale: f64,
     pub transform: Transform,
     pub size: DockSize,
+    pub width: i32,
     pub edge: DockEdge,
     pub single: bool,
 }
@@ -102,6 +103,18 @@ impl DockSize {
         }
     }
 
+    fn bottom_width(self, items: u32, output_width: i32) -> i32 {
+        // Three entries fit beside the fixed controls at the preferred size.
+        // Grow by a whole icon and gap per additional application, keeping
+        // both screen margins. The Shell scrolls any remaining overflow.
+        let (base, thickness) = self.dimensions();
+        let stride = (86 * thickness + 44) / 88;
+        let extra = i32::try_from(items.saturating_sub(3)).unwrap_or(i32::MAX);
+        base.saturating_add(extra.saturating_mul(stride))
+            .min(output_width - 2 * DOCK_MARGIN)
+            .max(1)
+    }
+
     fn bottom_metrics(self, output_height: i32) -> (i32, i32) {
         // Preserve room for windows on short outputs while keeping the Dock's
         // controls usable. The stored size remains the preferred size.
@@ -149,7 +162,7 @@ impl Luma {
         let (location, size) = match self.dock_edge {
             DockEdge::Bottom => {
                 let (thickness, margin) = self.dock_size.bottom_metrics(output.size.h);
-                let width = length.min(output.size.w - 2 * DOCK_MARGIN).max(1);
+                let width = self.dock_size.bottom_width(self.dock_items, output.size.w);
                 (
                     (
                         output.loc.x + (output.size.w - width) / 2,
@@ -196,6 +209,17 @@ impl Luma {
             DockEdge::Right => output.size.w = (dock.loc.x - output.loc.x).max(1),
         }
         output
+    }
+
+    pub(crate) fn set_dock_items(&mut self, items: u32) {
+        let output = self.output_rect();
+        let previous = output.map(|area| self.dock_bounds(area));
+        self.dock_items = items;
+        if previous != output.map(|area| self.dock_bounds(area)) {
+            self.layout_shell();
+            self.refresh_modal_pointer();
+            self.needs_redraw = true;
+        }
     }
 
     pub(crate) fn set_dock_layout(&mut self, auto_hide: bool, size: DockSize, edge: DockEdge) {
@@ -535,5 +559,25 @@ impl Luma {
                 .toplevel()
                 .is_some_and(|top| top.wl_surface() == root)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DockSize, DOCK_MARGIN};
+
+    #[test]
+    fn bottom_dock_fits_more_entries_without_consuming_the_margins() {
+        for size in [DockSize::Small, DockSize::Medium, DockSize::Large] {
+            let (base, _) = size.dimensions();
+            assert_eq!(size.bottom_width(0, 1280), base);
+            assert_eq!(size.bottom_width(3, 1280), base);
+            assert!(size.bottom_width(4, 1280) > base);
+            assert!(size.bottom_width(5, 1280) > size.bottom_width(4, 1280));
+            assert_eq!(size.bottom_width(4, 320), 320 - 2 * DOCK_MARGIN);
+            assert_eq!(size.bottom_width(u32::MAX, 1280), 1280 - 2 * DOCK_MARGIN);
+        }
+        assert_eq!(DockSize::Medium.bottom_width(4, 1280), 606);
+        assert_eq!(DockSize::Medium.bottom_width(4, 552), 520);
     }
 }

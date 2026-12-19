@@ -10,7 +10,7 @@ from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json
 from validation import wait
-from validation_dock import drag_bottom_thumb
+from validation_dock import bottom_dock_width, drag_bottom_thumb
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +29,7 @@ def snapshot(desk, image):
         capture(session['display'], session['xauthority'], image, session['host_window'])
 
 
-def exercise(desk, phase, path, base, record, system_chrome):
+def exercise(desk, phase, path, base, record, system_chrome, *, installed=False):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -124,10 +124,26 @@ def exercise(desk, phase, path, base, record, system_chrome):
                              and chrome['id'] in r['window_ids'] and not r['pinned'] for r in rows()),
                  'the installed browser owns the fourth Dock button')
             assert [r['pin_id'] for r in rows()] == [*PINS, browser]
+            state = desk.state()
+            adaptive = not installed or 'dock_items' in state
+            if adaptive:
+                assert desk.control.request('set_dock_items', count=1)['reason'] == 'shell_registration_required'
+                original = dock
+                width = state['outputs'][0]['width']
+                expected = bottom_dock_width({'dock_items': 4}, width)
+                dock = wait(lambda: current if (current := panel()) and current['width'] == expected
+                            and current['buffer']['width'] == round(expected * scale)
+                            and not ui()['dock_scroll']['track']['visible'] else None,
+                            'Dock grows for Chrome and presents all four entries without scrolling')
+                assert dock['id'] == original['id'] and dock['height'] == original['height']
+                assert abs(2 * dock['x'] + dock['width'] - width) <= 1 and desk.state()['dock_items'] == 4
+                assert all(target(entry) for entry in [*PINS, browser])
+                record(f"the same centered Dock grows from {original['width']} to {dock['width']} for four apps")
             desk.click(dock, target(PINS[1])[1])
             wait(lambda: desk.window('org.luma.Terminal')['active'], 'Terminal returns to the foreground')
-            drag_bottom_thumb(desk, dock, ui, to_end=True)
-            assert desk.window('org.luma.Terminal')['active']
+            if not adaptive:
+                drag_bottom_thumb(desk, dock, ui, to_end=True)
+                assert desk.window('org.luma.Terminal')['active']
             desk.click(dock, target(browser)[1])
             wait(lambda: (w := desk.window('google-chrome')) and w['id'] == chrome['id'] and w['active'],
                  'the original Chrome window comes to the foreground')
@@ -135,6 +151,13 @@ def exercise(desk, phase, path, base, record, system_chrome):
             wait(lambda: named('Google Chrome', 'pointer'), 'Chrome name on hover')
             snapshot(desk, base/'chrome.png')
             record('the fourth button returns to the original system Chrome window and keeps all three pins')
+            if adaptive:
+                desk.send('key', 'ctrl+w')
+                wait(lambda: not desk.window('google-chrome') and [r['pin_id'] for r in rows()] == PINS
+                     and (w := panel()) and w['id'] == original['id'] and w['width'] == original['width']
+                     and w['x'] == original['x'] and w['buffer']['width'] == original['buffer']['width'],
+                     'closing the last Chrome window restores the original Dock layout')
+                record('closing Chrome restores the original three buttons and centered panel')
         return
 
     for index, entry in enumerate(PINS):
@@ -195,7 +218,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.headless else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), phase, path, base, record,
-                                     args.system_chrome)
+                                     args.system_chrome, installed=bool(args.installed_bundle))
                         finally:
                             if remote:
                                 remote.close(control)

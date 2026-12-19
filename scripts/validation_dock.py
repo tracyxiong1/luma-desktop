@@ -5,6 +5,12 @@ import time
 from validation import wait
 
 
+def bottom_dock_width(state, output_width, size='medium'):
+    """Expected logical width, including the fixed layout of earlier bundles."""
+    base, step = {'small': (448, 74), 'medium': (520, 86), 'large': (616, 102)}[size]
+    return min(base + max(0, state.get('dock_items', 0) - 3) * step, output_width - 32)
+
+
 def drag_bottom_thumb(desk, dock, view, *, to_end):
     """Scroll using the live thumb without changing application focus."""
     before = view()

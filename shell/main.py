@@ -662,6 +662,7 @@ class Desktop(QObject):
         self._drag_layout = None
         self._dock_material = None
         self._dock_layout = None
+        self._dock_items = None
         self._popup_material = None
         self._application_blur = None
         self._control_services = None
@@ -1308,6 +1309,8 @@ class Desktop(QObject):
                     self._drag_layout = None
                     self._dock_material = None
                     self._dock_layout = None
+                    self._dock_items = None
+                    self.sync_dock_items()
                     self._popup_material = None
                     self._application_blur = None
                     self.sync_preferences()
@@ -2714,6 +2717,13 @@ class Desktop(QObject):
             order = {identity: index for index, identity in enumerate(state.get('minimized_window_order', []))}
             rows.sort(key=lambda row: (order.get(row['id'], len(order)), row['id']))
         self._minimized_dock_windows.update(rows)
+        self.sync_dock_items()
+
+    def sync_dock_items(self):
+        count = len(self._applications.rows)
+        if self.ready and count != self._dock_items:
+            self._dock_items = count
+            self.command("set_dock_items", count=count)
 
     @Property(QObject, constant=True)
     def workspaceEntries(self):return self._workspaces_model

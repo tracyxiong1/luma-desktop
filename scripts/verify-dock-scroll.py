@@ -17,7 +17,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import activate_window, drag_bottom_thumb
+from validation_dock import bottom_dock_width, activate_window, drag_bottom_thumb
 from validation_remote import RemoteInput
 
 
@@ -35,6 +35,11 @@ def exercise(desk, record, result):
         scroll = ui.get('dock_scroll', {})
         return ui if len(ui.get('dock_buttons', [])) == 4 and scroll['content_width'] > scroll['viewport_width'] else None
 
+    # Four buttons now fit on a wide bottom Dock. Exercise overflow with
+    # the same applications and the same panel on a genuinely narrow output.
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '552', '600'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: desk.state()['outputs'][0]['width'] == 552, 'narrow output for the scrolling Dock')
     ui = wait(overflow, 'four visible application entries overflow the Dock')
     dock = wait(lambda: next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
                               and w['visible'] and w['buffer']), None), 'live Dock')
@@ -227,7 +232,7 @@ def exercise_keyboard_resize(desk, record, result):
             return (len(outputs) == 2 and outputs[0]['width'] == width // 2 and outputs[0]['height'] == height
                     and outputs[1]['scale'] == 1.25)
         wait(applied, 'the two real output modes apply')
-        dock_width = min(520, width // 2 - 32)
+        dock_width = bottom_dock_width(desk.state(), width // 2)
         wait(lambda: (dock := dock_state()) and dock['width'] == dock_width and dock['buffer']['width'] == dock_width,
              'the original Dock renders at the new width')
 
@@ -436,7 +441,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                        env=desk.env, check=True, timeout=5)
         wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
              'the private output resizes')
-        size = (104, min(616, height - 60)) if sidebar else (min(520, width - 32), 88)
+        size = (104, min(616, height - 60)) if sidebar else (bottom_dock_width(desk.state(), width), 88)
         return wait(lambda: dock if (dock := dock_frame()) and (dock['width'], dock['height']) == size
                     and (dock['buffer']['width'], dock['buffer']['height']) == size else None,
                     'the Dock presents at the new dimensions')

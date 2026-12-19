@@ -821,6 +821,19 @@ impl Control {
                                 reply["reason"] = json!("invalid_hot_corner_bindings");
                             }
                         }
+                        "set_dock_items" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(count) = request["count"]
+                                .as_u64()
+                                .and_then(|value| u32::try_from(value).ok())
+                            {
+                                state.set_dock_items(count);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_dock_items");
+                            }
+                        }
                         "set_dock_auto_hide" | "set_dock_layout" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -1702,6 +1715,7 @@ impl Luma {
             primary: output,
             geometry,
             size: self.dock_size,
+            width: self.dock_bounds(geometry).size.w,
             edge: self.dock_edge,
             single: self.space.outputs().nth(1).is_none(),
         };
@@ -1729,7 +1743,12 @@ impl Luma {
                         self.is_menu_bar(window) && window.wl_surface().as_deref() == Some(root)
                     })
             });
-            if focused_bar_popup {
+            // Adding a Dock item leaves a held menu bar command in place.
+            let width_only = DockOutputLayout {
+                width: layout.width,
+                ..old.clone()
+            } == layout;
+            if focused_bar_popup && !width_only {
                 // The same popup can stay open while its layout changes. Its
                 // previous confirmation must be retired before the new configure.
                 for key in pressed_keys.iter().flatten() {
@@ -1762,7 +1781,9 @@ impl Luma {
                         })
                     });
             self.update_dock_reveal(None);
-            self.update_menu_bar_reveal(None);
+            if !width_only {
+                self.update_menu_bar_reveal(None);
+            }
             if preserve {
                 if let Some(key) = held_confirmation {
                     // Release may arrive before Shell sees the new dimensions.
@@ -2116,6 +2137,7 @@ impl Luma {
             "fill_by_dragging":self.fill_by_dragging,
             "tile_with_alt":self.tile_with_alt,
             "dock_size":self.dock_size.name(),
+            "dock_items":self.dock_items,
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),

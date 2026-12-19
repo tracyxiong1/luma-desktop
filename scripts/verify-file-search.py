@@ -16,6 +16,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
+from validation_dock import bottom_dock_width
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -427,7 +428,7 @@ def exercise_compact(desk, profile, document, record, result):
                        env=desk.env, check=True, timeout=5)
         wait(lambda: len(outputs := desk.state()['outputs']) == 2
              and (outputs[0]['width'], outputs[0]['height']) == (width//2, height)
-             and (tray := panel('dock')) and tray['buffer']['width'] == min(520, width//2-32)
+             and (tray := panel('dock')) and tray['buffer']['width'] == bottom_dock_width(desk.state(), width // 2)
              and shell().get('top_panel', {}).get('width') == width//2,
              'the primary output and Dock have settled')
 

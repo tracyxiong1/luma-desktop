@@ -20,7 +20,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import bottom_dock_width, activate_window_menu
 from validation_remote import RemoteInput
 from validation_shell_supervision import presented_shell, send_owned
 
@@ -639,7 +639,7 @@ def exercise_compact(base, desk, record, result):
             if len(outputs) != 2 or (outputs[0]['width'], outputs[0]['height']) != (width//2, height) or not tray:
                 return False
             area_width = ui()['dock_area']['width']
-            return (tray['buffer']['width'] == min(520, width//2-32)
+            return (tray['buffer']['width'] == bottom_dock_width(desk.state(), width // 2)
                     and (area_width >= 120 if width == 1280 else 0 < area_width < 120))
         wait(presented, 'the private output and the real Dock hitboxes settle after resizing')
 

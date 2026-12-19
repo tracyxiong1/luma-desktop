@@ -15,7 +15,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import bottom_dock_width, activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,7 +64,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             length, thickness = SIZES[size]
             reserved = 0 if auto_hide else thickness+32
             if side == 'bottom':
-                length = min(length, out_width-32)
+                length = bottom_dock_width(state, out_width, size)
                 dock_rect = ((out_width-length)//2, out_height-thickness-16, length, thickness)
                 work = dict(x=0, y=28, width=out_width, height=out_height-28-reserved)
             else:

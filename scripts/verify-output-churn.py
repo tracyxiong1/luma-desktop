@@ -22,7 +22,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import bottom_dock_width, activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -220,7 +220,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             check['resize_source'] = 'rfb'
         check['configuration_id'] = serial
         if not short_bottom and position == 'bottom':
-            dock_width = min(520, width - 32)
+            dock_width = bottom_dock_width(state(), width)
             expected_dock = [(width - dock_width) // 2, height - 104, dock_width, 88]
         elif not short_bottom:
             dock_height = min(520, height - 60)
