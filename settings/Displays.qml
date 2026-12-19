@@ -362,6 +362,7 @@ ApplicationWindow {
         targetWindow: window
         appearance: theme
         modalBlocked: sectionsDrawer.visible
+        sidebarSize: window.compactNavigation ? Qt.size(0, 0) : Qt.size(sidebarSlot.width, sidebarSlot.height)
         implicitHeight: window.height < 180 ? 28 : 40
     }
     Drawer {
@@ -401,7 +402,9 @@ ApplicationWindow {
         Rectangle {
             parent: window.compactNavigation ? sectionsDrawer.contentItem : sidebarSlot
             anchors.fill: parent
-            color: theme.tokens.colors.sidebar
+            color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
+            bottomLeftRadius: parent === sidebarSlot && window.visibility === Window.Windowed
+                ? theme.tokens.radius.large : 0
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape && sectionsDrawer.visible) {
                     sectionsDrawer.close()
