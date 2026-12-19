@@ -192,12 +192,13 @@ Qt 应用可以在首次进入子菜单时生成条目。等待较久时，Orca 
 
 ## 项目资料
 
+- [运行时架构与代码入口](docs/architecture.md)
 - [持续开发与交付 Handoff](HANDOFF.md)
 - [调研总览](docs/research/README.md)
 - [各桌面的架构比较](docs/research/01-desktop-architectures.md)
 - [macOS 体验基线](docs/research/02-macos-27-baseline.md)
 - [72 项 feature](docs/research/03-feature-catalog.md) / [CSV](docs/research/features.csv)
-- [技术方案与架构](docs/research/04-architecture.md)
+- [早期技术选型与架构设计](docs/research/04-architecture.md)
 - [验证计划与阶段门槛](docs/research/05-validation-and-roadmap.md)
 - [M0 启动任务与上下文](docs/tasks/m0-bootstrap.md)
 
