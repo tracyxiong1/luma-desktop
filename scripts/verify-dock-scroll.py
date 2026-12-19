@@ -106,6 +106,37 @@ def exercise(desk, record, result):
                        and w['role'] == 'application')
     scroll = left['dock_scroll']
     extent = scroll['content_width'] - scroll['viewport_width']
+
+    def drag_thumb(destination):
+        current = view()['dock_scroll']
+        track, thumb = current['track'], current['thumb']
+        assert track['visible'] and thumb['visible'] and 0 < thumb['width'] < track['width']
+        assert left['dock_area']['y'] + left['dock_area']['height'] <= track['y']
+        assert track['y'] + track['height'] <= dock['height']
+        x = round(dock['x'] + thumb['x'] + thumb['width']/2)
+        y = round(dock['y'] + thumb['y'] + thumb['height']/2)
+        end = round(dock['x'] + track['x'] + (track['width'] - 1 if destination else 1))
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            wait(lambda: view()['dock_scroll']['thumb_pressed'], 'real press grabs the scroll thumb')
+            desk.send('mousemove', end, y)
+            wait(lambda: abs(view()['dock_scroll']['position'] - destination) < .01,
+                 'the thumb moves the application strip to the selected edge')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not view()['dock_scroll']['thumb_pressed'], 'release ends the thumb drag')
+        current = view()
+        assert abs(current['dock_scroll']['position'] - destination) < .01
+        assert [w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']] == [selected['id']]
+        return current
+
+    revealed = drag_thumb(extent)
+    assert next(item['in_view'] for item in revealed['dock_controls'] if item['key'] == rightmost['key'])
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'dock-thumb.png', desk.session['host_window'])
+    record('the scroll thumb reveals the last app without changing the active window', scroll=revealed['dock_scroll'])
+    restored = drag_thumb(0)
+    assert [row['geometry'] for row in restored['dock_buttons']] == [row['geometry'] for row in left['dock_buttons']]
+    record('dragging the thumb back restores all four original hitboxes')
     right = wheel_position(extent, 5)
     assert [w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']] == [selected['id']]
     exposed = next(row['geometry'] for row in right['dock_buttons'] if row['application'] == rightmost['application'])

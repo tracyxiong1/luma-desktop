@@ -601,6 +601,9 @@ ApplicationWindow {
             trash_menu: trashMenuLoader.item?.snapshot() ?? {},
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
+                track: buttonGeometry(dockScrollBar, dockScrollBar.visible),
+                thumb: buttonGeometry(dockScrollBar.contentItem, dockScrollBar.visible),
+                thumb_pressed: dockScrollBar.pressed,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
                 content_height: dockApplications.contentHeight, viewport_height: dockApplications.height,
                 dragging: dockApplications.dragging, moving: dockApplications.moving,
@@ -1305,26 +1308,6 @@ ApplicationWindow {
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
                        theme.translucentDock && !theme.highContrast ? theme.tokens.material.dockTintAlpha : 1)
         border.color: theme.tokens.colors.border
-        Rectangle {
-            // Whole icons can conceal the fact that the strip scrolls.
-            visible: shellWindow.regularBottom && dockApplications.visible
-                && dockApplications.contentWidth > dockApplications.width
-            x: dockLayout.x + dockApplications.x
-            y: dockLayout.y + dockApplications.y + dockApplications.height + theme.tokens.space.xs
-            width: dockApplications.width
-            height: theme.highContrast ? 4 : 3
-            radius: height / 2
-            color: theme.tokens.colors.border
-            Accessible.ignored: true
-            Rectangle {
-                readonly property real extent: Math.max(1, dockApplications.contentWidth - parent.width)
-                width: Math.max(theme.tokens.space.control, parent.width * dockApplications.visibleArea.widthRatio)
-                x: (parent.width - width) * Math.min(1, Math.max(0, dockApplications.contentX / extent))
-                height: parent.height
-                radius: parent.radius
-                color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.muted
-            }
-        }
         GridLayout {
             id: dockLayout
             anchors.fill: parent
@@ -2634,6 +2617,48 @@ ApplicationWindow {
             }
             Flickable {
                 id: dockApplications
+                // Keep the whole lower margin interactive without covering
+                // any application, menu or drag handle in the clipped strip.
+                ScrollBar.horizontal: ScrollBar {
+                    id: dockScrollBar
+                    parent: dockLayout.parent
+                    x: dockLayout.x + dockApplications.x
+                    y: dockLayout.y + dockApplications.y + dockApplications.height
+                    width: dockApplications.width
+                    height: Math.max(0, parent.height - y)
+                    padding: 0
+                    minimumSize: Math.min(1, theme.tokens.space.control / Math.max(1, width))
+                    policy: ScrollBar.AlwaysOn
+                    visible: shellWindow.regularBottom && dockApplications.visible
+                        && dockApplications.contentWidth > dockApplications.width
+                    focusPolicy: Qt.NoFocus
+                    hoverEnabled: true
+                    Accessible.name: qsTr("Scroll Dock applications")
+                    readonly property int lineHeight: hovered || pressed ? 6 : theme.highContrast ? 4 : 3
+                    onPressedChanged: {
+                        if (pressed) dockApplications.cancelFlick()
+                        Qt.callLater(shellWindow.recordSwitcherUi)
+                    }
+                    background: Item {
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            height: dockScrollBar.lineHeight
+                            radius: height / 2
+                            color: theme.tokens.colors.border
+                        }
+                    }
+                    contentItem: Item {
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: parent.width
+                            height: dockScrollBar.lineHeight
+                            radius: height / 2
+                            color: dockScrollBar.pressed ? theme.tokens.colors.accent
+                                : theme.highContrast || dockScrollBar.hovered ? theme.tokens.colors.text : theme.tokens.colors.muted
+                        }
+                    }
+                }
                 visible: !shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.fillHeight: true

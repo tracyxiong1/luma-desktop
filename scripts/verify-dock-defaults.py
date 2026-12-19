@@ -48,6 +48,7 @@ def exercise(desk, phase, path, base, record):
                     and all(r['pinned'] and r['launch_state'] == 'stopped' and r['icon_url'] for r in apps)
                     and ui.get('dock_controls') and [b['pin_id'] for b in buttons] == expected)
         wait(ready, 'visible stopped pins '+str(expected))
+        assert not ui()['dock_scroll']['track']['visible'], 'unexpected overflow under a complete row'
         if phase == 'legacy':
             assert not path.exists()
         else:
