@@ -1345,12 +1345,46 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.dockMetric(54)
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
-                text: "L"
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
-                font.pixelSize: shellWindow.dockMetric(theme.tokens.font.brand)
-                background: Rectangle { radius: theme.tokens.radius.panel; color: launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent }
-                contentItem: Text { text: launcherButton.text; color: theme.tokens.colors.onAccent; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                padding: 0
+                background: Rectangle {
+                    radius: shellWindow.dockMetric(theme.tokens.radius.panel)
+                    color: launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                }
+                contentItem: Item {
+                    Grid {
+                        visible: !shellWindow.switcherState.active
+                        anchors.centerIn: parent
+                        columns: 3
+                        spacing: shellWindow.dockMetric(3)
+                        Repeater {
+                            model: 9
+                            Rectangle {
+                                width: shellWindow.dockMetric(8)
+                                height: width
+                                radius: shellWindow.dockMetric(2)
+                                color: theme.tokens.colors.onAccent
+                            }
+                        }
+                    }
+                    Item {
+                        anchors.fill: parent
+                        visible: shellWindow.switcherState.active
+                        Repeater {
+                            model: 2
+                            Rectangle {
+                                required property int index
+                                anchors.centerIn: parent
+                                rotation: index ? 45 : -45
+                                width: shellWindow.dockMetric(30)
+                                height: shellWindow.dockMetric(3)
+                                radius: height / 2
+                                color: theme.tokens.colors.onAccent
+                            }
+                        }
+                    }
+                }
                 PopupPress { id: launcherPopupPress }
                 property bool pressedSwitcher: false
                 PreviewGesture { id: launcherCancelGesture; operation: "cancel" }
@@ -2811,6 +2845,9 @@ ApplicationWindow {
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
+                            readonly property bool showTools: theme.highContrast || applicationButton.hovered
+                                || windowChooser.hovered || pinGrip.containsMouse || dockApplications.pinDragActive
+                                || (desktop.dockKeyboard.active && (applicationButton.activeFocus || windowChooser.activeFocus))
                             property alias statusMark: dockStatus
                             property alias recentSeparator: recentSectionSeparator
                             property alias icon: dockIcon
@@ -3014,7 +3051,8 @@ ApplicationWindow {
                                     Luma.PlatformIcon {
                                         id: dockIcon
                                         readonly property int preferredSize: shellWindow.dockMetric(
-                                            shellWindow.regularBottom && !theme.dockMagnification ? 34 : 26)
+                                            shellWindow.regularBottom && !theme.dockMagnification
+                                                ? (applicationInfo.has_icon ? 38 : 34) : 26)
                                         readonly property real availableWidth: Math.max(0, parent.width - dockButtonContent.alongside)
                                         readonly property real compactScaleLimit: 1 + applicationButton.magnificationHeadroom / preferredSize
                                         // Leave room for both focus strokes and fractional pixel rounding.
@@ -3101,7 +3139,9 @@ ApplicationWindow {
                                         Label {
                                             id: dockLabel
                                             anchors.verticalCenter: parent.verticalCenter
-                                            visible: shellWindow.regularBottom && implicitWidth <= width
+                                            // Keep short labels for apps sharing the generic icon.
+                                            // Named icons expose their full name on hover or keyboard focus.
+                                            visible: shellWindow.regularBottom && !applicationInfo.has_icon && implicitWidth <= width
                                             width: Math.min(implicitWidth, Math.max(0, dockButtonContent.width
                                                 - (dockStatus.visible ? dockStatus.width + dockCaption.spacing : 0)))
                                             text: applicationButton.text
@@ -3236,6 +3276,8 @@ ApplicationWindow {
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
                                     text: windowChooser.text
+                                    color: applicationEntry.showTools || applicationInfo.window_count > 1
+                                        ? theme.tokens.colors.text : theme.tokens.colors.muted
                                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
@@ -3298,6 +3340,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     columns: 2
                                     spacing: 2
+                                    opacity: applicationEntry.showTools ? 1 : 0.35
                                     Repeater {
                                         model: 6
                                         Rectangle {

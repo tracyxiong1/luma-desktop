@@ -24,6 +24,13 @@ def exercise(desk, phase, path, base, record):
     def rows():
         return shell().get('dock_applications', [])
 
+    def ui():
+        return shell().get('switcher_ui', {})
+
+    def named(name, source):
+        hint = ui().get('dock_name_hint', {})
+        return hint.get('source') == source and hint['text'] == name and not hint['truncated']
+
     def panel():
         return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
                      and w['mapped'] and w['visible'] and w['buffer']), None)
@@ -55,6 +62,7 @@ def exercise(desk, phase, path, base, record):
         return row['id'], button['geometry']
 
     dock = wait(panel, 'mapped Dock')
+    scale = desk.state()['outputs'][0]['scale']
     if phase in ('empty', 'legacy'):
         layout([])
         record(phase+' profile stays unpinned')
@@ -71,8 +79,29 @@ def exercise(desk, phase, path, base, record):
             session = desk.session
             capture(session['display'], session['xauthority'], image, session['host_window'])
         record('three installed pins on the first desktop, no application windows')
+        desk.click(dock, ui()['buttons']['launcher'])
+        wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')
+        desk.send('key', 'Escape')
+        wait(lambda: not shell().get('catalog_popup_visible'), 'Applications closes')
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: ui().get('dock_focus') == 'launcher', 'Dock keyboard entry')
+        selected = 'launcher'
+        for _ in ui()['dock_controls']:
+            desk.send('key', 'Tab')
+            selected = wait(lambda: key if (key := ui().get('dock_focus')) and key != selected else None,
+                            'Tab advances through the Dock')
+            if selected == 'application:'+str(target(PINS[0])[0]):
+                break
+        wait(lambda: named('Files', 'keyboard'), 'untruncated name over the focused Files icon')
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'keyboard navigation ends')
+        record('grid opens Applications and keyboard navigation reads Files')
         for entry in PINS:
             identity, box = target(entry)
+            name = next(row['name'] for row in rows() if row['pin_id'] == entry)
+            desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
+                      round((dock['y'] + box['y'] + box['height']/2)*scale))
+            wait(lambda: named(name, 'pointer'), 'untruncated hover name for '+entry)
             desk.click(dock, box)
             window = wait(lambda: w if (w := desk.window(entry.removesuffix('.desktop'))) and w['active']
                           else None, 'active window for '+entry)
@@ -80,10 +109,9 @@ def exercise(desk, phase, path, base, record):
                              and r['launch_state'] == 'running' and window['id'] in r['window_ids']
                              for r in rows()), 'running pin owns its new window')
             assert [r['pin_id'] for r in rows()] == PINS
-            record(entry+' launches in place without a duplicate')
+            record(entry+' shows its name and launches in place without a duplicate')
         return
 
-    scale = desk.state()['outputs'][0]['scale']
     for index, entry in enumerate(PINS):
         identity, box = target(entry)
         desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),

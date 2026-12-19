@@ -2513,7 +2513,8 @@ class Desktop(QObject):
                     detail='' if available else (entry.get('detail') or 'Application is unavailable'),
                     entry_fingerprint=entry['entry_fingerprint'] if available else '',
                     file_drop_capability=entry.get('file_drop_capability', '') if available else '',
-                    desktop_actions=entry.get('actions', []), icon_url=icon_url(entry.get('icon', '')))
+                    desktop_actions=entry.get('actions', []), has_icon=bool(entry.get('icon')),
+                    icon_url=icon_url(entry.get('icon', '')))
 
     def arrange_dock_pins(self, rows, catalog, preferred):
         pins = self._dock_pins.entries
@@ -2677,7 +2678,8 @@ class Desktop(QObject):
             if display_launch:
                 rows[-1]['name'] = display_launch['name']
                 catalog = catalog_by_id.get(display_launch['desktop_id'])
-            rows[-1]['icon_url'] = icon_url(catalog.get('icon', '') if catalog else '')
+            icon = catalog.get('icon', '') if catalog else ''
+            rows[-1].update(has_icon=bool(icon), icon_url=icon_url(icon))
         rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)
         self.append_recent_dock_apps(rows, catalog_by_id)
         used = {row['id'] for row in rows}

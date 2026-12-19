@@ -393,7 +393,8 @@ def main():
                                   visible=True, icon=str(icon))
             run = base/'session'
             extra_args = ('--profile', profile_name)
-            if not args.remote_input and args.scale == 2:
+            # Neighbors use 1024×768 logical pixels, already 1536×1152 at 150%.
+            if not args.remote_input and (args.scale == 2 or (args.neighbors and args.scale > 1)):
                 extra_args += ('--max-output-size', '3200x2400')
             with launch(run, home, profile, remote=args.remote_input, demo=not args.empty_desktop,
                         extra_args=extra_args) as (proc, session), \

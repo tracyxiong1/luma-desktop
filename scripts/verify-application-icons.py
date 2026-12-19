@@ -161,7 +161,18 @@ def exercise(desk, external, record):
     wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'real 1.5x screen')
     open_launcher('Icon Integration Probe')
     catalog_row(absolute)
-    bounds = find_pixels('launcher-150', ABSOLUTE_COLOR, minimum=48)
+    # The same live icon is also visible in the Dock. Measure only the
+    # requested Launcher row on the compositor's current popup surface.
+    def probe_row():
+        row = shell()['switcher_ui']['catalog_actions']
+        if row.get('result_desktop_id') == PROBE_ENTRY and row['result_in_view']:
+            return row['result_popup_geometry']
+
+    row = wait(probe_row, 'the icon probe row is visible')
+    popup = desk.control.request('metrics')['shell_popup_geometry']
+    x, y = popup['x'] + row['x'], popup['y'] + row['y']
+    crop = tuple(round(value * 1.5) for value in (x, y, x+row['width'], y+row['height']))
+    bounds = find_pixels('launcher-150', ABSOLUTE_COLOR, minimum=48, crop=crop)
     assert 51 <= bounds[2]-bounds[0] <= 56, bounds
     record('Launcher icon draws at the expected physical width at 1.5x', pixel_bounds=bounds)
     send('key', 'Escape')
