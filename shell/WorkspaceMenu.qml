@@ -190,7 +190,7 @@ Popup {
             if (item.operation !== undefined && item.visible) {
                 const point = item.mapToItem(root, 0, 0)
                 const at = item.mapToItem(menuScroll, 0, 0)
-                const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled,
+                const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled, hovered: !!item.hovered,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
                     geometry: {x: point.x, y: point.y, width: item.width, height: item.height}}
                 if (item.operation === "switch") {

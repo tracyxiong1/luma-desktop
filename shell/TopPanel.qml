@@ -284,8 +284,11 @@ Window {
         Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
         Canvas {
             anchors.centerIn: parent
-            width: 18
-            height: 18
+            // A fixed backing size survives output changes without a new Qt screen.
+            readonly property int density: 2
+            width: 18 * density
+            height: width
+            scale: 1 / density
             visible: header.showIcon
             Accessible.ignored: true
             readonly property color ink: panel.foreground
@@ -293,7 +296,8 @@ Window {
             onVisibleChanged: if (visible) requestPaint()
             onPaint: {
                 const pen = getContext("2d")
-                pen.clearRect(0, 0, width, height)
+                pen.reset()
+                pen.scale(density, density)
                 pen.strokeStyle = ink
                 pen.lineWidth = 1.4
                 pen.lineCap = "round"

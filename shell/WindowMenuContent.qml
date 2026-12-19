@@ -172,7 +172,10 @@ GridLayout {
                 confirmKey = 0
             }
             hoverEnabled: true
-            onHoveredChanged: if (hovered && content.menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+            onHoveredChanged: {
+                if (hovered && content.menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
+                if (content.menu.visible) content.menu.diagnosticsChanged()
+            }
             function pointerRelease(receipt) {
                 cancel()
                 content.menu.pendingAction = content.bridge.releasePointerWindow(content.menu,

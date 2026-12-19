@@ -504,7 +504,26 @@ def main():
                 assert enabled.intersection(modes)=={'Restore from Fill', 'Full Screen'}, enabled
                 restore = next(item for item in opened['actions'] if item['name']=='Restore from Fill')
                 assert restore['visible'] and restore['window']==str(original['id']), restore
-                click_box(restore['geometry'])
+                # A popup may own keyboard focus before its first frame is presented.
+                def ready_menu():
+                    metrics = control.request('metrics')
+                    popup = metrics.get('shell_popup_geometry')
+                    if not popup or menu()['opening'] != opened['opening']:
+                        return False
+                    box = restore['geometry']
+                    return (popup['x'] <= box['x'] and popup['y'] <= box['y']
+                            and box['x'] + box['width'] <= popup['x'] + popup['width']
+                            and box['y'] + box['height'] <= popup['y'] + popup['height']
+                            and not menu()['pointer_gesture'])
+                wait(ready_menu, 'the original menu covers the complete restore action after header release')
+                box = restore['geometry']
+                scale = output()['scale']
+                ev('mousemove', round((box['x'] + box['width']/2)*scale),
+                   round((box['y'] + box['height']/2)*scale))
+                wait(lambda: (panel := menu())['opening'] == opened['opening'] and any(
+                    row['name'] == 'Restore from Fill' and row['hovered'] and row['enabled']
+                    for row in panel['actions']), 'the same popup receives the pointer over Restore from Fill')
+                ev('click', 1)
 
                 def submitted():
                     current = diagnostic()
