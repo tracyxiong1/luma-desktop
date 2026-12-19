@@ -1451,6 +1451,7 @@ def main():
                         help='switch tabs during the secondary rotation capability request')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--headless', action='store_true', help='drive the virtual outputs without a host display')
     parser.add_argument('--trace-probe-wayland', action='store_true',
                         help="record the Qt output probe's Wayland events in its verification directory")
     browsers = parser.add_mutually_exclusive_group()
@@ -1520,10 +1521,16 @@ def main():
         )})
         result['source_sha256'] = sources
         flags = ['--profile', result['profile'], '--with-virtual-dual-output']
+        if args.headless:
+            flags.append('--headless')
         if args.secondary_scale is not None:
             flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
         with helpers.launch(run, home, profile, remote=True, extra_args=flags,
                             session_root=product, launcher=launcher) as (_, session):
+            result['host_backend'] = session['host_backend']
+            if args.headless:
+                assert session['host_backend'] == 'headless' and session['display'] is None
+                assert not (run/'backend-display.json').exists()
             trace = base/'output-probe-wayland.log' if args.trace_probe_wayland else None
             if trace is not None:
                 result['probe_wayland_trace'] = trace.name

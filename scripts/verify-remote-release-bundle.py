@@ -66,7 +66,19 @@ def check_release(session, root, manifest):
     identity = session['remote_exporter']
     remote_manifest = manifest['remote']
     process = Path('/proc', str(identity['pid']))
-    if remote_manifest.get('capture') == 'stock':
+    if session.get('host_backend') == 'headless':
+        target = root/'.local/remote'
+        executable = target/'headless-capture'
+        build_bytes = (target/'headless-capture.json').read_bytes()
+        build = json.loads(build_bytes)
+        assert hashlib.sha256(build_bytes).hexdigest() == identity['build_manifest_sha256']
+        assert identity['binary_sha256'] == build['binary_sha256'] == remote_manifest['headless_capture_sha256']
+        lock = json.loads((root/'dependencies/remote-exporter/source.json').read_text())
+        server = next(row for row in lock['runtime_packages'] if row['file'].startswith('libvncserver1_'))
+        assert identity['loaded_libraries'] == {
+            str(target/server['member'].removeprefix('./')): server['member_sha256']
+        }
+    elif remote_manifest.get('capture') == 'stock':
         target = root/'.local/remote'
         package_lock = (root/'dependencies/remote-exporter/source.json').read_bytes()
         binary, *libraries = json.loads(package_lock)['runtime_packages']
@@ -84,9 +96,10 @@ def check_release(session, root, manifest):
         build = json.loads((target/'build.json').read_bytes())
         assert build['output'] != str(target)
     assert Path(identity['binary']).resolve() == (process/'exe').resolve() == executable
-    assert identity['binary_sha256'] == remote_manifest['exporter_sha256']
-    assert identity['build_manifest_sha256'] == remote_manifest['build_manifest_sha256']
-    assert len(identity['loaded_libraries']) == 2
+    if session.get('host_backend') != 'headless':
+        assert identity['binary_sha256'] == remote_manifest['exporter_sha256']
+        assert identity['build_manifest_sha256'] == remote_manifest['build_manifest_sha256']
+        assert len(identity['loaded_libraries']) == 2
     for path, expected in identity['loaded_libraries'].items():
         library = Path(path)
         assert library.is_relative_to(target)
