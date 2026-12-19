@@ -1590,11 +1590,14 @@ ApplicationWindow {
                         visible: !shellWindow.switcherState.active && !shellWindow.dockArtwork
                         anchors.centerIn: parent
                         columns: 3
-                        spacing: shellWindow.dockMetric(3)
+                        // Short sidebars cap button height independently of Dock thickness.
+                        readonly property int unit: Math.min(shellWindow.dockMetric(8),
+                            Math.floor(Math.min(parent.width, parent.height) / 5))
+                        spacing: Math.round(unit * 0.375)
                         Repeater {
                             model: 9
                             Rectangle {
-                                width: shellWindow.dockMetric(8)
+                                width: parent.unit
                                 height: width
                                 radius: shellWindow.dockMetric(2)
                                 color: theme.tokens.colors.onAccent
