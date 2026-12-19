@@ -88,6 +88,16 @@ def exercise(desk, home, record, screenshot):
                         return None
                 return frame
             frame = wait(ready_for_capture, 'Files headers are painted and the launcher hint is gone')
+            if 'vividSelection' in wide:
+                assert wide['vividSelection'] and wide['rowHeight'] == 26
+                window = desk.window(FILES)
+                x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']
+                y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
+                tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+                for offset, color_key in ((13, 'accent'), (39, 'window'), (65, 'surface'), (91, 'surface')):
+                    actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
+                    assert actual == tuple(bytes.fromhex(tokens[color_key][1:])), (offset, actual)
+                record('the 26px active row uses the accent above alternating rows and a clear list surface')
             frame.save(desk.run/'files-window.png')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',

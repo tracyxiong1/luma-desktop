@@ -7356,13 +7356,18 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 result['dark_header_pixel']=dict(actual=actual,expected=expected)
                 if args.accent:
                     choose(files()['rows'][0]['name'], False)
-                    expected = tuple(bytes.fromhex(json.loads((product_root/'ui/tokens.json').read_text())
-                                                    ['accents']['rose'][palette_key]['dark']['selection'][1:]))
+                    rose = json.loads((product_root/'ui/tokens.json').read_text())['accents']['rose'][palette_key]['dark']
                     def selected_pixel():
                         view = files()
-                        row = next(item['geometry'] for item in view['ui']['visibleRows'] if item['index'] == view['selected'])
+                        key = 'accent' if view['ui'].get('vividSelection') else 'selection'
+                        expected = tuple(bytes.fromhex(rose[key][1:]))
+                        selected = next(item for item in view['ui']['visibleRows'] if item['index'] == view['selected'])
+                        row = selected['geometry']
+                        # Sample the gutter before Size, clear of right-aligned text.
+                        cells = selected.get('detailCells', [])
+                        sample_x = cells[-1]['x'] - 5 if len(cells) >= 2 else row['x'] + row['width'] - 20
                         w = window()
-                        x = round((w['x'] - w['geometry_offset']['x'] + row['x'] + row['width'] - 20) * scale)
+                        x = round((w['x'] - w['geometry_offset']['x'] + sample_x) * scale)
                         y = round((w['y'] - w['geometry_offset']['y'] + row['y'] + row['height']/2) * scale)
                         image = capture(session['display'], session['xauthority'], run/'files-rose.png', session['host_window'])
                         actual = image.getpixel((x, y))[:3]

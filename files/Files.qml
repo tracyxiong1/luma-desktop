@@ -6355,7 +6355,15 @@ ApplicationWindow {
                     readonly property bool detailedColumns: !iconView && root.width >= 760 && !root.compactHeight
                     readonly property int columnPadding: 8
                     readonly property int columnGap: 10
-                    readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 20 : 25
+                    readonly property bool vividSelection: detailedColumns && !theme.highContrast && activeFocus && root.active
+                    readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 18 : 25
+                    Rectangle {
+                        parent: listing
+                        anchors.fill: parent
+                        z: -1
+                        visible: listing.detailedColumns && !theme.highContrast
+                        color: theme.tokens.colors.surface
+                    }
                     readonly property int kindColumnWidth: 142
                     readonly property int modifiedColumnWidth: 154
                     readonly property int sizeColumnWidth: 82
@@ -6370,7 +6378,7 @@ ApplicationWindow {
                     readonly property int columnCount: iconView
                         ? Math.max(1, Math.floor(width / iconMetrics.columnWidth)) : 1
                     readonly property int rowHeight: iconView
-                        ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : detailedColumns ? 34 : 48)
+                        ? (root.shortBrowser ? iconMetrics.shortRowHeight : iconMetrics.rowHeight) : (root.shortBrowser ? 30 : detailedColumns ? (theme.highContrast ? 34 : 26) : 48)
                     cellWidth: iconView ? Math.max(1, Math.floor(width / columnCount)) : Math.max(1, width)
                     cellHeight: rowHeight
                     readonly property bool thumbnailsEnabled: iconView && root.visible && root.visibility !== Window.Minimized
@@ -6681,6 +6689,8 @@ ApplicationWindow {
                         readonly property string kind: entryInfo.type_label || entryInfo.kind
                         readonly property string accessLabel: !entryInfo.readable ? qsTr("Not accessible")
                             : entryInfo.read_only ? qsTr("Read-only") : ""
+                        readonly property bool accented: highlighted && listing.vividSelection
+                        readonly property color metadataInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.muted
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
@@ -6763,11 +6773,12 @@ ApplicationWindow {
                             anchors.fill: parent
                             anchors.leftMargin: listing.detailedColumns ? 3 : 0
                             anchors.rightMargin: anchors.leftMargin
-                            color: row.highlighted ? theme.tokens.colors.selection
+                            color: row.accented ? theme.tokens.colors.accent : row.highlighted ? theme.tokens.colors.selection
                                 : row.hovered ? theme.tokens.colors.sidebar
                                 : !listing.detailedColumns || theme.highContrast ? "transparent"
                                 : row.index % 2 ? theme.tokens.colors.window : theme.tokens.colors.surface
-                            border.width: row.dropTarget || row.visualFocus || (listing.activeFocus && browser.selectedRow === row.index) ? 2 : 0
+                            border.width: row.dropTarget || (!row.accented && (row.visualFocus
+                                || (listing.activeFocus && browser.selectedRow === row.index))) ? 2 : 0
                             border.color: theme.tokens.colors.focus
                             radius: listing.iconView ? 8 : listing.detailedColumns ? 6 : 0
                         }
@@ -6818,12 +6829,14 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            ColumnLayout {
+                            GridLayout {
                                 id: fileNameStack
+                                columns: listing.detailedColumns ? 2 : 1
                                 Layout.row: listing.iconView ? 1 : 0
                                 Layout.column: listing.iconView ? 0 : 1
                                 Layout.fillWidth: true
-                                spacing: 1
+                                rowSpacing: 1
+                                columnSpacing: 6
                                 Text {
                                     id: fileName
                                     Layout.fillWidth: true
@@ -6832,18 +6845,18 @@ ApplicationWindow {
                                     font: row.font
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
-                                    color: theme.tokens.colors.text
+                                    color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                     Accessible.ignored: true
                                 }
                                 Text {
                                     visible: listing.detailedColumns && text.length > 0
-                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: fileNameStack.width * 0.45
                                     text: row.moveTarget ? qsTr("Move") : row.accessLabel
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                     font.family: row.font.family
                                     font.pixelSize: theme.tokens.font.caption
-                                    color: theme.tokens.colors.muted
+                                    color: row.metadataInk
                                     Accessible.ignored: true
                                 }
                             }
@@ -6860,7 +6873,7 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 font.family: row.font.family
                                 font.pixelSize: listing.detailedColumns ? row.font.pixelSize : theme.tokens.font.caption
-                                color: theme.tokens.colors.muted
+                                color: row.metadataInk
                                 Accessible.ignored: true
                             }
                             Text {
@@ -6872,7 +6885,7 @@ ApplicationWindow {
                                 text: row.entryInfo.modified_label
                                 elide: Text.ElideRight
                                 font: row.font
-                                color: theme.tokens.colors.muted
+                                color: row.metadataInk
                                 Accessible.ignored: true
                             }
                             Text {
@@ -6894,7 +6907,7 @@ ApplicationWindow {
                                 text: row.entryInfo.size_label
                                 font: row.font
                                 horizontalAlignment: Text.AlignRight
-                                color: theme.tokens.colors.muted
+                                color: row.metadataInk
                                 Accessible.ignored: true
                             }
                         }
@@ -7426,7 +7439,7 @@ ApplicationWindow {
                 marker: favoriteInsertionMarker.visible ? box(favoriteInsertionMarker) : ({})},
             favoriteOrderMenu: {opened: favoriteOrderMenu.opened, target: favoriteOrderMenu.target,
                 up: box(favoriteMoveUp), down: box(favoriteMoveDown)},
-            tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
+            tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, vividSelection: listing.vividSelection,
             iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
             iconSizePopup: iconSizeControl.popup.opened,
