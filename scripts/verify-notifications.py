@@ -1206,6 +1206,13 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     leave_center()
     record('clicking the clock opens the center at the right edge and Escape restores Notes')
 
+    send('mousemove', round(panel()['width'] * scale) - 1, 0, 'click', 1)
+    wait_mouse_opening()
+    corner = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'], 'corner popup geometry')
+    assert corner == popup, (corner, popup)
+    leave_center()
+    record('the top-right screen pixel opens the same inset panel as the clock')
+
     withdrawing = await notify('Banner withdrawn during a held menu click')
     shown('Banner withdrawn during a held menu click')
     send('mousemove', *header_point(), 'mousedown', 1)

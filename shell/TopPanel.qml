@@ -176,7 +176,7 @@ Window {
             window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: currentApp.width},
-            clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width, height: timeLabel.height},
+            clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
@@ -339,7 +339,7 @@ Window {
         anchors.fill: parent
         anchors.leftMargin: panel.iconHeaders ? theme.tokens.space.sm
             : panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
-        anchors.rightMargin: anchors.leftMargin
+        anchors.rightMargin: 0
         spacing: panel.iconHeaders ? theme.tokens.space.xxs
             : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.md
         Label {
@@ -656,7 +656,7 @@ Window {
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
                         readonly property Item anchorButton: notificationButton.fromClock ? timeLabel : notificationButton
                         parentPosition: Qt.point(Math.max(0, anchorButton.x + anchorButton.parent.x
-                            + anchorButton.width - widthLimit), panel.height)
+                            + anchorButton.width - (notificationButton.fromClock ? timeLabel.rightPadding : 0) - widthLimit), panel.height)
                         onClosed: notificationButton.fromClock = false
                         onDiagnosticsChanged: Qt.callLater(panel.record)
                     }
@@ -668,6 +668,7 @@ Window {
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
+            rightPadding: parent.anchors.leftMargin
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             text: panel.clockText
@@ -679,6 +680,7 @@ Window {
             onClicked: notificationButton.openNotifications(clockPress, true)
             Accessible.onPressAction: {
                 clockPress.cancel()
+                notificationButton.fromClock = true
                 notificationButton.ensurePopup()?.openAccessible()
             }
             contentItem: Label {
