@@ -94,9 +94,21 @@ def exercise(desk, home, record, screenshot):
                     x = round(window['x'] - window['geometry_offset']['x'] + home_row['x'])
                     y = round(window['y'] - window['geometry_offset']['y'] + home_row['y'])
                     icon = frame.crop((x, y, x+28, y+round(home_row['height'])))
-                    colors = icon.convert('RGB').getcolors(icon.width * icon.height)
-                    if sum(count for count, (r, _, b) in colors if b-r > 75) < 8:
+                    def blue_pixels(image):
+                        colors = image.convert('RGB').getcolors(image.width * image.height)
+                        return sum(count for count, (r, _, b) in colors if b-r > 75)
+                    if blue_pixels(icon) < 8:
                         return None
+                    if wide.get('folderTitleIcon'):
+                        title = wide['tabTargets'][0]['geometry']
+                        trail = next(c['geometry'] for c in wide['crumbs']
+                                     if c['depth'] == len(home.parts)-1)
+                        for box, inset, size, minimum in ((title, 4, 20, 60), (trail, 20, 17, 8)):
+                            left = round(window['x'] - window['geometry_offset']['x'] + box['x'] + inset)
+                            top = round(window['y'] - window['geometry_offset']['y'] + box['y'])
+                            glyph = frame.crop((left, top, left+size, top+round(box['height'])))
+                            if blue_pixels(glyph) < minimum:
+                                return None
                 # A dismissed tooltip can still be visible in the last presented frame.
                 strip = frame.crop((0, frame.height-140, frame.width, frame.height-95)).tobytes()
                 previous, previous_strip = previous_strip, strip
@@ -218,6 +230,7 @@ def exercise(desk, home, record, screenshot):
                 snapshot = state()
                 ui = snapshot['ui']
                 if (len(snapshot['tabs']) == 2 and not snapshot['busy'] and not ui['singleToolbar']
+                        and not ui.get('folderTitleIcon')
                         and len(ui['tabTargets']) == 2 and ui['tabPicker'].get('width', 0) > 0
                         and ui['taskHistory']['x'] + ui['taskHistory']['width'] <= ui['resizeFrame']['width'] - 6
                         and ui['newTab']['x'] + ui['newTab']['width'] <= ui['closeTab']['x']):

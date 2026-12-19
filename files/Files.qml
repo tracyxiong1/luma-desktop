@@ -392,7 +392,7 @@ ApplicationWindow {
         ToolTip.delay: 500
         ToolTip.text: Accessible.name
         background: Rectangle {
-            radius: 7
+            radius: chrome.packed ? height / 2 : 7
             color: control.down ? theme.tokens.colors.sidebar
                 : control.hovered ? theme.tokens.colors.surface : "transparent"
             border.width: control.visualFocus ? 2 : 0
@@ -4939,7 +4939,7 @@ ApplicationWindow {
                     id: tabs
                     // Delegate widths are clipped to this viewport, so its size must
                     // not depend on their combined contentWidth.
-                    readonly property int desiredWidth: chrome.packed ? 150
+                    readonly property int desiredWidth: chrome.packed ? Math.max(150, Math.min(220, tabButtons.itemAt(0)?.implicitWidth ?? 150))
                         : tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220
                     Layout.preferredWidth: chrome.unified ? desiredWidth : -1
                     Layout.minimumWidth: chrome.unified ? 150 : 0
@@ -5180,14 +5180,26 @@ ApplicationWindow {
                                 Keys.onReturnPressed: tabs.activateTab(index)
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
-                                    text: chrome.unified && tabButtons.count === 1 && browser.atHome
+                                    readonly property bool folderTitle: chrome.unified && tabButtons.count === 1
+                                    leftPadding: folderTitle ? 26 : 0
+                                    Image {
+                                        visible: parent.folderTitle
+                                        anchors.left: parent.left
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 20
+                                        height: width
+                                        source: visible ? "../ui/icons/folder.png" : ""
+                                        mipmap: true
+                                        Accessible.ignored: true
+                                    }
+                                    text: folderTitle && browser.atHome
                                         ? qsTr("Home") : tabButton.text
                                     font.weight: chrome.unified && tabButton.selected ? Font.DemiBold : Font.Normal
-                                    font.pixelSize: chrome.unified && tabButtons.count === 1 ? 15 : tabButton.font.pixelSize
+                                    font.pixelSize: folderTitle ? 15 : tabButton.font.pixelSize
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
                                     color: theme.tokens.colors.text
-                                    horizontalAlignment: Text.AlignHCenter
+                                    horizontalAlignment: folderTitle ? Text.AlignLeft : Text.AlignHCenter
                                     elide: Text.ElideMiddle
                                 }
                                 Label {
@@ -6868,8 +6880,8 @@ ApplicationWindow {
                             Text {
                                 id: fileType
                                 parent: listing.detailedColumns ? rowColumns : fileNameStack
-                                Layout.row: 0
-                                Layout.column: 2
+                                Layout.row: listing.detailedColumns ? 0 : 1
+                                Layout.column: listing.detailedColumns ? 2 : 0
                                 Layout.fillWidth: !listing.detailedColumns
                                 Layout.preferredWidth: listing.detailedColumns ? listing.kindColumnWidth : -1
                                 visible: !root.shortBrowser && !listing.iconView
@@ -6997,11 +7009,13 @@ ApplicationWindow {
                                 property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
-                                leftPadding: crumbEntry.depth ? 16 : 8
+                                readonly property bool showPlace: chrome.unified
+                                leftPadding: crumbEntry.depth ? (showPlace ? 20 : 16) : 8
                                 width: Math.min(implicitWidth, breadcrumbs.width)
                                 Label {
                                     visible: crumbButton.crumbEntry.depth > 0
                                     anchors.left: parent.left
+                                    anchors.leftMargin: crumbButton.showPlace ? 5 : 0
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: crumbButton.crumbEntry.home && breadcrumbs.contentX >= crumbButton.x ? "‹" : "›"
                                     font.pixelSize: 16
@@ -7029,6 +7043,31 @@ ApplicationWindow {
                                 }
                                 contentItem: Label {
                                     text: crumbButton.text
+                                    leftPadding: crumbButton.showPlace ? 22 : 0
+                                    verticalAlignment: Text.AlignVCenter
+                                    Loader {
+                                        active: crumbButton.showPlace
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        sourceComponent: crumbButton.crumbEntry.home || !crumbButton.crumbEntry.depth
+                                            ? placeIcon : folderIcon
+                                        Component {
+                                            id: placeIcon
+                                            PlaceSymbol {
+                                                location: crumbButton.crumbEntry.home ? "Home" : "Filesystem"
+                                                ink: theme.tokens.colors.accent
+                                            }
+                                        }
+                                        Component {
+                                            id: folderIcon
+                                            Image {
+                                                width: 17
+                                                height: width
+                                                source: "../ui/icons/folder.png"
+                                                mipmap: true
+                                                Accessible.ignored: true
+                                            }
+                                        }
+                                    }
                                     textFormat: Text.PlainText
                                     color: theme.tokens.colors.text
                                     horizontalAlignment: Text.AlignHCenter
@@ -7378,6 +7417,7 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            folderTitleIcon: chrome.unified && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,
             addressPending: browser.addressPending, addressError: browser.addressError,
