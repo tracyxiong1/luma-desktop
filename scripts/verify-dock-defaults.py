@@ -132,7 +132,9 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             go = shell()['top_panel']['go_button']
             assert go['visible']
-            desk.click(bar, go)
+            # The inset selection must not shrink the top-edge pointer target.
+            center = round((go['x'] + go['width']/2) * scale)
+            desk.send('mousemove', center, 0, 'click', 1)
             wait(lambda: ui().get('catalog_popup_native_focused') and
                  ui()['catalog_actions']['focused'] == 'NewWindow', 'the first desktop opens Go')
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
@@ -144,8 +146,20 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     selected = frame.getpixel((x+208, y+19))[:3]
                     panel = frame.getpixel((x+208, y+45))[:3]
                     corner = frame.getpixel((x+1, y+1))[:3]
+                    for row in (19, 45, 71):
+                        symbol = frame.crop((x+13, y+row-8, x+29, y+row+8)).convert('L')
+                        low, high = symbol.getextrema()
+                        if high - low < 100:
+                            return False
                     return selected[2]-selected[0] > 80 and max(corner) < 140 and 165 < panel[0] < 200 and panel[2] > panel[0]+7
             wait(painted_menu, 'translucent Go with a clear corner and solid selection')
+            with Image.open(base/'desktop.png') as idle, Image.open(base/'desktop-go.png') as opened:
+                def lift(y):
+                    return opened.getpixel((center, y))[0] - idle.getpixel((center, y))[0]
+                levels = [lift(y) for y in (0, 1, 3, 24, 26, 27)]
+                assert all(abs(levels[i]) <= 2 for i in (0, 1, 4, 5)), levels
+                assert min(levels[2:4]) > 30, levels
+                record(f'top-edge click opens Go with a two-pixel inset highlight: {levels}')
             preference = path.with_name('appearance.json')
             tokens = json.loads((ROOT/'ui/tokens.json').read_text())
             def menu_scheme(scheme, accent='default'):

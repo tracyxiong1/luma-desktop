@@ -46,6 +46,19 @@ def receipt_time(node):
     return int(time.mktime(time.strptime(description.removeprefix('Received '), '%Y-%m-%d %H:%M:%S')))
 
 
+def focus_notifications(desk):
+    # On wide outputs the system header precedes Spaces. Compact and
+    # older panels wrap directly from Spaces to Notifications.
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    desk.send('key', 'Left')
+    target = wait(lambda: name if (name := panel().get('selected_menu')) in ('system', 'notifications')
+                  else None, 'Left reaches the system header or Notifications')
+    if target == 'system':
+        desk.send('key', 'Left')
+
+
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
                    orca=None, center_height=480, live_center=None, search_center=False, history_navigation=False,
                    timed_quiet=False, message_preview=False, check_symbols=False):
@@ -259,7 +272,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                             hints=resident_hint, actions=['review', 'Review updated download']) == resident
         send('key', 'Super_L+F2')
         a11y.node('Desktops menu', 'push button', focused=True)
-        send('key', 'Left')
+        focus_notifications(desk)
         a11y.node('Notifications', 'push button', focused=True)
         send('key', 'Down')
         a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -350,7 +363,7 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
     def open_keyboard():
         desk.send('key', 'Super_L+F2')
         a11y.node('Desktops menu', 'push button', focused=True)
-        desk.send('key', 'Left')
+        focus_notifications(desk)
         a11y.node('Notifications', 'push button', focused=True)
         desk.send('key', 'Down')
         a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -614,7 +627,7 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
 
     desk.send('key', 'Super_L+F2')
     a11y.node('Desktops menu', 'push button', focused=True)
-    desk.send('key', 'Left')
+    focus_notifications(desk)
     a11y.node('Notifications', 'push button', focused=True)
     desk.send('key', 'Down')
     a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -827,7 +840,7 @@ async def exercise_history_navigation(desk, a11y, record, notify, event, note, h
 
     desk.send('key', 'Super_L+F2')
     a11y.node('Desktops menu', 'push button', focused=True)
-    desk.send('key', 'Left')
+    focus_notifications(desk)
     a11y.node('Notifications', 'push button', focused=True)
     desk.send('key', 'Down')
     a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -927,7 +940,7 @@ async def exercise_message_preview(desk, a11y, record, notify, note, height):
 
     desk.send('key', 'Super_L+F2')
     a11y.node('Desktops menu', 'push button', focused=True)
-    desk.send('key', 'Left')
+    focus_notifications(desk)
     a11y.node('Notifications', 'push button', focused=True)
     desk.send('key', 'Down')
     a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -1043,7 +1056,7 @@ async def exercise_timed_quiet(desk, a11y, record, notify, close, event, banner,
         shown('Banner before timed Quiet')
     desk.send('key', 'Super_L+F2')
     a11y.node('Desktops menu', 'push button', focused=True)
-    desk.send('key', 'Left')
+    focus_notifications(desk)
     a11y.node('Notifications', 'push button', focused=True)
     desk.send('key', 'Down')
     a11y.node('Do Not Disturb', 'check box', focused=True)
@@ -1203,7 +1216,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
 
     send('key', 'Super_L+F2')
     wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'borrowed focus on the bar')
-    send('key', 'Left')
+    focus_notifications(desk)
     wait(lambda: panel().get('notification_button', {}).get('focused'), 'keyboard focuses Notifications')
     send('key', 'Down')
     wait(open_center, 'keyboard opens the authorized native notification center')
@@ -1926,7 +1939,7 @@ async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, 
     def open_center():
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('desktop_focused') and panel().get('native_focused'), 'keyboard enters menu bar')
-        send('key', 'Left')
+        focus_notifications(desk)
         wait(lambda: panel().get('notification_button', {}).get('focused'), 'keyboard focuses Notifications')
         send('key', 'Down')
         wait(lambda: center().get('native_focused') and center().get('opening'), 'native popup is focused')

@@ -31,8 +31,8 @@ Window {
     readonly property bool glass: theme.translucentMenuBar && !theme.highContrast
     readonly property color headerColor: glass ? "#071529" : theme.tokens.colors.header
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
-    readonly property color hoverTint: glass ? "#70536b82" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#bb51657d" : theme.tokens.colors.selection
+    readonly property color hoverTint: glass ? "#1fffffff" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#3affffff" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     Rectangle {
@@ -302,6 +302,21 @@ Window {
         }
     }
     Rectangle { visible: !panel.glass; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
+    // Keep the full panel height clickable, including the top screen edge.
+    component HeaderHighlight: Item {
+        required property color color
+        property real trailingInset: 0
+        Rectangle {
+            anchors.fill: parent
+            anchors.topMargin: 2
+            anchors.bottomMargin: 2
+            anchors.rightMargin: parent.trailingInset
+            radius: theme.tokens.radius.medium
+            color: parent.color
+            border.width: theme.highContrast && color.a > 0 ? 1 : 0
+            border.color: panel.foreground
+        }
+    }
     component MenuHeader: ToolButton {
         id: header
         property string compactIcon: ""
@@ -355,10 +370,10 @@ Window {
                 pen.beginPath()
                 switch (header.compactIcon) {
                 case "search":
-                    pen.lineWidth = 1.8
-                    pen.arc(7.5, 7.5, 5.25, 0, 2 * Math.PI)
+                    pen.lineWidth = 1.65
+                    pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)
                     pen.moveTo(11.4, 11.4)
-                    pen.lineTo(16, 16)
+                    pen.lineTo(15.5, 15.5)
                     break
                 case "desktops":
                     pen.rect(2.5, 3.5, 5, 4)
@@ -454,8 +469,7 @@ Window {
         Keys.onBacktabPressed: panel.selectMenu(-1)
         onOpenFromKeyboard: ensurePopup()?.openKey()
         Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
-        background: Rectangle {
-            radius: theme.tokens.radius.small
+        background: HeaderHighlight {
             color: catalogHeader.down || catalogHeader.visualFocus || catalogHeader.popup?.visible
                 ? panel.selectedTint : catalogHeader.hovered ? panel.hoverTint : theme.tokens.colors.transparent
         }
@@ -514,8 +528,7 @@ Window {
                 color: panel.foreground
                 verticalAlignment: Text.AlignVCenter
             }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: appMenuButton.down || appMenuButton.visualFocus || (panel.appMenu?.visible && !panel.appMenu.directRoot)
                     ? panel.selectedTint : appMenuButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
@@ -588,8 +601,7 @@ Window {
                     color: rootButton.enabled ? panel.foreground : theme.tokens.colors.disabled
                     verticalAlignment: Text.AlignVCenter
                 }
-                background: Rectangle {
-                    radius: theme.tokens.radius.small
+                background: HeaderHighlight {
                     color: rootButton.down || rootButton.visualFocus
                         || (panel.appMenu?.visible && panel.appMenu.directRoot?.index === rootButton.entry?.index)
                         ? panel.selectedTint : rootButton.hovered ? panel.hoverTint : "transparent"
@@ -663,7 +675,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
             Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
-            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
+            background: HeaderHighlight { color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
             Loader {
                 id: desktopMenuLoader
                 active: false
@@ -729,8 +741,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(1)?.openKey()
             Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1)?.openAccessible() }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: (windowButton.down || windowButton.visualFocus || (panel.desktopMenuOpen && desktopMenu.alternatePage))
                     ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
@@ -777,8 +788,7 @@ Window {
                 if (!visible) batteryPress.cancel()
                 Qt.callLater(panel.record)
             }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: batteryButton.down ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
             }
             Canvas {
@@ -870,8 +880,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { searchPress.cancel(); ensurePopup()?.openAccessible() }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: searchButton.down || searchButton.visualFocus || panel.searchPopup?.visible
                     ? panel.selectedTint : searchButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
@@ -918,8 +927,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: controlButton.down || controlButton.visualFocus || panel.controlCenter?.visible
                     ? panel.selectedTint : controlButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
@@ -985,8 +993,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
                 color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
                     ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
@@ -1013,6 +1020,7 @@ Window {
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
+            leftPadding: panel.compactHeaders ? 0 : 6
             rightPadding: parent.anchors.leftMargin
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
@@ -1030,12 +1038,13 @@ Window {
             }
             contentItem: Label {
                 text: timeLabel.text
+                font.weight: Font.Medium
                 color: panel.foreground
                 verticalAlignment: Text.AlignVCenter
                 Accessible.ignored: true
             }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
+            background: HeaderHighlight {
+                trailingInset: Math.max(0, timeLabel.rightPadding - 6)
                 color: timeLabel.down || (notificationButton.fromClock && panel.notificationCenterOpen)
                     ? panel.selectedTint : timeLabel.hovered ? panel.hoverTint : "transparent"
             }

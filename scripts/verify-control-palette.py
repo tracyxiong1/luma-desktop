@@ -64,12 +64,15 @@ def capture_controls(desk, helpers, base, name):
                ('desktop_button', 'window_button', 'control_button', 'notification_button')}
     samples['dock_apps'] = sample(image, shell['switcher_ui']['buttons']['apps'],
                                   origin=(dock['x'], dock['y']), scale=scale)
-    for key in ('queueButton', 'newFolderTask', 'address'):
+    # The single toolbar shows the location button until path editing starts.
+    location = 'locationButton' if ui.get('singleToolbar') else 'address'
+    for key in ('queueButton', 'newFolderTask', location):
         assert ui[key]['enabled'], key
         samples[key] = sample(image, ui[key], origin=origin, scale=scale)
     hidden_text = dict(ui['hidden'])
-    hidden_text['x'] += 22
-    hidden_text['width'] -= 22
+    if hidden_text['width'] > 32:  # Older toolbars use a labelled checkbox.
+        hidden_text['x'] += 22
+        hidden_text['width'] -= 22
     samples['hidden'] = sample(image, hidden_text, origin=origin, scale=scale)
     return dict(samples=samples, output=output, screenshot_sha256=hashlib.sha256(frame.read_bytes()).hexdigest())
 

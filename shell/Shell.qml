@@ -792,6 +792,8 @@ ApplicationWindow {
         Component.onDestruction: cancel()
     }
     component SystemMenuSymbol: Canvas {
+        onAvailableChanged: if (available) requestPaint()
+        onVisibleChanged: if (visible) requestPaint()
         width: 36
         height: 36
         scale: 0.5
