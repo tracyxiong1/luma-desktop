@@ -119,6 +119,11 @@ ApplicationWindow {
     }
     function dockNameHintPosition(button, hintWidth, hintHeight) {
         const dock = desktop.dockGeometry
+        if (button instanceof ToolArtwork) {
+            const center = button.mapToItem(shellWindow.contentItem, button.width / 2, 0)
+            return dockPopupPosition(dock.x + center.x - hintWidth / 2,
+                                     dock.y - hintHeight - theme.tokens.space.md, hintWidth)
+        }
         const entry = button.parent
         const x = dockApplications.x + apps.x + entry.x + button.x - dockApplications.contentX
         const y = dockApplications.y + apps.y + entry.y + button.y - dockApplications.contentY
@@ -915,18 +920,39 @@ ApplicationWindow {
             }
         }
     }
+    component ToolArtwork: DockArtwork {
+        id: toolArtwork
+        required property var button
+        property string text: button.Accessible.name
+        readonly property bool showNameHint: visible && button.hovered && !button.down
+            && !desktop.dockKeyboard.active
+        onShowNameHintChanged: {
+            if (showNameHint) dockHint.anchorItem = toolArtwork
+            else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
+        }
+        transformOrigin: Item.Bottom
+        scale: hoverMotion.value
+        opacity: button.down ? 0.72 : 1
+        Luma.MotionValue {
+            id: hoverMotion
+            duration: theme.tokens.motion.control
+            animated: theme.dockMagnification && !theme.reduceMotion
+            // Tools have closer centers than pinned entries. Limit expansion
+            // to their gutter and leave the pointer target stationary.
+            targetValue: toolArtwork.visible && theme.dockMagnification
+                && !desktop.dockKeyboard.active && toolArtwork.button.hovered
+                && !toolArtwork.button.down ? 1.12 : 1
+        }
+    }
     component DockUtilityButton: DockButton {
         id: utility
         padding: 0
-        ToolTip.visible: shellWindow.iconStrip && hovered && !down
-        ToolTip.text: Accessible.name
-        ToolTip.delay: 450
-        DockArtwork {
+        ToolArtwork {
+            button: utility
             anchors.centerIn: parent
             width: Math.min(parent.width, parent.height)
             height: width
             glyph: shellWindow.iconStrip ? utility.dockKey : ""
-            opacity: utility.down ? 0.72 : 1
         }
         background: Rectangle {
             radius: theme.tokens.radius.medium
@@ -1359,12 +1385,12 @@ ApplicationWindow {
                     color: shellWindow.iconStrip ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
                 }
                 contentItem: Item {
-                    DockArtwork {
+                    ToolArtwork {
+                        button: launcherButton
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(51)
                         height: width
                         glyph: shellWindow.iconStrip ? "launcher" : ""
-                        opacity: launcherButton.down ? 0.72 : 1
                     }
                     Grid {
                         visible: !shellWindow.switcherState.active && !shellWindow.iconStrip
@@ -4663,7 +4689,7 @@ ApplicationWindow {
                 Accessible.description: desktop.dockTrash.message || contentsLabel || qsTr("Drop files here to move them to Trash")
                 ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
                 ToolTip.visible: enabled && !trashDrop.containsDrag
-                    && (hovered || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
+                    && ((!shellWindow.iconStrip && hovered) || (!desktop.dockTrash.busy && desktop.dockTrash.message.length > 0))
                 ToolTip.delay: 500
                 readonly property string windowTarget: desktop.dockTrashTarget
                 readonly property string launchTarget: "org.luma.Files.desktop"
@@ -4878,7 +4904,9 @@ ApplicationWindow {
                     }
                 }
                 contentItem: Item {
-                    DockArtwork {
+                    ToolArtwork {
+                        button: trashButton
+                        text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
                         width: shellWindow.dockMetric(49)
                         height: width

@@ -90,6 +90,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         record('a new desktop enables translucent surfaces and Dock magnification')
         snapshot(desk, base/'desktop.png')
         record('three installed pins on the first desktop, no application windows')
+        for key, label in [('apps', 'Switch applications'), ('windows', 'Switch windows in current application'),
+                           ('desktops', 'Desktops'), ('top-menus', 'Menu bar desktops'), ('launcher', 'Applications')]:
+            box = next(row['geometry'] for row in ui()['dock_controls'] if row['key'] == key)
+            desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
+                      round((dock['y'] + box['y'] + box['height']/2)*scale))
+            wait(lambda: named(label, 'pointer'), 'untruncated tool name for '+key)
+            hint = ui()['dock_name_hint']
+            assert hint['y'] + hint['height'] <= dock['y'], hint
+        record('tool names appear above the Dock without obscuring their icons')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')
         desk.send('key', 'Escape')
