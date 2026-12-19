@@ -931,6 +931,14 @@ def launch_generation(parser, args, core_recovery=None):
                 if core_recovery:
                     core_recovery.profile = session_profile
             env.update(session_profile.environment())
+        # Give the session a directory handler even when the host's MIME
+        # cache only lists other desktops. Profile preferences take priority.
+        desktop_defaults = runtime / 'desktop-defaults'
+        desktop_defaults.mkdir(mode=0o700)
+        (desktop_defaults / 'luma-mimeapps.list').write_text(
+            '[Default Applications]\ninode/directory=org.luma.Files.desktop;\n')
+        env['XDG_CONFIG_DIRS'] = os.pathsep.join((
+            str(desktop_defaults), env.get('XDG_CONFIG_DIRS') or '/etc/xdg'))
         try:
             prepare_mime_preferences(env)
         except (OSError, ValueError) as error:

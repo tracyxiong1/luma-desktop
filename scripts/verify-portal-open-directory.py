@@ -2,7 +2,7 @@
 """Open the actual containing directory in Files from an original portal FD."""
 import argparse
 import asyncio
-from contextlib import contextmanager, ExitStack, suppress
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -19,7 +19,7 @@ from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
-from validation import path_identity, portal_launch_is_queued, wait
+from validation import path_identity, paused_process, portal_launch_is_queued, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,19 +36,6 @@ HANDLERS_DISABLED = 'disable-application-handlers'
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-@contextmanager
-def paused_process(pid):
-    with os.fdopen(os.pidfd_open(pid), 'rb') as process:
-        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
-        try:
-            wait(lambda: Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].startswith('T '),
-                 'the private session process is stopped', 3)
-            yield process.fileno()
-        finally:
-            with suppress(ProcessLookupError):
-                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
 
 async def verify_lockdown(desk, bus, caller, path, commands, record, *, sandbox=None, scoped_path=None):

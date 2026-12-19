@@ -93,10 +93,16 @@ def portal_content(uri, identity=None):
     return ContentIntent.parse(dict(version=1, sources=[item]))
 
 
-def pin_choice_file(handles, uri, path):
-    fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+def pin_choice_file(handles, uri, path, source=None):
+    if source is None:
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        snapshot = None
+    else:
+        fd, snapshot = source
     handles.callback(os.close, fd)
     target = current_identity(os.fstat(fd))
+    if snapshot is not None and target != snapshot:
+        raise ValueError('The originally selected file changed')
     if stat.S_ISDIR(target[2]):
         return None
     if not stat.S_ISREG(target[2]):
@@ -405,10 +411,14 @@ class OpenURI:
             grants = set()
             original = None
             if local_path is not None and identity is None:
-                # The standard frontend provides only the path. Keep the
-                # target pinned from the start of this choice through confirmation.
+                # The caller's original FD and the conveyed native path must
+                # refer to the same file. Sandbox FD identities use a separate
+                # FUSE view and are checked through the caller's document grants.
                 try:
-                    original = pin_choice_file(handles, canonical, local_path)
+                    source = None
+                    if not app_id and backend.chooser_hints:
+                        source = await backend.chooser_hints.take_file(message)
+                    original = pin_choice_file(handles, canonical, local_path, source)
                 except (OSError, ValueError):
                     return Message.new_method_return(message, 'ua{sv}', [2, {}])
                 if app_id and backend.with_document_portal:

@@ -1,7 +1,8 @@
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, suppress
 import hashlib
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -49,6 +50,19 @@ def wait(check, description, timeout=15):
             return result
         time.sleep(0.05)
     raise AssertionError(f"Timed out: {description}")
+
+
+@contextmanager
+def paused_process(pid):
+    with os.fdopen(os.pidfd_open(pid), 'rb') as process:
+        signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+        try:
+            wait(lambda: Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].startswith('T '),
+                 'the private session process is stopped', 3)
+            yield process.fileno()
+        finally:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
 
 
 def upstream_qt_mappings(pid, libraries=None):

@@ -18,7 +18,7 @@ from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, paused_process, wait
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,7 +177,7 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             access.close()
 
     def holds_original(path):
-        owner = 'portal_backend_pid' if application_choice and result['upstream_portal'] else 'portal_frontend_pid'
+        owner = 'portal_backend_pid' if result['upstream_portal'] else 'portal_frontend_pid'
         for fd in Path('/proc', str(desk.session[owner]), 'fd').iterdir():
             try:
                 if fd.readlink() == path:
@@ -194,6 +194,44 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
         arrived(APP_A, recipient, sha(first))
         assert not desk.window('org.luma.OpenLink')
         record('the sole handler receives the exact file and reads its original bytes in a real Wayland app')
+
+        if not sandbox and result['upstream_portal']:
+            # Force a change after the frontend has resolved the URI, while
+            # the private backend still has both messages queued on its bus.
+            early = source/'early.luma-file'
+            early.write_bytes(b'original before the chooser\n')
+            saved = source/'early-original'
+            monitor = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address']).connect()
+            forwarded = asyncio.get_running_loop().create_future()
+            chooser_interface = 'org.freedesktop.impl.portal.AppChooser'
+
+            def observe(message):
+                if (message.message_type == Kind.METHOD_CALL and message.interface == chooser_interface
+                        and message.member == 'ChooseApplication'):
+                    if not forwarded.done():
+                        forwarded.set_result(message.body)
+                    return True
+                return False
+
+            monitor.add_message_handler(observe)
+            try:
+                rule = (f"type='method_call',sender='{frontend}',path='{target}',"
+                        f"interface='{chooser_interface}',member='ChooseApplication'")
+                await PORTAL['PortalClient'](monitor).call('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                    'org.freedesktop.DBus.Monitoring', 'BecomeMonitor', 'asu', [[rule], 0])
+                with paused_process(desk.session['portal_backend_pid']):
+                    handle = await asyncio.wait_for(request(early, ask=True), 3)
+                    call = await asyncio.wait_for(forwarded, 3)
+                    assert call[0] == handle and call[-1]['uri'].value == early.as_uri()
+                    early.rename(saved)
+                    early.write_bytes(b'replacement before the chooser\n')
+                    assert not early.samefile(saved)
+            finally:
+                monitor.disconnect()
+            await response(handle, 2)
+            assert not desk.window('org.luma.OpenLink') and len(rows()) == 1
+            wait(lambda: not holds_original(saved), 'original descriptor released after early replacement')
+            record('a replacement between URI resolution and backend dispatch is rejected before showing a chooser')
 
         second = source/'second.luma-file'
         second.write_bytes(b'original second file\n')
@@ -259,9 +297,28 @@ async def exercise(desk, source, output, sandbox, result, record, *, application
             arrived(APP_A, raw, sha(raw))
             record('the host handler receives an exact non-UTF-8 Linux filename')
 
-        await response(await request(document_mount if sandbox else source), 2)
+        if result['upstream_portal'] and not sandbox:
+            # Standard OpenFile also accepts a directory. It opens the folder
+            # itself, unlike OpenDirectory which reveals it in its parent.
+            folder = source/'Directory 中文 #%'
+            folder.mkdir()
+            marker = folder/'expected child'
+            marker.touch()
+            await response(await request(folder), 0)
+
+            def opened_directory():
+                state = HELPERS['read'](desk.run/'files-state.json')
+                return (state.get('path') == str(folder) and not state.get('busy') and not state.get('error')
+                        and [row['name'] for row in state['rows']] == [marker.name])
+
+            wait(opened_directory, 'Files shows the directory passed to OpenFile')
+            window = wait(lambda: desk.window('org.luma.Files'), 'the directory opens in a visible Files window')
+            result['opened_directory'] = dict(path=str(folder), window=window['id'])
+            record('the host directory descriptor opens its exact contents in Files')
+        else:
+            await response(await request(document_mount if sandbox else source), 2)
+            record('the ungranted document mount or unsupported directory is rejected')
         assert len(rows()) == (2 if sandbox else 3)
-        record('directory descriptors are rejected by OpenFile without opening an application')
         fd_error = ('org.freedesktop.portal.Error.InvalidArgument' if result['upstream_portal']
                     else 'org.freedesktop.DBus.Error.InvalidArgs')
         await caller.call(frontend, target, openuri, 'OpenFile', 'sha{sv}', ['', 0, {}],
@@ -364,6 +421,8 @@ def main():
         result.update(recipient_fixture_sha256=sha(PROBE), application_choice_only=args.application_choice,
                       application_chooser_sha256=sha(product/'scripts/portal_open_uri.py'),
                       upstream_portal=bool(portal_version))
+        if (product/'scripts/portal_chooser_hints.py').is_file():
+            result['chooser_hints_sha256'] = sha(product/'scripts/portal_chooser_hints.py')
         with launch(run, home, profile, demo=False, remote=args.remote_input, extra_args=extra_args,
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
