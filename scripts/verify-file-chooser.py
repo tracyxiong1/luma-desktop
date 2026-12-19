@@ -155,10 +155,24 @@ def main():
             product, bundle = releases.validate(bundle_name)
             if args.flatpak_fixture and 'portal' not in bundle:
                 raise ValueError('The real Flatpak bundle check requires a sealed upstream Portal runtime')
-            for script in ('scripts/run-session.py', 'scripts/run-session.sh', 'scripts/portal_backend.py'):
-                source_paths[script] = product / script
-            if (product/'scripts/portal_chooser_hints.py').is_file():
-                source_paths['scripts/portal_chooser_hints.py'] = product/'scripts/portal_chooser_hints.py'
+            # Test clients and probes run in the workspace. Resolve the
+            # compositor and the actual chooser from the sealed installation.
+            runtime_dirs = ('files/', 'portal/', 'ui/Luma/', 'dependencies/portal/')
+            source_paths = {name: path for name, path in source_paths.items()
+                            if not name.startswith(runtime_dirs)}
+            for directory in runtime_dirs:
+                source_paths.update({str(path.relative_to(product)): path
+                                     for path in (product/directory).glob('*') if path.is_file()})
+            for name in source_paths:
+                if name.startswith(('crates/', 'protocols/', 'dependencies/smithay/')):
+                    source_paths[name] = product/name
+            for name in ('run-session.py', 'run-session.sh', 'portal_backend.py', 'portal_ui.py',
+                         'portal_settings.py', 'portal_screenshot.py', 'portal_chooser_hints.py',
+                         'portal_permission_bridge.py', 'window_placement_client.py', 'x11_client_identity.py'):
+                path = product/'scripts'/name
+                if path.is_file():
+                    source_paths['scripts/'+name] = path
+            source_paths['scripts/releasectl.py'] = ROOT/'scripts/releasectl.py'
             result['bundle_commit'] = bundle['commit']
             result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
             command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',

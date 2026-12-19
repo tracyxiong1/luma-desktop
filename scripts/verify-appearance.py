@@ -28,6 +28,33 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def measured_sources(workspace, product, portal_settings):
+    """Test drivers run from the workspace, desktop components from the selected installation."""
+    drivers = ['verify-appearance.py', 'verify-shell-accessibility.py', 'validation_motion.py',
+               'control_client.py', 'validation.py', 'validation_dock.py', 'validation_remote.py',
+               'verify-remote-input-integration.py', 'capture.py']
+    if workspace != product:
+        drivers.extend(['verify-release-bundle.py', 'releasectl.py'])
+    runtime = [product/'dependencies/fonts/source.json', product/'ui/tokens.json',
+               *sorted((product/'settings').glob('*.*')), *sorted((product/'ui/Luma').glob('*')),
+               *sorted((product/'shell').glob('*.py')), *sorted((product/'shell').glob('*.qml')),
+               *sorted((product/'crates/luma-compositor/src').rglob('*.rs'))]
+    runtime.extend(product/'scripts'/name for name in (
+        'appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py',
+        'run-session.py', 'run-session.sh', 'application_service.py', 'application_model.py',
+        'desktop_catalog.py', 'qt_runtime.py'))
+    if portal_settings:
+        drivers.append('portal_settings_validation.py')
+        runtime.extend([*(product/'portal').glob('*.portal'), *(product/'dependencies/portal').glob('*.json')])
+        runtime.extend(product/'scripts'/name for name in (
+            'portal_settings.py', 'portal_backend.py', 'portal_frontend.py', 'portal_runtime.py'))
+    paths = {str(path.relative_to(product)): path for path in runtime}
+    paths.update({f'scripts/{name}': workspace/'scripts'/name for name in drivers})
+    paths.update({f'tests/clients/{name}': workspace/'tests/clients'/name
+                  for name in ('atspi_probe.py', 'title_updates.py', 'qt_bootstrap.py')})
+    return paths
+
+
 def contrast_minima(palette):
     def relative_luminance(role):
         channels = [value / 255 for value in bytes.fromhex(palette[role][1:])]
@@ -64,36 +91,27 @@ def main():
     if args.portal_settings:
         args.auto = args.accent = True
     run = ROOT/'.local/verification'/f'appearance-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
-    sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'scripts/appearance_preferences.py', ROOT/'scripts/typography.py', ROOT/'scripts/font_profile.py', ROOT/'dependencies/fonts/source.json', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py', ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
-        *sorted((ROOT/'ui/Luma').glob('*')),
-        *sorted((ROOT/'shell').glob('*.py')), *sorted((ROOT/'shell').glob('*.qml')),
-        *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
-        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','validation_motion.py',
-        'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
-        'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
-    if args.portal_settings:
-        sources.extend([*(ROOT/'portal').glob('*.portal'), *(ROOT/'dependencies/portal').glob('*.json'),
-                        *[ROOT/'scripts'/name for name in ('portal_settings_validation.py', 'portal_settings.py',
-                                                          'portal_backend.py', 'portal_frontend.py', 'portal_runtime.py')]])
+    product, bundle = ROOT, None
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(bundle_name)
+    sources = measured_sources(ROOT, product, args.portal_settings)
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope='real appearance controls, live native UI colors, retained input and restart persistence', gpu_validation=False,
         with_ime=args.with_ime, interaction=args.interaction, small_output=args.small_output, motion=args.motion, contrast=args.contrast, automatic=args.auto, accent=args.accent,
         input_mode='RFB' if args.remote_input else 'Native XTEST', portal_settings=args.portal_settings, checks=[],
-        source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
+        source_sha256={name: digest(path) for name, path in sources.items()})
     process = session = remote = app_pid = actor = portal = None
     display_pins = ExitStack()
     display_paths = {}
     display_server_pid = None
-    product, bundle = ROOT, None
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = tuple(map(path_identity, references))
     preference = run / 'config/luma/appearance.json'
     try:
         launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
         if args.installed_bundle:
-            store, bundle_name = args.installed_bundle
-            releases = Releases(Path(store))
-            product, bundle = releases.validate(bundle_name)
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = bundle
             launch = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store',
@@ -863,7 +881,8 @@ def main():
                                  and not remaining_pids and port and display_retired)
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
         display_pins.close()
-        result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
+        result['sources_unchanged'] = all(path.is_file() and digest(path) == result['source_sha256'][name]
+                                          for name, path in sources.items())
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
         result['reference_display_unchanged'] = tuple(map(path_identity, references)) == reference_before
         result['passed'] &= result['reference_display_unchanged']
