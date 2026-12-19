@@ -99,6 +99,12 @@ Rectangle {
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
+            tileActions: layoutPopup.opened ? Array.from({length: tileButtons.count}, (_, index) => {
+                const button = tileButtons.itemAt(index)
+                const point = button.mapToItem(targetWindow.contentItem, 0, 0)
+                return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
+                        width: button.width, height: button.height, enabled: button.enabled}
+            }) : [],
             layoutActions: layoutPopup.opened ? [fillRow, fullRow].filter(row => row.visible).map(row => {
                 const point = row.mapToItem(targetWindow.contentItem, 0, 0)
                 return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
@@ -217,8 +223,11 @@ Rectangle {
         id: layoutDelay
         interval: 500
         onTriggered: {
-            if (chrome.layoutAllowed && fullscreenControl.hovered && !fullscreenControl.down)
+            if (chrome.layoutAllowed && fullscreenControl.hovered && !fullscreenControl.down) {
+                layoutPopup.choices = chrome.targetWindow.visibility === Window.FullScreen
+                    ? 0 : chrome.appearance.windowLayout(chrome.targetWindow, 0)
                 layoutPopup.open()
+            }
         }
     }
     Timer {
@@ -301,6 +310,11 @@ Rectangle {
     }
     Popup {
         id: layoutPopup
+        property int choices: 0
+        function apply(choice) {
+            close()
+            chrome.appearance.windowLayout(chrome.targetWindow, choice)
+        }
         parent: chrome
         x: 12
         y: controls.y + controls.height
@@ -327,12 +341,63 @@ Rectangle {
             Accessible.name: qsTr("Window layout")
             Accessible.role: Accessible.Grouping
             HoverHandler { id: layoutHover; margin: 5 }
+            Row {
+                visible: (layoutPopup.choices & 15) !== 0
+                width: parent.width
+                height: 38
+                spacing: 2
+                Repeater {
+                    id: tileButtons
+                    model: [qsTr("Tile left"), qsTr("Tile right"), qsTr("Tile top"), qsTr("Tile bottom")]
+                    delegate: Button {
+                        id: tile
+                        required property int index
+                        required property string modelData
+                        width: (parent.width - 6) / 4
+                        height: 36
+                        padding: 0
+                        enabled: !!(layoutPopup.choices & (1 << index))
+                        hoverEnabled: true
+                        focusPolicy: Qt.NoFocus
+                        Accessible.name: modelData
+                        ToolTip.text: modelData
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        onClicked: layoutPopup.apply(1 << index)
+                        readonly property color ink: hovered ? chrome.appearance.tokens.colors.onAccent
+                            : chrome.appearance.tokens.colors.text
+                        background: Rectangle {
+                            radius: 7
+                            color: tile.hovered ? chrome.appearance.tokens.colors.accent : "transparent"
+                        }
+                        contentItem: Item {
+                            opacity: tile.enabled ? 1 : 0.32
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 30
+                                height: 22
+                                radius: 4
+                                border.color: tile.ink
+                                color: "transparent"
+                                Rectangle {
+                                    x: tile.index === 1 ? 16 : 3
+                                    y: tile.index === 3 ? 12 : 3
+                                    width: tile.index < 2 ? 11 : 24
+                                    height: tile.index < 2 ? 16 : 7
+                                    radius: 2
+                                    color: tile.ink
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             LayoutAction {
                 id: fillRow
                 visible: chrome.targetWindow.visibility !== Window.FullScreen
-                expand: chrome.targetWindow.visibility !== Window.Maximized
+                expand: !(layoutPopup.choices & 16) && chrome.targetWindow.visibility !== Window.Maximized
                 text: expand ? qsTr("Fill work area") : qsTr("Restore size")
-                onClicked: chrome.zoom()
+                onClicked: (layoutPopup.choices & 16) ? layoutPopup.apply(16) : chrome.zoom()
             }
             LayoutAction {
                 id: fullRow

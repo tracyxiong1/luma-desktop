@@ -1,5 +1,6 @@
 """Shared Luma tokens and live appearance, contrast and motion preferences."""
 from dataclasses import replace
+import ctypes
 import fcntl
 import hashlib
 import json
@@ -10,7 +11,7 @@ import tempfile
 import time
 
 from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
-from PySide6.QtGui import QColor, QPalette, QFont
+from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
                                     MENU_BAR_AUTO_HIDE_MODES, MODES, TITLE_BAR_DOUBLE_CLICK_ACTIONS, TOKENS_PATH,
@@ -154,6 +155,26 @@ class Appearance(QObject):
     @Property(bool, notify=changed)
     def applicationBlur(self):
         return self._preference.application_blur
+
+    @Slot(QObject, int, result=int)
+    def windowLayout(self, window, choice):
+        native = self.app.nativeInterface()
+        if (not isinstance(window, QWindow) or not window.isVisible() or not window.isActive()
+                or not isinstance(native, QNativeInterface.QWaylandApplication) or not native.display()):
+            return 0
+        if not hasattr(self, '_layout_request'):
+            try:
+                helper = Path(__file__).resolve().parents[1]/'.local/files-placement/libfiles-placement.so'
+                request = ctypes.CDLL(str(helper)).luma_window_layout
+                request.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)
+                request.restype = ctypes.c_uint32
+                self._layout_request = request
+            except (OSError, AttributeError):
+                self._layout_request = None
+        if not self._layout_request:
+            return 0
+        surface = window.winId()
+        return self._layout_request(int(native.display()), surface, choice) if surface else 0
 
     @Slot(QObject, int, int, int, int, int, bool, result=bool)
     def updateWindowMaterial(self, window, x, y, width, height, radius, requested):

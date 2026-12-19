@@ -247,6 +247,19 @@ def main():
             ev('mousemove', *position(chrome()['chrome']['drag']))
             wait(lambda: not actions(), 'leaving the menu cancels without selecting')
             mode(False, False, original_rect)
+            for index, direction in enumerate(('left', 'right', 'top', 'bottom')):
+                open_layout(floating_actions)
+                tile = chrome()['chrome']['tileActions'][index]
+                assert tile['enabled'], (direction, tile, note()['tile_refusals'])
+                ev('mousemove', *position(tile), 'sleep', .32, 'click', 1)
+                tiled = wait(lambda: w if (w := note())['tile'] == direction and not w['layout_pending']
+                             else None, 'green button tiles ' + direction)
+                assert tiled['id'] == original['id']
+                assert tiled['buffer']['width'] == tiled['width'] and tiled['buffer']['height'] == tiled['height']
+                choose_layout(['Restore size', 'Enter fullscreen'], 0)
+                mode(False, False, original_rect)
+                assert note()['tile'] is None
+            record('all four green menu tiles commit matching buffers and restore the original floating rectangle')
             choose_layout(floating_actions, 0)
             mode(True, False)
             choose_layout(['Restore size', 'Enter fullscreen'], 0)

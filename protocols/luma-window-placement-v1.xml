@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="luma_window_placement_v1">
-  <interface name="luma_window_placement_v1" version="1">
+  <interface name="luma_window_placement_v1" version="2">
     <description summary="stable positions for profiled application windows">
       The compositor uses a slot and its saved identity to look up placement.
       It only admits root windows from the registered Files and Notes profile instances.
@@ -11,6 +11,29 @@
       <arg name="surface" type="object" interface="wl_surface"/>
       <arg name="slot" type="uint"/>
       <arg name="identity" type="string" summary="hex identity, or empty for the legacy primary"/>
+    </request>
+    <enum name="layout" bitfield="true" since="2">
+      <entry name="left" value="1"/>
+      <entry name="right" value="2"/>
+      <entry name="top" value="4"/>
+      <entry name="bottom" value="8"/>
+      <entry name="restore" value="16"/>
+    </enum>
+    <request name="query_layout" since="2">
+      <description summary="available operations on the focused root owned by this client">
+        The reply is a snapshot. No focus or layout is changed.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+    <event name="layouts" since="2">
+      <arg name="available" type="uint" enum="layout"/>
+    </event>
+    <request name="apply_layout" since="2">
+      <description summary="request one operation on the same client's focused root">
+        Rechecks eligibility at dispatch. Invalid or unavailable choices are ignored.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="choice" type="uint" enum="layout"/>
     </request>
   </interface>
 </protocol>

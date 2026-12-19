@@ -115,6 +115,43 @@ struct luma_window_placement_v1 *files_placement_connect(struct wl_display *disp
     return (struct luma_window_placement_v1 *)connect_manager(display, &luma_window_placement_v1_interface);
 }
 
+struct layout_query {
+    struct wl_surface *surface;
+    uint32_t available;
+};
+
+static void layouts(void *data, struct luma_window_placement_v1 *manager, uint32_t available)
+{
+    (void)manager;
+    ((struct layout_query *)data)->available = available;
+}
+
+static void query_layout(struct wl_proxy *proxy, void *data)
+{
+    static const struct luma_window_placement_v1_listener callbacks = { .layouts = layouts };
+    struct luma_window_placement_v1 *manager = (struct luma_window_placement_v1 *)proxy;
+    struct layout_query *query = data;
+    if (wl_proxy_get_version(proxy) >= LUMA_WINDOW_PLACEMENT_V1_QUERY_LAYOUT_SINCE_VERSION &&
+        luma_window_placement_v1_add_listener(manager, &callbacks, query) == 0)
+        luma_window_placement_v1_query_layout(manager, query->surface);
+}
+
+/* Only the private discovery queue runs during a query. The manager is
+ * destroyed before returning, so no listener outlives its stack context. */
+uint32_t luma_window_layout(struct wl_display *display, struct wl_surface *surface, uint32_t choice)
+{
+    struct layout_query query = { .surface = surface };
+    struct luma_window_placement_v1 *manager = (struct luma_window_placement_v1 *)
+        discover_manager(display, &luma_window_placement_v1_interface,
+                         choice ? NULL : query_layout, &query);
+    if (!manager) return 0;
+    if (choice && luma_window_placement_v1_get_version(manager) >=
+                  LUMA_WINDOW_PLACEMENT_V1_APPLY_LAYOUT_SINCE_VERSION)
+        luma_window_placement_v1_apply_layout(manager, surface, choice);
+    luma_window_placement_v1_destroy(manager);
+    return query.available;
+}
+
 void files_placement_tag(struct luma_window_placement_v1 *manager,
                          struct wl_surface *surface, uint32_t slot, const char *identity)
 {

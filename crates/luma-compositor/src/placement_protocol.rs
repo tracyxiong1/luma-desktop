@@ -4,7 +4,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::Luma;
+use crate::{tiling::Tile, Luma};
 
 mod protocol {
     #![allow(clippy::all)]
@@ -16,7 +16,7 @@ mod protocol {
     use self::__interfaces::*;
     wayland_scanner::generate_server_code!("../../protocols/luma-window-placement-v1.xml");
 }
-use protocol::luma_window_placement_v1::{LumaWindowPlacementV1, Request};
+use protocol::luma_window_placement_v1::{Layout, LumaWindowPlacementV1, Request};
 
 pub(crate) const MAX_PROFILE_SLOTS: u32 = 8;
 
@@ -33,7 +33,7 @@ pub(crate) struct ProfileSlot {
 }
 
 pub(crate) fn init(display: &DisplayHandle) {
-    display.create_global::<Luma, LumaWindowPlacementV1, _>(1, ());
+    display.create_global::<Luma, LumaWindowPlacementV1, _>(2, ());
 }
 
 impl GlobalDispatch<LumaWindowPlacementV1, ()> for Luma {
@@ -51,21 +51,72 @@ impl GlobalDispatch<LumaWindowPlacementV1, ()> for Luma {
 
 impl Dispatch<LumaWindowPlacementV1, ()> for Luma {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &LumaWindowPlacementV1,
+        manager: &LumaWindowPlacementV1,
         request: Request,
         _: &(),
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+        // Wayland resolves the surface argument in the requesting client's
+        // object namespace. Only the active, keyboard-focused root qualifies.
+        if let Request::QueryLayout { surface } | Request::ApplyLayout { surface, .. } = &request {
+            let window = state.active_window.clone().filter(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == surface)
+                    && state.can_center_window(window)
+                    && state
+                        .seat
+                        .get_keyboard()
+                        .and_then(|keyboard| keyboard.current_focus())
+                        .and_then(|focus| state.window_for_keyboard_focus(&focus))
+                        .as_ref()
+                        == Some(window)
+            });
+            let mut available = Layout::empty();
+            let tiles = [
+                (Layout::Left, Tile::Left),
+                (Layout::Right, Tile::Right),
+                (Layout::Top, Tile::Top),
+                (Layout::Bottom, Tile::Bottom),
+            ];
+            if let Some(window) = &window {
+                for (flag, tile) in tiles {
+                    if state.tile_refusal(window, tile).is_none() {
+                        available |= flag;
+                    }
+                }
+                if state.window_tile(window).is_some() {
+                    available |= Layout::Restore;
+                }
+            }
+            if let Request::ApplyLayout { choice, .. } = request {
+                if let (Some(window), Ok(choice)) = (window, choice.into_result()) {
+                    if available.contains(choice) {
+                        if choice == Layout::Restore {
+                            state.set_window_layout(&window, "untile");
+                        } else if let Some((_, tile)) =
+                            tiles.iter().find(|(flag, _)| *flag == choice)
+                        {
+                            state.set_window_layout(&window, tile.command());
+                        }
+                    }
+                }
+            } else {
+                manager.layouts(available);
+            }
+            return;
+        }
         if let Request::SetSlot {
             surface,
             slot,
             identity,
         } = request
         {
-            if (1..=MAX_PROFILE_SLOTS).contains(&slot)
+            if state.window_placements.enabled()
+                && (1..=MAX_PROFILE_SLOTS).contains(&slot)
                 && (valid_identity(&identity) || (slot == 1 && identity.is_empty()))
             {
                 with_states(&surface, |states| {
