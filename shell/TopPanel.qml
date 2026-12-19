@@ -30,7 +30,7 @@ Window {
         anchors.fill: parent
         z: -1
         color: Qt.rgba(panel.headerColor.r, panel.headerColor.g, panel.headerColor.b,
-                       theme.translucentMenuBar && !theme.highContrast ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.menuBarTintAlpha) : 1)
+                       panel.glass ? theme.tokens.material.menuBarTintAlpha : 1)
     }
     readonly property var notificationCenter: notificationLoader.item
     readonly property bool notificationCenterOpen: notificationCenter?.visible ?? false

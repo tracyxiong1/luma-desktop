@@ -161,6 +161,19 @@ def main():
         ratio = min(map(contrast, neutral))
         assert ratio >= 4.5, (ratio, neutral)
         record('white menu text retains contrast over a white wallpaper', pixels=neutral, ratio=ratio)
+        # White menu text uses the same background treatment in both schemes.
+        # Wait for the Shell itself, then replace the wallpaper so stale light
+        # frames cannot satisfy the dark-mode pixel check.
+        appearance = run/'appearance'/f"{session['shell_pid']}.json"
+        settings('dark')
+        wait(lambda: helpers.read(appearance).get('scheme') == 'dark', 'Shell switches to dark')
+        wallpaper(target, RIGHT, LEFT)
+        dark = sampled('dark-wallpaper', lambda points: gradient(list(reversed(points))))
+        wallpaper(target, white, white)
+        sampled('dark-white-wallpaper', lambda points: points == neutral)
+        record('dark mode retains wallpaper color and the same white text contrast', pixels=dark, ratio=ratio)
+        settings('light')
+        wait(lambda: helpers.read(appearance).get('scheme') == 'light', 'Shell returns to light')
         wallpaper(target, LEFT, RIGHT)
         sampled('color-restored', gradient)
 

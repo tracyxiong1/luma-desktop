@@ -111,36 +111,55 @@ Item {
                 }
                 break
             case "windows":
-                tile("#546b84", "#18202b")
-                rect(9,12,46,36,4,"#0b1627","#aacbe0")
-                rect(12,15,40,30,2,gradient("#23bff5","#1151c1"))
-                rect(16,18,23,14,2,"#e7f7ff")
-                rect(28,26,20,15,2,"#ff9c42","#ffedbc")
-                line(27,52,37,52,"#d7e7f7",4)
+                tile("#7597c0", "#101e38")
+                rect(7,11,50,40,7,"#53041333")
+                rect(7,9,50,40,7,gradient("#243951","#0b0e19",9,49),"#c0e2ff")
+                rect(10,12,44,34,4,gradient("#48defe","#1542b3",12,46))
+                // Stagger the three panes like the window overview.
+                rect(13,16,21,14,2.5,gradient("#fff","#aacfff",16,30),"#ceffffff")
+                rect(13,32,14,10,2,gradient("#ffccef","#ac61fb",32,42),"#bdffffff")
+                rect(30,27,22,17,3,"#4d102043")
+                rect(30,25,21,16,3,gradient("#ffdb6f","#fc732d",25,41),"#ffe8ca")
+                line(26,54,38,54,"#27122540",4)
+                line(26,53,38,53,"#f0f6ff",3)
                 break
             case "desktops":
-                tile("#78d8f8", "#025add")
+                tile("#0067f4", "#70f3ff")
                 p.save()
                 outline()
                 p.clip()
-                dot(46,18,8,"#fff1ae")
-                for (let i=0; i<3; ++i) {
+                const sun = p.createRadialGradient(45,19,5,45,19,22)
+                sun.addColorStop(0,"#d5fff5ab")
+                sun.addColorStop(1,"#00fff5ab")
+                dot(45,19,22,sun)
+                dot(45,19,7,gradient("#fffef3","#ffe277",12,26))
+                const hills = [
+                    ["#e4fb80","#28bd68"], ["#5efacf","#008d9f"], ["#1ed0ed","#0044b8"]
+                ]
+                for (let i=0; i<hills.length; ++i) {
+                    const y = 25 + i*13
                     p.beginPath()
-                    p.moveTo(-2,26+12*i)
-                    p.bezierCurveTo(27,12+14*i,34,61-8*i,68,21+10*i)
-                    p.lineTo(68,66)
-                    p.lineTo(-2,66)
-                    p.fillStyle=["#acef99","#28c1a7","#066594"][i]
+                    p.moveTo(-3,y)
+                    p.bezierCurveTo(22,y-12,34,55-i*4,67,24+12*i)
+                    p.lineTo(67,67)
+                    p.lineTo(-3,67)
+                    p.fillStyle=gradient(hills[i][0],hills[i][1],y-3,y+14)
                     p.fill()
+                    p.lineWidth=1
+                    p.strokeStyle="#73ffffff"
+                    p.stroke()
                 }
                 p.restore()
                 break
             case "top-menus":
-                tile("#ffae53", "#ff3d33")
-                rect(11,12,42,40,8,"#fffaf6")
+                tile("#ff9e33", "#ed203b")
+                rect(13,10,38,17,6,"#8affffff")
+                rect(10,17,44,39,9,"#46a12b05")
+                rect(10,15,44,38,9,gradient("#ffffff","#ffebdd",15,53),"#cfffffff")
                 for(let i=0; i<3; ++i) {
-                    dot(19,22+10*i,2.3,"#ff6b33")
-                    line(26,22+10*i,44,22+10*i,"#db7757",2.8)
+                    const y = 24 + 10*i
+                    dot(18,y,2.3,"#fa5825")
+                    line(25,y,i === 2 ? 38 : 45,y,gradient("#ed3d27","#ff9053",y-2,y+2),3.2)
                 }
                 break
             case "Files":
@@ -172,7 +191,8 @@ Item {
                 outline()
                 p.clip()
                 rect(2,2,60,19,0,gradient("#ffe980","#ffbd00",2,21))
-                rect(2,21,60,7,0,"white")
+                rect(2,21,60,7,0,gradient("#dbd9d0","#ffffff",21,25))
+                for(let i=0; i<12; ++i) line(4+i*5,17,6+i*5,17,"#90ffffff",1.2)
                 for(let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#bbbfc1",0.9)
                 p.restore()
                 break
@@ -185,22 +205,27 @@ Item {
                 break
             case "Settings":
                 tile("#edf1f5","#8b929e")
-                dot(32,32,25,"#677585")
+                dot(32,33,26,"#80ffffff")
+                dot(32,32,26,gradient("#434855","#e7eef8",6,58))
+                dot(32,32,24,gradient("#eaf2ff","#737d8b",8,56))
                 dot(32,32,23,"#242a34")
                 p.save()
                 p.translate(32,32)
                 for(let i=0; i<30; ++i) {
-                    line(0,15,0,22,"#cdd2db",1.5)
+                    line(0,16,0,22,"#cdd2db",1.7)
                     p.rotate(Math.PI/15)
                 }
                 for(let i=0; i<3; ++i) {
+                    line(1,4,1,19,"#252833",6)
                     line(0,3,0,19,"#eff1f4",4)
                     p.rotate(Math.PI*2/3)
                 }
                 p.restore()
-                dot(32,32,13,"#747b84")
+                dot(32,33,14,"#35172738")
+                dot(32,32,13,gradient("#737f93","#eff6ff",19,45))
                 dot(32,32,12,gradient("#fff","#adb8c3",20,44))
-                dot(32,32,8,"#343b46")
+                dot(32,32,9,gradient("#363b49","#7c8794",23,41))
+                dot(32,32,7,gradient("#0c101a","#3b424c",25,39))
                 break
             case "trash":
             case "full":
