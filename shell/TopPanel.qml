@@ -263,7 +263,7 @@ Window {
                     && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 event.accepted = true
                 const first = event.key === Qt.Key_Home
-                panel.focusHeader(first ? 0 : (appMenuButton.visible ? 4 : 3),
+                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : 3,
                     first ? Qt.BacktabFocusReason : Qt.TabFocusReason)
                 return
             }
@@ -361,6 +361,65 @@ Window {
             font.bold: true
             color: panel.foreground
             Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
+        }
+        MenuHeader {
+            id: appMenuButton
+            visible: panel.bridge.gtkMenu.entries.length > 0
+            onVisibleChanged: {
+                if (!visible) {
+                    appMenuPress.cancel()
+                    Qt.callLater(panel.restoreAvailableHeader)
+                }
+            }
+            text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
+            Accessible.name: qsTr("Application Menu")
+            PopupTrigger { id: appMenuPress; bridge: panel.bridge }
+            function ensurePopup() {
+                appMenuLoader.active = true
+                return appMenuLoader.item
+            }
+            onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
+            onClicked: {
+                const press = appMenuPress.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
+            onCanceled: appMenuPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) appMenuPress.cancel()
+                else panel.selectedMenu = 4
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            onOpenFromKeyboard: ensurePopup()?.openKey()
+            Accessible.onPressAction: { appMenuPress.cancel(); ensurePopup()?.openAccessible() }
+            Loader {
+                id: appMenuLoader
+                active: false
+                onLoaded: Qt.callLater(panel.record)
+                sourceComponent: Component {
+                    GtkApplicationMenu {
+                        parent: appMenuButton
+                        bridge: panel.bridge
+                        bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
+                            appMenuButton.x + appMenuButton.parent.x)), panel.height)
+                        onOpened: Qt.callLater(panel.record)
+                        onClosed: Qt.callLater(panel.record)
+                        onDepthChanged: Qt.callLater(panel.record)
+                        onPreparingChanged: Qt.callLater(panel.record)
+                        onShowLoadingChanged: Qt.callLater(panel.record)
+                        onSelectionChanged: Qt.callLater(panel.record)
+                    }
+                }
+            }
         }
         MenuHeader {
             id: desktopButton
@@ -604,65 +663,6 @@ Window {
             text: panel.clockText
             color: panel.foreground
             Accessible.name: "Time: " + text
-        }
-        MenuHeader {
-            id: appMenuButton
-            visible: panel.bridge.gtkMenu.entries.length > 0
-            onVisibleChanged: {
-                if (!visible) {
-                    appMenuPress.cancel()
-                    Qt.callLater(panel.restoreAvailableHeader)
-                }
-            }
-            text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
-            Accessible.name: qsTr("Application Menu")
-            PopupTrigger { id: appMenuPress; bridge: panel.bridge }
-            function ensurePopup() {
-                appMenuLoader.active = true
-                return appMenuLoader.item
-            }
-            onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
-            onClicked: {
-                const press = appMenuPress.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: appMenuPress.cancel()
-            onActiveFocusChanged: {
-                if (!activeFocus) appMenuPress.cancel()
-                else panel.selectedMenu = 4
-            }
-            Keys.onLeftPressed: panel.selectMenu(-1)
-            Keys.onRightPressed: panel.selectMenu(1)
-            Keys.onTabPressed: panel.selectMenu(1)
-            Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { appMenuPress.cancel(); ensurePopup()?.openAccessible() }
-            Loader {
-                id: appMenuLoader
-                active: false
-                onLoaded: Qt.callLater(panel.record)
-                sourceComponent: Component {
-                    GtkApplicationMenu {
-                        parent: appMenuButton
-                        bridge: panel.bridge
-                        bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
-                            + appMenuButton.width - width), panel.height)
-                        onOpened: Qt.callLater(panel.record)
-                        onClosed: Qt.callLater(panel.record)
-                        onDepthChanged: Qt.callLater(panel.record)
-                        onPreparingChanged: Qt.callLater(panel.record)
-                        onShowLoadingChanged: Qt.callLater(panel.record)
-                        onSelectionChanged: Qt.callLater(panel.record)
-                    }
-                }
-            }
         }
     }
 }

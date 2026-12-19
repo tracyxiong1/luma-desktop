@@ -46,6 +46,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         result['last_headers'] = dict(width=snapshot['width'], boxes=headers, name=snapshot['name'],
                                      title_truncated=snapshot['truncated'])
         assert snapshot['application_menu']['visible'] and snapshot['clock']
+        assert headers['title']['x'] < headers['application']['x'] < headers['desktop']['x']
         previous_edge = 0
         for bounds in sorted(headers.values(), key=lambda rect: rect['x']):
             assert previous_edge <= bounds['x'] and bounds['width'] > 0, headers
@@ -92,18 +93,21 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         desk.send('key', 'Super_L+F2')
         actor.node('Desktops menu', 'push button', focused=True)
         entry = desk.state()['dock_keyboard']
-        desk.send('key', 'End')
-        actor.node('Application Menu', 'push button', focused=True)
-        wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the last header')
         desk.send('key', 'Home')
+        actor.node('Application Menu', 'push button', focused=True)
+        wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the first header')
+        desk.send('key', 'End')
+        actor.node('Notifications', 'push button', focused=True)
+        desk.send('key', 'Home')
+        desk.send('key', 'Right')
         actor.node('Desktops menu', 'push button', focused=True)
         focus = desk.state()['dock_keyboard']
         assert focus['generation'] == entry['generation'] and focus['return_window'] == window['id']
         assert not desk.control.request('metrics')['shell_popup_geometry']
-        desk.send('key', 'End')
+        desk.send('key', 'Home')
         actor.node('Application Menu', 'push button', focused=True)
         exporter_action('show-menu', 'false')
-        wait(lambda: not panel()['application_menu']['visible'], 'the exporter withdraws the last header')
+        wait(lambda: not panel()['application_menu']['visible'], 'the exporter withdraws the first header')
         actor.node('Notifications', 'push button', focused=True)
         desk.send('key', 'Home')
         actor.node('Desktops menu', 'push button', focused=True)
@@ -112,7 +116,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         exporter_action('show-menu', 'true')
         wait(lambda: panel()['application_menu']['visible'], 'the same exporter restores its header')
         actor.node('Notifications', 'push button', focused=True)
-        desk.send('key', 'End')
+        desk.send('key', 'Home')
         actor.node('Application Menu', 'push button', focused=True)
         assert desk.state()['dock_keyboard']['generation'] == entry['generation']
         assert panel()['application_menu']['instantiated'] is False
