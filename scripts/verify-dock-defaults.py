@@ -205,11 +205,27 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         assert action['name'] == 'Remove from Dock'
         if 'popup_geometry' in action:
             # The popup is a separate Wayland surface, not a child of the Dock.
-            popup = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
-                         'native pin menu geometry')
-            button = action['popup_geometry']
-            desk.send('mousemove', *(round((popup[axis]+button[axis]+button[extent]/2)*scale)
-                                    for axis, extent in [('x', 'width'), ('y', 'height')]), 'click', 1)
+            output = desk.state()['outputs'][0]
+
+            def pin_center():
+                # Focus can precede the compositor's final popup placement.
+                popup = desk.control.request('metrics').get('shell_popup_geometry')
+                current = menu()
+                item = current.get('pin_action', {})
+                if not popup or not current.get('native_focused') or not item.get('in_view'):
+                    return None
+                button = item['popup_geometry']
+                point = []
+                for axis, extent in [('x', 'width'), ('y', 'height')]:
+                    start = button[axis]
+                    end = start + button[extent]
+                    if not (0 <= start < end <= popup[extent]
+                            and 0 <= popup[axis] + start < popup[axis] + end <= output[extent]):
+                        return None
+                    point.append(round((popup[axis] + (start + end)/2)*scale))
+                return point
+
+            desk.send('mousemove', *wait(pin_center, 'pin action inside mapped popup and output'), 'click', 1)
         else:
             desk.click(dock, action)
         wait(lambda: not menu(), 'closed pin menu')
