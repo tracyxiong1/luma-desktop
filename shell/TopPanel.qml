@@ -428,7 +428,7 @@ Window {
         MenuHeader {
             id: desktopButton
             compactIcon: "desktops"
-            text: showIcon ? "" : qsTr("Desktops")
+            text: showIcon ? "" : qsTr("Spaces")
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && panel.desktopMenuOpen && !desktopMenu.pendingAction.length) {
