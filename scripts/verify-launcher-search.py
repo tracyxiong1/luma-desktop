@@ -184,7 +184,10 @@ def exercise(desk, record, menu_bar=False, installed=False):
                     return False
                 for center in (54, 86):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
-                    if sum(symbol.histogram()[:125]) < 20:
+                    histogram = symbol.histogram()
+                    if center == 54 and sum(histogram[:125]) < 20:
+                        return False
+                    if center == 86 and (sum(histogram[:125]) or sum(histogram[125:200]) < 20):
                         return False
                 image.save(run/'desktop-file-menu.png')
                 return True
@@ -199,6 +202,76 @@ def exercise(desk, record, menu_bar=False, installed=False):
             desk.send('key', 'ctrl+w')
             wait(lambda: not desk.window('org.luma.Files') and file_header(), 'desktop File returns')
             record('desktop File menu launches Files and returns after its last window closes')
+
+            def open_files_menu():
+                desk.click(bar, wait(file_header, 'desktop File header'))
+                wait(lambda: system_ready('org.luma.Files.desktop')
+                     and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'Files actions ready')
+
+            def focused_file_action():
+                return shell()['switcher_ui']['catalog_actions'].get('focused')
+
+            def trash_state():
+                window = desk.window('org.luma.Files')
+                if not window or not window.get('showing_trash') or not window['active']:
+                    return {}
+                return helpers.read(run/'files-state.json')
+
+            def close_trash():
+                desk.send('key', 'Escape', 'key', 'ctrl+q')
+                wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Trash to desktop')
+
+            wait(lambda: shell()['dock_trash']['contents'] == 'empty', 'empty private Trash')
+            open_files_menu()
+            desk.send('key', 'End')
+            wait(lambda: focused_file_action() == 'OpenTrash', 'End skips disabled Empty Trash')
+            desk.send('key', 'Tab')
+            wait(lambda: focused_file_action() == 'NewWindow', 'Tab wraps past disabled Empty Trash')
+            desk.send('key', 'Up')
+            wait(lambda: focused_file_action() == 'OpenTrash', 'Up skips disabled Empty Trash')
+            desk.send('key', 'Return')
+            wait(lambda: (ui := trash_state().get('ui', {})).get('trashVisible')
+                 and not ui['trashLoading'] and not ui['trashDeleteVisible'], 'Trash opens without a review')
+            close_trash()
+            record('empty Trash disables the review while Open Trash remains available')
+
+            # Keep the popup open as an isolated trash item arrives.
+            open_files_menu()
+            trash = run/'data/Trash'
+            trash.mkdir(mode=0o700, exist_ok=True)
+            item, metadata = trash/'files/menu-test.txt', trash/'info/menu-test.txt.trashinfo'
+            for path in (item, metadata):
+                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            metadata.write_text('[Trash Info]\nPath=/menu-test.txt\nDeletionDate=2026-12-01T10:00:00\n')
+            item.write_bytes(b'preserve on cancel')
+            before = item.read_bytes(), metadata.read_bytes()
+            wait(lambda: shell()['dock_trash']['contents'] == 'full', 'private Trash is populated')
+            desk.send('key', 'End')
+            wait(lambda: focused_file_action() == 'ReviewEmptyTrash', 'live menu enables Empty Trash')
+            parked = run/'menu-test-parked.txt'
+            item.rename(parked)
+            wait(lambda: shell()['dock_trash']['contents'] == 'empty' and focused_file_action() == 'OpenTrash',
+                 'focus leaves the disabled review when the last item disappears')
+            parked.rename(item)
+            wait(lambda: shell()['dock_trash']['contents'] == 'full', 'review becomes available again')
+            desk.send('key', 'End')
+            wait(lambda: focused_file_action() == 'ReviewEmptyTrash', 'review receives focus again')
+            desk.send('key', 'Return')
+            wait(lambda: (ui := trash_state().get('ui', {})).get('trashDeleteVisible')
+                 and ui['emptyTrashCount'] == 1 and ui['trashDeleteCancel']['focused'], 'Cancel is the review default')
+            capture(desk.session['display'], desk.session['xauthority'], run/'file-trash-review.png',
+                    desk.session['host_window'])
+            desk.send('key', 'Tab')
+            wait(lambda: trash_state()['ui']['trashDeleteAccept']['focused'], 'Tab reaches explicit confirmation')
+            desk.send('key', 'Tab')
+            wait(lambda: trash_state()['ui']['trashDeleteCancel']['focused'], 'Tab returns to Cancel')
+            desk.send('key', 'Return')
+            wait(lambda: (ui := trash_state().get('ui', {})).get('trashVisible')
+                 and not ui['trashDeleteVisible'], 'Return cancels the deletion review')
+            assert not trash_state()['batches']
+            close_trash()
+            assert (item.read_bytes(), metadata.read_bytes()) == before
+            record('live File menu opens a one-item review and default Cancel preserves data and metadata')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
         desk.send('key', 'Right', 'Right')
@@ -261,7 +334,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop', 'org.luma.Files.desktop', EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop'] + ['org.luma.Files.desktop'] * 3 + [EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')
@@ -747,7 +820,8 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml']
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml',
+               ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes,

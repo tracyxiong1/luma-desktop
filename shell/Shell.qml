@@ -2350,7 +2350,7 @@ ApplicationWindow {
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 Qt.callLater(shellWindow.recordSwitcherUi)
                             }
-                            function focusResult(index) {
+                            function focusResult(index, wrapForward = false) {
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
                                     if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
@@ -2358,7 +2358,13 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                     return
                                 }
-                                currentIndex = Math.max(0, Math.min(index, count - 1))
+                                let next = Math.max(0, Math.min(index, count - 1))
+                                if (applicationDirectory.filesMenu && itemAtIndex(next)?.enabled === false) {
+                                    // End and Up from the first row land on the last available action.
+                                    if (wrapForward) next = 0
+                                    else while (next > 0 && itemAtIndex(next)?.enabled === false) --next
+                                }
+                                currentIndex = next
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
@@ -2406,7 +2412,7 @@ ApplicationWindow {
                                 } else event.accepted = false
                             }
                             Keys.onTabPressed: {
-                                if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count)
+                                if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count, true)
                                 if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                 else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                 else directoryClose.forceActiveFocus()
@@ -2441,7 +2447,10 @@ ApplicationWindow {
                                 topPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
                                     : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
+                                readonly property bool trashReview: applicationDirectory.filesMenu
+                                    && launchDesktopAction === "ReviewEmptyTrash"
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
+                                    && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy))
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
@@ -2517,7 +2526,12 @@ ApplicationWindow {
                                 onLaunchFingerprintChanged: invalidate(true)
                                 onLaunchOwnerKeyChanged: invalidate(true)
                                 onVisibleChanged: if (!visible) invalidate()
-                                onEnabledChanged: if (!enabled) invalidate()
+                                onEnabledChanged: {
+                                    if (enabled) return
+                                    invalidate()
+                                    if (trashReview && applicationDirectory.opened && applicationList.currentItem === applicationResult)
+                                        applicationList.focusResult(index - 1)
+                                }
                                 Component.onDestruction: invalidate()
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
@@ -2545,7 +2559,7 @@ ApplicationWindow {
                                     } else event.accepted = false
                                 }
                                 Keys.onTabPressed: {
-                                    if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count)
+                                    if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count, true)
                                     if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (cancelPlan.visible) cancelPlan.forceActiveFocus()

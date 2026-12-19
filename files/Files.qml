@@ -4136,6 +4136,28 @@ ApplicationWindow {
             }
         }
     }
+    component TrashReviewButton: Button {
+        id: reviewButton
+        property bool destructive: false
+        implicitWidth: trashDelete.roomy ? 134 : Math.max(implicitContentWidth + leftPadding + rightPadding, 72)
+        implicitHeight: trashDelete.roomy ? 34 : 26
+        contentItem: Label {
+            text: reviewButton.text
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.weight: Font.Medium
+            color: reviewButton.activeFocus && !reviewButton.destructive ? theme.tokens.colors.onAccent
+                : reviewButton.destructive ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
+        }
+        background: Rectangle {
+            radius: height / 2
+            color: reviewButton.activeFocus && !reviewButton.destructive
+                ? (reviewButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                : reviewButton.down || reviewButton.hovered ? theme.tokens.colors.sidebar : theme.tokens.colors.panel
+            border.width: reviewButton.activeFocus && reviewButton.destructive ? 2 : theme.highContrast ? 1 : 0
+            border.color: reviewButton.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+    }
     FileTaskDialog {
         id: trashDelete
         property string itemId
@@ -4145,8 +4167,57 @@ ApplicationWindow {
         title: emptyCount > 0 ? qsTr("Empty Trash")
             : selectedCount > 0 ? qsTr("Delete Selection") : qsTr("Delete Permanently")
         shortHeading: emptyCount > 0 || selectedCount > 0 ? title : itemName
-        regularWidth: Math.min(440, root.contentItem.width - 24)
-        regularHeight: Math.min(174, root.contentItem.height - 16)
+        readonly property bool roomy: emptyCount > 0 && root.contentItem.width >= 360 && root.contentItem.height >= 268
+        regularWidth: roomy ? 324 : Math.min(440, root.contentItem.width - 24)
+        regularHeight: roomy ? 236 : Math.min(174, root.contentItem.height - 16)
+        background: Rectangle {
+            radius: trashDelete.roomy ? 24 : 12
+            color: theme.tokens.colors.surface
+            border.color: theme.tokens.colors.border
+        }
+        header: Column {
+            topPadding: trashDelete.roomy ? 24 : 10
+            spacing: 12
+            Rectangle {
+                visible: trashDelete.roomy
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 54
+                height: 54
+                radius: 16
+                color: theme.tokens.colors.panel
+                Canvas {
+                    anchors.centerIn: parent
+                    width: 72
+                    height: 72
+                    scale: 0.5
+                    readonly property color ink: theme.tokens.colors.errorStrong
+                    onInkChanged: requestPaint()
+                    onPaint: {
+                        const p = getContext("2d")
+                        p.reset()
+                        p.scale(2, 2)
+                        p.lineJoin = "round"
+                        p.lineCap = "round"
+                        p.lineWidth = 2.3
+                        p.strokeStyle = ink
+                        p.beginPath()
+                        p.moveTo(5, 9); p.lineTo(31, 9)
+                        p.moveTo(14, 5); p.lineTo(22, 5)
+                        p.moveTo(8, 10); p.lineTo(10, 31); p.lineTo(26, 31); p.lineTo(28, 10)
+                        p.moveTo(15, 15); p.lineTo(15, 25)
+                        p.moveTo(21, 15); p.lineTo(21, 25)
+                        p.stroke()
+                    }
+                }
+            }
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: trashDelete.roomy ? 17 : 14
+                font.bold: true
+                text: trashDelete.title
+            }
+        }
         onOpened: trashDeleteCancel.forceActiveFocus(Qt.OtherFocusReason)
         onClosed: {
             if (emptyCount > 0) fileTasks.discardEmptyTrash()
@@ -4154,7 +4225,11 @@ ApplicationWindow {
             Qt.callLater(trashBrowser.focusCurrentRow)
         }
         footer: DialogButtonBox {
-            Button {
+            alignment: Qt.AlignHCenter
+            padding: trashDelete.roomy ? 18 : 6
+            spacing: 10
+            background: Item {}
+            TrashReviewButton {
                 id: trashDeleteCancel
                 text: qsTr("Cancel")
                 DialogButtonBox.buttonRole: DialogButtonBox.RejectRole
@@ -4164,8 +4239,9 @@ ApplicationWindow {
                 Keys.onReturnPressed: trashDelete.reject()
                 Keys.onEnterPressed: trashDelete.reject()
             }
-            Button {
+            TrashReviewButton {
                 id: trashDeleteAccept
+                destructive: true
                 text: trashDelete.emptyCount > 0 ? qsTr("Empty Trash") : qsTr("Delete")
                 DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole
                 focusPolicy: Qt.StrongFocus
@@ -4198,12 +4274,17 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: trashDelete.selectedCount === 1 ? qsTr("Permanently delete the selected item?")
+                horizontalAlignment: Text.AlignHCenter
+                color: theme.tokens.colors.muted
+                text: (trashDelete.roomy && trashDelete.emptyCount === 1
+                    ? qsTr("Permanently delete 1 item from Trash?")
+                    : trashDelete.selectedCount === 1 ? qsTr("Permanently delete the selected item?")
                     : trashDelete.selectedCount > 1
                     ? qsTr("Permanently delete all %1 selected items?").arg(trashDelete.selectedCount)
                     : trashDelete.emptyCount > 1
                         ? qsTr("Permanently delete %1 items from Trash?").arg(trashDelete.emptyCount)
-                        : qsTr("This will permanently delete the item from Trash.")
+                        : qsTr("This will permanently delete the item from Trash."))
+                    + (trashDelete.roomy ? "\n" + qsTr("This action can’t be undone.") : "")
                 wrapMode: Text.WordWrap
             }
         }
