@@ -2,7 +2,7 @@
 
 Luma 在 Linux 用户空间启动一套独立的 Wayland 桌面会话。Rust 合成器管理窗口、焦点、输入和输出，Qt Quick Shell 绘制 Dock、顶栏和启动器，Python 会话管理器负责启动、监督和恢复。应用运行在 Linux 主机上。远程访问时，用户设备上的浏览器显示这套会话的画面，并把输入送回主机。
 
-本文依据 2026-12-13 核对的主线提交 `ab38985b`，以 devbox 的嵌套运行方式为主。第七节列出默认体验包和开发候选包的差异。长期设计目标见[早期架构设计](research/04-architecture.md)，各阶段的验收条件见[路线图](research/05-validation-and-roadmap.md)。
+本文依据 2026-12-13 核对的主线提交 `ab38985b`，以 devbox 的嵌套运行方式为主。2026-12-19 补充了工作区的无头输出路径。第七节列出默认体验包和开发候选包的差异。长期设计目标见[早期架构设计](research/04-architecture.md)，各阶段的验收条件见[路线图](research/05-validation-and-roadmap.md)。
 
 ## 一、进程和状态归属
 
@@ -52,12 +52,13 @@ flowchart TB
 
 ### 2.2 桌面画面输出到哪里
 
-合成器用 calloop 驱动事件循环，通过 Smithay 的 winit 后端和 GLES 渲染器输出到宿主窗口。默认启动器选择 Mesa 软件渲染和 Qt Quick 软件后端。渲染接口、实际渲染设备和最终显示路径需要分别核对。[主循环](../crates/luma-compositor/src/main.rs) · [输出与渲染](../crates/luma-compositor/src/winit.rs)
+合成器用 calloop 驱动事件循环，用同一套 GLES 渲染逻辑绘制窗口、Shell 和光标。输出目标可选宿主窗口或离屏缓冲区。[输出后端](../crates/luma-compositor/src/winit/backend.rs)默认启动器选择 Mesa 软件渲染和 Qt Quick 软件后端。渲染接口、实际渲染设备和最终显示路径需要分别核对。[主循环](../crates/luma-compositor/src/main.rs) · [输出与渲染](../crates/luma-compositor/src/winit.rs)
 
-| 启动方式 | 宿主窗口所在位置 | 使用场景 |
+| 启动方式 | 输出目标 | 使用场景 |
 | --- | --- | --- |
 | 默认 | 会话独占的 Xvfb 虚拟 X 显示器 | 隔离运行、原生输入测试和画面采样。 |
 | `--with-remote` | 同样位于私有 Xvfb，采集器只读取合成器窗口 | 从浏览器操作 Luma 桌面。 |
+| `--headless` | 无窗口 EGL 上下文中的离屏缓冲区 | 在无显示器的主机验证 Wayland 桌面、输出缩放和 Shell 恢复。[实测记录](verification/2026-12-19-headless-26df588c.md) |
 | `--host-wayland <socket>` | 已有 Wayland 桌面中的嵌套窗口 | 直接查看桌面并接收宿主传入的触控板手势。与远程模式互斥。 |
 
 XWayland 位于应用接入侧，Xvfb 位于整个桌面的输出侧。两者可以同时存在。测试报告中的「原生输入」描述输入来源，物理显示器直出、GPU 帧时延、硬件编码和实体多屏仍需参考设备验收。

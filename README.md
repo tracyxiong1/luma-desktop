@@ -278,6 +278,8 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 
 从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。[历史兼容验证](docs/verification/2026-12-04-m1-chromium-bundled-runtime.md)
 
+没有宿主显示器时，用 `scripts/run-session.sh --headless --with-demo` 启动离屏桌面。该模式不启动 Xvfb，也不提供浏览器入口。用 `python -B scripts/verify-headless.py` 验证图像、交互和分辨率切换。[无头模式验证](docs/verification/2026-12-19-headless-26df588c.md)
+
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 
 `scripts/verify-live-touchpad.py` 在独立会话内引导实体触控板操作，记录应用收到的手势与工作区变化。[验收入口与操作说明](docs/verification/2026-12-04-m1-live-touchpad-verifier.md)
