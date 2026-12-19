@@ -43,7 +43,7 @@ def main():
     header = tuple(bytes.fromhex(tokens['colors']['light']['header'][1:]))
     contrast = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
     dark = tuple(bytes.fromhex(tokens['colors']['dark']['header'][1:]))
-    inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'files/window_placement_client.c',
+    inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
               'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
@@ -175,8 +175,10 @@ def main():
             def painted():
                 frame = shot(name)
                 pixels = [frame.getpixel((x + mid + dx, row)) for dx in (-60, -3, 3, 60)]
-                if gradient(pixels, reverse):
-                    return pixels, frame.getpixel(body), frame.getpixel(corner)
+                # The strip directly below the title belongs to the sidebar too.
+                top = [frame.getpixel((x + mid + dx, y + round(48 * scale))) for dx in (-60, -3, 3, 60)]
+                if gradient(pixels, reverse) and gradient(top, reverse):
+                    return pixels, frame.getpixel(body), frame.getpixel(corner), top
             return wait(painted, name)
 
         wallpaper(FILES, split=mid)
@@ -212,7 +214,9 @@ def main():
         x, y, _, _ = bounds(NOTES)
         alpha = tokens['material']['titleBarTintAlpha']
         expected = tuple(round(a*alpha + b*(1-alpha)) for a, b in zip(header, LEFT))
-        added = shot('notes-new-edge').getpixel((x+note['width']+24, y+8))
+        # The 32px Notes toolbar groups occupy y=6..37 in a 44px title.
+        # Sample the new strip below the controls and above the divider.
+        added = shot('notes-new-edge').getpixel((x+note['width']+24, y+40))
         assert all(abs(a-b) <= 3 for a, b in zip(added, expected)), (added, expected)
         record('resizing moves the region boundary to the new logical title-bar edge', new_pixel=added)
 

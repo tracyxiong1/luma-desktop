@@ -58,7 +58,20 @@ def exercise(desk, home, record, screenshot):
         assert all(box['y'] + box['height'] <= wide['chrome']['close']['y'] + 32 for box in toolbar)
     record('New Folder, Actions, Undo, Queue and History share one row above the directory')
 
+    if wide.get('unifiedToolbar') and 'addressLabel' in wide:
+        assert wide['back']['x'] + wide['back']['width'] <= wide['forward']['x']
+        assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']
+        assert wide['back']['y'] + wide['back']['height'] <= wide['address']['y']
+        wait(lambda: view()['addressLabel'] == 'Home', 'the resting address shows Home')
     if screenshot:
+        desk.send('mousemove', 100, 100)
+        if 'addressLabel' in wide:
+            def ready_for_capture():
+                shell = HELPERS.read(desk.run/'shell-state.json')
+                menu = shell.get('top_panel', {}).get('application_menu', {})
+                return (len(menu.get('headers', [])) == 4
+                        and not shell.get('switcher_ui', {}).get('dock_name_hint'))
+            wait(ready_for_capture, 'Files headers are visible and the launcher hint is gone')
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
                 desk.session['host_window'])
     click(wide['listing'])
@@ -115,6 +128,32 @@ def exercise(desk, home, record, screenshot):
         click(box)
         wait(lambda: not view()[visible], f'{name} closes normally')
     record('Queue and History still open directly from the wide toolbar')
+
+    if wide.get('unifiedToolbar') and 'addressLabel' in wide:
+        APP['navigate'](desk, home/'Archive')
+        APP['expect_tabs'](desk.run, [home/'Archive'], 0)
+        wait(lambda: view()['addressLabel'] == '~/Archive', 'the resting address uses the home prefix')
+        key('ctrl+l')
+        wait(lambda: view()['address']['focused'] and view()['addressLabel'] == str(home/'Archive'),
+             'editing exposes the entire path')
+        key('Escape')
+        def crumb(depth):
+            return next(c['geometry'] for c in view()['crumbs'] if c['depth'] == depth)
+        depth = len(home.parts)-1
+        left = wide['listing']['x']
+        wait(lambda: abs(crumb(depth)['x']-left) < 1, 'the trail starts at Home')
+        window = desk.window(FILES)
+        scale = desk.state()['outputs'][0]['scale']
+        point = crumb(depth)
+        desk.send('mousemove', *(round((window[k]-window['geometry_offset'][k]+point[k]+12)*scale)
+                                 for k in ('x', 'y')), 'click', 4)
+        wait(lambda: crumb(depth-1)['x']+crumb(depth-1)['width'] > left+5,
+             'scrolling reveals ancestors above Home')
+        desk.send('click', 5)
+        wait(lambda: abs(crumb(depth)['x']-left) < 1, 'scrolling back restores Home')
+        click(crumb(depth))
+        APP['expect_tabs'](desk.run, [home], 0)
+        record('the abbreviated address edits the full path and the Home trail retains its scrollable ancestors')
 
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -184,7 +223,7 @@ def main():
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    sources = (product/'files/Files.qml', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
+    sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,

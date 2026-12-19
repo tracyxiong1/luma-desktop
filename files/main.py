@@ -223,6 +223,7 @@ class BreadcrumbModel(QAbstractListModel):
     def __init__(self, path, parent):
         super().__init__(parent)
         self.parts = Path(path).parts
+        self.home_parts = Path.home().parts
 
     def roleNames(self):
         return {self.EntryRole: b'crumbEntry'}
@@ -233,7 +234,8 @@ class BreadcrumbModel(QAbstractListModel):
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.parts):
             depth = index.row()
-            return dict(label=display(self.parts[depth]), depth=depth)
+            return dict(label=display(self.parts[depth]), depth=depth,
+                        home=depth > 0 and self.parts[:depth+1] == self.home_parts)
         return None
 
     def update(self, path):
@@ -375,6 +377,20 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=pathChanged)
     def path(self): return display(self.current.path)
+
+    @Property(bool, notify=pathChanged)
+    def atHome(self):
+        return Path(self.current.path) == Path.home()
+
+    @Property(str, notify=pathChanged)
+    def locationLabel(self):
+        path = Path(self.current.path)
+        home = Path.home()
+        if path == home:
+            return self.tr("Home")
+        if path.is_relative_to(home):
+            return display("~/" + str(path.relative_to(home)))
+        return display(self.current.path)
 
     @Property(str, notify=nameFilterChanged)
     def nameFilter(self): return self.current.name_filter

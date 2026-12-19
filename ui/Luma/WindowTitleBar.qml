@@ -170,7 +170,8 @@ Rectangle {
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
     Rectangle {
         anchors.bottom: parent.bottom
-        width: parent.width
+        x: chrome.sidebarSize.width
+        width: parent.width - x
         height: 1
         color: chrome.appearance.tokens.colors.text
         opacity: chrome.appearance.highContrast ? 1 : 0.10

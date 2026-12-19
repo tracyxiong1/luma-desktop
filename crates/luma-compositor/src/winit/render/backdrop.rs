@@ -81,21 +81,35 @@ pub(super) struct Backdrop {
     unavailable: bool,
 }
 
-fn application_bands(shape: &BackdropShape) -> Option<Vec<BackdropShape>> {
+fn application_bands(shape: &BackdropShape, radius: i32) -> Option<Vec<BackdropShape>> {
     if !matches!(shape.kind, BackdropKind::Application(_)) || shape.clips.len() < 2 {
         return None;
     }
     let mut clips = shape.clips.clone();
     clips.sort_unstable_by_key(|r| r.loc.y);
-    let mut bottom = clips[0].loc.y + clips[0].size.h;
+    // A full-height sidebar touches the title bar. Splitting at their
+    // shared edge avoids sampling the opaque document between the two.
+    // Include the filter margins so a plain rectangle stays a single pass.
+    let cost = |rect: Rectangle<i32, Physical>| {
+        (i64::from(rect.size.w) + 2 * i64::from(radius))
+            * (i64::from(rect.size.h) + 2 * i64::from(radius))
+    };
+    let mut suffix = clips.clone();
+    for i in (0..clips.len() - 1).rev() {
+        suffix[i] = clips[i].merge(suffix[i + 1]);
+    }
+    let mut best = cost(shape.bounds);
+    let mut upper = clips[0];
     let mut split = 0;
-    let mut gap = 0;
-    for (i, rect) in clips.iter().enumerate().skip(1) {
-        if rect.loc.y - bottom > gap {
-            gap = rect.loc.y - bottom;
-            split = i;
+    for i in 1..clips.len() {
+        if upper.loc.y + upper.size.h <= clips[i].loc.y {
+            let samples = cost(upper) + cost(suffix[i]);
+            if samples < best {
+                best = samples;
+                split = i;
+            }
         }
-        bottom = bottom.max(rect.loc.y + rect.size.h);
+        upper = upper.merge(clips[i]);
     }
     if split == 0 {
         return None;
@@ -137,11 +151,11 @@ impl Backdrop {
         // A title bar and a sidebar can enclose a large opaque document.
         // Sample the two bands separately, sharing the original per-window
         // pixel budget and application slot, but never the same texture.
-        let bands = application_bands(shape);
+        let radius = (BLUR_RADIUS * scale).ceil() as i32;
+        let bands = application_bands(shape, radius);
         let shapes = bands
             .as_deref()
             .unwrap_or_else(|| std::slice::from_ref(shape));
-        let radius = (BLUR_RADIUS * scale).ceil() as i32;
         let margin = Point::from((radius, radius));
         let mut remaining = MAX_APPLICATION_SAMPLE_PIXELS;
         let mut layers = Vec::new();
@@ -415,11 +429,33 @@ mod tests {
             clips: vec![side, title],
             corner_radius: 0,
         };
-        let bands = application_bands(&shape).unwrap();
+        let bands = application_bands(&shape, 12).unwrap();
         assert_eq!(bands.len(), 2);
         assert_eq!(bands[0].bounds, title);
         assert_eq!(bands[1].bounds, side);
         assert!(bands.iter().all(|b| b.kind.index() == shape.kind.index()));
+    }
+
+    #[test]
+    fn touching_sidebar_splits_only_when_it_reduces_sampling() {
+        let title = Rectangle::new((0, 0).into(), (940, 44).into());
+        for width in [170, 940] {
+            let side = Rectangle::new((0, 44).into(), (width, 576).into());
+            let shape = BackdropShape {
+                kind: BackdropKind::Application(0),
+                bounds: title.merge(side),
+                clips: vec![side, title],
+                corner_radius: 0,
+            };
+            let bands = application_bands(&shape, 12);
+            if width == 940 {
+                assert!(bands.is_none());
+            } else {
+                let bands = bands.unwrap();
+                assert_eq!(bands[0].bounds, title);
+                assert_eq!(bands[1].bounds, side);
+            }
+        }
     }
 
     #[test]
@@ -435,6 +471,6 @@ mod tests {
             ],
             corner_radius: 0,
         };
-        assert!(application_bands(&shape).is_none());
+        assert!(application_bands(&shape, 12).is_none());
     }
 }

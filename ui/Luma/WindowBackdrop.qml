@@ -11,7 +11,7 @@ Item {
     readonly property real inset: fillFrom > 0 ? targetWindow.header.sidebarSize.width : 0
 
     Item {
-        // Files paints an opaque toolbar between the title and the sidebar.
+        // Files continues its translucent sidebar below the title alongside the toolbar.
         x: backdrop.inset
         y: backdrop.fillFrom
         width: Math.max(0, backdrop.width - x)

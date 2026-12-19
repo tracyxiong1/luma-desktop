@@ -84,8 +84,17 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
+        // Paint beneath the reparented controls without adding input targets.
+        HeaderGroup {
+            x: historyPair.x - 2
+            width: historyPair.width + 4
+        }
+        HeaderGroup {
+            x: tabToolbar.x + inlineTaskSlot.x - 3
+            width: inlineTaskSlot.width + 6
+        }
         sidebarSize: unified && sidebar.parent === sidebarSlot
-            ? Qt.size(sidebarSlot.width, sidebarSlot.height) : Qt.size(0, 0)
+            ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
         readonly property bool unified: taskToolbar.inlineActions
         displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
         Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
@@ -345,6 +354,16 @@ ApplicationWindow {
             owner.dismiss()
         }
     }
+    component HeaderGroup: Rectangle {
+        visible: chrome.unified && !theme.highContrast
+        anchors.verticalCenter: parent.verticalCenter
+        height: 32
+        radius: height / 2
+        readonly property color face: theme.tokens.colors.surface
+        color: Qt.rgba(face.r, face.g, face.b, chrome.materialActive ? 0.43 : 0.75)
+        border.width: 1
+        border.color: "#55ffffff"
+    }
     component ToolbarSymbol: ToolButton {
         id: control
         required property string glyph
@@ -429,6 +448,14 @@ ApplicationWindow {
                         p.stroke()
                         circle(10, 10, 2.6, false)
                         if (symbol === "hidden") line(3, 3, 17, 17)
+                        break
+                    case "addTab":
+                        line(4, 10, 16, 10)
+                        line(10, 4, 10, 16)
+                        break
+                    case "closeTab":
+                        line(5, 5, 15, 15)
+                        line(5, 15, 15, 5)
                         break
                     case "window":
                         p.strokeRect(2, 3, 16, 14)
@@ -4632,7 +4659,9 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             implicitHeight: root.shortBrowser ? 28 : root.compactHeight ? 38 : 44
-            color: theme.tokens.colors.header
+            id: navigationBand
+            Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
+            color: chrome.unified ? theme.tokens.colors.window : theme.tokens.colors.header
             RowLayout {
                 id: addressToolbar
                 anchors.fill: parent
@@ -4641,22 +4670,40 @@ ApplicationWindow {
                 anchors.topMargin: root.shortBrowser ? 0 : root.compactHeight ? 4 : 8
                 anchors.bottomMargin: anchors.topMargin
                 spacing: root.shortBrowser ? 2 : 4
-                HistoryButton { id: back; backwards: true }
-                HistoryButton { id: forward; backwards: false }
+                Item {
+                    id: historySlot
+                    visible: !root.shortBrowser && !chrome.unified
+                    implicitWidth: 68
+                    implicitHeight: 28
+                    Row {
+                        id: historyPair
+                        parent: chrome.unified ? chrome : historySlot
+                        x: chrome.unified ? sidebarSlot.width - width - 9 : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: chrome.unified ? 0 : 4
+                        visible: !root.shortBrowser
+                        HistoryButton { id: back; backwards: true }
+                        HistoryButton { id: forward; backwards: false }
+                    }
+                }
                 ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
-                    // Keep the root and final folder readable. Editing always uses the full path.
+                    // Only abbreviate the resting label. Keep the actual path for editing,
+                    // copying, drag selection and accessibility.
                     readonly property bool abbreviate: !activeFocus && !edited && !selectedText.length
-                        && contentWidth > width - leftPadding - rightPadding
+                        && text === browser.path
+                    ToolTip.visible: hovered && abbreviate && browser.locationLabel !== text
+                    ToolTip.delay: 700
+                    ToolTip.text: text
                     color: abbreviate ? "transparent" : theme.tokens.colors.text
                     Label {
                         visible: address.abbreviate
                         anchors.fill: parent
                         anchors.leftMargin: address.leftPadding
                         anchors.rightMargin: address.rightPadding
-                        text: address.text
+                        text: browser.locationLabel
                         textFormat: Text.PlainText
                         elide: Text.ElideMiddle
                         verticalAlignment: Text.AlignVCenter
@@ -4721,7 +4768,7 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.topMargin: chrome.unified ? 4 : 0
                 anchors.bottomMargin: anchors.topMargin
-                anchors.leftMargin: chrome.unified ? 86 : 8
+                anchors.leftMargin: chrome.unified ? sidebarSlot.width + 8 : 8
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
@@ -4964,8 +5011,10 @@ ApplicationWindow {
                                 Keys.onReturnPressed: tabs.activateTab(index)
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
-                                    text: tabButton.text
+                                    text: chrome.unified && tabButtons.count === 1 && browser.atHome
+                                        ? qsTr("Home") : tabButton.text
                                     font.weight: chrome.unified && tabButton.selected ? Font.DemiBold : Font.Normal
+                                    font.pixelSize: chrome.unified && tabButtons.count === 1 ? 15 : tabButton.font.pixelSize
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
                                     color: theme.tokens.colors.text
@@ -5050,8 +5099,8 @@ ApplicationWindow {
                         onClicked: root.reopenTab(true)
                     }
                 }
-                ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
-                ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
+                ToolbarSymbol { id: newTab; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
+                ToolbarSymbol { id: closeTab; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton {
                     id: tabPicker
                     parent: root.shortBrowser ? addressToolbar : tabToolbar
@@ -5473,6 +5522,8 @@ ApplicationWindow {
                 parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
                     ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
+                // Continue the material below the window controls, alongside navigation.
+                anchors.topMargin: chrome.unified && parent === sidebarSlot ? -navigationBand.height : 0
                 Accessible.name: "Favorite folders and locations"
                 readonly property color tint: theme.tokens.colors.sidebar
                 color: chrome.materialActive && chrome.sidebarSize.width > 0
@@ -6690,7 +6741,10 @@ ApplicationWindow {
                         color: theme.tokens.colors.border
                         opacity: theme.highContrast ? 1 : 0.55
                     }
-                    contentWidth: trail.implicitWidth
+                    // Park the home segment at the left edge on short paths. Ancestors
+                    // remain reachable by scrolling, tabbing or dragging the trail.
+                    property real homeOffset: 0
+                    contentWidth: Math.max(trail.implicitWidth, homeOffset + width)
                     readonly property real endX: Math.max(0, contentWidth - width)
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
@@ -6705,6 +6759,8 @@ ApplicationWindow {
                             scrollTo(nextX)
                     }
                     function updateViewport() {
+                        const home = trail.children.find(child => child.crumbEntry?.home)
+                        homeOffset = home ? home.x : 0
                         const focused = root.activeFocusItem
                         if (focused && focused.parent === trail)
                             reveal(focused)
@@ -6743,14 +6799,14 @@ ApplicationWindow {
                                 required property var crumbEntry
                                 property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
-                                text: crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
+                                text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
                                 leftPadding: crumbEntry.depth ? 16 : 8
                                 width: Math.min(implicitWidth, breadcrumbs.width)
                                 Label {
                                     visible: crumbButton.crumbEntry.depth > 0
                                     anchors.left: parent.left
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: "›"
+                                    text: crumbButton.crumbEntry.home && breadcrumbs.contentX >= crumbButton.x ? "‹" : "›"
                                     font.pixelSize: 16
                                     color: theme.tokens.colors.muted
                                     Accessible.ignored: true
@@ -7125,6 +7181,7 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            addressLabel: address.abbreviate ? browser.locationLabel : address.text,
             addressPending: browser.addressPending, addressError: browser.addressError,
             addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,
             nameFilterInput: nameFilterInput.visible ? box(nameFilterInput) : ({}), nameFilterButton: box(nameFilterButton),
