@@ -36,7 +36,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
+def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark=False):
     run = desk.run
 
     def shell():
@@ -73,11 +73,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'real Launcher popup focus')
 
     if menu_bar:
-        if contrast:
+        scheme = 'dark' if dark else 'light'
+        colors = json.loads((ROOT/'ui/tokens.json').read_text())['highContrastColors' if contrast else 'colors']
+        panel_rgb = tuple(bytes.fromhex(colors[scheme]['panel'][1:]))
+        selected_rgb = tuple(bytes.fromhex(colors[scheme if contrast else 'light']['accent'][1:]))
+        if contrast or dark:
             from appearance_preferences import Preferences
-            write_private_json(run/'config/luma/appearance.json', Preferences(high_contrast=True).document())
+            write_private_json(run/'config/luma/appearance.json', Preferences(mode=scheme, high_contrast=contrast).document())
             state = run/'appearance'/f"{desk.session['shell_pid']}.json"
-            wait(lambda: helpers.read(state).get('high_contrast'), 'Shell applies high contrast')
+            wait(lambda: (s := helpers.read(state)).get('scheme') == scheme and s.get('high_contrast') == contrast,
+                 'Shell applies the requested menu appearance')
         row_height = 32 if contrast else 26
         menu_width = 276 if contrast else 240
         menu_size = (menu_width, 12 + 3 * row_height)
@@ -104,14 +109,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
             elif (box['width'], box['height']) != menu_size:
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-            if min(frame.getpixel((box['x']+220, box['y']+second_y))[:3]) > 140:
+            sample = frame.getpixel((box['x']+220, box['y']+second_y))[:3]
+            if (min(sample) > 140 if installed else sample == panel_rgb):
                 if not installed:
                     # The final row is Settings. Require ink on both sides of
                     # the gear so a cropped or blank Canvas cannot pass.
                     x, y = box['x'] + 21, box['y'] + box['height'] - first_y
                     for edge in (x-8, x):
                         tile = frame.crop((edge, y-8, edge+8, y+8)).convert('L')
-                        if sum(tile.histogram()[:125]) < 16:
+                        bins = tile.histogram()
+                        if sum(bins[170:] if dark else bins[:125]) < 16:
                             return None
                 frame.save(run/'system-menu.png')
                 return box
@@ -195,8 +202,7 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
             wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem', 'Go selects Filesystem')
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                red, _, blue = image.getpixel((bounds['x']+204, bounds['y']+second_y))[:3]
-                if blue-red < 80:
+                if image.getpixel((bounds['x']+204, bounds['y']+second_y))[:3] != selected_rgb:
                     return False
                 image.save(run/'desktop-go-menu.png')
                 return True
@@ -228,16 +234,20 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
                 x, y = bounds['x'], bounds['y']
-                red, _, blue = image.getpixel((x+204, y+first_y))[:3]
-                if blue-red < 80 or min(image.getpixel((x+204, y+third_y))[:3]) < 160:
+                if image.getpixel((x+204, y+first_y))[:3] != selected_rgb:
+                    return False
+                # The two unfocused rows share an uninterrupted surface, including their boundary.
+                if any(image.getpixel((x+204, y+dy))[:3] != panel_rgb for dy in range(second_y, third_y+1)):
                     return False
                 for center in (second_y, third_y):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
                     histogram = symbol.histogram()
-                    if center == second_y and sum(histogram[:125]) < 20:
+                    threshold = (210 if contrast else 180) if dark else (75 if contrast else 125)
+                    strong = sum(histogram[threshold:] if dark else histogram[:threshold])
+                    muted = sum(histogram[90:threshold] if dark else histogram[threshold:200])
+                    if center == second_y and strong < 20:
                         return False
-                    threshold = 75 if contrast else 125
-                    if center == third_y and (sum(histogram[:threshold]) or sum(histogram[threshold:200]) < 20):
+                    if center == third_y and (strong or muted < 20):
                         return False
                 image.save(run/'desktop-file-menu.png')
                 return True
@@ -877,6 +887,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--dark', action='store_true', help='test dark desktop menus')
     parser.add_argument('--contrast', action='store_true', help='test high-contrast desktop menus')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
@@ -886,8 +897,8 @@ def main():
     parser.add_argument('--right-dock', action='store_true', help='check the Launcher beside the right Dock during dual-output resize')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.contrast and (not args.menu_bar or args.installed_bundle):
-        parser.error('--contrast requires a worktree --menu-bar run')
+    if (args.dark or args.contrast) and (not args.menu_bar or args.installed_bundle):
+        parser.error('--dark or --contrast requires a worktree --menu-bar run')
     if args.right_dock and not args.compact:
         parser.error('--right-dock requires --compact')
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -901,7 +912,7 @@ def main():
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
-    result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast,
+    result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast, dark=args.dark,
                   layout='menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
@@ -937,7 +948,7 @@ def main():
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock)
                     else:
-                        exercise(desk, record, args.menu_bar, installed=bool(bundle), contrast=args.contrast)
+                        exercise(desk, record, args.menu_bar, installed=bool(bundle), contrast=args.contrast, dark=args.dark)
                 finally:
                     if remote:
                         remote.close(control)

@@ -2600,7 +2600,9 @@ ApplicationWindow {
                                     color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
                                         ? theme.menuSelection.fill : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
-                                    border.width: applicationResult.activeFocus && !applicationDirectory.systemMenu ? (theme.highContrast ? 2 : 1)
+                                    // A single filled menu row marks focus. Keep search result outlines separate.
+                                    border.width: applicationDirectory.systemMenu ? 0
+                                        : applicationResult.activeFocus ? (theme.highContrast ? 2 : 1)
                                         : theme.highContrast ? 1 : 0
                                     border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
