@@ -409,8 +409,8 @@ Window {
                         parent: appMenuButton
                         bridge: panel.bridge
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                            appMenuButton.x + appMenuButton.parent.x)), panel.height)
+                        parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
+                            + appMenuButton.width - width), panel.height)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onDepthChanged: Qt.callLater(panel.record)
