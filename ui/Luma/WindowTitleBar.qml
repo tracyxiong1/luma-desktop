@@ -12,6 +12,7 @@ Rectangle {
     property real dragStart: controls.x + controls.width + 8
     property real dragEnd: width - resizeHandles.corner
     property bool modalBlocked: false
+    property bool documentModified: false
     property bool canClose: true
     property bool canMinimize: true
     property bool canFullscreen: true
@@ -184,6 +185,7 @@ Rectangle {
         HoverHandler { id: controlsHover }
         ChromeButton {
             id: closeControl
+            documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
             text: "Close " + chrome.caption; symbol: "close"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered

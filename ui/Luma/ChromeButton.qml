@@ -6,6 +6,7 @@ Button {
     required property var appearance
     required property color indicatorColor
     required property string symbol
+    property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
     readonly property color fill: enabled && (windowActive || groupHovered || visualFocus || down)
@@ -17,6 +18,7 @@ Button {
     focusPolicy: Qt.TabFocus
     hoverEnabled: true
     Accessible.name: text
+    Accessible.description: documentModified ? qsTr("Unsaved changes") : ""
     background: Item {
         Rectangle {
             anchors.centerIn: parent
@@ -25,6 +27,13 @@ Button {
             opacity: button.enabled ? 1 : 0.5
             border.width: 1
             border.color: Qt.darker(color, button.down ? 1.6 : 1.08)
+        }
+        Rectangle {
+            anchors.centerIn: parent
+            width: 5; height: 5; radius: 2.5
+            visible: button.documentModified && button.enabled
+            opacity: 1 - symbolReveal.value
+            color: button.appearance.tokens.colors.chromeSymbol
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1

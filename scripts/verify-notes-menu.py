@@ -42,6 +42,26 @@ def exercise(desk, first):
         'Save', 'Close Window']
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
 
+    def check_close(name, marked, *, hovered=False):
+        session = desk.session
+        def painted():
+            window = desk.window(NOTES['APP'])
+            button = chrome()['chrome']['close']
+            x = round(window['x'] + button['x'] + button['width']/2)
+            y = round(window['y'] + button['y'] + button['height']/2)
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            center = frame.getpixel((x, y))
+            rim = frame.getpixel((x+4, y))
+            if not hovered and button['symbol']['progress'] > 0.01:
+                return None
+            if hovered and (button['symbol']['progress'] < 0.99
+                            or frame.getpixel((x-3, y-3))[0] > 175):
+                return None
+            if rim[0] > 200 and rim[1] < 145 and (center[0] < 110 if marked else center[0] > 200):
+                frame.save(desk.run/(name+'.png'))
+                return x, y
+        return wait(painted, name)
+
     def open_menu(title):
         header = next(h for h in menu()['headers'] if h['label'] == title)
         desk.click(bar, header)
@@ -63,9 +83,15 @@ def exercise(desk, first):
         wait(painted, 'painted '+title+' menu')
 
     if first:
+        check_close('clean', False)
         desk.send('type', '--clearmodifiers', '--', 'D')
         NOTES['note_state'](desk.run, note, 'D', dirty=True)
         wait(lambda: ready() and menu()['entries'][1]['children'][0]['enabled'], 'Undo becomes available')
+        x, y = check_close('unsaved', True)
+        desk.send('mousemove', x, y)
+        check_close('hover-cross', True, hovered=True)
+        desk.send('mousemove', x+100, y+60)
+        check_close('after-hover', True)
         open_menu('File')
         desk.send('key', 'Return')
         wait(lambda: chrome().get('cancelDiscard'), 'New prompts before discarding edits')
@@ -79,6 +105,7 @@ def exercise(desk, first):
         def editor_ready():
             return desk.window(NOTES['APP'])['active'] and NOTES['diagnostic'](desk.run, note)[1].get('focused')
         wait(editor_ready, 'Undo restores the editor focus')
+        check_close('after-undo', False)
         desk.send('key', 'ctrl+shift+z')
         NOTES['note_state'](desk.run, note, 'D', dirty=True)
         desk.send('key', 'ctrl+w')

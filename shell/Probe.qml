@@ -379,6 +379,7 @@ ApplicationWindow {
         id: chrome
         targetWindow: root
         appearance: theme
+        documentModified: root.documentMode && noteDocument.dirty
         readonly property bool integrated: root.documentMode && !root.compact
         displayCaption: integrated ? "" : caption
         dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner
@@ -387,7 +388,7 @@ ApplicationWindow {
             x: chrome.dragStart + 4
             width: Math.max(0, chrome.dragEnd - x)
             anchors.verticalCenter: parent.verticalCenter
-            text: visible ? noteDocument.name + (noteDocument.dirty ? " •" : "") : ""
+            text: visible ? noteDocument.name : ""
             textFormat: Text.PlainText
             elide: Text.ElideMiddle
             font.pixelSize: theme.tokens.font.body
@@ -474,7 +475,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: root.documentMode ? noteDocument.name + (noteDocument.dirty ? " •" : "") : "A place to think."
+                text: root.documentMode ? noteDocument.name : "A place to think."
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
                 font.pixelSize: root.compact ? theme.tokens.font.subtitle : theme.tokens.font.hero
