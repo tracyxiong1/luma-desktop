@@ -112,7 +112,9 @@ def main():
 
         def close_popup():
             desk.send('key', 'Escape')
-            wait(lambda: popup() is None, 'native popup grab retired')
+            wait(lambda: popup() is None and not shell().get('catalog_popup_visible')
+                 and not shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+                 'native popup grab and launcher focus retired')
 
         def samples(name, bounds, check):
             x, y, width, _ = bounds
