@@ -70,6 +70,7 @@ class Bridge:
         self.pending = set()
         self.writes = asyncio.Lock()
         self.document_change = None
+        self.recovery_documents = None
 
     async def document_writer(self, sender):
         if await name_owner(self.session, DOCUMENTS) != sender:
@@ -134,16 +135,49 @@ class Bridge:
             return Message.new_error(message, BUS+'.Error.UnknownMethod', 'Unknown permission store request')
         return await self.upstream(message)
 
-    async def stored_permissions(self, owner, message):
-        # Only an existing persistent document has a known state to restore.
-        table, create, document, app, _ = message.body
-        if create:
-            return None
-        reply = await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
-            member='Lookup', signature='ss', body=[table, document]))
-        if reply.message_type == MessageType.METHOD_RETURN and reply.signature == 'a{sas}v':
-            return set(reply.body[0].get(app, ()))
-        return None
+    async def stored_document(self, owner, document):
+        return await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
+            member='Lookup', signature='ss', body=['documents', document]))
+
+    async def remember_documents(self, owner, sender, affected):
+        # A replacement worker may be unable to load the database at all
+        # while storage is offline. Under the write lock the only ID missing
+        # from the old table could be the one touched by a failed deletion.
+        self.recovery_documents = None
+        with suppress(TimeoutError, OSError, EOFError):
+            async with asyncio.timeout(1):
+                reply = await self.private.call(Message(destination=owner, path=PATH, interface=STORE,
+                    member='List', signature='s', body=['documents']))
+            if (reply.sender == owner and reply.message_type == MessageType.METHOD_RETURN
+                    and reply.signature == 'as'):
+                self.recovery_documents = sender, frozenset(reply.body[0]) | {affected}
+
+    async def is_new_export(self, owner, message):
+        # Set(create=True) can also replace an existing entry. A lookup
+        # failure alone is never evidence that the document is new.
+        _, create, document, grants, _ = message.body
+        if not create or grants:
+            return False
+        stored = await self.stored_document(owner, document)
+        if stored.sender != owner or stored.message_type != MessageType.ERROR:
+            return False
+        if self.recovery_documents is not None:
+            sender, known = self.recovery_documents
+            if sender != message.sender or document in known:
+                return False
+            if stored.error_name == ERROR+'Failed':
+                return True
+        return stored.error_name == ERROR+'NotFound'
+
+    async def retire_failed_export(self, message):
+        # Delete only the new export from this same Documents instance.
+        # Documents.Delete invalidates its FUSE paths, leaving host files intact.
+        document = message.body[2]
+        async with asyncio.timeout(1):
+            reply = await self.session.call(Message(destination=message.sender, path=DOCUMENTS_PATH,
+                interface=DOCUMENTS, member='Delete', signature='s', body=[document]))
+            if reply.message_type != MessageType.METHOD_RETURN and reply.error_name != ERROR+'NotFound':
+                print('Documents could not retire an unsaved export', file=sys.stderr, flush=True)
 
     async def revoke_failed_grant(self, message, changed, before):
         # Documents updates the live FUSE mount before the asynchronous save.
@@ -173,8 +207,12 @@ class Bridge:
                 await self.worker_changed.wait_for(lambda: self.worker_owner and self.worker_owner != previous)
                 owner = self.worker_owner
             before = None
-            if document_write and message.member == 'SetPermission':
-                before = await self.stored_permissions(owner, message)
+            new_export = document_write and message.member == 'Set' and await self.is_new_export(owner, message)
+            if document_write and message.member == 'SetPermission' and not message.body[1]:
+                stored = await self.stored_document(owner, message.body[2])
+                if (stored.sender == owner and stored.message_type == MessageType.METHOD_RETURN
+                        and stored.signature == 'a{sas}v'):
+                    before = set(stored.body[0].get(message.body[3], ()))
                 # RevokePermissions queues a SetPermission of its own. If it
                 # restores exactly the durable state, there is nothing to save
                 # or signal, even if the filesystem is still unavailable.
@@ -189,16 +227,28 @@ class Bridge:
                 if document_write:
                     self.retire_worker(owner)
                 raise
+            if (reply.sender == owner and message.interface == STORE and message.body[0] == 'documents'
+                    and reply.message_type == MessageType.METHOD_RETURN):
+                self.recovery_documents = None
+            failed_write = (document_write and reply.sender == owner and reply.message_type == MessageType.ERROR
+                            and reply.error_name == ERROR+'Failed')
             if document_write and self.document_change is not None:
                 changed, self.document_change = self.document_change, None
                 if reply.message_type == MessageType.METHOD_RETURN:
                     self.publish_change(changed)
                 else:
                     try:
+                        if failed_write:
+                            await self.remember_documents(owner, message.sender, changed[1])
                         if before is not None:
                             await self.revoke_failed_grant(message, changed, before)
+                        elif failed_write and new_export and changed[:3] == ['documents', message.body[2], False]:
+                            await self.retire_failed_export(message)
                     finally:
                         self.retire_worker(owner)
+            elif failed_write and new_export:
+                # An inaccessible table fails before publishing Changed.
+                await self.retire_failed_export(message)
             if reply.message_type != MessageType.ERROR or reply.sender != BUS or reply.error_name not in UNDELIVERED:
                 break
             # Only the broker can prove that a request never reached the old

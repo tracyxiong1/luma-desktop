@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from control_client import ControlClient
-from document_portal_control import request, sender_pid, verify_permission_store
+from document_portal_control import documents, request, sender_pid, verify_permission_store
 from dbus_next import Message, MessageType
 from dbus_next.aio import MessageBus
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
@@ -73,7 +73,7 @@ def stock_store_child(bridge_pid, binary):
 
 
 def first_session(desk, actors, home, database, product, portal_bin, record, *, stock_worker_recovery,
-                  store_recovery_only, stock_write_recovery):
+                  store_recovery_only, stock_write_recovery, stock_batch_recovery):
     session = desk.session
     a, b = actors.a, actors.b
     source, deleted, transient, extra_a, extra_b = [home/name for name in (
@@ -184,7 +184,20 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
 
     expected = [(original, source, False, False), (removed, deleted, False, False),
                 (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
-    if stock_write_recovery:
+    if stock_batch_recovery:
+        batch = []
+        for upgrade in (True, False):
+            batch.extend(verify_failed_batch(actors, database, session, [source, deleted], new_two,
+                                             extra_b, record, upgrade=upgrade))
+        expected.extend((doc, path, False, False) for doc, path in batch)
+        healthy, = add(session, [deleted], a.app_id)
+        wait(lambda: persisted_permissions(healthy) == {a.app_id: ['read']}, 'a fresh export after batch failure')
+        assert all(persisted_permissions(doc) is None for doc, _ in batch)
+        assert all(not actors.access(a, 'digest', exported(session, doc, path))['allowed'] for doc, path in batch)
+        assert actors.access(a, 'digest', exported(session, healthy, deleted))['allowed']
+        expected.append((healthy, deleted, True, False))
+        record('a later successful export of the same file gets a fresh grant without reviving failed IDs')
+    elif stock_write_recovery:
         path = home/'after-store-error.txt'
         path.write_text('A new document after store recovery\n')
         healthy = verify_stock_failed_write(actors, database, session, store_binary, original,
@@ -302,6 +315,47 @@ def verify_stock_failed_write(actors, database, session, store_binary, original,
     return healthy
 
 
+def verify_failed_batch(actors, database, session, paths, existing, existing_path, record, *, upgrade):
+    before, = actors.call('List', 's', [''])
+    original = database.read_bytes()
+    directory = database.parent
+    saved = directory.with_name(directory.name+'.saved')
+    with observe_document_changes(session) as (changes, lookup):
+        directory.rename(saved)
+        try:
+            directory.touch()
+            if upgrade:
+                actors.call('GrantPermissions', 'ssas', [existing, actors.b.app_id, ['write']])
+            ids = add(session, paths, actors.a.app_id)
+            assert len(set(ids)) == len(paths) and not set(ids).intersection(before)
+            batch = list(zip(ids, paths, strict=True))
+            evidence = dict(returned_ids=ids, after_upgrade=upgrade)
+            actors.result.setdefault('failed_batches', []).append(evidence)
+
+            def retired():
+                return documents(session, 'List', 's', [''])[0] == before
+
+            try:
+                wait(retired, 'all failed exports retire from the original document mount', 5)
+            finally:
+                evidence['still_listed'] = sorted(set(actors.call('List', 's', [''])[0]) - set(before))
+                evidence['readable'] = [actors.access(actors.a, 'digest', exported(session, doc, path))['allowed']
+                                        for doc, path in batch]
+            assert not any(evidence['readable'])
+            assert actors.access(actors.b, 'digest', exported(session, existing, existing_path))['allowed']
+            assert not actors.access(actors.b, 'writable', exported(session, existing, existing_path))['allowed']
+        finally:
+            directory.unlink(missing_ok=True)
+            saved.rename(directory)
+        assert database.read_bytes() == original
+        assert lookup(existing) == {actors.b.app_id: ['read']} and {existing, *ids}.isdisjoint(changes)
+        assert session['portal_documents_pid'] == sender_pid(session, DOCUMENTS)
+        assert all(path.read_text() == path.name+'\n' for path in paths)
+        record('a batch following a failed write upgrade retires and the original grant remains read-only' if upgrade
+               else 'an unsaved batch disappears from the same mount without changing source files or an unrelated grant')
+        return batch
+
+
 def verify_failed_write(actors, database, session, source, deleted, original, original_uri, new_two, extra_b, record):
     a, b = actors.a, actors.b
     source_dir = database.parent
@@ -338,6 +392,8 @@ def main():
                           help='test public store recovery and persistence across a session reopen')
     recovery.add_argument('--stock-write-recovery', action='store_true',
                           help='verify the stock store rolls back its cache after a failed durable write')
+    recovery.add_argument('--stock-batch-recovery', action='store_true',
+                          help='check failed persistent AddFull exports on the original mount and after reopening')
     parser.add_argument('--require-live-write-rollback', action='store_true',
                         help='also require the failed grant to stay denied in the existing mount')
     parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
@@ -377,7 +433,7 @@ def main():
         from portal_frontend_build import verify as verify_frontend
 
         portal_bin = verify_frontend().parent
-    if (args.stock_worker_recovery or args.stock_write_recovery) and not portal_version:
+    if (args.stock_worker_recovery or args.stock_write_recovery or args.stock_batch_recovery) and not portal_version:
         parser.error('stock recovery requires the original Permission Store')
     base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -398,7 +454,8 @@ def main():
     result = dict(passed=False, remote=args.remote_input, checks=[],
                   require_live_write_rollback=args.require_live_write_rollback,
                   fault='stock worker exit' if args.stock_worker_recovery else 'public name owner exit',
-                  scope='stock worker write recovery' if args.stock_write_recovery else
+                  scope='stock batch write recovery' if args.stock_batch_recovery else
+                        'stock worker write recovery' if args.stock_write_recovery else
                         'store recovery' if (args.stock_worker_recovery or args.store_recovery_only) else
                         'store recovery and durable write failure',
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
@@ -432,7 +489,8 @@ def main():
                         expected = first_session(desk, actors, home, database, product, portal_bin, record,
                                                  stock_worker_recovery=args.stock_worker_recovery,
                                                  store_recovery_only=args.store_recovery_only,
-                                                 stock_write_recovery=args.stock_write_recovery)
+                                                 stock_write_recovery=args.stock_write_recovery,
+                                                 stock_batch_recovery=args.stock_batch_recovery)
                     finally:
                         actors.close()
                 finally:
