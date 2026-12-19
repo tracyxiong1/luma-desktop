@@ -74,6 +74,21 @@ ApplicationWindow {
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
     readonly property int stripIconSize: dockMetric(48)
+    readonly property int stripGap: dockMetric(6)
+    readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
+    readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 6 : 8) : 0
+    // Five utilities and Trash share the app pitch. Preserve full-size
+    // icons at capacity, then let the app viewport handle overflow.
+    readonly property int stripCell: {
+        if (!iconStrip) return 0
+        const slots = 6 + Math.max(3, dockRepeater.count + minimizedRepeater.count)
+        const available = width - 2 * (dockMetric(8) + stripDividerGap)
+        const uniform = Math.floor((available + stripGap) / slots) - stripGap
+        // Reserve enough space for 25% growth inside each app hit target.
+        const appPitch = dockMetric(60) + stripGap - 2 * stripBleed
+        const utilities = Math.floor((available + stripGap - (slots - 6) * appPitch) / 6) - stripGap
+        return Math.max(stripIconSize, theme.dockMagnification ? Math.min(uniform, utilities) : uniform)
+    }
     readonly property bool shortSidebar: verticalDock && height < 280
     // Stack the two buttons in each group only if two app rows also fit:
     // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
@@ -82,7 +97,7 @@ ApplicationWindow {
     readonly property int dockUtilityRowHeight: iconStrip ? dockUtilityHeight : pairedUtilities ? 24 : dockMetric(25)
     // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
     // least 24 px each for activation and the menu, plus a separate grip.
-    readonly property int dockUtilityWidth: iconStrip ? dockMetric(100) : pairedUtilities ? width - 2 * dockSpacing
+    readonly property int dockUtilityWidth: iconStrip ? 2 * stripCell + stripGap : pairedUtilities ? width - 2 * dockSpacing
         : compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
     readonly property int dockUtilityCaption: compactBottom || pairedUtilities
         ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
@@ -1391,7 +1406,8 @@ ApplicationWindow {
             delegate: Rectangle {
                 required property Item modelData
                 visible: dockApplications.visible && dockApplications.contentWidth > 0
-                x: Math.round(dockLayout.x + modelData.x - dockLayout.columnSpacing / 2)
+                x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2
+                              + (modelData === dockApplications ? shellWindow.stripBleed : 0))
                 anchors.verticalCenter: parent.verticalCenter
                 width: theme.tokens.space.hairline
                 height: shellWindow.dockMetric(42)
@@ -1409,7 +1425,7 @@ ApplicationWindow {
                 : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
-            columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(5)
+            columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap
                 : shellWindow.regularBottom && !shellWindow.switcherState.active
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
@@ -1417,7 +1433,7 @@ ApplicationWindow {
                 dockKey: "launcher"
                 cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
-                Layout.preferredWidth: shellWindow.dockMetric(shellWindow.iconStrip ? 50 : 54)
+                Layout.preferredWidth: shellWindow.iconStrip ? shellWindow.stripCell : shellWindow.dockMetric(54)
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
@@ -2833,6 +2849,9 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                // Give magnified icons the inter-cell space without changing their centers.
+                Layout.leftMargin: shellWindow.stripDividerGap - shellWindow.stripBleed
+                Layout.rightMargin: Layout.leftMargin
                 contentWidth: shellWindow.verticalDock ? width : apps.implicitWidth
                 contentHeight: shellWindow.verticalDock ? apps.implicitHeight : height
                 flickableDirection: shellWindow.verticalDock ? Flickable.VerticalFlick : Flickable.HorizontalFlick
@@ -2845,7 +2864,9 @@ ApplicationWindow {
                     const gap = apps.spacing
                     // 62 px covers the compact grip, activation and menu.
                     // At 640 px even the Large Dock can show three 92 px items.
-                    const minimum = shellWindow.iconStrip ? shellWindow.dockMetric(60) : Math.max(62, shellWindow.dockMetric(76))
+                    const minimum = shellWindow.iconStrip
+                        ? shellWindow.stripCell + shellWindow.stripGap - gap
+                        : Math.max(62, shellWindow.dockMetric(76))
                     const count = Math.max(1, Math.floor((width + gap) / (minimum + gap)))
                     return Math.max(0, Math.floor((width + gap) / count) - gap)
                 }
@@ -3023,7 +3044,8 @@ ApplicationWindow {
                     rows: shellWindow.verticalDock ? -1 : 1
                     columns: shellWindow.verticalDock ? 1 : -1
                     flow: shellWindow.verticalDock ? Grid.TopToBottom : Grid.LeftToRight
-                    spacing: shellWindow.dockMetric(shellWindow.regularBottom ? theme.tokens.space.sm : theme.tokens.space.md)
+                    spacing: shellWindow.iconStrip && theme.dockMagnification ? shellWindow.dockMetric(2)
+                        : shellWindow.dockMetric(shellWindow.regularBottom ? theme.tokens.space.sm : theme.tokens.space.md)
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
@@ -3064,7 +3086,8 @@ ApplicationWindow {
                                 if (compactRow || applicationInfo.recent !== anchor.applicationInfo.recent
                                         || Math.abs(index - anchor.index) !== 1) return 0
                                 const towardEnd = shellWindow.dockAxis(applicationEntry) > shellWindow.dockAxis(anchor)
-                                return 0.28 + 0.28 * (towardEnd ? anchor.hoverFraction : 1 - anchor.hoverFraction)
+                                const fraction = towardEnd ? anchor.hoverFraction : 1 - anchor.hoverFraction
+                                return shellWindow.iconStrip ? 0.24 + 0.44 * fraction : 0.28 + 0.28 * fraction
                             }
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
@@ -4793,7 +4816,7 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 enabled: windowTarget.length > 0 || launchFingerprint.length > 0
                 Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
-                Layout.preferredWidth: shellWindow.dockMetric(shellWindow.compactBottom ? 34 : 42)
+                Layout.preferredWidth: shellWindow.iconStrip ? shellWindow.stripCell : shellWindow.dockMetric(shellWindow.compactBottom ? 34 : 42)
                 Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
                 padding: 0
                 Accessible.name: qsTr("Trash")

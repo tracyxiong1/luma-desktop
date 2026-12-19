@@ -10,6 +10,8 @@ import time
 import traceback
 
 from capture import capture
+from session_profile import SessionProfile
+from profile_record import write_private_json
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window
@@ -35,8 +37,12 @@ def main():
                   source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
     process = session = None
     try:
+        profile = run.with_name(run.name + '-profile')
+        SessionProfile(profile).close()
+        (profile/'config/luma').mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_private_json(profile/'config/luma/appearance.json', dict(version=1, scheme='light', dock_size='large'))
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk',
-            '--with-chromium', '--with-x11', '--max-output-size', '3200x2400', '--output-dir', str(run)],
+            '--with-chromium', '--with-x11', '--session-profile', str(profile), '--max-output-size', '3200x2400', '--output-dir', str(run)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -80,7 +86,8 @@ def main():
             targets = wait(dock_targets, 'current first and last Dock application identities')
             ev('windowfocus', '--sync', session['host_window'])
             for scale in (1, 1.5, 2):
-                reply = control.request('configure_output', width=1280, height=800, scale=scale)
+                # Constrain the 2× viewport to three slots so four apps require dragging.
+                reply = control.request('configure_output', width=640 if scale == 2 else 1280, height=800, scale=scale)
                 assert reply['status']=='accepted', reply
                 wait(lambda: state()['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
                 wait(lambda: (shell := next(w for w in state()['windows'] if w['role']=='shell'))['buffer']['width']
