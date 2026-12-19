@@ -324,7 +324,8 @@ def session_options():
     parser.add_argument("--with-chromium", action="store_true")
     parser.add_argument("--chromium-executable", type=Path, metavar="PATH",
                         help="add this Chromium executable to Launcher with a private browser profile")
-    parser.add_argument("--with-x11", action="store_true")
+    parser.add_argument("--with-xwayland", action="store_true", help="enable X11 applications without starting a probe")
+    parser.add_argument("--with-x11", action="store_true", help="enable XWayland and open the GTK X11 test client")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true", help="enable Fcitx for this session")
     parser.add_argument("--terminal-backend", choices=("foot", "vte"),
@@ -483,8 +484,8 @@ def launch_generation(parser, args, core_recovery=None):
         args.stock_ime = True
     if args.stock_ime and not args.with_ime:
         parser.error('--stock-ime requires --with-ime')
-    if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
-        parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
+    if args.with_x11_ime and (not args.with_ime or not (args.with_xwayland or args.with_x11 or args.with_gtk4_x11)):
+        parser.error('--with-x11-ime requires --with-ime and XWayland (--with-xwayland, --with-x11 or --with-gtk4-x11)')
     reader_runtime = None
     reader_path = args.with_orca_runtime or args.orca_runtime
     stock_orca = ROOT/ORCA_RUNTIME
@@ -569,7 +570,7 @@ def launch_generation(parser, args, core_recovery=None):
         if not args.with_logind_lock or not args.logind_lock_socket.is_socket():
             parser.error('--logind-lock-socket requires --with-logind-lock and a Unix socket')
         args.logind_lock_socket = args.logind_lock_socket.resolve()
-    with_xwayland = args.with_x11 or args.with_gtk4_x11
+    with_xwayland = args.with_xwayland or args.with_x11 or args.with_gtk4_x11
     if args.restore_apps and args.session_profile is None:
         parser.error('--restore-apps requires --session-profile')
     if args.restore_documents and args.session_profile is None:
@@ -1358,6 +1359,9 @@ def launch_generation(parser, args, core_recovery=None):
         # Only the generation that acquired a brand-new profile owns its
         # initial layout. A missing file on an older profile means no pins.
         if new_profile:
+            from appearance_preferences import Preferences
+            appearance = Preferences(translucent_menu_bar=True, translucent_dock=True,
+                                     translucent_popups=True, application_blur=True, dock_magnification=True)
             pins = ['org.luma.Files.desktop']
             if (Path(env['XDG_DATA_HOME'])/'applications/org.luma.Terminal.desktop').is_file():
                 pins.append('org.luma.Terminal.desktop')
@@ -1365,6 +1369,7 @@ def launch_generation(parser, args, core_recovery=None):
             pin_file = Path(env['XDG_CONFIG_HOME'])/'luma/dock-pins.json'
             pin_file.parent.mkdir(mode=0o700, exist_ok=True)
             write_private_json(pin_file, dict(version=1, entries=pins))
+            write_private_json(pin_file.with_name("appearance.json"), appearance.document())
         if not modern_portal:
             shell = launch_shell("shell")
         application_model = SessionApplications(data_home=env["XDG_DATA_HOME"], environment=env)

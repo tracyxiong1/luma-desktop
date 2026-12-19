@@ -16,14 +16,18 @@ Window {
     flags: Qt.FramelessWindowHint
     Component.onCompleted: bridge.bindPanelRoot(panel)
     color: "transparent"
-    readonly property color headerColor: theme.tokens.colors.header
+    readonly property bool glass: theme.translucentMenuBar && !theme.highContrast
+    readonly property color headerColor: glass ? "#071529" : theme.tokens.colors.header
+    readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
+    readonly property color hoverTint: glass ? "#28ffffff" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#50ffffff" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     Rectangle {
         anchors.fill: parent
         z: -1
         color: Qt.rgba(panel.headerColor.r, panel.headerColor.g, panel.headerColor.b,
-                       theme.translucentMenuBar && !theme.highContrast ? theme.tokens.material.menuBarTintAlpha : 1)
+                       theme.translucentMenuBar && !theme.highContrast ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.menuBarTintAlpha) : 1)
     }
     readonly property var notificationCenter: notificationLoader.item
     readonly property bool notificationCenterOpen: notificationCenter?.visible ?? false
@@ -103,14 +107,14 @@ Window {
         if (hintHeader) hintLoader.active = true
         Qt.callLater(panel.record)
     }
-    property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
+    property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd MMM d  HH:mm")
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
         const overlapsDock = bridge.dockPosition === "bottom" && dock.visible
             && left < dock.x + dock.width && left + popupWidth > dock.x
         return overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
     }
-    function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }
+    function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd MMM d  HH:mm") }
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     property int selectedMenu: 0
@@ -249,7 +253,7 @@ Window {
             if (root === panel) { panel.selectedMenu = 0; desktopButton.forceActiveFocus(Qt.TabFocusReason) }
         }
     }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
+    Rectangle { visible: !panel.glass; anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
     component MenuHeader: ToolButton {
         id: header
         property string compactIcon: ""
@@ -268,7 +272,11 @@ Window {
             event.accepted = true
             if (!event.isAutoRepeat) header.openFromKeyboard()
         }
-        readonly property bool showIcon: panel.iconHeaders && compactIcon.length > 0
+        readonly property bool showIcon: compactIcon === "controls" || compactIcon === "notifications"
+            || (panel.iconHeaders && compactIcon.length > 0)
+        palette.buttonText: panel.foreground
+        palette.windowText: panel.foreground
+        font.pixelSize: theme.tokens.font.body
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
         Layout.preferredWidth: showIcon ? 28 : -1
@@ -280,7 +288,7 @@ Window {
             height: 18
             visible: header.showIcon
             Accessible.ignored: true
-            readonly property color ink: theme.tokens.colors.text
+            readonly property color ink: panel.foreground
             onInkChanged: requestPaint()
             onVisibleChanged: if (visible) requestPaint()
             onPaint: {
@@ -305,14 +313,12 @@ Window {
                     pen.lineTo(15.5, 11.5)
                     break
                 case "controls":
-                    pen.moveTo(2.5, 5.5)
-                    pen.lineTo(15.5, 5.5)
-                    pen.moveTo(7, 3)
-                    pen.lineTo(7, 8)
-                    pen.moveTo(2.5, 12.5)
-                    pen.lineTo(15.5, 12.5)
-                    pen.moveTo(11, 10)
-                    pen.lineTo(11, 15)
+                    pen.roundedRect(1.5, 2, 15, 5.5, 2.75, 2.75)
+                    pen.roundedRect(1.5, 10.5, 15, 5.5, 2.75, 2.75)
+                    pen.moveTo(6, 4.75)
+                    pen.lineTo(5, 4.75)
+                    pen.moveTo(13, 13.25)
+                    pen.lineTo(12, 13.25)
                     break
                 case "notifications":
                     pen.moveTo(4, 13.5)
@@ -335,23 +341,25 @@ Window {
             : panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
         anchors.rightMargin: anchors.leftMargin
         spacing: panel.iconHeaders ? theme.tokens.space.xxs
-            : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.section
+            : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.md
         Label {
             visible: !panel.compactHeaders
-            text: "L"
+            text: "✦"
+            font.pixelSize: 20
             font.bold: true
-            color: theme.tokens.colors.text
+            color: panel.foreground
             Accessible.name: "Luma"
         }
         Label {
             id: currentApp
-            Layout.fillWidth: true
+            Layout.fillWidth: panel.compactHeaders
+            Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
             text: panel.bridge.tileMessage || panel.bridge.menuInfo.name
             textFormat: Text.PlainText
             elide: Text.ElideRight
             font.bold: true
-            color: theme.tokens.colors.text
+            color: panel.foreground
             Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
         }
         MenuHeader {
@@ -377,7 +385,7 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
             Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
-            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
+            background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
             Loader {
                 id: desktopMenuLoader
                 active: false
@@ -442,21 +450,22 @@ Window {
             background: Rectangle {
                 radius: theme.tokens.radius.small
                 color: (windowButton.down || windowButton.visualFocus || (panel.desktopMenuOpen && desktopMenu.alternatePage))
-                    ? theme.tokens.colors.selection : windowButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
+                    ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
         }
+        Item { Layout.fillWidth: true; visible: !panel.compactHeaders }
         Label {
             id: statusLabel
             readonly property var startup: panel.bridge.startupFeedback
             readonly property bool reportingStartup: startup.count > 0
-            visible: panel.width >= 720 || (panel.width >= 480 && reportingStartup)
+            visible: panel.width >= 480 && reportingStartup
             Layout.maximumWidth: reportingStartup ? Math.min(240, Math.floor(panel.width * 0.26)) : implicitWidth
             text: !reportingStartup ? "Desktop " + panel.bridge.menuInfo.desktop
                 : startup.count > 1 ? qsTr("Starting %1 apps…").arg(startup.count)
                 : startup.name ? qsTr("Starting %1…").arg(startup.name) : qsTr("Starting an app…")
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            color: theme.tokens.colors.muted
+            color: panel.foreground
             Accessible.focusable: false
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
@@ -498,7 +507,7 @@ Window {
             background: Rectangle {
                 radius: theme.tokens.radius.small
                 color: controlButton.down || controlButton.visualFocus || panel.controlCenter?.visible
-                    ? theme.tokens.colors.selection : controlButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
+                    ? panel.selectedTint : controlButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
             Loader {
                 id: controlLoader
@@ -562,7 +571,7 @@ Window {
             background: Rectangle {
                 radius: theme.tokens.radius.small
                 color: notificationButton.down || notificationButton.visualFocus || panel.notificationCenterOpen
-                    ? theme.tokens.colors.selection : notificationButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
+                    ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
                 Rectangle {
                     visible: notifications.doNotDisturb
                     anchors.right: parent.right
@@ -593,7 +602,7 @@ Window {
         Label {
             id: timeLabel
             text: panel.clockText
-            color: theme.tokens.colors.text
+            color: panel.foreground
             Accessible.name: "Time: " + text
         }
         MenuHeader {

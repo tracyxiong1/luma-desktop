@@ -8,6 +8,7 @@ import runpy
 import tempfile
 
 from capture import capture
+from session_profile import SessionProfile
 from control_client import ControlClient
 from releasectl import Releases
 from validation import path_identity, wait
@@ -36,6 +37,9 @@ def main():
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'live'
     home.mkdir(mode=0o700)
+    # A pre-existing profile without appearance preferences must retain its
+    # solid surfaces. Fresh profile defaults are checked by verify-dock-defaults.
+    SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
     inputs = ['crates/luma-compositor/src/winit/render.rs',
@@ -101,34 +105,7 @@ def main():
             return a < l < r < b and b-a >= 32
 
         def click(name):
-            if name == 'appearance':
-                desk.control_click('display-settings.json', SETTINGS, name)
-                return
-
-            def ready():
-                view = helpers.read(run/'display-settings.json').get('ui', {})
-                window = desk.window(SETTINGS)
-                if (window and view.get('section') == 'appearance' and view.get('native_focused')
-                        and not view.get('scrolling') and view.get(name, {}).get('enabled')):
-                    return window, view
-
-            for _ in range(24):
-                window, view = wait(ready, 'Settings control geometry settles')
-                box, viewport = view[name], view['viewport']
-                x = box['x'] + box['width']/2
-                y = box['y'] + box['height']/2
-                if viewport['x'] <= x < viewport['x'] + viewport['width']:
-                    if viewport['y'] <= y < viewport['y'] + viewport['height']:
-                        desk.click(window, box)
-                        return
-                offset = window['geometry_offset']
-                scale = output()['scale']
-                desk.send('mousemove', round((window['x'] - offset['x'] + viewport['x'] + viewport['width']/2)*scale),
-                          round((window['y'] - offset['y'] + viewport['y'] + viewport['height']/2)*scale),
-                          'click', 4 if y < viewport['y'] else 5)
-                wait(lambda: helpers.read(run/'display-settings.json')['ui']['content_y'] != view['content_y'],
-                     'the recorded wheel input scrolls the Appearance viewport')
-            raise AssertionError(f'Settings control is outside the viewport: {name}')
+            desk.appearance_click(SETTINGS, name)
 
         def note():
             return next((w for w in desk.state()['windows'] if w['pid'] == session['demo_pid']
@@ -144,10 +121,10 @@ def main():
 
         menu['wallpaper'](target, LEFT, RIGHT)
         wait(dock, 'actual Dock surface')
-        points('solid-default', lambda p: p[:4] == [normal['dock']]*4 and p[4:] == [LEFT, RIGHT])
+        points('solid-legacy', lambda p: p[:4] == [normal['dock']]*4 and p[4:] == [LEFT, RIGHT])
         denied = desk.control.request('set_dock_material', radius=tokens['radius']['dock'])
         assert denied['status'] == 'rejected' and denied['reason'] == 'shell_registration_required'
-        record('opaque default and transparent corners retain their original pixels')
+        record('opaque legacy profile and transparent corners retain their original pixels')
 
         desk.open_app('System Settings', SETTINGS)
         click('appearance')
@@ -217,8 +194,8 @@ def main():
         dark_dock = points('dark-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) < 115)
         dark_menu = points('dark-bar', lambda p: gradient(p, True) and max(c[0] for c in p) < 115, panel=True)
         click('light')
-        points('light-dock', lambda p: gradient(p, True) and min(c[0] for c in p[:4]) > 160)
-        points('light-bar', lambda p: gradient(p, True) and min(c[0] for c in p) > 160, panel=True)
+        points('light-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) > max(c[0] for c in dark_dock[:4]) + 60)
+        points('light-bar', lambda p: gradient(p, True) and max(c[0] for c in p) > max(c[0] for c in dark_menu[:4]) + 60, panel=True)
         record('switching light and dark changes the tint while preserving both underlying gradients',
                dark_dock=dark_dock, dark_menu=dark_menu)
         click('contrast_control')

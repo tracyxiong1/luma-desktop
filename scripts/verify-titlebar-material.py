@@ -10,6 +10,7 @@ import tempfile
 from PIL import Image, ImageDraw
 
 from capture import capture
+from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -33,6 +34,9 @@ def main():
     print(base, flush=True)
     home, profile, run = base/'home', base/'profile', base/'live'
     home.mkdir(mode=0o700)
+    # A pre-existing profile without appearance preferences must retain its
+    # solid surfaces. Fresh profile defaults are checked by verify-dock-defaults.
+    SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preferences = profile/'config/luma/appearance.json'
     tokens = helpers.read(ROOT/'ui/tokens.json')
@@ -108,15 +112,15 @@ def main():
                     and data['application_blur_control']['x'] >= data['viewport']['x'] else None)
 
         def setting(key):
-            desk.control_click('display-settings.json', SETTINGS, key)
+            desk.appearance_click(SETTINGS, key)
 
         def close(app):
-            desk.click(window(app), dict(x=10, y=6, width=24, height=28))
+            desk.click(window(app), dict(x=11, y=8, width=21, height=28))
             wait(lambda: not desk.window(app), 'normal title-bar close '+app)
 
         desk.open_app('System Settings', SETTINGS)
         wallpaper(SETTINGS)
-        samples('solid-default', SETTINGS, lambda p: p == [header]*4)
+        samples('solid-legacy', SETTINGS, lambda p: p == [header]*4)
         setting('appearance')
         wait(settings_ready, 'active Appearance page')
         setting('application_blur_control')
@@ -195,7 +199,7 @@ def main():
         samples('filled-restored', NOTES, lambda p: gradient(p, True))
         record('filling the work area makes the title bar solid and restoring the window brings its blur back')
 
-        fullscreen_button = dict(x=66, y=6, width=24, height=28)
+        fullscreen_button = dict(x=53, y=8, width=21, height=28)
         desk.click(window(NOTES), fullscreen_button)
         wait(lambda: (full := desk.window(NOTES)) and full['fullscreen'] and not full['layout_pending'],
              'fullscreen Notes commits')

@@ -12,6 +12,7 @@ import tempfile
 from PIL import Image, ImageDraw
 
 from capture import capture
+from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -68,6 +69,9 @@ def main():
     print(base, flush=True)
     home, profile = base/'home', base/'profile'
     home.mkdir(mode=0o700)
+    # A pre-existing profile without appearance preferences must retain its
+    # solid surfaces. Fresh profile defaults are checked by verify-dock-defaults.
+    SessionProfile(profile).close()
     target = profile/'config/wallpaper.png'
     preference = profile/'config/luma/appearance.json'
     inputs = ['crates/luma-compositor/src/winit/render.rs',
@@ -113,7 +117,7 @@ def main():
             return desk.state()['outputs'][0]['scale']
 
         def settings(control):
-            desk.control_click('display-settings.json', SETTINGS, control)
+            desk.appearance_click(SETTINGS, control)
 
         def note():
             return next((w for w in desk.state()['windows'] if w['pid'] == session['demo_pid']
@@ -126,10 +130,10 @@ def main():
         wallpaper(target, LEFT, RIGHT)
         wait(lambda: any(window['shell_panel'] == 'wallpaper' and window['buffer']
                          for window in desk.state()['windows']), 'wallpaper commits a real buffer')
-        sampled('opaque-default', lambda points: points == [header]*4)
+        sampled('opaque-legacy', lambda points: points == [header]*4)
         report = desk.control.request('set_menu_bar_material', enabled=True)
         assert report['status'] == 'rejected' and report['reason'] == 'shell_registration_required'
-        record('menu bar is solid by default and an unregistered peer cannot request material')
+        record('legacy menu bar starts solid and an unregistered peer cannot request material')
 
         desk.open_app('System Settings', SETTINGS)
         settings('appearance')

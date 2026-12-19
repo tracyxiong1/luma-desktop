@@ -36,6 +36,7 @@ use super::{
 };
 
 mod backdrop;
+mod shadow;
 use backdrop::{Backdrop, BackdropKind, BackdropShape};
 
 type CanvasSurface =
@@ -45,6 +46,7 @@ render_elements! {
     DesktopElement<=GlesRenderer>;
     Surface=CanvasSurface,
     Tile=SolidColorRenderElement,
+    Shadow=smithay::backend::renderer::gles::element::PixelShaderElement,
     Output=TextureRenderElement<GlesTexture>,
     Material=smithay::backend::renderer::gles::element::TextureShaderElement,
 }
@@ -764,6 +766,24 @@ fn output_elements(
                         },
                     ));
                 }
+            }
+        }
+        if fullscreen.is_none()
+            && start < elements.len()
+            && window.toplevel().is_some()
+            && !state.is_shell(window)
+            && state.presentation_fit(window).is_none()
+        {
+            if let Some(geometry) = state.space.element_geometry(window) {
+                shadow::append(
+                    renderer,
+                    window,
+                    output_pixels(geometry, logical.loc, clip.loc, scale),
+                    clip,
+                    scale,
+                    state.active_window.as_ref() == Some(window),
+                    elements,
+                );
             }
         }
     }

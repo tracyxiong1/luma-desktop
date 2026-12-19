@@ -18,7 +18,7 @@ Rectangle {
     readonly property alias fullscreenButton: fullscreenControl
     readonly property alias resizeFrame: resizeHandles
     readonly property bool compactCaption: width < 320
-    implicitHeight: 40
+    implicitHeight: 44
     readonly property color tint: appearance.tokens.colors.header
     property bool materialActive: false
     readonly property bool materialRequested: appearance.applicationBlur && !appearance.highContrast
@@ -146,12 +146,18 @@ Rectangle {
         onActivated: chrome.openWindowMenu(chrome, 0, chrome.height, true)
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }
+    Rectangle {
+        anchors.bottom: parent.bottom
+        width: parent.width
+        height: 1
+        color: chrome.appearance.tokens.colors.text
+        opacity: chrome.appearance.highContrast ? 1 : 0.10
+    }
     Item {
         id: controls
-        anchors.left: parent.left; anchors.leftMargin: 10
+        anchors.left: parent.left; anchors.leftMargin: 11
         anchors.verticalCenter: parent.verticalCenter
-        width: 80; height: 28
+        width: 63; height: 28
         HoverHandler { id: controlsHover }
         ChromeButton {
             id: closeControl
@@ -163,7 +169,7 @@ Rectangle {
         }
         ChromeButton {
             id: minimizeControl
-            x: 28; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
+            x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
             text: "Minimize " + chrome.caption; symbol: "−"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
@@ -171,7 +177,7 @@ Rectangle {
         }
         ChromeButton {
             id: fullscreenControl
-            x: 56; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
+            x: 42; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
             text: (chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen — " : "Enter fullscreen — ") + chrome.caption
             symbol: chrome.targetWindow.visibility === Window.FullScreen ? "↙" : "↗"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
@@ -206,7 +212,8 @@ Rectangle {
         width: chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
         text: chrome.caption; textFormat: Text.PlainText; elide: Text.ElideRight
         horizontalAlignment: chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
-        font.bold: chrome.targetWindow.active
+        font.weight: Font.DemiBold
+        font.pixelSize: chrome.appearance.tokens.font.body
         color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
     }
     component WindowMenuItem: MenuItem {

@@ -4316,7 +4316,7 @@ ApplicationWindow {
         spacing: 0
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: root.shortBrowser ? 28 : root.compactHeight ? 38 : 50
+            implicitHeight: root.shortBrowser ? 28 : root.compactHeight ? 38 : 44
             color: theme.tokens.colors.header
             RowLayout {
                 id: addressToolbar
@@ -4332,6 +4332,14 @@ ApplicationWindow {
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
+                    leftPadding: 10
+                    rightPadding: 10
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: address.activeFocus ? theme.tokens.colors.surface : theme.tokens.colors.panel
+                        border.width: address.activeFocus ? 2 : theme.highContrast ? 1 : 0
+                        border.color: address.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                    }
                     visible: !root.shortBrowser || !root.nameFilterOpen
                     fileBrowser: browser
                     revealEntries: true
@@ -4362,6 +4370,7 @@ ApplicationWindow {
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
+                    Layout.minimumWidth: taskToolbar.inlineActions ? 150 : 0
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: tabRow.implicitWidth
@@ -4544,6 +4553,15 @@ ApplicationWindow {
                                 height: root.compactHeight ? 28 : 36
                                 text: tabEntry.title
                                 checked: selected
+                                background: Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 2
+                                    radius: theme.tokens.radius.medium
+                                    color: tabButton.selected ? theme.tokens.colors.surface
+                                        : tabButton.hovered ? theme.tokens.colors.sidebar : "transparent"
+                                    border.width: tabButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
+                                    border.color: tabButton.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                }
                                 checkable: true
                                 autoExclusive: true
                                 focusPolicy: tabs.keyboardIndex === index ? Qt.StrongFocus : Qt.ClickFocus
@@ -4866,13 +4884,28 @@ ApplicationWindow {
                     }
                 }
                 ToolButton { visible: !root.compactWidth; action: newWindowAction }
+                Item {
+                    id: inlineTaskSlot
+                    visible: taskToolbar.inlineActions
+                    implicitWidth: taskToolbar.implicitWidth
+                    implicitHeight: taskToolbar.implicitHeight
+                }
             }
+        }
+        Item {
+            id: taskSlot
+            Layout.fillWidth: true
+            implicitHeight: taskToolbar.implicitHeight
+            visible: !root.shortBrowser && !taskToolbar.inlineActions
         }
         RowLayout {
             id: taskToolbar
-            Layout.fillWidth: true
-            Layout.leftMargin: root.compactWidth ? 0 : 8
-            Layout.rightMargin: Layout.leftMargin
+            // Keep the compact slot in place across repeated resizes.
+            readonly property bool inlineActions: root.width >= 880 && !root.shortBrowser
+            parent: inlineActions ? inlineTaskSlot : taskSlot
+            anchors.fill: parent
+            anchors.leftMargin: root.compactWidth || inlineActions ? 0 : 8
+            anchors.rightMargin: anchors.leftMargin
             spacing: 2
             visible: !root.shortBrowser
             Item {
@@ -4889,7 +4922,7 @@ ApplicationWindow {
                     onClicked: placesDrawer.open()
                 }
             }
-            Button { id: newFolderTask; visible: !root.compactWidth; action: newFolderAction }
+            ToolButton { id: newFolderTask; visible: !root.compactWidth; action: newFolderAction }
             Item {
                 id: fileActionsSlot
                 implicitWidth: actionsButton.implicitWidth
@@ -5028,12 +5061,12 @@ ApplicationWindow {
                         enabled: browser.canOpenTerminal
                         hoverEnabled: false
                         palette.windowText: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                        palette.text: palette.windowText
+                        palette.text: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                     }
                 }
             }
             Item { Layout.fillWidth: true }
-            Button { id: undoTask; visible: !root.compactWidth; action: undoAction }
+            ToolButton { id: undoTask; visible: !root.compactWidth; action: undoAction }
             ToolButton { id: queueButton; action: queueAction }
             ToolButton { id: taskHistory; visible: !root.compactWidth; action: historyAction }
         }
@@ -5055,6 +5088,8 @@ ApplicationWindow {
                 anchors.fill: parent
                 Accessible.name: "Favorite folders and locations"
                 color: theme.tokens.colors.sidebar
+                bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
+                    ? theme.tokens.radius.large : 0
 
                 function focusFirst() {
                     if (favoriteToggle.enabled) {
@@ -5505,6 +5540,7 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                             }
                             background: Rectangle {
+                                radius: theme.tokens.radius.medium
                                 color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
                                 border.color: theme.tokens.colors.focus
@@ -5531,7 +5567,7 @@ ApplicationWindow {
                     id: breadcrumbs
                     Layout.fillWidth: true
                     visible: !root.shortBrowser
-                    implicitHeight: 36
+                    implicitHeight: 32
                     contentWidth: trail.implicitWidth
                     readonly property real endX: Math.max(0, contentWidth - width)
                     clip: true

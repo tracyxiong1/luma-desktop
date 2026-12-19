@@ -83,6 +83,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
     layout(PINS)
     assert not any(w['role'] == 'application' for w in desk.state()['windows'])
     if phase == 'create':
+        appearance = read_private_json(path.with_name('appearance.json'), 4096)
+        assert all(appearance[key] is True for key in (
+            'translucent_menu_bar', 'translucent_dock', 'translucent_popups', 'application_blur', 'dock_magnification'))
+        assert ui()['dock_magnification']
+        record('a new desktop enables translucent surfaces and Dock magnification')
         snapshot(desk, base/'desktop.png')
         record('three installed pins on the first desktop, no application windows')
         desk.click(dock, ui()['buttons']['launcher'])

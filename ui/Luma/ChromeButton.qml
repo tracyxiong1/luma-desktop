@@ -11,7 +11,7 @@ Button {
     readonly property color fill: enabled && (windowActive || hovered || visualFocus)
         ? indicatorColor : appearance.tokens.colors.chromeInactive
     readonly property alias symbolMotion: symbolReveal
-    implicitWidth: 24
+    implicitWidth: 21
     implicitHeight: 28
     padding: 0
     focusPolicy: Qt.TabFocus
@@ -20,11 +20,11 @@ Button {
     background: Item {
         Rectangle {
             anchors.centerIn: parent
-            width: 14; height: 14; radius: 7
+            width: 13; height: 13; radius: 6.5
             color: button.fill
             opacity: button.enabled ? 1 : 0.5
             border.width: 1
-            border.color: Qt.darker(color, button.down ? 1.5 : 1.12)
+            border.color: Qt.darker(color, button.down ? 1.6 : 1.08)
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
@@ -44,7 +44,7 @@ Button {
         textFormat: Text.PlainText
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
-        font.pixelSize: 13
+        font.pixelSize: 12
         font.bold: true
         color: button.appearance.tokens.colors.chromeSymbol
         visible: button.enabled && symbolReveal.value > 0
