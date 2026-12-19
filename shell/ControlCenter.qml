@@ -180,7 +180,7 @@ Popup {
         audio.watch(true)
         bluetooth.watch(true)
         network.watch(true)
-        power.watch(true)
+        power.watchPanel(true)
         profiles.watch(true)
     }
     onClosed: {
@@ -201,7 +201,7 @@ Popup {
         audio.watch(false)
         bluetooth.watch(false)
         network.watch(false)
-        power.watch(false)
+        power.watchPanel(false)
         profiles.watch(false)
     }
     Connections {

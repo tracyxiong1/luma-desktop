@@ -203,6 +203,8 @@ Window {
             window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: title.width},
+            battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
+                x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
             clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
@@ -717,6 +719,85 @@ Window {
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
         }
+        ToolButton {
+            id: batteryButton
+            readonly property var supply: panel.bridge.panelPower.view
+            readonly property bool charging: supply.state === 1
+            visible: panel.width >= 720 && supply.status === "ready" && supply.percentage >= 0
+            Layout.preferredWidth: 34
+            Layout.fillHeight: true
+            focusPolicy: Qt.NoFocus
+            hoverEnabled: true
+            padding: 0
+            Accessible.name: (supply.ups ? qsTr("UPS %1%") : qsTr("Battery %1%")).arg(supply.percentage ?? 0)
+            Accessible.description: charging ? qsTr("Charging") : supply.warning ? qsTr("Low power") : qsTr("Open Control Center")
+            ToolTip.visible: hovered && !down && !panel.controlCenter?.visible
+            ToolTip.delay: 500
+            ToolTip.text: Accessible.name + (charging || supply.warning ? " · " + Accessible.description : "")
+            PopupTrigger { id: batteryPress; bridge: panel.bridge }
+            onPressed: batteryPress.begin()
+            onCanceled: batteryPress.cancel()
+            onClicked: controlButton.openControls(batteryPress)
+            Accessible.onPressAction: { batteryPress.cancel(); controlButton.ensurePopup()?.openAccessible() }
+            onSupplyChanged: Qt.callLater(panel.record)
+            onVisibleChanged: {
+                if (!visible) batteryPress.cancel()
+                Qt.callLater(panel.record)
+            }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: batteryButton.down ? panel.selectedTint : batteryButton.hovered ? panel.hoverTint : "transparent"
+            }
+            Canvas {
+                anchors.centerIn: parent
+                width: 52
+                height: 28
+                scale: 0.5
+                readonly property var level: batteryButton.supply
+                readonly property color ink: panel.foreground
+                onLevelChanged: requestPaint()
+                onInkChanged: requestPaint()
+                onVisibleChanged: if (visible) requestPaint()
+                onPaint: {
+                    const pen = getContext("2d")
+                    pen.reset()
+                    pen.scale(2, 2)
+                    pen.strokeStyle = ink
+                    pen.fillStyle = ink
+                    pen.globalAlpha = theme.highContrast ? 1 : 0.75
+                    pen.beginPath()
+                    pen.roundedRect(1, 1.5, 21, 11, 3, 3)
+                    pen.stroke()
+                    pen.beginPath()
+                    pen.arc(23.5, 7, 2, -Math.PI/2, Math.PI/2)
+                    pen.fill()
+                    pen.globalAlpha = 1
+                    const fill = 18 * (level.percentage ?? 0) / 100
+                    if (fill > 0) {
+                        if (level.warning && !theme.highContrast) pen.fillStyle = "#ff453a"
+                        pen.beginPath()
+                        pen.roundedRect(2.5, 3, fill, 8, Math.min(1.5, fill/2), 1.5)
+                        pen.fill()
+                    }
+                    if (level.state === 1) {
+                        pen.beginPath()
+                        pen.moveTo(13, 0)
+                        pen.lineTo(7.5, 8)
+                        pen.lineTo(11, 8)
+                        pen.lineTo(10, 14)
+                        pen.lineTo(16, 6)
+                        pen.lineTo(12, 6)
+                        pen.closePath()
+                        pen.globalCompositeOperation = "destination-out"
+                        pen.lineWidth = 2
+                        pen.stroke()
+                        pen.globalCompositeOperation = "source-over"
+                        pen.fillStyle = ink
+                        pen.fill()
+                    }
+                }
+            }
+        }
         MenuHeader {
             id: searchButton
             compactIcon: "search"
@@ -780,7 +861,10 @@ Window {
             }
             onPressed: { panel.selectedMenu = 2; controlPress.begin() }
             onClicked: {
-                const press = controlPress.take()
+                openControls(controlPress)
+            }
+            function openControls(trigger) {
+                const press = trigger.take()
                 const release = panel.bridge.capturePopupInput()
                 const popup = ensurePopup()
                 if (popup) popup.openPair(press, release)
@@ -817,7 +901,7 @@ Window {
                         audio: services.audio
                         bluetooth: services.bluetooth
                         network: services.network
-                        power: services.power
+                        power: panel.bridge.panelPower
                         profiles: services.profiles
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
                         parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x

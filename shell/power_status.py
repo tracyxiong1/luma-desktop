@@ -1,6 +1,8 @@
 """Read the UPower display device for the desktop's power status views."""
 import math
 
+from PySide6.QtCore import Slot
+
 from system_service_status import SystemServiceStatus
 
 SERVICE = 'org.freedesktop.UPower'
@@ -14,6 +16,14 @@ class PowerStatus(SystemServiceStatus):
     def __init__(self, parent, *, details=False):
         super().__init__(SERVICE, parent)
         self._details = details
+
+    @Slot(bool)
+    def watchPanel(self, expanded):
+        # Keep the bar current without running the popup's fast poll all day.
+        self._timer.setInterval(2000 if expanded else 15000)
+        self.watch(True)
+        if expanded:
+            self._refresh()
 
     def refresh_service(self):
         if not self._details:

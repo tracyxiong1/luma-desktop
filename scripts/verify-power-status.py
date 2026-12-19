@@ -124,7 +124,7 @@ def exercise(desk, a11y, power, record):
     def open_controls():
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'menu bar focus')
-        send('key', 'Right', 'Right')
+        send('key', 'End', 'Left')
         wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
         send('key', 'Down')
         wait(lambda: panel().get('control_center', {}).get('native_focused'), 'real Controls popup focus')
@@ -149,6 +149,7 @@ def exercise(desk, a11y, power, record):
     power.start_daemon()
     assert power.property('IsPresent') is False
     a11y.node('No battery or UPS detected', 'label')
+    assert not panel()['battery']['visible']
     record('real UPower joins the open popup and reports no display device')
 
     battery = power.add('BAT0', type='Battery', scope='System', present=1, status='Discharging',
@@ -156,6 +157,13 @@ def exercise(desk, a11y, power, record):
                         power_now=9000000, voltage_now=12000000, capacity=50)
     a11y.node('Battery 50% · Discharging', 'label')
     assert power.property('Percentage') == 50 and power.property('State') == 2
+    close_controls()
+    icon = wait(lambda: b if (b := panel()['battery'])['visible'] and b['percentage'] == 50 else None,
+                'live battery stays visible outside Controls')
+    scale = desk.state()['outputs'][0]['scale']
+    send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale), 'click', 1)
+    wait(lambda: panel().get('control_center', {}).get('native_focused'), 'battery opens Controls')
+    record('menu bar shows the live battery and opens Controls')
     record('a kernel-device fixture added through udev reaches the live aggregate and AT-SPI')
 
     power.change(ac, online=1)
@@ -169,13 +177,19 @@ def exercise(desk, a11y, power, record):
     power.change(battery, status='Discharging', energy_now=7560000, capacity=18)
     a11y.node('Battery 18% · Low · Discharging', 'label')
     assert power.property('WarningLevel') == 3
+    wait(lambda: panel()['battery']['percentage'] == 18, 'low battery in menu bar')
+    capture(desk.session['display'], desk.session['xauthority'], run/'power-low.png', desk.session['host_window'])
     record('a real UPower low-battery warning is presented in text')
 
     power.daemon.send_signal(signal.SIGSTOP)
     try:
         a11y.node('Battery status unavailable', 'label')
         assert not a11y.find('Battery 18% · Low · Discharging')
-        close_controls()
+        wait(lambda: not panel()['battery']['visible'], 'stalled service clears battery icon')
+        # Pointer-opened Controls restores Notes directly, without a panel focus stop.
+        send('key', 'Escape')
+        wait(lambda: not panel().get('control_center', {}).get('visible')
+             and helpers.read(run/'qt-ime.json').get('focused'), 'battery popup restores Notes')
         open_controls()
     finally:
         power.daemon.send_signal(signal.SIGCONT)
@@ -193,6 +207,7 @@ def exercise(desk, a11y, power, record):
     power.remove(battery)
     a11y.node('No battery or UPS detected', 'label')
     assert power.property('IsPresent') is False
+    wait(lambda: not panel()['battery']['visible'], 'removed battery leaves the menu bar')
     close_controls()
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)

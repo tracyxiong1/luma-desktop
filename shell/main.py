@@ -672,6 +672,9 @@ class Desktop(QObject):
         self._popup_material = None
         self._application_blur = None
         self._control_services = None
+        from power_status import PowerStatus
+        self._panel_power = PowerStatus(self)
+        self._panel_power.watchPanel(False)
         appearance.changed.connect(self.sync_preferences)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
@@ -873,6 +876,10 @@ class Desktop(QObject):
     def panelRootFocused(self, window):
         return self.is_panel_root(window) and QGuiApplication.focusWindow() == window
 
+    @Property(QObject, constant=True)
+    def panelPower(self):
+        return self._panel_power
+
     @Property('QVariantMap', constant=True)
     def controlServices(self):
         if self._control_services is None:
@@ -880,13 +887,12 @@ class Desktop(QObject):
             from bluetooth_status import BluetoothStatus
             from network_status import NetworkStatus
             from power_profiles import PowerProfiles
-            from power_status import PowerStatus
 
             self._control_services = dict(
                 audio=AudioOutput(self, AudioDeviceModel(self)),
                 bluetooth=BluetoothStatus(self, BluetoothAdapterModel(self), BluetoothDeviceModel(self),
                                           BluetoothDeviceModel(self)),
-                network=NetworkStatus(self), power=PowerStatus(self), profiles=PowerProfiles(self),
+                network=NetworkStatus(self), profiles=PowerProfiles(self),
             )
         return self._control_services
 
