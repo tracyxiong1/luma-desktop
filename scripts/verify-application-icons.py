@@ -103,6 +103,10 @@ def exercise(desk, external, record):
         box = tuple(round(value * scale) for value in (x, y, x+g['width'], y+g['height']))
         return find_pixels(label, icon_color, minimum=20, crop=box)
 
+    # Shell startup can precede the first application map. Wait until there
+    # is a visible window to hide before exercising Show Desktop.
+    wait(lambda: any(w['pid'] == session['demo_pid'] and w['mapped'] and w['visible'] and w['buffer']
+                     for w in desk.state()['windows']), 'Notes mapped for Show Desktop')
     (run/'config/show-desktop-items').write_text('1\n')
     send('keydown', 'Super_L', 'key', 'd', 'keyup', 'Super_L')
     wait(lambda: desk.state()['workspaces']['desktop_shown'], 'real Show Desktop')
@@ -119,11 +123,44 @@ def exercise(desk, external, record):
     wait(lambda: not desk.state()['workspaces']['desktop_shown'], 'back to ordinary workspace')
 
     open_launcher()
-    for name, color in (('Files', (40, 77, 168)), ('Luma Notes', (100, 73, 203)),
-                        ('Luma Terminal', (38, 50, 71)), ('System Settings', (68, 114, 111))):
-        assert any(row['name'] == name for row in shell()['filtered_catalog']), name
-        find_pixels('launcher-builtins', color, minimum=5)
-    record('the open Launcher displays the four distinct built-in application icons')
+    expected = {'Files': 'Files', 'Notes': 'Luma Notes', 'Terminal': 'Luma Terminal',
+                'Settings': 'System Settings'}
+
+    def builtin_icons():
+        state = shell()
+        rows = state['filtered_catalog']
+        first = state['switcher_ui']['catalog_actions'].get('result_popup_geometry')
+        popup = desk.control.request('metrics').get('shell_popup_geometry')
+        if not first or not popup or len(rows) < len(expected):
+            return False
+        # Sample only the icon column of each row. The same artwork can be
+        # present in the Dock behind the popup.
+        picture = snapshot('launcher-builtins')
+        left = round(popup['x'] + first['x'] + 6)
+        top = round(popup['y'] + first['y'] + (first['height'] - 36)/2)
+        stride = round(first['height']) + gap
+        counts = {}
+        for index, row in enumerate(rows):
+            name = row.get('artwork')
+            if not name:
+                continue
+            if row['name'] != expected[name]:
+                return False
+            y = top + index * stride
+            icon = picture.crop((left, y, left+36, y+36)).convert('RGB')
+            colors = icon.getcolors(36*36)
+            counts[name] = (sum(n for n, (r, g, b) in colors if b-r > 90),
+                            sum(n for n, (r, g, b) in colors if r-b > 100),
+                            sum(n for n, rgb in colors if max(rgb) < 80),
+                            sum(n for n, (r, g, b) in colors if 90 < r < 170 and abs(b-r) < 40))
+        return (counts.keys() == expected.keys()
+                and counts['Files'][0] > 350 and counts['Notes'][1] > 180
+                and counts['Terminal'][2] > 650 and counts['Settings'][3] > 190
+                and 100 < counts['Settings'][2] < 400)
+
+    gap = json.loads((ROOT/'ui/tokens.json').read_text())['space']['xs']
+    wait(builtin_icons, 'blue Files, gold Notes, dark Terminal and silver Settings in their Launcher rows')
+    record('the four built-in Launcher icons use the Dock artwork')
 
     absolute = external/'应用图标 25%;.png'
     Image.new('RGB', (64, 64), ABSOLUTE_COLOR).save(absolute)
@@ -226,6 +263,7 @@ def main():
     result = dict(passed=False, remote=args.remote_input, checks=[])
     sources = [Path(__file__).resolve(), *sorted((ROOT/'ui/icons').glob('*.png'))]
     sources.extend(ROOT/name for name in ('shell/main.py', 'shell/Shell.qml', 'shell/application_icons.py',
+                   'shell/DockArtwork.qml', 'ui/tokens.json',
                    'shell/DesktopItemsWindow.qml', 'files/Files.qml', 'ui/Luma/PlatformIcon.qml',
                    'scripts/run-session.py', 'scripts/desktop_catalog.py', 'scripts/application_model.py',
                    'scripts/application_service.py', 'scripts/terminal_session.py', 'tests/clients/launcher_probe.py'))

@@ -2481,7 +2481,18 @@ ApplicationWindow {
                                     : catalogInfo.state === "running" ? "Show"
                                     : catalogInfo.state === "starting" ? "Starting…"
                                     : catalogInfo.state === "running_no_window" ? "Running" : launchDesktopAction ? "Run" : "Open"
-                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction ? "" : catalogInfo.comment || catalogInfo.desktop_id)
+                                readonly property string artwork: catalogInfo.artwork || ""
+                                readonly property string appSummary: {
+                                    switch (artwork) {
+                                    case "Files": return qsTr("Browse files and folders")
+                                    case "Notes": return qsTr("Write and edit notes")
+                                    case "Terminal": return qsTr("Run shell commands")
+                                    case "Settings": return qsTr("Customize your desktop")
+                                    default: return catalogInfo.desktop_id
+                                    }
+                                }
+                                readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction
+                                    ? "" : catalogInfo.comment || appSummary)
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 readonly property bool actionOnDetailLine: applicationDirectory.width < 240
@@ -2641,15 +2652,23 @@ ApplicationWindow {
                                     columns: 3
                                     columnSpacing: theme.tokens.space.sm
                                     rowSpacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
-                                    Luma.PlatformIcon {
+                                    Item {
                                         visible: !applicationDirectory.systemMenu && !applicationResult.launchDesktopAction && !applicationResult.systemAction
-                                        source: visible ? catalogInfo.icon_url : ""
                                         Layout.row: 0
                                         Layout.column: 0
                                         Layout.rowSpan: 2
                                         Layout.preferredWidth: applicationDirectory.denseSearchResults
                                             || applicationResult.actionOnDetailLine ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
+                                        Luma.PlatformIcon {
+                                            anchors.fill: parent
+                                            source: visible && !applicationResult.artwork ? catalogInfo.icon_url : ""
+                                        }
+                                        Loader {
+                                            anchors.fill: parent
+                                            active: visible && applicationResult.artwork.length > 0
+                                            sourceComponent: DockArtwork { glyph: applicationResult.artwork }
+                                        }
                                     }
                                     Loader {
                                         active: applicationDirectory.systemMenu

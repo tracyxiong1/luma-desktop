@@ -32,7 +32,7 @@ import shiboken6
 from input_receipts import ReceiptApplication
 from actions import ActionError, DockActions, U64_MAX, identity_string, canonical_u64
 from catalog_search import ranked_entries, search_text
-from application_icons import ApplicationIcons, PROVIDER, icon_url
+from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
 from application_content import FOLDER_HANDLER
 from dock_trash import DockTrash
 from popup_authority import PopupAuthority
@@ -522,7 +522,9 @@ class ApplicationDirectory(QObject):
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
                 self.identities[identity] = len(self.identities)+1
-            rows.append(dict(entry, id=self.identities[identity], icon_url=icon_url(entry.get('icon', ''))))
+            icon = entry.get('icon', '')
+            rows.append(dict(entry, id=self.identities[identity], icon_url=icon_url(icon),
+                             artwork=BUILTIN_ARTWORK.get((entry['desktop_id'], icon), '')))
         self._model.update(rows)
 
     def receive(self):

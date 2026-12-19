@@ -15,6 +15,12 @@ MAX_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_DIMENSION = 4096
 
 
+BUILTIN_ARTWORK = {
+    (f'org.luma.{name}.desktop', str(FALLBACK.with_name(name.lower()+'.png'))): name
+    for name in ('Files', 'Notes', 'Terminal', 'Settings')
+}
+
+
 def icon_url(value):
     key = base64.urlsafe_b64encode(value.encode()).decode().rstrip('=')
     return f'image://{PROVIDER}/{key or "_"}'
