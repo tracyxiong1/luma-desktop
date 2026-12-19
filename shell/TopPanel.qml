@@ -9,7 +9,10 @@ Window {
     required property var bridge
     required property Component searchComponent
     readonly property Item systemAnchor: systemButton
-    readonly property var systemPopup: systemLoader.item
+    readonly property var systemPopup: systemButton.popup
+    readonly property Item fileAnchor: fileButton
+    readonly property var filePopup: fileButton.popup
+    readonly property int fileIndex: 12
     readonly property int systemIndex: 11
     readonly property Item searchAnchor: searchButton
     readonly property var searchPopup: searchLoader.item
@@ -41,10 +44,10 @@ Window {
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
-    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton]
+    readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton]
     readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
-    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || (systemPopup?.visible ?? false)
+    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || (systemPopup?.visible ?? false) || (filePopup?.visible ?? false)
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
@@ -130,6 +133,7 @@ Window {
         ? Math.min(5, Math.max(0, Math.floor((width - 860) / 105))) : 0
     function headerAt(index) {
         if (index === systemIndex) return systemButton
+        if (index === fileIndex) return fileButton
         return index < 6 ? menuHeaders[index] : exportedButtons.itemAt(index - 6)
     }
     function rootGeometry() {
@@ -149,7 +153,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, fileIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -210,7 +214,7 @@ Window {
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
-            selected_menu: selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
+            selected_menu: selectedMenu === fileIndex ? "file" : selectedMenu === systemIndex ? "system" : selectedMenu >= 6 ? "exported-" + (selectedMenu - 6) : ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {headers: rootGeometry(), visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
@@ -231,6 +235,8 @@ Window {
                 quiet_until_ms: notifications.quietUntilMs,
                 search_open: notificationCenter?.searchOpen ?? false,
                 x: notificationCenter?.parentPosition.x ?? 0, y: notificationCenter?.parentPosition.y ?? panel.height},
+            file_button: {visible: fileButton.visible, x: fileButton.x + fileButton.parent.x,
+                y: fileButton.y + fileButton.parent.y, width: fileButton.width, height: fileButton.height},
             system_button: {visible: systemButton.visible, x: systemButton.x + systemButton.parent.x,
                 y: systemButton.y + systemButton.parent.y, width: systemButton.width, height: systemButton.height},
             search_button: {visible: searchButton.visible, x: searchButton.x + searchButton.parent.x,
@@ -404,6 +410,51 @@ Window {
             }
         }
     }
+    component CatalogHeader: MenuHeader {
+        id: catalogHeader
+        required property int menuIndex
+        readonly property var popup: catalogLoader.item
+        PopupTrigger { id: catalogPress; bridge: panel.bridge }
+        function ensurePopup() {
+            catalogLoader.active = true
+            return catalogLoader.item
+        }
+        onPressed: { panel.selectedMenu = catalogHeader.menuIndex; catalogPress.begin() }
+        onClicked: {
+            const press = catalogPress.take()
+            const release = panel.bridge.capturePopupInput()
+            const popup = ensurePopup()
+            if (popup) popup.openPair(press, release)
+            else {
+                panel.bridge.releasePopupCapture(press)
+                panel.bridge.releasePopupCapture(release)
+            }
+        }
+        onCanceled: catalogPress.cancel()
+        onActiveFocusChanged: {
+            if (!activeFocus) catalogPress.cancel()
+            else panel.selectedMenu = catalogHeader.menuIndex
+            panel.record()
+        }
+        onVisibleChanged: if (!visible) {
+            catalogPress.cancel()
+            catalogHeader.popup?.close()
+            if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
+                panel.focusHeader(0, Qt.TabFocusReason)
+        }
+        Keys.onLeftPressed: panel.selectMenu(-1)
+        Keys.onRightPressed: panel.selectMenu(1)
+        Keys.onTabPressed: panel.selectMenu(1)
+        Keys.onBacktabPressed: panel.selectMenu(-1)
+        onOpenFromKeyboard: ensurePopup()?.openKey()
+        Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
+        background: Rectangle {
+            radius: theme.tokens.radius.small
+            color: catalogHeader.down || catalogHeader.visualFocus || catalogHeader.popup?.visible
+                ? panel.selectedTint : catalogHeader.hovered ? panel.hoverTint : theme.tokens.colors.transparent
+        }
+        Loader { id: catalogLoader; active: false; sourceComponent: panel.searchComponent }
+    }
     RowLayout {
         anchors.fill: parent
         anchors.leftMargin: panel.iconHeaders ? theme.tokens.space.sm
@@ -411,8 +462,9 @@ Window {
         anchors.rightMargin: 0
         spacing: panel.iconHeaders ? theme.tokens.space.xxs
             : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.md
-        MenuHeader {
+        CatalogHeader {
             id: systemButton
+            menuIndex: panel.systemIndex
             visible: !panel.compactHeaders
             text: "✦"
             font.pixelSize: 20
@@ -420,46 +472,6 @@ Window {
             padding: 0
             Layout.preferredWidth: 24
             Accessible.name: qsTr("Luma desktop actions")
-            PopupTrigger { id: systemPress; bridge: panel.bridge }
-            function ensurePopup() {
-                systemLoader.active = true
-                return systemLoader.item
-            }
-            onPressed: { panel.selectedMenu = panel.systemIndex; systemPress.begin() }
-            onClicked: {
-                const press = systemPress.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: systemPress.cancel()
-            onActiveFocusChanged: {
-                if (!activeFocus) systemPress.cancel()
-                else panel.selectedMenu = panel.systemIndex
-                panel.record()
-            }
-            onVisibleChanged: if (!visible) {
-                systemPress.cancel()
-                panel.systemPopup?.close()
-                if (panel.selectedMenu === panel.systemIndex && panel.bridge.panelRootFocused(panel))
-                    panel.focusHeader(0, Qt.TabFocusReason)
-            }
-            Keys.onLeftPressed: panel.selectMenu(-1)
-            Keys.onRightPressed: panel.selectMenu(1)
-            Keys.onTabPressed: panel.selectMenu(1)
-            Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { systemPress.cancel(); ensurePopup()?.openAccessible() }
-            background: Rectangle {
-                radius: theme.tokens.radius.small
-                color: systemButton.down || systemButton.visualFocus || panel.systemPopup?.visible
-                    ? panel.selectedTint : systemButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
-            }
-            Loader { id: systemLoader; active: false; sourceComponent: panel.searchComponent }
         }
         Label {
             id: currentApp
@@ -606,6 +618,14 @@ Window {
                 onOpenFromKeyboard: appMenuButton.ensurePopup().openKey(target())
                 Accessible.onPressAction: if (enabled) appMenuButton.ensurePopup().openAccessible(target())
             }
+        }
+        CatalogHeader {
+            id: fileButton
+            menuIndex: panel.fileIndex
+            text: qsTr("File")
+            visible: panel.width >= 720 && !panel.bridge.menuInfo.window && !appMenuButton.visible
+                && panel.bridge.directory.filesMenuAvailable
+            Accessible.name: qsTr("File")
         }
         MenuHeader {
             id: desktopButton

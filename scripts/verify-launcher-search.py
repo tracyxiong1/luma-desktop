@@ -112,6 +112,9 @@ def exercise(desk, record, menu_bar=False, installed=False):
              'Luma menu shows the desktop')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
+        if shell()['top_panel'].get('file_button', {}).get('visible'):
+            desk.send('key', 'Left')
+            wait(lambda: shell()['top_panel']['selected_menu'] == 'file', 'File precedes Spaces')
         desk.send('key', 'Left')
         wait(lambda: shell()['top_panel']['selected_menu'] == 'system', 'arrow keys reach Luma')
         desk.send('key', 'Down')
@@ -154,6 +157,48 @@ def exercise(desk, record, menu_bar=False, installed=False):
             desk.click(settings, close)
             wait(lambda: not desk.window('org.luma.Settings'), 'Settings closes')
             record('the Luma menu launches the installed System Settings application')
+            def file_header():
+                header = shell()['top_panel']['file_button']
+                return header if header['visible'] else None
+
+            header = wait(file_header, 'desktop File menu after Settings closes')
+            if desk.remote:
+                desk.click(bar, header)
+            else:
+                desk.send('key', 'Super_L+F2')
+                wait(lambda: shell()['top_panel']['desktop_focused'], 'Spaces focus')
+                desk.send('key', 'Left', 'Down')
+            wait(lambda: system_ready('org.luma.Files.desktop')
+                 and shell()['switcher_ui']['catalog_actions']['focused'] == 'NewWindow', 'File opens on New Window')
+            assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
+                'NewWindow', 'OpenTrash', 'ReviewEmptyTrash']
+            bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
+                          and b['height'] == 108 else None, 'three visible Files actions')
+            assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
+            def painted_files_menu():
+                image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                desk.session['host_window'])
+                x, y = bounds['x'], bounds['y']
+                red, _, blue = image.getpixel((x+220, y+22))[:3]
+                if blue-red < 80 or min(image.getpixel((x+220, y+86))[:3]) < 160:
+                    return False
+                for center in (54, 86):
+                    symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
+                    if sum(symbol.histogram()[:125]) < 20:
+                        return False
+                image.save(run/'desktop-file-menu.png')
+                return True
+
+            wait(painted_files_menu, 'File paints the selected row and both Trash symbols')
+            if desk.remote:
+                desk.send('mousemove', bounds['x']+90, bounds['y']+22, 'click', 1)
+            else:
+                desk.send('key', 'Return')
+            wait(lambda: desk.window('org.luma.Files') and not file_header()
+                 and not shell()['catalog_popup_visible'], 'Files takes over the menu bar')
+            desk.send('key', 'ctrl+w')
+            wait(lambda: not desk.window('org.luma.Files') and file_header(), 'desktop File returns')
+            record('desktop File menu launches Files and returns after its last window closes')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
         desk.send('key', 'Right', 'Right')
@@ -216,7 +261,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
     target = wait(lambda: desk.window(APP_ID), 'exact result launches the real Qt client')
     wait(lambda: desk.window(APP_ID)['active'] and not shell()['catalog_popup_visible'], 'exact result receives focus')
     launches = helpers.read(run/'application-service-state.json')['launches']
-    expected = ['org.luma.Settings.desktop', EXACT] if menu_bar and not installed else [EXACT]
+    expected = ['org.luma.Settings.desktop', 'org.luma.Files.desktop', EXACT] if menu_bar and not installed else [EXACT]
     assert [item['desktop_id'] for item in launches] == expected, launches
     assert launches[-1]['pid'] == target['pid']
     desk.send('type', '--clearmodifiers', 'ranked-search')

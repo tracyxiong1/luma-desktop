@@ -278,6 +278,15 @@ class ApplicationDirectory(QObject):
     def ready(self):
         return self._ready
 
+    @Property(bool, notify=changed)
+    def filesMenuAvailable(self):
+        return self.ready and any(entry['desktop_id'] == FOLDER_HANDLER and entry.get('actions')
+                                  for entry in self.entries)
+
+    @Slot(result=bool)
+    def showFilesMenu(self):
+        return self.showActions(FOLDER_HANDLER)
+
     @Property(str, notify=changed)
     def dockTrashFingerprint(self):
         return self.trash_action_fingerprint('OpenTrash')

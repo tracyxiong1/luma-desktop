@@ -666,6 +666,7 @@ ApplicationWindow {
         if (switcherState.active) launcherPopup?.close()
     }
     readonly property Popup launcherPopup: topPanel.systemPopup?.visible ? topPanel.systemPopup
+        : topPanel.filePopup?.visible ? topPanel.filePopup
         : topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
@@ -792,7 +793,30 @@ ApplicationWindow {
             pen.lineJoin = "round"
             pen.lineCap = "round"
             pen.beginPath()
-            if (!action) {
+            if (action === "NewWindow") {
+                pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
+                pen.moveTo(2, 6)
+                pen.lineTo(16, 6)
+                pen.moveTo(9, 8.5)
+                pen.lineTo(9, 13)
+                pen.moveTo(6.75, 10.75)
+                pen.lineTo(11.25, 10.75)
+            } else if (action === "OpenTrash" || action === "ReviewEmptyTrash") {
+                pen.moveTo(2, 4.5)
+                pen.lineTo(16, 4.5)
+                pen.moveTo(7, 2)
+                pen.lineTo(11, 2)
+                pen.moveTo(4, 5)
+                pen.lineTo(5, 16)
+                pen.lineTo(13, 16)
+                pen.lineTo(14, 5)
+                if (action === "OpenTrash") {
+                    pen.moveTo(7.5, 7.5)
+                    pen.lineTo(7.5, 13)
+                    pen.moveTo(10.5, 7.5)
+                    pen.lineTo(10.5, 13)
+                }
+            } else if (!action) {
                 pen.translate(9, 9)
                 pen.arc(0, 0, 5.5, 0, 2*Math.PI)
                 pen.moveTo(2, 0)
@@ -1632,16 +1656,19 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    readonly property bool systemMenu: topPanel.systemPopup === applicationDirectory
+                    readonly property bool filesMenu: topPanel.filePopup === applicationDirectory
+                    readonly property bool systemMenu: filesMenu || topPanel.systemPopup === applicationDirectory
                     readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
-                    parent: systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
+                    parent: filesMenu ? topPanel.fileAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     width: systemMenu ? Math.min(276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
                     height: systemMenu ? Math.min(shellWindow.launcherPopupHeight,
                         12 + Math.max(1, applicationList.count) * 32 + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
-                    readonly property point parentPosition: systemMenu ? Qt.point(10, topPanel.height) : fromPanel
+                    readonly property point parentPosition: filesMenu
+                        ? Qt.point(topPanel.fileAnchor.x + topPanel.fileAnchor.parent.x, topPanel.height)
+                        : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
@@ -1890,8 +1917,12 @@ ApplicationWindow {
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         // Each surface owns its text field, but the directory is shared.
-                        desktop.directory.search(systemMenu ? ">" : applicationSearch.text, systemMenu)
+                        desktop.directory.search(filesMenu ? "" : systemMenu ? ">" : applicationSearch.text, systemMenu && !filesMenu)
                         desktop.directory.popup(true)
+                        if (filesMenu && !desktop.directory.showFilesMenu()) {
+                            close()
+                            return
+                        }
                         desktop.directory.refresh()
                         if (systemMenu) applicationList.focusResult(0)
                         else applicationSearch.forceActiveFocus()
@@ -2303,7 +2334,8 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: applicationDirectory.systemMenu ? qsTr("Desktop Actions")
+                            Accessible.name: applicationDirectory.filesMenu ? qsTr("File")
+                                : applicationDirectory.systemMenu ? qsTr("Desktop Actions")
                                 : desktop.directory.contentSearch ? "Document text results"
                                 : desktop.directory.fileMode ? "Filename results"
                                 : applicationDirectory.showingActions
@@ -2494,7 +2526,8 @@ ApplicationWindow {
                                     if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
-                                    if (applicationDirectory.showingActions) applicationDirectory.showApplications()
+                                    if (applicationDirectory.filesMenu) applicationDirectory.close()
+                                    else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {
                                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
@@ -2563,7 +2596,7 @@ ApplicationWindow {
                                             SystemMenuSymbol {
                                                 anchors.centerIn: parent
                                                 ink: resultTitle.color
-                                                action: applicationResult.systemAction
+                                                action: applicationResult.systemAction || applicationResult.launchDesktopAction
                                             }
                                         }
                                     }
@@ -2726,7 +2759,7 @@ ApplicationWindow {
                                 bottomPadding: topPadding
                                 readonly property var target: desktop.directory.actionPin
                                 property var armedPin: null
-                                visible: applicationDirectory.showingActions && Boolean(target.desktop_id)
+                                visible: !applicationDirectory.filesMenu && applicationDirectory.showingActions && Boolean(target.desktop_id)
                                 enabled: !applicationDirectory.pendingAction.length
                                 down: pressed || Boolean(armedPin?.key)
                                 text: target.pinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
