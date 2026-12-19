@@ -343,6 +343,7 @@ ApplicationWindow {
             sound_navigation: box(soundNavigation), sound: soundPage.diagnostics(),
             mouse_navigation: box(mouseNavigation), mouse: mousePage.diagnostics(),
             keyboard_navigation: box(keyboardNavigation), keyboard: keyboardPage.diagnostics(),
+            accessibility_available: screenReaderSettings.model.available,
             accessibility_navigation: box(accessibilityNavigation), accessibility: accessibilityPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
@@ -357,6 +358,61 @@ ApplicationWindow {
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
+    component SectionButton: ToolButton {
+        id: entry
+        required property string sectionKey
+        required property color tint
+        required property string symbol
+        readonly property bool current: window.sidebarSection === sectionKey
+        Layout.fillWidth: true
+        implicitHeight: 28
+        leftPadding: 7
+        rightPadding: 6
+        verticalPadding: 4
+        Accessible.name: text
+        Accessible.selected: current
+        onClicked: window.openSection(sectionKey)
+        background: Rectangle {
+            radius: 7
+            color: entry.current ? (entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
+                : entry.hovered || entry.down ? theme.tokens.colors.selection : "transparent"
+            border.color: entry.current ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
+            border.width: entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
+        }
+        contentItem: RowLayout {
+            spacing: 7
+            Rectangle {
+                Layout.preferredWidth: 20
+                Layout.preferredHeight: 20
+                radius: 5
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Qt.lighter(entry.tint, 1.24) }
+                    GradientStop { position: 1; color: entry.tint }
+                }
+                Canvas {
+                    anchors.fill: parent
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        ctx.strokeStyle = "white"
+                        ctx.lineWidth = 1.45
+                        ctx.lineCap = "round"
+                        ctx.lineJoin = "round"
+                        ctx.path = entry.symbol
+                        ctx.stroke()
+                    }
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: entry.text
+                font: entry.font
+                color: entry.current ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                elide: Text.ElideRight
+                Accessible.ignored: true
+            }
+        }
+    }
     header: Luma.WindowTitleBar {
         id: chrome
         targetWindow: window
@@ -416,147 +472,117 @@ ApplicationWindow {
                 anchors.fill: parent
                 clip: true
                 contentWidth: width
-                contentHeight: Math.max(height, sidebarNavigation.implicitHeight + 2 * theme.tokens.space.section)
+                contentHeight: Math.max(height, sidebarNavigation.implicitHeight + 2 * sidebarNavigation.anchors.margins)
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
             }
             ColumnLayout {
                 id: sidebarNavigation
                 parent: sidebar.contentItem
-                anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: sidebar.height < (465 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
-                    ? theme.tokens.space.xs : theme.tokens.space.xl
-                Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
-                ToolButton {
+                anchors { fill: parent; margins: 8 }
+                spacing: 2
+                SectionButton {
                     id: displayNavigation
-                    Layout.fillWidth: true
                     text: "Displays"
                     Accessible.name: "Displays"
-                    onClicked: window.openSection("displays")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "displays" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: displayNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "displays"
+                    tint: "#2576d7"
+                    symbol: "M4 5H16V13H4Z M10 13V16 M7 16H13"
                 }
-                ToolButton {
+                SectionButton {
                     id: appearanceNavigation
-                    Layout.fillWidth: true
                     text: "Appearance"
                     Accessible.name: "Appearance"
-                    onClicked: window.openSection("appearance")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "appearance" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: appearanceNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "appearance"
+                    tint: "#353b49"
+                    symbol: "M10 4A6 6 0 1 1 9.99 4Z M10 5V15 M8 6V14 M6 8V12"
                 }
-                ToolButton {
+                SectionButton {
                     id: applicationsNavigation
-                    Layout.fillWidth: true
                     text: "Default Apps"
                     Accessible.name: "Default Applications"
-                    onClicked: window.openSection("applications")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "applications" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: applicationsNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "applications"
+                    tint: "#187ae0"
+                    symbol: "M4 5H16V15H4Z M4 8H16 M7 8V15"
                 }
-                ToolButton {
+                SectionButton {
                     id: recoveryNavigation
-                    Layout.fillWidth: true
                     text: "Recovery"
                     Accessible.name: "Session Recovery"
-                    onClicked: window.openSection("recovery")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "recovery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: recoveryNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "recovery"
+                    tint: "#239861"
+                    symbol: "M4 9A6 6 0 1 1 5 14 M3 5L4 9L8 8 M10 7V10L13 12"
                 }
-                ToolButton {
+                SectionButton {
                     id: wallpaperNavigation
-                    Layout.fillWidth: true
                     text: "Wallpaper"
                     Accessible.name: "Wallpaper"
-                    onClicked: window.openSection("wallpaper")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "wallpaper" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: wallpaperNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "wallpaper"
+                    tint: "#1596a6"
+                    symbol: "M3 15L8 8L12 13L14 10L18 15Z M13 5A1.5 1.5 0 1 0 13.01 5Z"
                 }
-                ToolButton {
+                SectionButton {
                     id: searchNavigation
-                    Layout.fillWidth: true
                     text: "Search"
                     Accessible.name: "Search"
-                    onClicked: window.openSection("search")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "search" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: searchNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "search"
+                    tint: "#5862c6"
+                    symbol: "M9 4A5 5 0 1 1 8.99 4Z M13 13L16 16"
                 }
-                ToolButton {
+                SectionButton {
                     id: soundNavigation
-                    Layout.fillWidth: true
                     text: qsTr("Sound")
-                    onClicked: window.openSection("sound")
-                    background: Rectangle {
-                        radius: theme.tokens.radius.medium
-                        color: window.sidebarSection === "sound" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
-                        border.color: theme.tokens.colors.focus
-                        border.width: soundNavigation.visualFocus ? 2 : 0
-                    }
+                    sectionKey: "sound"
+                    tint: "#df3657"
+                    symbol: "M4 8H6L10 5V15L6 12H4Z M13 8Q15 10 13 12 M15 6Q19 10 15 14"
                 }
-                ToolButton {
+                SectionButton {
                     id: mouseNavigation
-                    Layout.fillWidth: true
                     text: qsTr("Mouse")
                     Accessible.name: qsTr("Mouse and Trackpad")
-                    onClicked: window.openSection("mouse")
-                    background: Rectangle {
-                        radius: theme.tokens.radius.medium
-                        color: window.sidebarSection === "mouse" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
-                        border.color: theme.tokens.colors.focus
-                        border.width: mouseNavigation.visualFocus ? 2 : 0
-                    }
+                    sectionKey: "mouse"
+                    tint: "#737d8f"
+                    symbol: "M6 8A4 4 0 0 1 14 8V12A4 4 0 0 1 6 12Z M10 5V8"
                 }
-                ToolButton {
+                SectionButton {
                     id: keyboardNavigation
-                    Layout.fillWidth: true
                     text: qsTr("Keyboard")
-                    Accessible.name: text
-                    onClicked: window.openSection("keyboard")
-                    background: Rectangle {
-                        radius: theme.tokens.radius.medium
-                        color: window.sidebarSection === "keyboard" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
-                        border.color: theme.tokens.colors.focus
-                        border.width: keyboardNavigation.visualFocus ? 2 : 0
-                    }
+                    sectionKey: "keyboard"
+                    tint: "#626c7c"
+                    symbol: "M3 5H17V15H3Z M6 8H6.2 M9 8H9.2 M12 8H12.2 M14.5 8H14.7 M7 12H13"
                 }
-                ToolButton {
+                SectionButton {
                     id: accessibilityNavigation
-                    Layout.fillWidth: true
                     visible: screenReaderSettings.model.available
                     text: qsTr("Accessibility")
-                    Accessible.name: text
-                    onClicked: window.openSection("accessibility")
-                    background: Rectangle {
-                        radius: theme.tokens.radius.medium
-                        color: window.sidebarSection === "accessibility" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
-                        border.color: theme.tokens.colors.focus
-                        border.width: accessibilityNavigation.visualFocus ? 2 : 0
-                    }
+                    sectionKey: "accessibility"
+                    tint: "#216cd4"
+                    symbol: "M10 4A1.4 1.4 0 1 1 9.99 4Z M4 8Q10 10 16 8 M10 9V11L7 16 M10 11L13 16"
                 }
-                ToolButton {
+                SectionButton {
                     id: batteryNavigation
-                    Layout.fillWidth: true
                     text: qsTr("Battery")
-                    Accessible.name: text
-                    onClicked: window.openSection("battery")
-                    background: Rectangle {
-                        radius: theme.tokens.radius.medium
-                        color: window.sidebarSection === "battery" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
-                        border.color: theme.tokens.colors.focus
-                        border.width: batteryNavigation.visualFocus ? 2 : 0
-                    }
+                    sectionKey: "battery"
+                    tint: "#239b45"
+                    symbol: "M3 7H15V13H3Z M17 9V11 M5 9H11V11H5Z"
                 }
-                ToolButton {
+                SectionButton {
                     id: widgetsNavigation
-                    Layout.fillWidth: true
                     visible: widgetSettings.available
                     text: "Widgets"
                     Accessible.name: "Desktop Widgets"
-                    onClicked: window.openSection("widgets")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "widgets" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: widgetsNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "widgets"
+                    tint: "#7552d3"
+                    symbol: "M4 4H9V9H4Z M12 4H16V9H12Z M4 12H16V16H4Z"
                 }
-                ToolButton {
+                SectionButton {
                     id: usageNavigation
-                    Layout.fillWidth: true
                     visible: usageTime.available
                     text: "Usage Time"
                     Accessible.name: "Usage Time"
-                    onClicked: window.openSection("usage")
-                    background: Rectangle { radius: theme.tokens.radius.medium; color: window.sidebarSection === "usage" ? theme.tokens.colors.selection : theme.tokens.colors.transparent; border.color: theme.tokens.colors.focus; border.width: usageNavigation.visualFocus ? 2 : 0 }
+                    sectionKey: "usage"
+                    tint: "#7351cb"
+                    symbol: "M5 4H15L6 16H14L5 4Z"
                 }
                 Item { Layout.fillHeight: true }
             }

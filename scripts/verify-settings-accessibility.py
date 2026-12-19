@@ -152,17 +152,21 @@ def main():
             record('original Settings exposes named dimensions, actual ranges, scale action and close through real AT-SPI')
             def queued():return len([event for event in settings()['events']if event['event']=='queued'])
             def tab_to(name):
-                for _ in range(18):
+                # Include up to 13 sections, window controls, search and the display form.
+                stops = []
+                for _ in range(24):
                     view=settings()['ui']
+                    stops.append([k for k, box in view.items() if isinstance(box,dict) and box.get('focused')])
                     if view['native_focused']and view[name]['focused']:
                         def visible_focus():
                             current=settings()['ui'];box=current[name]
                             return (current['native_focused']and box['focused']and
                                 (name in ('close','keep_display')or(not current['scrolling']and box['y']>=current['viewport']['y']and box['y']+box['height']<=current['viewport']['y']+current['viewport']['height'])))
+                        result.setdefault('tab_routes', []).append(dict(target=name, stops=stops))
                         wait(visible_focus,'actual focused Settings control scrolls inside the viewport: '+name,4)
                         return
                     ev('key','Tab');time.sleep(.06)
-                raise AssertionError('keyboard Tab never reaches '+name)
+                raise AssertionError(('keyboard Tab never reaches '+name, stops))
             names={'width':'Desktop width','height':'Desktop height','scale':'Display scale','reset':'Reset','apply':'Apply','close':'Close System Settings','keep_display':'Keep'}
             roles={'width':'spin box','height':'spin box','scale':'combo box','reset':'push button','apply':'push button','close':'push button','keep_display':'push button'}
             def number(name,value):

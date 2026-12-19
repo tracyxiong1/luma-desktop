@@ -281,6 +281,8 @@ def exercise_compact(desk, result, record, accessibility=None):
              and inside(state[name], state['sections_viewport']), f'{key} focuses the visible {name} category')
 
     move_section('End', 'battery_navigation')
+    if ui().get('accessibility_available'):
+        move_section('Up', 'accessibility_navigation')
     move_section('Up', 'keyboard_navigation')
     move_section('Home', 'displays_navigation')
     move_section('Down', 'appearance')

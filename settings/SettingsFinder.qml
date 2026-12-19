@@ -111,6 +111,35 @@ ColumnLayout {
         TextField {
             id: field
             Layout.fillWidth: true
+            leftPadding: 28
+            rightPadding: 9
+            background: Rectangle {
+                implicitHeight: root.settingsWindow.height < 180 ? 24 : 29
+                radius: 9
+                color: theme.tokens.colors.surface
+                border.width: field.activeFocus ? 2 : 1
+                border.color: field.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                Rectangle {
+                    x: 10
+                    y: Math.round((parent.height - 12) / 2)
+                    width: 10
+                    height: 10
+                    radius: 5
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: theme.tokens.colors.muted
+                    Rectangle {
+                        x: 8
+                        y: 8
+                        width: 6
+                        height: 2
+                        radius: 1
+                        rotation: 45
+                        transformOrigin: Item.Left
+                        color: parent.border.color
+                    }
+                }
+            }
             placeholderText: "Find a setting"
             Accessible.name: "Find a setting"
             selectByMouse: true

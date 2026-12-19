@@ -144,7 +144,7 @@ def main():
         samples('settings-flipped', SETTINGS, lambda p: gradient(p, True))
         after = shot('settings-after-wallpaper')
         assert after.getpixel(body) == before.getpixel(body)
-        sidebar_point = (x+10, y+52)
+        sidebar_point = (x+10, y+45)
         assert before.getpixel(sidebar_point) != after.getpixel(sidebar_point)
         for frame in (before, after):
             assert all(abs(a-b) <= 2 for a, b in zip(frame.getpixel((x+10, y+32)), frame.getpixel(sidebar_point)))
