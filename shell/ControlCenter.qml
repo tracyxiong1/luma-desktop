@@ -54,12 +54,26 @@ Popup {
     focus: true
     width: Math.min(360, bridge.outputWidth - 24)
     readonly property real heightLimit: Math.max(1, bottomLimit - parentPosition.y - theme.tokens.space.sm)
-    height: Math.min(implicitHeight, heightLimit)
+    readonly property real fittedHeight: Math.min(implicitHeight, heightLimit)
+    height: fittedHeight
     padding: theme.tokens.space.lg
     Component.onCompleted: bridge.registerPopup(controls)
     onParentPositionChanged: if (opened) Qt.callLater(reposition)
 
-    function reposition() { if (opened) bridge.repositionPopup(controls) }
+    onFittedHeightChanged: if (opened) Qt.callLater(reposition)
+    function fitFrame() {
+        // A native resize may complete before the popup frame catches up.
+        // Keep the hit area and backdrop aligned with the presented window.
+        if (!opened || nativeMenuWindow?.height !== Math.round(fittedHeight)) return
+        const frame = contentItem.parent
+        if (frame && frame === background.parent && frame.height !== fittedHeight)
+            frame.height = fittedHeight
+    }
+    function reposition() {
+        if (!opened) return
+        bridge.repositionPopup(controls, width, Math.round(fittedHeight))
+        fitFrame()
+    }
     function openPair(press, release) {
         if (bridge.beginPopupInput(controls, 0, press, release)) open()
     }
@@ -192,6 +206,7 @@ Popup {
     }
     Connections {
         target: controls.nativeMenuWindow
+        function onHeightChanged() { Qt.callLater(controls.fitFrame) }
         function onActiveFocusItemChanged() { Qt.callLater(controls.revealFocusedControl) }
         function onFrameSwapped() {
             if (controls.opened && controls.clipboardOpen) Qt.callLater(controls.clipboardDiagnosticsChanged)
@@ -261,7 +276,15 @@ Popup {
     }
 
     component SoundButton: ReceiptButton {
+        id: soundButton
         required property string operation
+        background: Rectangle {
+            radius: height / 2
+            color: soundButton.down || soundButton.checked || soundButton.hovered
+                ? theme.tokens.colors.selection : theme.tokens.colors.sidebar
+            border.width: soundButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
+            border.color: soundButton.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
         property string deviceIndex: ""
         targetRevision: operation === "devices" ? ""
             : operation === "select" ? controls.sound.selectionRevision : controls.sound.revision
@@ -306,14 +329,14 @@ Popup {
             border.color: slider.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.transparent
         }
         Rectangle {
-            x: slider.radius
             y: (slider.height - height) / 2
-            width: slider.width - 2 * slider.radius
-            height: 4
+            width: slider.width
+            height: 2 * slider.radius
             radius: height / 2
             color: theme.tokens.colors.border
             Rectangle {
-                width: parent.width * slider.position
+                // The fill follows the handle through both rounded end caps.
+                width: 2 * slider.radius + (parent.width - 2 * slider.radius) * slider.position
                 height: parent.height
                 radius: height / 2
                 color: theme.tokens.colors.accent
@@ -325,7 +348,9 @@ Popup {
             width: 2 * slider.radius
             height: width
             radius: slider.radius
-            color: theme.tokens.colors.accent
+            color: theme.tokens.colors.surface
+            border.width: 2
+            border.color: theme.tokens.colors.accent
         }
         MouseArea {
             id: drag
@@ -1706,6 +1731,82 @@ Popup {
             }
         }
     }
+    component ControlGroup: Rectangle {
+        id: group
+        default property alias items: column.data
+        readonly property int inset: controls.width < 330 ? 6 : 10
+        readonly property color surface: theme.tokens.colors.surface
+        Layout.fillWidth: true
+        implicitHeight: column.implicitHeight + 2 * inset
+        radius: theme.tokens.radius.large
+        color: theme.highContrast ? surface : Qt.rgba(surface.r, surface.g, surface.b, 0.68)
+        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+        property Item contents: ColumnLayout {
+            id: column
+            parent: group
+            x: group.inset
+            y: group.inset
+            width: group.width - 2 * group.inset
+            spacing: theme.tokens.space.xs
+        }
+    }
+
+    component StatusSymbol: Rectangle {
+        id: symbol
+        required property string kind
+        implicitWidth: 26
+        implicitHeight: 26
+        radius: 13
+        color: theme.highContrast ? theme.tokens.colors.accent
+            : kind === "power" ? "#158457" : kind === "network" ? "#1675dd"
+            : kind === "bluetooth" ? "#5261bf" : kind === "display" ? "#8254bf" : "#526377"
+        Accessible.ignored: true
+        Canvas {
+            anchors.centerIn: parent
+            width: 18
+            height: 18
+            readonly property color ink: theme.highContrast ? theme.tokens.colors.onAccent : "white"
+            onInkChanged: requestPaint()
+            onPaint: {
+                const c = getContext("2d")
+                c.reset()
+                c.strokeStyle = ink
+                c.lineWidth = 1.5
+                c.lineCap = "round"
+                c.lineJoin = "round"
+                c.beginPath()
+                switch (symbol.kind) {
+                case "sound":
+                    c.moveTo(2, 7); c.lineTo(5, 7); c.lineTo(9, 3); c.lineTo(9, 15)
+                    c.lineTo(5, 11); c.lineTo(2, 11); c.closePath()
+                    c.moveTo(12, 6); c.quadraticCurveTo(15, 9, 12, 12)
+                    c.moveTo(14, 4); c.quadraticCurveTo(19, 9, 14, 14)
+                    break
+                case "display":
+                    c.roundedRect(2, 3, 14, 10, 2, 2)
+                    c.moveTo(9, 13); c.lineTo(9, 15)
+                    c.moveTo(6, 15); c.lineTo(12, 15)
+                    break
+                case "power":
+                    c.moveTo(10, 2); c.lineTo(4, 10); c.lineTo(8, 10)
+                    c.lineTo(7, 16); c.lineTo(14, 8); c.lineTo(10, 8); c.closePath()
+                    break
+                case "network":
+                    c.arc(9, 9, 7, 0, 2 * Math.PI)
+                    c.moveTo(2, 9); c.lineTo(16, 9)
+                    c.moveTo(9, 2); c.bezierCurveTo(5, 5, 5, 13, 9, 16)
+                    c.bezierCurveTo(13, 13, 13, 5, 9, 2)
+                    break
+                case "bluetooth":
+                    c.moveTo(4, 5); c.lineTo(13, 13); c.lineTo(9, 16)
+                    c.lineTo(9, 2); c.lineTo(13, 5); c.lineTo(4, 13)
+                    break
+                }
+                c.stroke()
+            }
+        }
+    }
+
     ColumnLayout {
         id: controlPage
         parent: viewport.contentItem
@@ -1754,355 +1855,365 @@ Popup {
             wrapMode: Text.WordWrap
             onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
         }
-        Label {
-            text: qsTr("Sound output")
-            color: theme.tokens.colors.text
-            font.bold: true
-            Accessible.role: Accessible.Heading
-        }
-        Label {
-            Layout.fillWidth: true
-            text: controls.sound.available ? controls.sound.name : !controls.sound.configured
-                ? qsTr("Audio service is not configured for this session")
-                : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-            color: theme.tokens.colors.muted
-        }
-        RowLayout {
-            visible: controls.sound.available
-            Layout.fillWidth: true
-            SoundButton {
-                text: "−"
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                operation: "down"
-                Accessible.name: qsTr("Decrease volume")
-                enabled: controls.sound.volume > 0
+        ControlGroup {
+            RowLayout {
+                StatusSymbol { kind: "sound" }
+                Label {
+                    text: qsTr("Sound output")
+                    color: theme.tokens.colors.text
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
             }
-            AudioSlider { }
             Label {
-                Layout.preferredWidth: 42
-                horizontalAlignment: Text.AlignHCenter
-                text: qsTr("%1%").arg(controls.sound.volume)
-                Accessible.name: qsTr("Output volume %1 percent").arg(controls.sound.volume)
-                color: theme.tokens.colors.text
+                Layout.fillWidth: true
+                text: controls.sound.available ? controls.sound.name : !controls.sound.configured
+                    ? qsTr("Audio service is not configured for this session")
+                    : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
+                color: theme.tokens.colors.muted
+            }
+            RowLayout {
+                visible: controls.sound.available
+                Layout.fillWidth: true
+                SoundButton {
+                    text: "−"
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    operation: "down"
+                    Accessible.name: qsTr("Decrease volume")
+                    enabled: controls.sound.volume > 0
+                }
+                AudioSlider { }
+                Label {
+                    Layout.preferredWidth: 42
+                    horizontalAlignment: Text.AlignHCenter
+                    text: qsTr("%1%").arg(controls.sound.volume)
+                    Accessible.name: qsTr("Output volume %1 percent").arg(controls.sound.volume)
+                    color: theme.tokens.colors.text
+                }
+                SoundButton {
+                    text: "+"
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    operation: "up"
+                    Accessible.name: qsTr("Increase volume")
+                    enabled: controls.sound.volume < 100
+                }
+                SoundButton {
+                    text: controls.sound.muted ? qsTr("Unmute") : qsTr("Mute")
+                    operation: "mute"
+                }
             }
             SoundButton {
-                text: "+"
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
-                operation: "up"
-                Accessible.name: qsTr("Increase volume")
-                enabled: controls.sound.volume < 100
+                Layout.fillWidth: true
+                visible: controls.sound.count > 0
+                text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
+                operation: "devices"
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.right: parent.right
+                    anchors.rightMargin: 12
+                    text: "›"
+                    rotation: controls.devicesExpanded ? -90 : 90
+                    font.pixelSize: theme.tokens.font.heading
+                    color: theme.tokens.colors.muted
+                    Accessible.ignored: true
+                }
             }
-            SoundButton {
-                text: controls.sound.muted ? qsTr("Unmute") : qsTr("Mute")
-                operation: "mute"
-            }
-        }
-        SoundButton {
-            visible: controls.sound.count > 0
-            text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
-            operation: "devices"
-        }
-        Flickable {
-            id: deviceScroll
-            readonly property int listHeightLimit: 128
-            visible: controls.devicesExpanded && controls.sound.count > 0
-            Layout.fillWidth: true
-            // If the device list would fill the entire popup, scroll it with
-            // the page so the wheel can always reach the surrounding controls.
-            Layout.preferredHeight: controls.heightLimit - controls.topPadding - controls.bottomPadding <= listHeightLimit
-                ? deviceRows.implicitHeight : Math.min(listHeightLimit, deviceRows.implicitHeight)
-            contentWidth: width
-            contentHeight: deviceRows.implicitHeight
-            clip: true
-            interactive: contentHeight > height
-            acceptedButtons: Qt.NoButton
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            onHeightChanged: Qt.callLater(controls.revealFocusedControl)
-            onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
-            onInteractiveChanged: Qt.callLater(controls.revealFocusedControl)
-            Column {
-                id: deviceRows
-                width: deviceScroll.width
-                spacing: theme.tokens.space.xs
-                Repeater {
-                    model: controls.audio.outputs
-                    SoundButton {
-                        id: device
-                        required property var audioDevice
-                        width: deviceRows.width
-                        operation: "select"
-                        deviceIndex: audioDevice.target
-                        readonly property bool current: controls.sound.selected === deviceIndex
-                        text: current ? qsTr("%1 · Default").arg(audioDevice.name) : audioDevice.name
-                        checked: current
-                        Accessible.role: Accessible.RadioButton
-                        Accessible.name: audioDevice.name
-                        Accessible.checkable: true
+            Flickable {
+                id: deviceScroll
+                readonly property int listHeightLimit: 128
+                visible: controls.devicesExpanded && controls.sound.count > 0
+                Layout.fillWidth: true
+                // If the device list would fill the entire popup, scroll it with
+                // the page so the wheel can always reach the surrounding controls.
+                Layout.preferredHeight: controls.heightLimit - controls.topPadding - controls.bottomPadding <= listHeightLimit
+                    ? deviceRows.implicitHeight : Math.min(listHeightLimit, deviceRows.implicitHeight)
+                contentWidth: width
+                contentHeight: deviceRows.implicitHeight
+                clip: true
+                interactive: contentHeight > height
+                acceptedButtons: Qt.NoButton
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                onHeightChanged: Qt.callLater(controls.revealFocusedControl)
+                onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
+                onInteractiveChanged: Qt.callLater(controls.revealFocusedControl)
+                Column {
+                    id: deviceRows
+                    width: deviceScroll.width
+                    spacing: theme.tokens.space.xs
+                    Repeater {
+                        model: controls.audio.outputs
+                        SoundButton {
+                            id: device
+                            required property var audioDevice
+                            width: deviceRows.width
+                            operation: "select"
+                            deviceIndex: audioDevice.target
+                            readonly property bool current: controls.sound.selected === deviceIndex
+                            text: current ? qsTr("%1 · Default").arg(audioDevice.name) : audioDevice.name
+                            checked: current
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: audioDevice.name
+                            Accessible.checkable: true
+                        }
                     }
                 }
             }
-        }
-        Label {
-            id: audioStatus
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: controls.sound.changing ? qsTr("Updating audio…")
-                : controls.sound.error === "changed" ? qsTr("Audio output changed. Check its state and try again.")
-                : controls.sound.error === "write_failed" ? qsTr("Could not change audio. Try again.") : ""
-            color: controls.sound.changing ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
-            wrapMode: Text.WordWrap
-            onTextChanged: if (audioStatus.text.length && controls.opened && !controls.sound.changing)
-                Accessible.announce(audioStatus.text, Accessible.Polite)
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: theme.tokens.colors.border
-        }
-        Label {
-            text: qsTr("Displays")
-            color: theme.tokens.colors.text
-            font.bold: true
-            Accessible.role: Accessible.Heading
-        }
-        Repeater {
-            model: controls.bridge.panelDisplays
             Label {
-                required property int index
-                required property var modelData
+                id: audioStatus
                 Layout.fillWidth: true
-                text: qsTr("Display %1 · %2 × %3 · %4×")
-                    .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
-                color: theme.tokens.colors.muted
+                visible: text.length > 0
+                text: controls.sound.changing ? qsTr("Updating audio…")
+                    : controls.sound.error === "changed" ? qsTr("Audio output changed. Check its state and try again.")
+                    : controls.sound.error === "write_failed" ? qsTr("Could not change audio. Try again.") : ""
+                color: controls.sound.changing ? theme.tokens.colors.muted : theme.tokens.colors.errorStrong
                 wrapMode: Text.WordWrap
+                onTextChanged: if (audioStatus.text.length && controls.opened && !controls.sound.changing)
+                    Accessible.announce(audioStatus.text, Accessible.Polite)
             }
         }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: theme.tokens.colors.border
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            Label {
-                text: qsTr("Power")
-                color: theme.tokens.colors.text
-                font.bold: true
-                Accessible.role: Accessible.Heading
+        ControlGroup {
+            RowLayout {
+                StatusSymbol { kind: "display" }
+                Label {
+                    text: qsTr("Displays")
+                    color: theme.tokens.colors.text
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
             }
-            Luma.PowerStatusLabel {
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                supply: controls.supply
-                color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: controls.mode.active.length > 0 && controls.mode.writable
             Repeater {
-                model: ["power-saver", "balanced", "performance"]
-                ReceiptButton {
-                    required property string modelData
-                    visible: controls.mode.offered.indexOf(modelData) >= 0
+                model: controls.bridge.panelDisplays
+                Label {
+                    required property int index
+                    required property var modelData
                     Layout.fillWidth: true
-                    text: controls.profileName(modelData)
-                    checkable: false
-                    checked: controls.mode.active === modelData
-                    enabled: modelData !== "performance" || !controls.mode.inhibited
-                    targetRevision: controls.mode.revision
-                    Accessible.role: Accessible.RadioButton
-                    Accessible.checkable: true
-                    onSubmit: accessible => controls.profiles.select(controls, modelData, targetRevision, accessible)
+                    text: qsTr("Display %1 · %2 × %3 · %4×")
+                        .arg(index + 1).arg(modelData.width).arg(modelData.height).arg(modelData.scale)
+                    color: theme.tokens.colors.muted
+                    wrapMode: Text.WordWrap
                 }
             }
         }
-        Label {
-            visible: controls.mode.active.length > 0 && !controls.mode.writable
-            Layout.fillWidth: true
-            text: qsTr("Power mode · %1").arg(controls.profileName(controls.mode.active))
-            color: theme.tokens.colors.muted
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: {
-                const mode = controls.mode
-                if (mode.changing) return qsTr("Changing power mode…")
-                if (mode.error === "changed") return qsTr("Power mode changed. Check its state and try again.")
-                if (mode.error === "denied") return qsTr("Permission denied for power mode changes.")
-                if (mode.error === "failed") return qsTr("Could not confirm the power mode change.")
-                if (mode.configured && !mode.active) return qsTr("Power modes unavailable")
-                if (mode.active === "performance" && mode.degraded) return qsTr("Performance is limited")
-                return ""
+        ControlGroup {
+            RowLayout {
+                StatusSymbol { kind: "power" }
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Power")
+                    color: theme.tokens.colors.text
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
+                Luma.PowerStatusLabel {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    supply: controls.supply
+                    color: controls.supply.warning >= 3 ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+                }
             }
-            color: controls.mode.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
-            wrapMode: Text.WordWrap
-            onTextChanged: if (controls.opened && controls.mode.error) Accessible.announce(text, Accessible.Polite)
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: theme.tokens.colors.border
-        }
-        RowLayout {
-            Layout.fillWidth: true
+            RowLayout {
+                Layout.fillWidth: true
+                visible: controls.mode.active.length > 0 && controls.mode.writable
+                Repeater {
+                    model: ["power-saver", "balanced", "performance"]
+                    ReceiptButton {
+                        required property string modelData
+                        visible: controls.mode.offered.indexOf(modelData) >= 0
+                        Layout.fillWidth: true
+                        text: controls.profileName(modelData)
+                        checkable: false
+                        checked: controls.mode.active === modelData
+                        enabled: modelData !== "performance" || !controls.mode.inhibited
+                        targetRevision: controls.mode.revision
+                        Accessible.role: Accessible.RadioButton
+                        Accessible.checkable: true
+                        onSubmit: accessible => controls.profiles.select(controls, modelData, targetRevision, accessible)
+                    }
+                }
+            }
             Label {
-                text: qsTr("Network")
-                color: theme.tokens.colors.text
-                font.bold: true
-                Accessible.role: Accessible.Heading
+                visible: controls.mode.active.length > 0 && !controls.mode.writable
+                Layout.fillWidth: true
+                text: qsTr("Power mode · %1").arg(controls.profileName(controls.mode.active))
+                color: theme.tokens.colors.muted
             }
             Label {
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                wrapMode: Text.WordWrap
+                visible: text.length > 0
                 text: {
-                    const summaries = {
-                        loading: qsTr("Checking network status…"),
-                        unavailable: qsTr("Network service unavailable"),
-                        off: qsTr("Networking off"),
-                        suspended: qsTr("Networking suspended"),
-                        offline: qsTr("Disconnected"),
-                        disconnecting: qsTr("Disconnecting…"),
-                        connecting: qsTr("Connecting…"),
-                        local: qsTr("Local connection"),
-                        limited: qsTr("Limited connection"),
-                        portal: qsTr("Network sign-in required"),
-                        connected: qsTr("Connected"),
-                        internet: qsTr("Internet available"),
-                    }
-                    return summaries[controls.connection.status] ?? qsTr("Network status unknown")
+                    const mode = controls.mode
+                    if (mode.changing) return qsTr("Changing power mode…")
+                    if (mode.error === "changed") return qsTr("Power mode changed. Check its state and try again.")
+                    if (mode.error === "denied") return qsTr("Permission denied for power mode changes.")
+                    if (mode.error === "failed") return qsTr("Could not confirm the power mode change.")
+                    if (mode.configured && !mode.active) return qsTr("Power modes unavailable")
+                    if (mode.active === "performance" && mode.degraded) return qsTr("Performance is limited")
+                    return ""
                 }
-                color: theme.tokens.colors.muted
+                color: controls.mode.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+                wrapMode: Text.WordWrap
+                onTextChanged: if (controls.opened && controls.mode.error) Accessible.announce(text, Accessible.Polite)
             }
         }
-        Label {
-            visible: text.length > 0
-            Layout.fillWidth: true
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: {
-                const connection = controls.connection
-                if (!connection.name) return ""
-                const kinds = {ethernet: qsTr("Ethernet"), wifi: qsTr("Wi-Fi"),
-                    bluetooth: qsTr("Bluetooth"), mobile: qsTr("Mobile broadband"), vpn: qsTr("VPN")}
-                const kind = kinds[connection.kind]
-                return kind ? qsTr("%1 · %2").arg(kind).arg(connection.name) : connection.name
+        ControlGroup {
+            RowLayout {
+                StatusSymbol { kind: "network" }
+                Layout.fillWidth: true
+                Label {
+                    text: qsTr("Network")
+                    color: theme.tokens.colors.text
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.WordWrap
+                    text: {
+                        const summaries = {
+                            loading: qsTr("Checking network status…"),
+                            unavailable: qsTr("Network service unavailable"),
+                            off: qsTr("Networking off"),
+                            suspended: qsTr("Networking suspended"),
+                            offline: qsTr("Disconnected"),
+                            disconnecting: qsTr("Disconnecting…"),
+                            connecting: qsTr("Connecting…"),
+                            local: qsTr("Local connection"),
+                            limited: qsTr("Limited connection"),
+                            portal: qsTr("Network sign-in required"),
+                            connected: qsTr("Connected"),
+                            internet: qsTr("Internet available"),
+                        }
+                        return summaries[controls.connection.status] ?? qsTr("Network status unknown")
+                    }
+                    color: theme.tokens.colors.muted
+                }
             }
-            color: theme.tokens.colors.text
-        }
-        ReceiptButton {
-            visible: controls.wifi.available
-            Layout.fillWidth: true
-            text: checked ? qsTr("Wi-Fi · On") : qsTr("Wi-Fi · Off")
-            checked: controls.wifi.enabled
-            enabled: controls.wifi.writable && controls.wifi.hardwareEnabled && !controls.wifi.changing
-            targetRevision: controls.wifi.revision
-            Accessible.name: qsTr("Wi-Fi")
-            Accessible.role: Accessible.CheckBox
-            Accessible.checkable: true
-            Accessible.checked: checked
-            onSubmit: accessible => controls.network.toggleWifi(controls, targetRevision, accessible)
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: {
-                const wifi = controls.wifi
-                if (wifi.changing) return qsTr("Changing Wi-Fi…")
-                if (wifi.error === "changed") return qsTr("Wi-Fi changed. Check its state and try again.")
-                if (wifi.error === "denied") return qsTr("Permission denied for Wi-Fi changes.")
-                if (wifi.error === "failed") return qsTr("Could not confirm the Wi-Fi change.")
-                if (wifi.available && !wifi.hardwareEnabled) return qsTr("Wi-Fi hardware switch is off")
-                return ""
-            }
-            color: controls.wifi.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
-            wrapMode: Text.WordWrap
-            onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(text, Accessible.Polite)
-        }
-        ReceiptButton {
-            id: networksEntry
-            Layout.fillWidth: true
-            visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
-            text: qsTr("Wi-Fi Networks…")
-            onSubmit: {
-                controls.networksOpen = true
-                controls.network.networks.watch(true)
-                networksBack.forceActiveFocus(Qt.TabFocusReason)
-            }
-        }
-        ReceiptButton {
-            id: savedNetworksEntry
-            Layout.fillWidth: true
-            visible: controls.network.canManageSavedWifi
-            text: qsTr("Saved Wi-Fi Networks…")
-            onSubmit: {
-                controls.savedNetworksOpen = true
-                controls.network.networks.watchSaved(true)
-                savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
-            }
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 1
-            color: theme.tokens.colors.border
-        }
-        RowLayout {
-            Layout.fillWidth: true
             Label {
-                visible: !bluetoothButton.visible
-                text: qsTr("Bluetooth")
+                visible: text.length > 0
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: {
+                    const connection = controls.connection
+                    if (!connection.name) return ""
+                    const kinds = {ethernet: qsTr("Ethernet"), wifi: qsTr("Wi-Fi"),
+                        bluetooth: qsTr("Bluetooth"), mobile: qsTr("Mobile broadband"), vpn: qsTr("VPN")}
+                    const kind = kinds[connection.kind]
+                    return kind ? qsTr("%1 · %2").arg(kind).arg(connection.name) : connection.name
+                }
                 color: theme.tokens.colors.text
-                font.bold: true
-                Accessible.role: Accessible.Heading
             }
             ReceiptButton {
-                id: bluetoothButton
-                visible: controls.radio.writable === true && controls.radio.adapterCount > 0
-                text: qsTr("Bluetooth")
-                Accessible.name: qsTr("Bluetooth adapters")
-                onSubmit: {
-                    controls.bluetoothOpen = true
-                    bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
-                }
+                visible: controls.wifi.available
+                Layout.fillWidth: true
+                text: checked ? qsTr("Wi-Fi · On") : qsTr("Wi-Fi · Off")
+                checked: controls.wifi.enabled
+                enabled: controls.wifi.writable && controls.wifi.hardwareEnabled && !controls.wifi.changing
+                targetRevision: controls.wifi.revision
+                Accessible.name: qsTr("Wi-Fi")
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: checked
+                onSubmit: accessible => controls.network.toggleWifi(controls, targetRevision, accessible)
             }
             Label {
                 Layout.fillWidth: true
-                horizontalAlignment: Text.AlignRight
-                wrapMode: Text.WordWrap
+                visible: text.length > 0
                 text: {
-                    const radio = controls.radio
-                    if (radio.status === "loading") return qsTr("Checking Bluetooth status…")
-                    if (radio.status === "unavailable") return qsTr("Bluetooth service unavailable")
-                    if (radio.status === "absent") return qsTr("No Bluetooth adapter")
-                    if (radio.status === "off") return qsTr("Bluetooth off")
-                    if (radio.count === 1) return qsTr("1 device connected")
-                    return radio.count ? qsTr("%1 devices connected").arg(radio.count)
-                        : qsTr("Bluetooth on · No connected devices")
+                    const wifi = controls.wifi
+                    if (wifi.changing) return qsTr("Changing Wi-Fi…")
+                    if (wifi.error === "changed") return qsTr("Wi-Fi changed. Check its state and try again.")
+                    if (wifi.error === "denied") return qsTr("Permission denied for Wi-Fi changes.")
+                    if (wifi.error === "failed") return qsTr("Could not confirm the Wi-Fi change.")
+                    if (wifi.available && !wifi.hardwareEnabled) return qsTr("Wi-Fi hardware switch is off")
+                    return ""
                 }
-                color: theme.tokens.colors.muted
+                color: controls.wifi.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+                wrapMode: Text.WordWrap
+                onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(text, Accessible.Polite)
+            }
+            ReceiptButton {
+                id: networksEntry
+                Layout.fillWidth: true
+                visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
+                text: qsTr("Wi-Fi Networks…")
+                onSubmit: {
+                    controls.networksOpen = true
+                    controls.network.networks.watch(true)
+                    networksBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            ReceiptButton {
+                id: savedNetworksEntry
+                Layout.fillWidth: true
+                visible: controls.network.canManageSavedWifi
+                text: qsTr("Saved Wi-Fi Networks…")
+                onSubmit: {
+                    controls.savedNetworksOpen = true
+                    controls.network.networks.watchSaved(true)
+                    savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
+                }
             }
         }
-        Label {
-            visible: text.length > 0
-            Layout.fillWidth: true
-            elide: Text.ElideRight
-            textFormat: Text.PlainText
-            text: {
-                const radio = controls.radio
-                if (!radio.count) return ""
-                const names = radio.names.map(name => name || qsTr("Unnamed device"))
-                const list = names.join(qsTr(", "))
-                return radio.count > names.length ? qsTr("%1, …").arg(list) : list
+        ControlGroup {
+            RowLayout {
+                StatusSymbol { kind: "bluetooth" }
+                Layout.fillWidth: true
+                Label {
+                    visible: !bluetoothButton.visible
+                    text: qsTr("Bluetooth")
+                    color: theme.tokens.colors.text
+                    font.bold: true
+                    Accessible.role: Accessible.Heading
+                }
+                ReceiptButton {
+                    id: bluetoothButton
+                    visible: controls.radio.writable === true && controls.radio.adapterCount > 0
+                    text: qsTr("Bluetooth")
+                    Accessible.name: qsTr("Bluetooth adapters")
+                    onSubmit: {
+                        controls.bluetoothOpen = true
+                        bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.WordWrap
+                    text: {
+                        const radio = controls.radio
+                        if (radio.status === "loading") return qsTr("Checking Bluetooth status…")
+                        if (radio.status === "unavailable") return qsTr("Bluetooth service unavailable")
+                        if (radio.status === "absent") return qsTr("No Bluetooth adapter")
+                        if (radio.status === "off") return qsTr("Bluetooth off")
+                        if (radio.count === 1) return qsTr("1 device connected")
+                        return radio.count ? qsTr("%1 devices connected").arg(radio.count)
+                            : qsTr("Bluetooth on · No connected devices")
+                    }
+                    color: theme.tokens.colors.muted
+                }
             }
-            color: theme.tokens.colors.text
+            Label {
+                visible: text.length > 0
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: {
+                    const radio = controls.radio
+                    if (!radio.count) return ""
+                    const names = radio.names.map(name => name || qsTr("Unnamed device"))
+                    const list = names.join(qsTr(", "))
+                    return radio.count > names.length ? qsTr("%1, …").arg(list) : list
+                }
+                color: theme.tokens.colors.text
+            }
         }
         ReceiptButton {
             id: clipboardButton

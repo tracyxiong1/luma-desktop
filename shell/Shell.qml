@@ -1357,6 +1357,19 @@ ApplicationWindow {
                 GradientStop { position: 1; color: "#24ffffff" }
             }
         }
+        Repeater {
+            model: shellWindow.iconStrip ? [dockApplications, trashButton] : []
+            delegate: Rectangle {
+                required property Item modelData
+                visible: dockApplications.visible && dockApplications.contentWidth > 0
+                x: Math.round(dockLayout.x + modelData.x - dockLayout.columnSpacing / 2)
+                anchors.verticalCenter: parent.verticalCenter
+                width: theme.tokens.space.hairline
+                height: shellWindow.dockMetric(42)
+                color: theme.translucentDock || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
+                Accessible.ignored: true
+            }
+        }
         GridLayout {
             id: dockLayout
             anchors.fill: parent
@@ -1388,7 +1401,7 @@ ApplicationWindow {
                     ToolArtwork {
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(51)
+                        width: shellWindow.dockMetric(46)
                         height: width
                         glyph: shellWindow.iconStrip ? "launcher" : ""
                     }

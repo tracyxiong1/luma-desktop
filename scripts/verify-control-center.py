@@ -657,14 +657,16 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
 
         grown_popup = anchored('grown', 900, 660)
 
+        group_gap = json.loads((ROOT/'ui/tokens.json').read_text())['space']['xs']
+
         def last_in_list():
             row = a11y.find('Luma_Display_4', 'radio button', focused=True)
             toggle = a11y.find('Hide output devices', 'push button')
             if not (row and toggle):
                 return None
             x, y, w, h = row['rect']
-            # The 128px scrolling list starts after the main page's 6px gap.
-            top = toggle['rect'][1] + toggle['rect'][3] + 6
+            # The output list and its toggle share the sound group's spacing.
+            top = toggle['rect'][1] + toggle['rect'][3] + group_gap
             result['expanded_focused_device'] = dict(rect=row['rect'], list_y=top, list_height=128,
                                                      popup=grown_popup, opening=opening)
             if (grown_popup['x'] <= x < x+w <= grown_popup['x']+grown_popup['width']
@@ -758,7 +760,7 @@ def main():
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    paths = [Path(__file__), *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
+    paths = [Path(__file__), ROOT/'ui/tokens.json', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
