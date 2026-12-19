@@ -97,7 +97,11 @@ def main():
         return state(desk).get('keyboard', {})
 
     def open_keyboard(desk, available=True):
-        desk.open_app('System Settings', APP_ID)
+        settings = desk.open_app('System Settings', APP_ID)
+        wait(lambda: (w := desk.window(APP_ID)) and w['id'] == settings['id'] and w['active']
+             and not w['layout_pending'] and w['id'] in desk.control.request('metrics')['presented_windows']
+             and state(desk).get('finder', {}).get('field', {}).get('enabled'),
+             'Settings is presented and ready for the search shortcut')
         desk.send('key', 'ctrl+f')
         wait(lambda: state(desk).get('finder', {}).get('field', {}).get('focused'), 'Settings finder focus')
         desk.send('type', '--clearmodifiers', '--', 'keyboard layout')
