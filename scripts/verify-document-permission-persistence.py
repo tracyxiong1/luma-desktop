@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 from control_client import ControlClient
-from document_portal_control import documents, request, sender_pid, verify_permission_store
+from document_portal_control import documents, request, sender_pid, verify_permission_store, verify_documents_worker
 from dbus_next import Message, MessageType
 from dbus_next.aio import MessageBus
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
@@ -192,7 +192,7 @@ def first_session(desk, actors, home, database, product, portal_bin, record, *, 
         batch = []
         for upgrade in (True, False):
             batch.extend(verify_failed_batch(actors, database, session, [source, deleted], new_two,
-                                             extra_b, record, upgrade=upgrade))
+                                             extra_b, record, desk.run/'portal-documents.log', upgrade=upgrade))
         expected.extend((doc, path, False, False) for doc, path in batch)
         healthy, = add(session, [deleted], a.app_id)
         wait(lambda: persisted_permissions(healthy) == {a.app_id: ['read']}, 'a fresh export after batch failure')
@@ -263,13 +263,13 @@ def failed_grant(actors, database, session, store_binary, document, app_id, perm
     source_dir.rename(saved_dir)
     try:
         source_dir.touch()
-        response = actors.call('GrantPermissions', 'ssas', [document, app_id, [permission]])
+        expect_error(FAILED, actors.call, 'GrantPermissions', 'ssas', [document, app_id, [permission]])
         replacement = wait(replaced, 'the bridge retires the worker that failed to write', 5)
     finally:
         source_dir.unlink(missing_ok=True)
         saved_dir.rename(source_dir)
     assert database.read_bytes() == old_bytes and sender_pid(session, STORE) == bridge
-    return dict(bridge=bridge, previous_worker=worker, current_worker=replacement, documents_response=response)
+    return dict(bridge=bridge, previous_worker=worker, current_worker=replacement, documents_response=FAILED)
 
 
 def verify_stock_failed_write(actors, database, session, store_binary, original, original_uri,
@@ -376,7 +376,7 @@ def verify_failed_restrictions(actors, database, session, binary, first, first_p
         record('the original mount and bridge remain live and the source file is intact')
 
 
-def verify_failed_batch(actors, database, session, paths, existing, existing_path, record, *, upgrade):
+def verify_failed_batch(actors, database, session, paths, existing, existing_path, record, log, *, upgrade):
     before, = actors.call('List', 's', [''])
     original = database.read_bytes()
     directory = database.parent
@@ -386,11 +386,16 @@ def verify_failed_batch(actors, database, session, paths, existing, existing_pat
         try:
             directory.touch()
             if upgrade:
-                actors.call('GrantPermissions', 'ssas', [existing, actors.b.app_id, ['write']])
-            ids = add(session, paths, actors.a.app_id)
+                expect_error(FAILED, actors.call, 'GrantPermissions', 'ssas', [existing, actors.b.app_id, ['write']])
+            # Clients receive an error now. Recover the actual transient IDs
+            # from the locked daemon's verbose log to probe both FUSE paths.
+            offset = log.stat().st_size
+            expect_error(FAILED, add, session, paths, actors.a.app_id)
+            ids = [line.split()[-1] for line in log.read_bytes()[offset:].decode().splitlines()
+                   if line.startswith('XDP: create_doc ')]
             assert len(set(ids)) == len(paths) and not set(ids).intersection(before)
             batch = list(zip(ids, paths, strict=True))
-            evidence = dict(returned_ids=ids, after_upgrade=upgrade)
+            evidence = dict(created_ids=ids, after_upgrade=upgrade)
             actors.result.setdefault('failed_batches', []).append(evidence)
 
             def retired():
@@ -515,6 +520,8 @@ def main():
     sources = ['scripts/run-session.py', 'scripts/portal_documents.py']
     if portal_version:
         sources.extend(('dependencies/portal/modern-source.json', 'scripts/portal_permission_bridge.py'))
+        if (product/'scripts/portal_document_receipts.py').exists():
+            sources.append('scripts/portal_document_receipts.py')
     else:
         sources.extend(('dependencies/portal/frontend-source.json',
                         'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch'))
@@ -543,7 +550,11 @@ def main():
                                extra_args=flags, launcher=launcher, session_root=product) as (_, session):
             if package:
                 proof['verify_compositor'](session, product, package)
-            exe = Path('/proc', str(session['portal_documents_pid']), 'exe').resolve(strict=True)
+            binary = portal_bin/'xdg-document-portal'
+            assert sender_pid(session, DOCUMENTS) == session['portal_documents_pid']
+            exe = (verify_documents_worker(session, binary) if portal_version and
+                   (product/'scripts/portal_document_receipts.py').exists() else
+                   Path('/proc', str(session['portal_documents_pid']), 'exe')).resolve(strict=True)
             assert exe == portal_bin/'xdg-document-portal'
             result['document_portal_sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
             with ControlClient(session['runtime']) as control:

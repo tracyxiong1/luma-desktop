@@ -1545,8 +1545,13 @@ def launch_generation(parser, args, core_recovery=None):
             if args.with_document_portal:
                 from portal_documents import DocumentMount, DocumentPortal
                 document_mount = DocumentMount(xdg_runtime, portal_prefix, bus_address, run)
+                document_binary = str(frontend_binary.with_name('xdg-document-portal'))
+                document_command = [document_binary, '--verbose']
+                if modern_portal:
+                    document_command = ['/usr/bin/python3', 'scripts/portal_document_receipts.py',
+                                        document_binary, str(runtime)]
                 portal_documents = DocumentPortal('documents',
-                    ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
+                    ['setpriv', '--pdeathsig', 'TERM', *document_command],
                     portal_env, None, launch_portal_store, children, run, owner=document_mount)
                 wait_until(portal_documents.ready, children)
             screenshot_fd = screenshot_portal.fileno()

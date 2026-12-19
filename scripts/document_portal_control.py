@@ -41,3 +41,19 @@ def verify_permission_store(session, pid, product, binary):
         children = (proc/'task'/str(pid)/'children').read_text().split()
         assert sum((Path('/proc', child, 'exe').resolve() == binary) for child in children) == 1
     return executable
+
+
+def verify_documents_worker(session, binary):
+    """Pin both the public bus endpoint and the stock FUSE worker."""
+    pid = str(session['portal_documents_pid'])
+    proc = Path('/proc', pid)
+    assert session['portal_document_state']['pid'] == int(pid)
+    assert int((proc/'stat').read_text().rsplit(') ', 1)[1].split()[1]) == session['session_pid']
+    assert (proc/'exe').resolve(strict=True) == Path('/usr/bin/python3').resolve()
+    assert (proc/'cmdline').read_bytes().split(b'\0')[1:] == [
+        b'scripts/portal_document_receipts.py', os.fsencode(binary), os.fsencode(session['runtime']), b'']
+    worker, = (proc/'task'/pid/'children').read_text().split()
+    child = Path('/proc', worker)
+    assert (child/'exe').resolve(strict=True) == binary
+    assert session['portal_document_state']['mount']['raw'] in (child/'mountinfo').read_text().splitlines()
+    return child/'exe'

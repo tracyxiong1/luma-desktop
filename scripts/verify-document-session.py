@@ -12,6 +12,8 @@ import time
 import traceback
 from control_client import ControlClient
 from portal_documents import namespace
+from document_portal_control import verify_documents_worker
+from portal_frontend import default_version
 from validation import wait
 from validation_remote import _transport
 
@@ -50,18 +52,19 @@ def main():
         reused = child_namespace == parent_namespace
         assert reused == (bool(expected_reuse) and not args.flatpak_runtime)
         binary = Path('/proc', str(session['portal_documents_pid']), 'exe')
-        if args.flatpak_runtime:
+        if args.flatpak_runtime or default_version():
             from portal_upstream_runtime import verify as verify_upstream
 
-            assert binary.resolve(strict=True) == verify_upstream()/'libexec/xdg-document-portal'
+            binary = verify_documents_worker(session, verify_upstream()/'libexec/xdg-document-portal')
+        else:
+            lock = json.loads((ROOT/'dependencies/portal/frontend-source.json').read_text())
+            assert digest(binary) == lock['binaries']['xdg-document-portal']
+        if args.flatpak_runtime:
             inside = Path('/run/user/0')
             alias = Path('/proc', str(session['session_pid']), 'root')/inside.relative_to('/')
             assert session['xdg_runtime_dir'] == str(inside) and alias.is_symlink()
             assert alias.readlink() == Path(session['runtime'])
             assert original['mount']['path'] == str(Path(session['runtime'])/'doc')
-        else:
-            lock = json.loads((ROOT/'dependencies/portal/frontend-source.json').read_text())
-            assert digest(binary) == lock['binaries']['xdg-document-portal']
         result['checks'].append(dict(name='standalone entry prepares the private namespace and the locked daemon owns a real FUSE mount',
                                      passed=True, child_mount_namespace=child_namespace, reused=reused,
                                      binary_sha256=digest(binary)))

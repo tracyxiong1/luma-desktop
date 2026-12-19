@@ -84,7 +84,13 @@ class Bridge:
             process = Path('/proc', str(reply.body[0]))
             state = (process/'stat').read_text().rsplit(') ', 1)[1].split()
             approved = (int(state[1]) == self.supervisor and
-                        (process/'exe').resolve(strict=True) == self.documents_program)
+                        (process/'exe').resolve(strict=True) == Path(sys.executable).resolve() and
+                        (process/'cwd').resolve(strict=True) == Path.cwd() and
+                        (process/'cmdline').read_bytes().split(b'\0')[1:3] ==
+                        [b'scripts/portal_document_receipts.py', os.fsencode(self.documents_program)])
+            if approved:
+                children = (process/'task'/process.name/'children').read_text().split()
+                approved = len(children) == 1 and Path('/proc', children[0], 'exe').resolve() == self.documents_program
         except (OSError, ValueError, IndexError):
             return False
         return approved and await name_owner(self.session, DOCUMENTS) == sender
