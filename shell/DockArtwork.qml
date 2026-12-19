@@ -197,35 +197,57 @@ Item {
                 p.restore()
                 break
             case "Terminal":
-                tile("#50555d","#121318")
-                rect(5,5,54,54,12,gradient("#30343d","#08080b"),"#76818d")
+                tile("#c3cbd5","#454a55")
+                // Recess the display inside a narrow brushed-metal bezel.
+                p.save()
+                p.translate(32,32)
+                p.scale(0.91,0.91)
+                p.translate(-32,-32)
+                outline()
+                const screen = gradient("#383b43","#08090d")
+                screen.addColorStop(0.52,"#17181e")
+                p.fillStyle = screen
+                p.fill()
+                p.lineWidth = 1.25
+                p.strokeStyle = gradient("#12151c","#8a94a3")
+                p.stroke()
+                p.restore()
                 line(15,18,25,27,"white",3.6)
                 line(15,36,25,27,"white",3.6)
                 line(30,37,44,37,"#f2f6ff",3)
                 break
             case "Settings":
-                tile("#edf1f5","#8b929e")
-                dot(32,33,26,"#80ffffff")
+                tile("#f2f5f9","#929aa8")
+                dot(32,33,26,"#aaffffff")
                 dot(32,32,26,gradient("#434855","#e7eef8",6,58))
-                dot(32,32,24,gradient("#eaf2ff","#737d8b",8,56))
-                dot(32,32,23,"#242a34")
+                dot(32,32,24.5,gradient("#eaf2ff","#737d8b",8,56))
+                dot(32,32,23.5,gradient("#141823","#474e59",8,56))
+                // Light stays above the wheel as each tooth turns.
                 p.save()
                 p.translate(32,32)
-                for(let i=0; i<30; ++i) {
-                    line(0,16,0,22,"#cdd2db",1.7)
-                    p.rotate(Math.PI/15)
+                for(let i=0; i<24; ++i) {
+                    line(0.6,18,0.6,23,"#121621",2.6)
+                    line(0,17,0,22,"#a6afbf",2.3)
+                    line(-0.45,17,-0.45,21.5,"#edf4ff",0.85)
+                    p.rotate(Math.PI/12)
                 }
+                p.restore()
+                dot(32,33,18.5,"#90060c19")
+                dot(32,32,18,gradient("#ffffff","#8d97a7",14,50))
+                dot(32,32,15,gradient("#111621","#424956",17,47))
+                p.save()
+                p.translate(32,32)
+                p.rotate(Math.PI/3)
                 for(let i=0; i<3; ++i) {
-                    line(1,4,1,19,"#252833",6)
-                    line(0,3,0,19,"#eff1f4",4)
+                    line(1,5,1,14,"#131723",6)
+                    line(0,5,0,16,"#c4cdd9",4.5)
+                    line(-1,6,-1,15,"#f7fbff",1.2)
                     p.rotate(Math.PI*2/3)
                 }
                 p.restore()
-                dot(32,33,14,"#35172738")
-                dot(32,32,13,gradient("#737f93","#eff6ff",19,45))
-                dot(32,32,12,gradient("#fff","#adb8c3",20,44))
-                dot(32,32,9,gradient("#363b49","#7c8794",23,41))
-                dot(32,32,7,gradient("#0c101a","#3b424c",25,39))
+                dot(32,33,10,"#78070d19")
+                dot(32,32,9.5,gradient("#ffffff","#9ba7b5",22,42))
+                dot(32,32,6,gradient("#0a0f19","#5e6876",26,38))
                 break
             case "trash":
             case "full":
