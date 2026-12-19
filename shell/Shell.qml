@@ -69,15 +69,19 @@ ApplicationWindow {
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool shortSidebar: verticalDock && height < 280
+    // Stack the two buttons in each group only if two app rows also fit:
+    // 32 margin + 24 gaps + 3×54 controls + 42 Trash + 2×54 apps + 8 gap.
+    readonly property bool pairedUtilities: verticalDock && height < dockMetric(376)
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
-    readonly property int dockUtilityRowHeight: shortSidebar ? 17 : dockMetric(25)
+    readonly property int dockUtilityRowHeight: pairedUtilities ? 24 : dockMetric(25)
     // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
     // least 24 px each for activation and the menu, plus a separate grip.
-    readonly property int dockUtilityWidth: compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
-    readonly property int dockUtilityCaption: compactBottom
+    readonly property int dockUtilityWidth: pairedUtilities ? width - 2 * dockSpacing
+        : compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
+    readonly property int dockUtilityCaption: compactBottom || pairedUtilities
         ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
         : dockMetric(theme.tokens.font.caption)
-    readonly property int dockSpacing: verticalDock ? dockMetric(shortSidebar ? 4 : 6)
+    readonly property int dockSpacing: verticalDock ? (pairedUtilities ? theme.tokens.space.xs : dockMetric(6))
         : compactBottom ? theme.tokens.space.xs : dockMetric(theme.tokens.space.section)
     readonly property bool compactSwitcher: narrowDock && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
@@ -1327,8 +1331,8 @@ ApplicationWindow {
             columns: shellWindow.verticalDock ? 1 : 5
             anchors.leftMargin: shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
-            anchors.topMargin: shellWindow.dockMetric(shellWindow.shortSidebar || shellWindow.compactSwitcher
-                ? theme.tokens.space.md : theme.tokens.space.section)
+            anchors.topMargin: shellWindow.pairedUtilities ? theme.tokens.space.sm
+                : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
             columnSpacing: shellWindow.regularBottom && !shellWindow.switcherState.active
@@ -2501,14 +2505,16 @@ ApplicationWindow {
                     }
                 }
             }
-            ColumnLayout {
+            GridLayout {
                 visible: !shellWindow.switcherState.active
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
-                Layout.preferredHeight: shellWindow.dockUtilityHeight
-                spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
+                Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
+                columns: shellWindow.pairedUtilities ? 2 : 1
+                columnSpacing: theme.tokens.space.xxs
+                rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockUtilityButton {
                     id: switchApps
                     dockKey: "apps"
@@ -2550,14 +2556,16 @@ ApplicationWindow {
                     Component.onDestruction: windowsGesture.cancel()
                 }
             }
-            ColumnLayout {
+            GridLayout {
                 visible: !shellWindow.compactSwitcher
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
-                Layout.preferredHeight: shellWindow.dockUtilityHeight
-                spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
+                Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
+                columns: shellWindow.pairedUtilities ? 2 : 1
+                columnSpacing: theme.tokens.space.xxs
+                rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockWorkspaceMenuButton {
                     id: workspaceButton
                     readonly property var entries: desktop.workspaces.entries || []

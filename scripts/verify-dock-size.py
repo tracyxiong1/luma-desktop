@@ -28,7 +28,7 @@ RECT = ('x', 'y', 'width', 'height')
 PINS = [entry+'.desktop' for entry in ('org.luma.Notes', SETTINGS, 'org.luma.Files', 'org.luma.Terminal')]
 
 
-def exercise(desk, profile, phase, record, *, position=False):
+def exercise(desk, profile, phase, record, result, *, position=False):
     def output():
         return desk.state()['outputs'][0]
 
@@ -111,8 +111,20 @@ def exercise(desk, profile, phase, record, *, position=False):
         expected = round(54*SIZES[size][1]/88)
         height = 38 if side != 'bottom' and panel['height'] < 280 else expected
         def ready():
-            ui = shell().get('switcher_ui', {})
+            snapshot = shell()
+            state = snapshot.get('state', {})
+            ui = snapshot.get('switcher_ui', {})
             button = ui.get('buttons', {}).get('launcher', {})
+            # The same square button can be reported at its old position for
+            # a frame while the Dock moves between horizontal and vertical.
+            current = next((w for w in state.get('windows', []) if w['id'] == panel['id']), {})
+            if (state.get('dock_position') != side
+                    or ui.get('dock_scroll', {}).get('vertical') != (side != 'bottom')
+                    or any(current.get(key) != panel[key] for key in RECT)):
+                result['waiting_for_dock_layout'] = dict(side=side, previous=state.get('dock_position'),
+                                                         vertical=ui.get('dock_scroll', {}).get('vertical'),
+                                                         button=button)
+                return None
             if button.get('visible') and button['width'] == expected and button['height'] == height:
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
@@ -674,7 +686,7 @@ def main():
                             if args.compact_bottom:
                                 exercise_compact_bottom(desk, record, result)
                             else:
-                                exercise(desk, profile, phase, record, position=args.position)
+                                exercise(desk, profile, phase, record, result, position=args.position)
                         finally:
                             if remote:
                                 remote.close(control)
