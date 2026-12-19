@@ -90,8 +90,14 @@ def main():
                 reply = control.request('configure_output', width=640 if scale == 2 else 1280, height=800, scale=scale)
                 assert reply['status']=='accepted', reply
                 wait(lambda: state()['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
-                wait(lambda: (shell := next(w for w in state()['windows'] if w['role']=='shell'))['buffer']['width']
-                     == round(shell['width']*scale), 'native Shell buffer scale')
+                def dock_ready():
+                    dock = next((w for w in state()['windows'] if w.get('shell_panel') == 'dock'), None)
+                    if not dock or not dock['buffer'] or dock['buffer']['width'] != round(dock['width']*scale):
+                        return False
+                    scroll = json.loads((run/'shell-state.json').read_text())['switcher_ui']['dock_scroll']
+                    return ((scroll['content_width'] > scroll['viewport_width']) == (scale == 2)
+                            and not scroll['moving'])
+                wait(dock_ready, 'Dock buffer and app viewport reflect the requested output')
                 for identity, kind in targets:
                     action = activate_window(control, run, identity, ev, overflow='drag')
                     assert action['method']=='pointer' and action['clicks']==1
