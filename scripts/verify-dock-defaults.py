@@ -107,6 +107,21 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             middle = frame.crop((0, frame.height//4, frame.width, 3*frame.height//4))
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
         record('three installed pins on the first desktop, no application windows')
+        if not installed:
+            first, second = (row['geometry'] for row in buttons[:2])
+            boundary = (first['x'] + first['width'] + second['x']) / 2
+            desk.send('mousemove', round((dock['x'] + boundary)*scale),
+                      round((dock['y'] + dock['height']/2)*scale))
+
+            def shared_peak():
+                left, right, last = ui()['dock_buttons']
+                return (min(left['icon_scale'], right['icon_scale']) > 1.18
+                        and abs(left['icon_scale'] - right['icon_scale']) < 0.02
+                        and last['icon_scale'] == 1)
+
+            wait(shared_peak, 'Files and Terminal share magnification at the midpoint')
+            snapshot(desk, base/'between-pins.png')
+            record('the pointer crosses between Files and Terminal without shrinking both')
         for key, label in [('apps', 'Switch applications'), ('windows', 'Switch windows in current application'),
                            ('desktops', 'Desktops'), ('top-menus', 'Menu bar desktops'), ('launcher', 'Applications')]:
             box = next(row['geometry'] for row in ui()['dock_controls'] if row['key'] == key)

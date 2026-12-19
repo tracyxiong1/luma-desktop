@@ -34,7 +34,7 @@ NEIGHBORS = {
 
 
 def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color,
-             live_reduced_motion, neighbors):
+             live_reduced_motion, neighbors, worktree):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -235,6 +235,27 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         assert desk.state()['outputs'][0]['work_area'] == work_area
         record('the real pointer favors its nearer neighbor while nonadjacent icons stay at their normal size',
                axis=axis, before=before, directions=changed)
+        if worktree and not vertical:
+            right = initial[near_end]['geometry']
+            boundary = (box['x'] + box['width'] + right['x']) / 2
+            move(panel['x'] - offset['x'] + boundary, hover[1])
+
+            def balanced():
+                frame = capture_frame()
+                left_pixels = color_pixels(frame, COLOR)
+                right_pixels = color_pixels(frame, NEIGHBORS[near_end])
+                if not left_pixels or not right_pixels:
+                    return None
+                widths = [p[2]-p[0] for p in (left_pixels, right_pixels)]
+                if min(widths) < 55*scale or abs(widths[0]-widths[1]) > 2:
+                    return None
+                assert left_pixels[2] < right_pixels[0], (left_pixels, right_pixels)
+                frame.save(desk.run/'between-icons.png')
+                return widths
+
+            widths = wait(balanced, 'adjacent icons share magnification inside the gutter')
+            assert rows()[near_end]['geometry'] == right and entry()['geometry'] == box
+            record('icons stay apart and share the peak across the gap', widths=widths)
         move(*outside)
         wait(neighbors_at_rest, 'the adjacent icons settle after pointer exit')
 
@@ -407,7 +428,7 @@ def main():
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                              record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
                              compact=args.compact, focus_color=focus_color, live_reduced_motion=args.live_reduced_motion,
-                             neighbors=args.neighbors)
+                             neighbors=args.neighbors, worktree=not bundle)
                 finally:
                     if remote:
                         remote.close(control)

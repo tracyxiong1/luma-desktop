@@ -3113,18 +3113,29 @@ ApplicationWindow {
                             readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
                             readonly property bool canMagnify: dockIconHover.hovered
                                 && applicationButton.showPointerFeedback && !applicationButton.down
+                            readonly property real pointerX: x + applicationButton.x + dockIconHover.point.position.x
                             readonly property real hoverFraction: Math.min(1, Math.max(0,
                                 shellWindow.dockAxis(dockIconHover.point.position)
                                     / Math.max(1, shellWindow.dockExtent(applicationButton))))
                             readonly property real magnificationWeight: {
                                 const anchor = dockApplications.magnificationAnchor
                                 if (!anchor?.canMagnify || !applicationButton.showPointerFeedback) return 0
+                                if (shellWindow.iconStrip) {
+                                    if (applicationInfo.recent !== anchor.applicationInfo.recent) return 0
+                                    // Use stationary cell centers, including the gap. Both icons
+                                    // reach the same height where the pointer changes owners.
+                                    const pitch = anchor.width + apps.spacing
+                                    const distance = Math.abs(x + width / 2 - anchor.pointerX) / pitch
+                                    if (distance >= 1.5) return 0
+                                    const t = Math.max(0, distance - 0.04) / 1.46
+                                    return (1 - t*t) * (1 - t*t)
+                                }
                                 if (anchor === applicationEntry) return 1
                                 if (compactRow || applicationInfo.recent !== anchor.applicationInfo.recent
                                         || Math.abs(index - anchor.index) !== 1) return 0
                                 const towardEnd = shellWindow.dockAxis(applicationEntry) > shellWindow.dockAxis(anchor)
                                 const fraction = towardEnd ? anchor.hoverFraction : 1 - anchor.hoverFraction
-                                return shellWindow.iconStrip ? 0.24 + 0.44 * fraction : 0.28 + 0.28 * fraction
+                                return 0.28 + 0.28 * fraction
                             }
                             height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
                                 ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
@@ -3196,6 +3207,8 @@ ApplicationWindow {
                                 cancelDockPress: function() { cancelActivation() }
                                 HoverHandler {
                                     id: dockIconHover
+                                    // Cover the gutter without extending the click target.
+                                    margin: shellWindow.iconStrip ? apps.spacing / 2 : 0
                                     enabled: theme.dockMagnification
                                     blocking: false
                                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
