@@ -76,6 +76,58 @@ def exercise(desk, record, menu_bar=False):
         button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
         assert button['visible']
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        star = shell()['top_panel']['system_button']
+        assert star['visible']
+        def system_ready(action):
+            state = shell()
+            ui = state['switcher_ui']
+            return (ui['catalog_popup_native_focused'] and ui['catalog_actions']['result_focused']
+                    and ui['catalog_actions']['result_desktop_id'] == action)
+        desk.click(bar, star)
+        wait(lambda: system_ready('system:desktop.show'), 'Luma menu focuses Show Desktop')
+        def painted():
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            if not box or box['width'] != 276 or box['height'] < 76:
+                return None
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if min(frame.getpixel((box['x']+220, box['y']+54))[:3]) > 140:
+                frame.save(run/'system-menu.png')
+                return box
+        popup = wait(painted, 'system actions are painted beneath the Luma button')
+        assert popup['x'] <= star['x'] and popup['y'] == 28
+        def quiet_choices():
+            return [row['system_action'] for row in shell()['filtered_catalog']
+                    if row.get('system_action', '').startswith('system:dnd.')]
+        assert quiet_choices() == ['system:dnd.on']
+        desk.send('mousemove', popup['x']+100, popup['y']+22, 'click', 1)
+        wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+             'Luma menu shows the desktop')
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
+        desk.send('key', 'Left')
+        wait(lambda: shell()['top_panel']['selected_menu'] == 'system', 'arrow keys reach Luma')
+        desk.send('key', 'Down')
+        wait(lambda: system_ready('system:desktop.restore'), 'Luma menu offers Restore Windows')
+        desk.send('key', 'Return')
+        wait(lambda: not desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
+             'Luma menu restores windows')
+        record('the Luma menu shows and restores the desktop by pointer and keyboard')
+        for action in ('system:dnd.on', 'system:dnd.off'):
+            desk.click(bar, star)
+            wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused']
+                 and quiet_choices() == [action], 'Luma offers only the applicable quiet action')
+            rows = shell()['filtered_catalog']
+            index = next(i for i, row in enumerate(rows) if row['system_action'] == action)
+            desk.send('key', 'Home', *(['Down'] * index))
+            wait(lambda: system_ready(action), 'keyboard reaches the quiet action')
+            desk.send('key', 'Return')
+            def applied():
+                last = shell()['system_actions']['last'] or {}
+                return (last.get('notification_status') == 'applied'
+                        and last['action'] == dict(type='notification_quiet', enabled=action.endswith('.on'))
+                        and not shell()['catalog_popup_visible'])
+            wait(applied, 'quiet action applies and dismisses its own menu')
+        record('the Luma menu turns Do Not Disturb on and back off')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
         desk.send('key', 'Right', 'Right')

@@ -649,7 +649,8 @@ ApplicationWindow {
     onSwitcherStateChanged: {
         if (switcherState.active) launcherPopup?.close()
     }
-    readonly property Popup launcherPopup: topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
+    readonly property Popup launcherPopup: topPanel.systemPopup?.visible ? topPanel.systemPopup
+        : topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
 
@@ -1552,14 +1553,16 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    readonly property bool fromPanel: topPanel.searchPopup === applicationDirectory
-                    parent: fromPanel ? topPanel.searchAnchor : launcherButton
+                    readonly property bool systemMenu: topPanel.systemPopup === applicationDirectory
+                    readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
+                    parent: systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
-                    width: shellWindow.launcherPopupWidth
-                    height: shellWindow.launcherPopupHeight
+                    width: systemMenu ? Math.min(276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
+                    height: systemMenu ? Math.min(shellWindow.launcherPopupHeight,
+                        12 + Math.max(1, applicationList.count) * 32 + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
-                    readonly property point parentPosition: fromPanel
+                    readonly property point parentPosition: systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
@@ -1589,11 +1592,11 @@ ApplicationWindow {
                     readonly property bool shortSystemResults: veryShortLayout && searchMode === "system" && !automationMode
                     readonly property bool denseSearchResults: shortAppResults || shortFileResults
                     readonly property bool shortPlanLayout: automationMode && height < 360
-                    readonly property bool compactResultRows: shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
+                    readonly property bool compactResultRows: systemMenu || shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
                     readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
                     readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
-                    padding: theme.tokens.space.section
-                    topPadding: shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
+                    padding: systemMenu ? 6 : theme.tokens.space.section
+                    topPadding: systemMenu ? padding : shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
                     focus: true
@@ -1808,10 +1811,11 @@ ApplicationWindow {
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         // Each surface owns its text field, but the directory is shared.
-                        desktop.directory.search(applicationSearch.text)
+                        desktop.directory.search(systemMenu ? ">" : applicationSearch.text, systemMenu)
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
-                        applicationSearch.forceActiveFocus()
+                        if (systemMenu) applicationList.focusResult(0)
+                        else applicationSearch.forceActiveFocus()
                         Qt.callLater(applicationDirectory.identifyLauncher)
                         if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
@@ -1835,6 +1839,7 @@ ApplicationWindow {
                             applicationDirectory.pendingAction = ""
                             applicationDirectory.actionError = accepted ? "" :
                                 (desktop.directory.systemFeedback || applicationDirectory.failureMessage())
+                            if (accepted && applicationDirectory.systemMenu) applicationDirectory.close()
                         }
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return
@@ -1851,6 +1856,7 @@ ApplicationWindow {
                         rowSpacing: applicationDirectory.compactResultRows ? theme.tokens.space.xxs
                             : applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
                         GridLayout {
+                            visible: !applicationDirectory.systemMenu
                             Layout.row: 0
                             Layout.columnSpan: 2
                             Layout.fillWidth: true
@@ -2205,7 +2211,7 @@ ApplicationWindow {
                             Layout.preferredHeight: applicationDirectory.shortPlanLayout ? contentHeight : -1
                             model: desktop.directory.model
                             clip: true
-                            spacing: theme.tokens.space.xs
+                            spacing: applicationDirectory.systemMenu ? 0 : theme.tokens.space.xs
                             currentIndex: -1
                             onCurrentIndexChanged: applicationDirectory.unavailableTarget = ""
                             onCountChanged: {
@@ -2218,7 +2224,8 @@ ApplicationWindow {
                             }
                             keyNavigationEnabled: false
                             Accessible.role: Accessible.List
-                            Accessible.name: desktop.directory.contentSearch ? "Document text results"
+                            Accessible.name: applicationDirectory.systemMenu ? qsTr("Desktop Actions")
+                                : desktop.directory.contentSearch ? "Document text results"
                                 : desktop.directory.fileMode ? "Filename results"
                                 : applicationDirectory.showingActions
                                 ? (desktop.directory.actionAppName ? qsTr("Actions for %1").arg(desktop.directory.actionAppName)
@@ -2255,6 +2262,7 @@ ApplicationWindow {
                                 if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                             }
                             function previousResult() {
+                                if (applicationDirectory.systemMenu && currentIndex <= 0) return focusResult(count - 1)
                                 if (currentIndex <= 0) {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
@@ -2287,11 +2295,13 @@ ApplicationWindow {
                                 } else event.accepted = false
                             }
                             Keys.onTabPressed: {
+                                if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count)
                                 if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                 else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                 else directoryClose.forceActiveFocus()
                             }
                             Keys.onBacktabPressed: {
+                                if (applicationDirectory.systemMenu) return applicationList.previousResult()
                                 if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                 else applicationSearch.forceActiveFocus()
                             }
@@ -2313,7 +2323,7 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
-                                height: applicationDirectory.compactResultRows ? implicitHeight
+                                height: applicationDirectory.systemMenu ? 32 : applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
                                     : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
                                     ? applicationList.appRowHeight : 62
@@ -2324,7 +2334,7 @@ ApplicationWindow {
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
-                                Accessible.role: Accessible.ListItem
+                                Accessible.role: applicationDirectory.systemMenu ? Accessible.MenuItem : Accessible.ListItem
                                 Accessible.name: fileResult && detailText ? catalogInfo.name + ", in " + detailText : catalogInfo.name
                                 Accessible.description: fileResult ? "Open With" : actionDescription
                                 Accessible.focusable: enabled
@@ -2423,20 +2433,29 @@ ApplicationWindow {
                                     } else event.accepted = false
                                 }
                                 Keys.onTabPressed: {
+                                    if (applicationDirectory.systemMenu) return applicationList.focusResult((applicationList.currentIndex + 1) % applicationList.count)
                                     if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
                                     else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                     else directoryClose.forceActiveFocus()
                                 }
                                 Keys.onBacktabPressed: {
+                                    if (applicationDirectory.systemMenu) return applicationList.previousResult()
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
                                 }
+                                onHoveredChanged: {
+                                    if (hovered && applicationDirectory.systemMenu && applicationDirectory.opened
+                                            && !applicationDirectory.pendingAction.length)
+                                        applicationList.focusResult(index)
+                                }
+                                readonly property bool menuHighlight: applicationDirectory.systemMenu && activeFocus
                                 background: Rectangle {
-                                    radius: 10
-                                    color: applicationResult.highlighted ? theme.tokens.colors.selection
+                                    radius: applicationDirectory.systemMenu ? 7 : 10
+                                    color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
+                                        ? theme.tokens.colors.accent : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
-                                    border.width: applicationResult.activeFocus ? (theme.highContrast ? 2 : 1)
+                                    border.width: applicationResult.activeFocus && !applicationDirectory.systemMenu ? (theme.highContrast ? 2 : 1)
                                         : theme.highContrast ? 1 : 0
                                     border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
@@ -2465,7 +2484,8 @@ ApplicationWindow {
                                         elide: Text.ElideRight
                                         wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                         maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
-                                        color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                                        color: applicationResult.menuHighlight ? theme.tokens.colors.onAccent
+                                            : applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         TextMetrics {
                                             id: naturalTitle
                                             font.family: resultTitle.font.family
@@ -2500,8 +2520,8 @@ ApplicationWindow {
                                     Label {
                                         id: resultAction
                                         text: applicationResult.actionText
-                                        visible: !applicationDirectory.wideSearch || text !== "Open"
-                                            || applicationResult.highlighted || applicationResult.hovered
+                                        visible: !applicationDirectory.systemMenu && (!applicationDirectory.wideSearch || text !== "Open"
+                                            || applicationResult.highlighted || applicationResult.hovered)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
                                         Layout.rowSpan: applicationResult.actionOnDetailLine ? 1 : 2
@@ -2522,6 +2542,7 @@ ApplicationWindow {
                             }
                         }
                         RowLayout {
+                            visible: !applicationDirectory.systemMenu || applicationDirectory.actionError.length > 0
                             Layout.row: 4
                             Layout.columnSpan: applicationDirectory.shortPlanLayout && planControls.visible ? 1 : 2
                             Layout.fillWidth: true

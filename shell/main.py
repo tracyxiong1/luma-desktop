@@ -240,6 +240,7 @@ class ApplicationDirectory(QObject):
         self.entries, self.launches = [], []
         self.recent_closed_apps = []
         self.query = self.error = ''
+        self.system_menu = False
         self.action_desktop_id = ''
         self.popup_visible = False
         self.assistant_draft = None
@@ -438,7 +439,9 @@ class ApplicationDirectory(QObject):
                 self.socket.abort()
 
     @Slot(str)
-    def search(self, query):
+    @Slot(str, bool)
+    def search(self, query, system_menu=False):
+        self.system_menu = system_menu
         self.query = query
         if self.automationMode:
             self.parent()._automation.edit(query.lstrip()[2:].strip())
@@ -477,7 +480,9 @@ class ApplicationDirectory(QObject):
                 first = query.partition(' ')[0]
                 explicit_undo = 'undo'.startswith(first) or '撤销'.startswith(first)
                 entries = ranked_entries([choice.row(state['revision']) for choice in desktop.system_choices()
-                                          if choice.key != UNDO or explicit_undo], query)
+                                          if (choice.key != UNDO or explicit_undo)
+                                          and not (self.system_menu and choice.quiet is not None
+                                                   and choice.quiet == desktop.notifications.doNotDisturb)], query)
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
