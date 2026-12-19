@@ -28,6 +28,7 @@ def exercise(desk, home, record, screenshot):
     directory.mkdir()
     folder, alpha, beta, gamma = 'Project Files', 'Alpha notes.txt', 'Beta artwork.png', 'Gamma brief.pdf'
     (directory/folder).mkdir()
+    (directory/'.hidden.txt').write_text('hidden')
     for name, size, seconds in ((alpha, 10, 300), (beta, 3, 200), (gamma, 32, 100)):
         path = directory/name
         path.write_bytes(b'x'*size)
@@ -106,15 +107,15 @@ def exercise(desk, home, record, screenshot):
     select_column(1)
     largest = ready(1, True, (folder, gamma, alpha, beta))
     assert selected(largest) == [beta] and reader(largest) == reader(by_size) and column(1)['mark'] == '↓'
-    if screenshot:
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-sort-columns.png',
-                desk.session['host_window'])
     record('Size sorts the real listing and toggles direction without restarting its watcher or changing the selection')
 
     actor = Accessibility(desk.session, desk.run)
     try:
         wait(lambda: actor.request('retarget', pid=desk.window(FILES)['pid']), 'the original Files AT-SPI application')
         assert actor.node('Sort by Size')['description'] == 'Sorted descending'
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-sort-columns.png',
+                    desk.session['host_window'])
         target = actor.node('Sort by Modified')
         assert actor.request('focus', path=target['path'])
         wait(lambda: column(2)['geometry']['focused'], 'AT-SPI focuses the real Modified button')
@@ -157,21 +158,34 @@ def exercise(desk, home, record, screenshot):
     assert selected(ready(0, False, name_order)) == [beta]
     record('the narrower list uses the existing sort picker and keeps the selected file')
 
+    click(view()['hidden'])
+    wait(lambda: (snap := state())['hidden'] and not snap['busy']
+         and any(row['name'] == '.hidden.txt' for row in snap['rows']), 'show hidden file')
+    key('ctrl+h')
+    assert not ready(0, False, name_order)['hidden']
+    click(view()['descending'])
+    assert selected(ready(0, True, (folder, gamma, beta, alpha))) == [beta]
+    record('the eye button reveals a hidden file, Ctrl+H hides it and the direction button reverses names')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--screenshot', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'), required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    source.add_argument('--worktree', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='files-sort-columns-run-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
-    product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', Path(__file__))
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
-                          'payload_sha256': bundle['payload']['sha256']},
+                          'payload_sha256': bundle['payload']['sha256']} if bundle else None,
                   sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -182,7 +196,7 @@ def main():
         with launch(run, home, profile, remote=args.remote_input, demo=False, extra_args=('--profile', 'release'),
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session), ControlClient(session['runtime']) as control:
             assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
-                product/'target'/bundle['profile']/'luma-compositor')
+                product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot)

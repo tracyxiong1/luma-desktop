@@ -391,6 +391,42 @@ ApplicationWindow {
                         else p.stroke()
                     }
                     switch (symbol) {
+                    case "back":
+                        line(13, 4, 7, 10, 13, 16)
+                        break
+                    case "forward":
+                        line(7, 4, 13, 10, 7, 16)
+                        break
+                    case "parent":
+                        line(4, 10, 10, 4, 16, 10)
+                        line(10, 4, 10, 17)
+                        break
+                    case "refresh":
+                        p.beginPath()
+                        p.arc(10, 10, 6.5, -0.3, Math.PI * 1.75)
+                        p.stroke()
+                        line(14.6, 1.8, 14.6, 5.4, 11, 5.4)
+                        break
+                    case "ascending":
+                    case "descending":
+                        for (let i = 0; i < 3; ++i) {
+                            const y = 5 + 5 * i
+                            line(2, y, symbol === "ascending" ? 5 + i * 3 : 11 - i * 3, y)
+                        }
+                        line(15, 4, 15, 16)
+                        if (symbol === "ascending") line(12, 7, 15, 4, 18, 7)
+                        else line(12, 13, 15, 16, 18, 13)
+                        break
+                    case "visible":
+                    case "hidden":
+                        p.beginPath()
+                        p.moveTo(1, 10)
+                        p.bezierCurveTo(6, 2, 14, 2, 19, 10)
+                        p.bezierCurveTo(14, 18, 6, 18, 1, 10)
+                        p.stroke()
+                        circle(10, 10, 2.6, false)
+                        if (symbol === "hidden") line(3, 3, 17, 17)
+                        break
                     case "window":
                         p.strokeRect(2, 3, 16, 14)
                         line(2, 7, 18, 7)
@@ -446,7 +482,51 @@ ApplicationWindow {
             }
         }
     }
-    component HistoryButton: ToolButton {
+    component ToolbarPicker: ComboBox {
+        id: picker
+        implicitHeight: 28
+        implicitWidth: 100
+        hoverEnabled: true
+        leftPadding: 9
+        rightPadding: 24
+        ToolTip.visible: hovered && !down
+        ToolTip.delay: 500
+        ToolTip.text: Accessible.name
+        background: Rectangle {
+            radius: 8
+            color: picker.down ? theme.tokens.colors.sidebar
+                : picker.hovered ? theme.tokens.colors.surface : theme.tokens.colors.panel
+            border.width: picker.visualFocus ? 2 : theme.highContrast ? 1 : 0
+            border.color: picker.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Label {
+            text: picker.displayText
+            color: picker.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        indicator: Item {
+            x: picker.width - width - 8
+            y: (picker.height - height) / 2
+            width: 10
+            height: 12
+            Repeater {
+                model: 4
+                Rectangle {
+                    required property int index
+                    x: index % 2 ? 4 : 0
+                    y: index < 2 ? 2 : 9
+                    width: 6
+                    height: 1.5
+                    radius: 0.75
+                    rotation: index === 0 || index === 3 ? -40 : 40
+                    color: theme.tokens.colors.muted
+                }
+            }
+        }
+    }
+    component HistoryButton: ToolbarSymbol {
+        glyph: backwards ? "back" : "forward"
         id: button
         required property bool backwards
         property string pressRevision: ""
@@ -4483,10 +4563,27 @@ ApplicationWindow {
                 spacing: root.shortBrowser ? 2 : 4
                 HistoryButton { id: back; backwards: true }
                 HistoryButton { id: forward; backwards: false }
-                ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
+                ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
+                    // Keep the root and final folder readable. Editing always uses the full path.
+                    readonly property bool abbreviate: !activeFocus && !edited && !selectedText.length
+                        && contentWidth > width - leftPadding - rightPadding
+                    color: abbreviate ? "transparent" : theme.tokens.colors.text
+                    Label {
+                        visible: address.abbreviate
+                        anchors.fill: parent
+                        anchors.leftMargin: address.leftPadding
+                        anchors.rightMargin: address.rightPadding
+                        text: address.text
+                        textFormat: Text.PlainText
+                        elide: Text.ElideMiddle
+                        verticalAlignment: Text.AlignVCenter
+                        font: address.font
+                        color: theme.tokens.colors.text
+                        Accessible.ignored: true
+                    }
                     leftPadding: 10
                     rightPadding: 10
                     background: Rectangle {
@@ -4501,7 +4598,8 @@ ApplicationWindow {
                     onSubmitted: listing.forceActiveFocus()
                     Keys.onEscapePressed: { browser.cancelAddress(); address.resetDraft(); listing.forceActiveFocus(); }
                 }
-                ToolButton {
+                ToolbarSymbol {
+                    glyph: "refresh"
                     id: refresh
                     visible: !root.shortBrowser
                     text: "↻"
@@ -5711,7 +5809,7 @@ ApplicationWindow {
                                 ? placesDrop.mode : ""
                             readonly property bool readOnlyLocation: modelData.available && modelData.read_only
                             width: ListView.view.width
-                            text: modelData.label + (readOnlyLocation ? " ⌑" : "")
+                            text: modelData.label
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
                             Accessible.name: modelData.label + (!modelData.available ? ", unavailable location"
@@ -5751,6 +5849,24 @@ ApplicationWindow {
                                     anchors.verticalCenter: parent.verticalCenter
                                     location: placeRow.modelData.label
                                     ink: placeRow.enabled ? theme.tokens.colors.accent : theme.tokens.colors.disabled
+                                }
+                                rightPadding: placeRow.readOnlyLocation ? 18 : 0
+                                Item {
+                                    visible: placeRow.readOnlyLocation && !placeRow.dropMode.length
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 14
+                                    height: 14
+                                    Accessible.ignored: true
+                                    Rectangle {
+                                        x: 4; y: 1; width: 6; height: 9; radius: 3
+                                        color: "transparent"
+                                        border.color: theme.tokens.colors.muted
+                                    }
+                                    Rectangle {
+                                        x: 2; y: 6; width: 10; height: 7; radius: 2
+                                        color: theme.tokens.colors.muted
+                                    }
                                 }
                                 text: placeRow.text
                                 textFormat: Text.PlainText
@@ -5794,13 +5910,29 @@ ApplicationWindow {
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + 460
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent
-                    Label { text: "Sort"; color: theme.tokens.colors.muted }
-                    ComboBox { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
-                    ToolButton { id: descending; text: "↓"; checkable: true; checked: browser.descending; Accessible.name: "Descending order"; onClicked: browser.setDescending(checked) }
+                    ToolbarPicker { id: sort; model: ["Name", "Size", "Modified", "Kind"]; currentIndex: browser.sortIndex; Accessible.name: "Sort files"; onActivated: browser.setSort(currentIndex) }
+                    ToolbarSymbol {
+                        id: descending
+                        glyph: checked ? "descending" : "ascending"
+                        checkable: true
+                        checked: browser.descending
+                        Accessible.name: qsTr("Descending order")
+                        ToolTip.text: checked ? qsTr("Sort ascending") : qsTr("Sort descending")
+                        onClicked: browser.setDescending(checked)
+                    }
                     Item { Layout.fillWidth: true }
-                    CheckBox { id: hidden; text: "Hidden files"; checked: browser.showHidden; onToggled: browser.setHidden(checked) }
-                    ComboBox {
+                    ToolbarSymbol {
+                        id: hidden
+                        glyph: checked ? "visible" : "hidden"
+                        checkable: true
+                        checked: browser.showHidden
+                        text: qsTr("Hidden files")
+                        ToolTip.text: checked ? qsTr("Hide hidden files (Ctrl+H)") : qsTr("Show hidden files (Ctrl+H)")
+                        onToggled: browser.setHidden(checked)
+                    }
+                    ToolbarPicker {
                         id: iconSizeControl
+                        implicitWidth: 136
                         visible: listing.iconView && !root.compactWidth
                         enabled: root.canChangeView
                         Accessible.name: qsTr("Icon size")
