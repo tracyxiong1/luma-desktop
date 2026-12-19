@@ -257,7 +257,126 @@ ApplicationWindow {
         onTriggered: { root.discardAction = "discard-pending"; discardDialog.open() }
     }
 
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme }
+    component NoteTool: ToolButton {
+        required property string symbol
+        width: 32
+        height: 30
+        hoverEnabled: true
+        Accessible.name: text
+        ToolTip.text: text
+        ToolTip.visible: hovered
+        ToolTip.delay: 500
+        background: Rectangle {
+            radius: 15
+            color: parent.down ? theme.tokens.colors.selection
+                : parent.hovered ? theme.tokens.colors.surface : "transparent"
+            border.width: parent.visualFocus ? 2 : theme.highContrast ? 1 : 0
+            border.color: parent.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+        }
+        contentItem: Item {
+            Canvas {
+                anchors.centerIn: parent
+                width: 20; height: 20
+                property color ink: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                onInkChanged: requestPaint()
+                onPaint: {
+                    const c = getContext("2d")
+                    c.reset()
+                    c.strokeStyle = ink
+                    c.lineWidth = 1.55
+                    c.lineCap = "round"
+                    c.lineJoin = "round"
+                    c.beginPath()
+                    if (symbol === "find") {
+                        c.arc(8.5,8.5,5.8,0,2*Math.PI)
+                        c.moveTo(13,13); c.lineTo(17.5,17.5)
+                    } else if (symbol === "open") {
+                        c.roundedRect(2,6,16,11,2,2)
+                        c.moveTo(2,9); c.lineTo(2,5); c.quadraticCurveTo(2,3,4,3)
+                        c.lineTo(8,3); c.lineTo(11,6)
+                    } else if (symbol === "new") {
+                        c.moveTo(10,4); c.lineTo(5,4); c.quadraticCurveTo(2,4,2,7)
+                        c.lineTo(2,15); c.quadraticCurveTo(2,18,5,18)
+                        c.lineTo(13,18); c.quadraticCurveTo(16,18,16,15); c.lineTo(16,10)
+                        c.moveTo(7,13); c.lineTo(8,10); c.lineTo(16,2); c.lineTo(18,4)
+                        c.lineTo(10,12); c.closePath()
+                    } else if (symbol === "window") {
+                        c.roundedRect(2,3,16,14,2,2)
+                        c.moveTo(2,7); c.lineTo(18,7)
+                        c.moveTo(10,10); c.lineTo(10,14); c.moveTo(8,12); c.lineTo(12,12)
+                    } else {
+                        c.moveTo(10,2); c.lineTo(10,12)
+                        c.moveTo(6,8); c.lineTo(10,12); c.lineTo(14,8)
+                        c.moveTo(3,11); c.lineTo(3,15); c.quadraticCurveTo(3,17,5,17)
+                        c.lineTo(15,17); c.quadraticCurveTo(17,17,17,15); c.lineTo(17,11)
+                        if (symbol === "copy") {
+                            c.moveTo(16,1); c.lineTo(16,5); c.moveTo(14,3); c.lineTo(18,3)
+                        }
+                    }
+                    c.stroke()
+                }
+            }
+        }
+    }
+
+    component ToolGroup: Rectangle {
+        default property alias buttons: groupRow.data
+        width: groupRow.width + 4
+        height: 32
+        radius: 16
+        readonly property color surface: theme.tokens.colors.surface
+        color: Qt.rgba(surface.r, surface.g, surface.b, theme.highContrast ? 1 : 0.56)
+        border.width: 1
+        border.color: theme.highContrast ? theme.tokens.colors.border : "#35ffffff"
+        Row {
+            id: groupRow
+            anchors.centerIn: parent
+        }
+    }
+
+    header: Luma.WindowTitleBar {
+        id: chrome
+        targetWindow: root
+        appearance: theme
+        readonly property bool integrated: root.documentMode && !root.compact
+        displayCaption: integrated ? "" : caption
+        dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner
+        Label {
+            visible: chrome.integrated
+            x: chrome.dragStart + 4
+            width: Math.max(0, chrome.dragEnd - x)
+            anchors.verticalCenter: parent.verticalCenter
+            text: visible ? noteDocument.name + (noteDocument.dirty ? " •" : "") : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideMiddle
+            font.pixelSize: theme.tokens.font.body
+            font.weight: Font.DemiBold
+            color: theme.tokens.colors.text
+        }
+        Row {
+            id: tools
+            visible: chrome.integrated
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 7
+            ToolGroup {
+                visible: root.canEditDocument
+                NoteTool { symbol: "new"; action: newNote }
+                NoteTool { symbol: "open"; action: openNote }
+                NoteTool { symbol: "save"; action: saveNoteAction }
+                NoteTool { id: saveAsNote; symbol: "copy"; action: saveNoteAs }
+            }
+            ToolGroup {
+                visible: notesWindows !== null
+                NoteTool { id: newNoteWindow; symbol: "window"; action: createWindow }
+            }
+            ToolGroup {
+                visible: root.canEditDocument
+                NoteTool { symbol: "find"; action: findInNote }
+            }
+        }
+    }
     onFrameSwapped: {
         if (probe.diagnostics) {
             const state = {chrome: chrome.diagnostics(), resizeFrame: chrome.resizeFrame.diagnostics()}
@@ -306,9 +425,11 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.bodyInset
+        anchors.margins: chrome.integrated ? 1 : root.bodyInset
         spacing: root.compact ? theme.tokens.space.sm : theme.tokens.space.xl
+        // Keep auxiliary rows clear of the frame while the editor fills the body.
         RowLayout {
+            visible: !chrome.integrated && !root.findOpen
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
@@ -317,11 +438,6 @@ ApplicationWindow {
                 elide: Text.ElideMiddle
                 font.pixelSize: root.compact ? theme.tokens.font.subtitle : theme.tokens.font.hero
                 color: theme.tokens.colors.text
-            }
-            Button {
-                id: newNoteWindow
-                visible: notesWindows !== null && !root.compact
-                action: createWindow
             }
             ToolButton {
                 id: compactFind
@@ -359,26 +475,23 @@ ApplicationWindow {
             }
         }
         Label { visible: !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
-        RowLayout {
-            visible: root.canEditDocument && !root.compact
-            Button { action: newNote }
-            Button { action: openNote }
-            Button { action: saveNoteAction }
-            Button { id: saveAsNote; action: saveNoteAs }
-            Button { action: findInNote }
-        }
         Button {
+            Layout.leftMargin: theme.tokens.space.md
             id: recoverNoteWindows
             visible: reopenWindows.enabled && !root.compact
             action: reopenWindows
         }
         RowLayout {
+            Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
+            Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
             visible: root.draftPending && !root.compact
             Button { id: recoverNote; action: recoverDraft }
             Button { action: discardDraft }
         }
         Label {
             Layout.fillWidth: true
+            Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
+            Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
             visible: text.length > 0
             text: root.documentMode ? [noteDocument.message, notesWindows.message].filter(value => value).join("\n") : ""
             textFormat: Text.PlainText
@@ -387,6 +500,8 @@ ApplicationWindow {
             Accessible.role: Accessible.AlertMessage
         }
         RowLayout {
+            Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
+            Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
             visible: root.findOpen
             Layout.fillWidth: true
             spacing: theme.tokens.space.xs
@@ -430,6 +545,8 @@ ApplicationWindow {
             }
         }
         Label {
+            Layout.leftMargin: chrome.integrated ? theme.tokens.space.md : 0
+            Layout.rightMargin: chrome.integrated ? theme.tokens.space.md : 0
             visible: root.findOpen && root.findMissing
             text: qsTr("No matches")
             color: theme.tokens.colors.muted
@@ -453,6 +570,13 @@ ApplicationWindow {
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
                 font: theme.editorFont
+                padding: chrome.integrated ? 20 : 6
+                background: Rectangle {
+                    color: theme.tokens.colors.surface
+                    radius: root.visibility === Window.Windowed ? theme.tokens.radius.large : 0
+                    topLeftRadius: 0
+                    topRightRadius: 0
+                }
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 persistentSelection: root.documentMode

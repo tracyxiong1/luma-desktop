@@ -74,18 +74,19 @@ def exercise(desk, note, record, *, bottom_dock):
     assert note.read_bytes() == original
     record('no-match feedback and Escape leave document bytes, dirty state and private diagnostics intact')
 
-    subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320','240'],
+    height = 240
+    subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320',str(height)],
                    env=desk.env, check=True, timeout=5)
     def resized():
         output = desk.state()['outputs'][0]
         current = desk.window(NOTES['APP'])
-        if ((output['width'], output['height']) != (320, 240) or not current
+        if ((output['width'], output['height']) != (320, height) or not current
                 or current['id'] not in desk.control.request('metrics')['presented_windows']):
             return None
         area = output['work_area']
         if current['buffer']['width'] != current['width'] or current['buffer']['height'] != current['height']:
             return None
-        if bottom_dock:
+        if bottom_dock and height < 240:
             frame = current.get('presentation')
             if frame and current['height'] > area['height'] and 0 < frame['scale'] < 1:
                 assert abs(frame['height'] - area['height']) < .01 and frame['y'] == area['y'], frame
@@ -95,6 +96,13 @@ def exercise(desk, note, record, *, bottom_dock):
             return current
         return None
     narrow = wait(resized, 'the original editor is presented at its new output geometry')
+    if bottom_dock:
+        assert narrow['height'] == 152 and 'presentation' not in narrow
+        record('the 320 by 240 output fits the native 152-pixel editor exactly')
+        height = 228
+        subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320',str(height)],
+                       env=desk.env, check=True, timeout=5)
+        narrow = wait(resized, 'the shorter work area scales the minimum-height editor')
     activate_window_menu(desk.control, desk.run, narrow['id'], desk.send)
     button = wait(lambda: state().get('chrome', {}).get('compactFind'), 'Notes exposes Find at compact size')
     desk.click(desk.window(NOTES['APP']), button)
