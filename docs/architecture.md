@@ -59,6 +59,7 @@ flowchart TB
 | 默认 | 会话独占的 Xvfb 虚拟 X 显示器 | 隔离运行、原生输入测试和画面采样。 |
 | `--with-remote` | 同样位于私有 Xvfb，采集器只读取合成器窗口 | 从浏览器操作 Luma 桌面。 |
 | `--headless` | 无窗口 EGL 上下文中的离屏缓冲区 | 在无显示器的主机验证 Wayland 桌面、输出缩放和 Shell 恢复。[实测记录](verification/2026-12-19-headless-26df588c.md) |
+| `--headless --with-remote` | 合成器把离屏帧交给 Luma 采集程序 | 通过认证 RFB 操作桌面，服务端无需 Xvfb 和 x11vnc。[访问与恢复](verification/2026-12-19-headless-remote-681ee919.md) |
 | `--host-wayland <socket>` | 已有 Wayland 桌面中的嵌套窗口 | 直接查看桌面并接收宿主传入的触控板手势。与远程模式互斥。 |
 
 XWayland 位于应用接入侧，Xvfb 位于整个桌面的输出侧。两者可以同时存在。测试报告中的「原生输入」描述输入来源，物理显示器直出、GPU 帧时延、硬件编码和实体多屏仍需参考设备验收。
@@ -119,6 +120,8 @@ flowchart TB
     Core["Luma 合成器"] --> Host["Xvfb 宿主窗口"]
     Host --> Capture["原版 x11vnc 只读采集"]
     Capture -->|RFB 经 Unix 套接字| Gateway["Luma 网关"]
+    Core -->|离屏输出，密封内存帧| Direct["Luma 采集程序与原版 LibVNCServer"]
+    Direct -->|RFB 经 Unix 套接字| Gateway
     Gateway -->|WebSocket 画面| Viewer["浏览器查看器与 noVNC"]
     Viewer -->|键鼠、文本、尺寸请求| Gateway
     Gateway -->|校验控制租约后提交输入| Core
@@ -126,10 +129,10 @@ flowchart TB
     Video -.->|WebRTC / VP8| Viewer
 ```
 
-1. **画面**。默认链路通过 x11vnc、LibVNC 和 noVNC 传输无损 RFB 画面。网关监听本机回环地址，验证浏览器连接后才接通采集端。[采集启动](../scripts/run-session.py) · [网关](../remote/gateway.py) · [查看器](../remote/viewer.js)
+1. **画面**。默认链路通过 x11vnc 读取宿主窗口。离屏模式由合成器按需交出最终画面，包含锁屏保护。Luma 采集程序比较相邻两帧的分块，把变化区域交给 LibVNCServer。两种方式共用本机回环网关，浏览器通过认证后才能接通采集端。[帧传递](../crates/luma-compositor/src/winit/frame_export.rs) · [采集程序](../remote/headless_capture.c) · [网关](../remote/gateway.py) · [查看器](../remote/viewer.js)
 2. **输入与重连**。网关从 RFB 消息中分离键鼠事件，将输入交给合成器。断线后先释放旧连接持有的输入，再允许新连接接管。浏览器重连可以继续使用原来打开的窗口。[RFB 消息处理](../remote/rfb_capture.py) · [远程输入](../crates/luma-compositor/src/remote_seat.rs)
 3. **尺寸适配**。查看器依据视口和设备像素比请求尺寸与缩放，合成器更新逻辑输出，应用按新配置提交缓冲。查看器还要等到对应尺寸的画面到达，才能按新坐标映射指针。[查看器尺寸协调](../remote/viewer.js) · [输出配置](../crates/luma-compositor/src/winit.rs)
-4. **可选通道**。启用实时视频后可经 WebRTC 传送 VP8，保留 RFB 回退和控制连接。声音和麦克风通过会话私有 PulseAudio 设备接入。文件交换、剪贴板和音频分别启用。[视频](../remote/remote_video.py) · [音频](../scripts/remote_audio.py) · [文件交换](../scripts/remote_files.py)
+4. **可选通道**。WebRTC 视频目前依赖 X11 宿主窗口，启用后可传送 VP8，保留 RFB 回退和控制连接。声音和麦克风通过会话私有 PulseAudio 设备接入。文件交换、剪贴板和音频分别启用。[视频](../remote/remote_video.py) · [音频](../scripts/remote_audio.py) · [文件交换](../scripts/remote_files.py)
 
 ## 六、持久化与故障恢复
 
@@ -146,10 +149,11 @@ flowchart TB
 
 [releasectl.py](../scripts/releasectl.py) 从指定 Git 提交装配独立版本包。构建复用 [Cargo 缓存](../scripts/build_release_cargo.py)，装配后用 `bundle.json` 记录提交、内容摘要和可选组件。启动时选定一个版本，激活或回退对后续启动生效。
 
-| 2026-12-13 核对对象 | 实际配置 |
+| 版本 | 实际配置 |
 | --- | --- |
 | 默认体验包 `candidate-bc8400f` | 使用系统浏览器、Debian 原版 VNC 和 noVNC，Portal 沿用该包封存的历史实现。[默认版验收](verification/2026-12-10-default-stock-vnc-bc8400f.md) |
 | 开发候选包 `candidate-3e8a0d20` | 使用系统浏览器、原版 VNC 和 Portal 1.22.1，清单包含 VTE、Backports Fcitx、Orca、远程视频和屏幕共享运行时。各项能力按会话选项启用。[候选版验收](verification/2026-12-10-portal-path-hints-3e8a0d20.md) |
+| 开发候选包 `candidate-681ee919` | 新增可选离屏输出和直接采集，保留原来的 Xvfb 路径。[离屏与远程回归](verification/2026-12-19-headless-remote-681ee919.md) |
 
 新增兼容逻辑放在 Luma 自有代码中，浏览器通过标准桌面入口、Wayland 和 Portal 接入。存量依赖仍在迁移。该提交的构建锁记录 Smithay 66 个补丁、winit 4 个、smithay-client-toolkit 1 个、Qt 22 个。系统设置等应用已使用原版 Qt，Shell 仍依赖固定的 Qt 输入接口。补丁数量按构建锁统计，单个进程实际加载的组件取决于启动配置。[依赖迁移记录](research/06-upstream-dependency-migration.md) · [Rust 依赖](../Cargo.toml) · [Qt 运行时](../scripts/qt_runtime.py)
 

@@ -278,7 +278,9 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 
 从 Launcher 打开系统安装的 Google Chrome、Chromium 或 Firefox。启用门户后，可在 **System Settings → Default Applications** 选择接收网页链接的浏览器。新桌面包使用系统浏览器，旧 Chromium 兼容实验记录可供复查。[历史兼容验证](docs/verification/2026-12-04-m1-chromium-bundled-runtime.md)
 
-没有宿主显示器时，用 `scripts/run-session.sh --headless --with-demo` 启动离屏桌面。该模式不启动 Xvfb，也不提供浏览器入口。用 `python -B scripts/verify-headless.py` 验证图像、交互和分辨率切换。[无头模式验证](docs/verification/2026-12-19-headless-26df588c.md)
+没有宿主显示器时，用 `scripts/run-session.sh --headless --with-demo` 启动离屏桌面。单独使用 `--headless` 无需浏览器，也不开放远程入口。用 `python -B scripts/verify-headless.py` 验证图像、交互和分辨率切换。[无头模式验证](docs/verification/2026-12-19-headless-26df588c.md)
+
+要远程操作离屏桌面，首次在工作区执行 `scripts/bootstrap-remote.sh` 准备依赖和采集程序，再运行 `scripts/run-session.sh --headless --with-remote --with-demo`。此时合成器直接输出给 Luma 采集程序，无需 Xvfb 和 x11vnc。浏览器只在查看端使用。[远程访问、锁屏与恢复验证](docs/verification/2026-12-19-headless-remote-681ee919.md)
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 
@@ -501,7 +503,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-ime
 手动重启时，输入法两秒内没有退出，监督器会结束原输入法进程并启动替代进程。[输入法手动恢复验证](docs/verification/2026-12-02-m1-ime-restart.md)
 启用 `--with-x11-ime` 的会话在 XWayland 重建后会重新登记 XIM。重新打开 X11 应用即可继续输入，原生 Wayland 应用当前的拼音组合会保留。[XIM 自动恢复验证](docs/verification/2026-11-23-m1-xwayland-restart.md#xim-自动登记与原生预编辑)
 
-工作区的浏览器会话使用 Debian 原版 x11vnc、LibVNC 和 noVNC，输入由 Luma 处理。
+默认浏览器会话使用 Debian 原版 x11vnc、LibVNC 和 noVNC。加上 `--headless` 后，Luma 直接将离屏画面交给原版 LibVNCServer。两条路径的输入均由 Luma 处理。
 
 ```bash
 scripts/bootstrap-remote.sh
