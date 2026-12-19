@@ -47,6 +47,10 @@ Popup {
     padding: theme.tokens.space.sm
     property int layoutRevision: 0
     Component.onCompleted: bridge.registerPopup(menu)
+    // A wider output can leave the application header and its popup fixed.
+    // Revoke held actions even when none of the popup bounds changed.
+    readonly property int outputWidth: bridge.outputWidth
+    onOutputWidthChanged: layoutRevision += 1
     onParentPositionChanged: layoutChanged()
     onWidthLimitChanged: layoutChanged()
     onHeightLimitChanged: layoutChanged()
@@ -313,7 +317,14 @@ Popup {
                 text: entry.label ?? ""
                 enabled: menu.isSelectable(entry)
                 checked: entry.checked === true
-                highlighted: ListView.isCurrentItem && !heading
+                highlighted: ListView.isCurrentItem && enabled
+                readonly property color ink: highlighted ? theme.tokens.colors.onAccent
+                    : enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                background: Rectangle {
+                    radius: theme.tokens.radius.small
+                    color: !row.highlighted ? "transparent" : row.down
+                        ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                }
                 Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
                 Accessible.description: shortcut ? qsTr("Shortcut: %1").arg(shortcut) : ""
                 Accessible.role: {
@@ -351,6 +362,7 @@ Popup {
                 }
                 contentItem: RowLayout {
                     Label {
+                        color: row.ink
                         visible: row.hasIndicator
                         Layout.preferredWidth: 16
                         horizontalAlignment: Text.AlignHCenter
@@ -358,6 +370,7 @@ Popup {
                         Accessible.ignored: true
                     }
                     Label {
+                        color: row.ink
                         Layout.fillWidth: true
                         text: row.text
                         textFormat: Text.PlainText
@@ -366,6 +379,7 @@ Popup {
                         Accessible.ignored: true
                     }
                     Label {
+                        color: row.ink
                         visible: row.shortcut.length > 0
                         Layout.maximumWidth: row.width * 0.45
                         text: row.shortcut
@@ -374,7 +388,9 @@ Popup {
                         Accessible.ignored: true
                     }
                     Label {
+                        color: row.ink
                         visible: row.submenu
+                        font.pixelSize: 19
                         text: "›"
                         Accessible.ignored: true
                     }

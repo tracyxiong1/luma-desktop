@@ -122,7 +122,7 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
                 sample['revoked_key'] = held_key
         if command == '16':
             grown, wider = (sample['popup'] for sample in samples[-2:])
-            assert (wider['x'] - grown['x'], wider['width'], wider['height']) == (140, grown['width'], grown['height'])
+            assert (wider['x'] - grown['x'], wider['width'], wider['height']) == (0, grown['width'], grown['height'])
             if not desk.remote:
                 shot = desk.run/'gtk4-live-commands.png'
                 capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
@@ -133,7 +133,7 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
             desk.send('key', 'KP_Enter')
         wait(lambda: not panel()['application_menu']['opened'] and str(gtk_window()['id']) == window
              and gtk_window()['title'] == f'GTK 4 command {command}', 'the original GTK window receives the typed action')
-        record('a width-only move revokes held Return and the focused row accepts a fresh click' if command == '16'
+        record('a width-only output resize with a stationary popup revokes held Return and the focused row accepts a fresh click' if command == '16'
                else 'shrinking revokes held keypad Enter and the original command accepts fresh keypad input')
 
 

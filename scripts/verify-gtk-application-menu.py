@@ -278,6 +278,16 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
 
     open_menu()
     assert menu()['instantiated'] is True and menu()['opening'] and menu()['window'] == str(window['id'])
+    if panel()['width'] >= 720:
+        view = panel()
+        header = view['application_menu']
+        assert header['label'] == view['name'] and header['label']
+        title, box = view['application_geometry'], header['button']
+        assert box['x'] <= title['x'] < title['x'] + title['width'] <= box['x'] + box['width']
+        wait(lambda: (popup := desk.control.request('metrics').get('shell_popup_geometry'))
+             and popup['x'] == round(max(0, box['x'] + box['width'] - popup['width'])), 'popup stays within the output')
+        capture(session['display'], session['xauthority'], desk.run/'named-menu.png', session['host_window'])
+        record('the application name is the menu button and its popup stays on screen')
     record('the first keyboard open creates a native popup for the original GTK window')
     advanced()
     desk.send('key', 'Return')

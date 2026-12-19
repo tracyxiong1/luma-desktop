@@ -173,19 +173,20 @@ Window {
         return menu
     }
     function record() {
-        const app = currentApp.mapToItem(panel.contentItem, 0, 0)
+        const title = appMenuButton.namedHeader ? appMenuButton.contentItem : currentApp
+        const app = title.mapToItem(panel.contentItem, 0, 0)
         const clock = timeLabel.mapToItem(panel.contentItem, 0, 0)
         bridge.recordTopPanel({width: width, height: height, name: currentApp.text,
-            window: bridge.menuInfo.window, truncated: currentApp.truncated, clock: clockText, compact: width < 720,
+            window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
-            application_geometry: {x: app.x, width: currentApp.width},
+            application_geometry: {x: app.x, width: title.width},
             clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
             selected_menu: ["desktops", "window", "controls", "notifications", "application", "search"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
-            application_menu: {visible: appMenuButton.visible, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
+            application_menu: {visible: appMenuButton.visible, label: appMenuButton.text, instantiated: !!appMenu, opened: appMenu?.visible ?? false,
                 focused: appMenu ? bridge.windowMenuFocused(appMenu) : false,
                 opening: appMenu ? bridge.windowMenuOpening(appMenu) : "", window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu?.depth ?? 0, title: appMenu?.page.title ?? "",
@@ -367,6 +368,7 @@ Window {
         }
         Label {
             id: currentApp
+            visible: !appMenuButton.namedHeader
             Layout.fillWidth: panel.compactHeaders
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
@@ -386,7 +388,24 @@ Window {
                     Qt.callLater(panel.restoreAvailableHeader)
                 }
             }
-            text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
+            readonly property bool namedHeader: visible && panel.width >= 720
+                && !panel.bridge.tileMessage && !!panel.bridge.menuInfo.name
+            text: namedHeader ? panel.bridge.menuInfo.name : panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
+            Layout.maximumWidth: namedHeader ? Math.min(300, panel.width * 0.32) : Infinity
+            font.bold: namedHeader
+            contentItem: Text {
+                text: appMenuButton.text
+                font: appMenuButton.font
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: panel.foreground
+                verticalAlignment: Text.AlignVCenter
+            }
+            background: Rectangle {
+                radius: theme.tokens.radius.small
+                color: appMenuButton.down || appMenuButton.visualFocus || panel.appMenu?.visible
+                    ? panel.selectedTint : appMenuButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
+            }
             Accessible.name: qsTr("Application Menu")
             PopupTrigger { id: appMenuPress; bridge: panel.bridge }
             function ensurePopup() {
