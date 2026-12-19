@@ -52,10 +52,38 @@ Item {
                 p.lineWidth = weight
                 p.stroke()
             }
+            // Continuous corners flatten gradually into the straight edges.
+            function outline() {
+                p.beginPath()
+                p.moveTo(32, 2)
+                for (let i = 0; i < 4; ++i) {
+                    p.lineTo(39, 2)
+                    p.bezierCurveTo(56, 2, 62, 8, 62, 25)
+                    p.lineTo(62, 32)
+                    p.translate(32, 32)
+                    p.rotate(Math.PI / 2)
+                    p.translate(-32, -32)
+                }
+                p.closePath()
+            }
             function tile(a, b) {
-                rect(2, 4, 60, 60, 15, "#26000000")
-                rect(2, 2, 60, 60, 15, gradient(a,b), "#66ffffff")
-                rect(3, 3, 58, 58, 14, "transparent", "#22ffffff")
+                p.save()
+                p.translate(0, 1.6)
+                outline()
+                p.fillStyle = "#46061123"
+                p.fill()
+                p.restore()
+                outline()
+                p.fillStyle = gradient(a, b)
+                p.fill()
+                p.save()
+                p.clip()
+                const glow = p.createRadialGradient(23, -16, 0, 23, -16, 60)
+                glow.addColorStop(0, "#75ffffff")
+                glow.addColorStop(1, "#00ffffff")
+                p.fillStyle = glow
+                p.fillRect(0, 0, 64, 64)
+                p.restore()
             }
             switch (glyph) {
             case "launcher":
@@ -88,8 +116,7 @@ Item {
             case "desktops":
                 tile("#78d8f8", "#025add")
                 p.save()
-                p.beginPath()
-                p.roundedRect(2,2,60,60,15,15)
+                outline()
                 p.clip()
                 dot(46,18,8,"#fff1ae")
                 for (let i=0; i<3; ++i) {
@@ -115,10 +142,10 @@ Item {
                 tile("#75dcff","#0088ff")
                 p.beginPath()
                 p.moveTo(37,2)
-                p.lineTo(47,2)
-                p.quadraticCurveTo(62,2,62,17)
-                p.lineTo(62,47)
-                p.quadraticCurveTo(62,62,47,62)
+                p.lineTo(39,2)
+                p.bezierCurveTo(56,2,62,8,62,25)
+                p.lineTo(62,39)
+                p.bezierCurveTo(62,56,56,62,39,62)
                 p.lineTo(38,62)
                 p.quadraticCurveTo(33,49,35,36)
                 p.lineTo(26,36)
@@ -136,10 +163,13 @@ Item {
                 break
             case "Notes":
                 tile("#ffffff","#e6e7e9")
-                rect(2,2,60,24,14,gradient("#ffe980","#ffbd00",2,21))
-                rect(2,15,60,6,0,"#ffca19")
+                p.save()
+                outline()
+                p.clip()
+                rect(2,2,60,19,0,gradient("#ffe980","#ffbd00",2,21))
                 rect(2,21,60,7,0,"white")
                 for(let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#bbbfc1",0.9)
+                p.restore()
                 break
             case "Terminal":
                 tile("#50555d","#121318")
@@ -187,6 +217,14 @@ Item {
                     rect(34,5,14,9,2,"#c6dcfb")
                 }
                 break
+            }
+            if (glyph !== "trash" && glyph !== "full") {
+                outline()
+                const rim = gradient("#baffffff", "#62ffffff")
+                rim.addColorStop(0.46, "#28ffffff")
+                p.strokeStyle = rim
+                p.lineWidth = 1.2
+                p.stroke()
             }
         }
     }

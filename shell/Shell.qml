@@ -77,7 +77,7 @@ ApplicationWindow {
     readonly property int dockUtilityRowHeight: iconStrip ? dockUtilityHeight : pairedUtilities ? 24 : dockMetric(25)
     // At 320 px a Large Dock has 288 px for its entire grid. Reserve at
     // least 24 px each for activation and the menu, plus a separate grip.
-    readonly property int dockUtilityWidth: iconStrip ? dockMetric(92) : pairedUtilities ? width - 2 * dockSpacing
+    readonly property int dockUtilityWidth: iconStrip ? dockMetric(100) : pairedUtilities ? width - 2 * dockSpacing
         : compactBottom ? Math.min(48, dockMetric(58)) : dockMetric(58)
     readonly property int dockUtilityCaption: compactBottom || pairedUtilities
         ? Math.min(theme.tokens.font.micro, dockMetric(theme.tokens.font.caption))
@@ -950,7 +950,7 @@ ApplicationWindow {
         ToolArtwork {
             button: utility
             anchors.centerIn: parent
-            width: Math.min(parent.width, parent.height)
+            width: Math.min(parent.width, parent.height, shellWindow.dockMetric(44))
             height: width
             glyph: shellWindow.iconStrip ? utility.dockKey : ""
         }
@@ -1374,13 +1374,14 @@ ApplicationWindow {
             id: dockLayout
             anchors.fill: parent
             columns: shellWindow.verticalDock ? 1 : 5
-            anchors.leftMargin: shellWindow.dockSpacing
+            anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(10) : shellWindow.dockSpacing
             anchors.rightMargin: anchors.leftMargin
             anchors.topMargin: shellWindow.iconStrip ? shellWindow.dockMetric(10) : shellWindow.pairedUtilities ? theme.tokens.space.sm
                 : shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             rowSpacing: shellWindow.dockSpacing
-            columnSpacing: shellWindow.regularBottom && !shellWindow.switcherState.active
+            columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6)
+                : shellWindow.regularBottom && !shellWindow.switcherState.active
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
@@ -1401,7 +1402,7 @@ ApplicationWindow {
                     ToolArtwork {
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: shellWindow.dockMetric(46)
+                        width: shellWindow.dockMetric(44)
                         height: width
                         glyph: shellWindow.iconStrip ? "launcher" : ""
                     }
@@ -2599,7 +2600,7 @@ ApplicationWindow {
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: theme.tokens.space.xxs
+                columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6) : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockUtilityButton {
                     id: switchApps
@@ -2650,7 +2651,7 @@ ApplicationWindow {
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.pairedUtilities ? shellWindow.dockUtilityRowHeight : shellWindow.dockUtilityHeight
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip ? 2 : 1
-                columnSpacing: theme.tokens.space.xxs
+                columnSpacing: shellWindow.iconStrip ? shellWindow.dockMetric(6) : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockWorkspaceMenuButton {
                     id: workspaceButton
@@ -2918,7 +2919,6 @@ ApplicationWindow {
                 }
                 Grid {
                     id: apps
-                    y: shellWindow.iconStrip ? shellWindow.dockMetric(1) : 0
                     rows: shellWindow.verticalDock ? -1 : 1
                     columns: shellWindow.verticalDock ? 1 : -1
                     flow: shellWindow.verticalDock ? Grid.TopToBottom : Grid.LeftToRight
@@ -3025,7 +3025,7 @@ ApplicationWindow {
                                 readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
                                 // Keep the passive popup alive through the pointer gesture.
                                 readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded
-                                readonly property int magnificationHeadroom: shellWindow.iconStrip ? shellWindow.dockMetric(11) : theme.dockMagnification
+                                readonly property int magnificationHeadroom: shellWindow.iconStrip ? shellWindow.dockMetric(12) : theme.dockMagnification
                                     ? shellWindow.dockMetric(10) : 0
                                 readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
                                 onHoveredChanged: {

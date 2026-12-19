@@ -508,6 +508,10 @@ def exercise_compact_bottom(desk, record, result):
 
     def targets(identity):
         view = ui()
+        # The new surface buffer can arrive before the matching Shell layout.
+        area = view['dock_area']
+        if area['x'] + area['width'] > panel['width']:
+            return None
         row = pin(identity, view)
         if not row:
             return None
