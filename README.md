@@ -76,6 +76,8 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 普通和隔离应用可通过 **OpenFile** 传入文件描述符，向关联应用打开本地文件。确认期间替换文件、撤销沙箱读取授权或锁屏，会撤销本次打开。[OpenFile 验证](docs/verification/2026-11-20-m1-portal-open-file.md)
 
+底部 Dock 会随应用数量居中扩展。在常规 1280 像素宽的桌面上，已固定 Files、终端、设置时，打开 Chrome 就能直接点击第四个图标。右侧和左侧 Dock 保持原布局，底栏宽度不足时可用滚轮或滑块。[Dock 尺寸与窗口切换](docs/verification/2026-12-19-dock-11291128.md)
+
 **OpenURI** 和 **OpenFile** 都支持 `DBusActivatable=true` 的处理器。门户使用私有会话总线发送 URI，可冷启动只提供 D-Bus 服务的应用，也可复用原进程和窗口。[D-Bus 门户验证](docs/verification/2026-11-20-m1-portal-dbus-open.md)
 
 处理器冷启动期间，原调用方可用 **Request.Close** 撤销尚未交付的内容。调用方断开连接也会撤销待交付请求。[请求撤销验证](docs/verification/2026-11-20-m1-portal-open-cancellation.md)
