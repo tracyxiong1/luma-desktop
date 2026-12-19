@@ -90,12 +90,27 @@ ApplicationWindow {
             width: historyPair.width + 4
         }
         HeaderGroup {
-            x: tabToolbar.x + inlineTaskSlot.x - 3
-            width: inlineTaskSlot.width + 6
+            x: tabToolbar.x + (chrome.packed ? newTab.x : inlineTaskSlot.x) - 3
+            width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
         readonly property bool unified: taskToolbar.inlineActions
+        // Leave room for the icon-size picker and reopening a closed tab together.
+        readonly property bool single: unified && root.width >= 940 && browser.tabs.length === 1
+        property bool pathOpen: false
+        readonly property bool packed: single && !pathOpen
+        onSingleChanged: if (single && (address.activeFocus || address.edited)) pathOpen = true
+        HeaderGroup {
+            visible: chrome.packed && !theme.highContrast
+            x: tabToolbar.x + headerNavigation.x - 3
+            width: nameFilterButton.x + nameFilterButton.width + 6
+        }
+        HeaderGroup {
+            visible: chrome.packed && !theme.highContrast
+            x: tabToolbar.x + headerNavigation.x + viewToolsSlot.x - 3
+            width: viewToolsSlot.width + 6
+        }
         displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
         Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
         Binding on dragEnd { when: chrome.unified; value: tabToolbar.x + titleSpace.x + titleSpace.width }
@@ -219,6 +234,7 @@ ApplicationWindow {
     }
     function focusAddress() {
         if (shortBrowser && nameFilterOpen) closeNameFilter(false)
+        if (chrome.single) chrome.pathOpen = true
         address.forceActiveFocus(Qt.ShortcutFocusReason)
         address.selectAll()
     }
@@ -367,7 +383,7 @@ ApplicationWindow {
     component ToolbarSymbol: ToolButton {
         id: control
         required property string glyph
-        implicitWidth: root.shortBrowser ? 26 : 32
+        implicitWidth: root.shortBrowser ? 26 : chrome.packed ? 28 : 32
         implicitHeight: root.shortBrowser ? 24 : 28
         padding: 0
         hoverEnabled: true
@@ -418,6 +434,11 @@ ApplicationWindow {
                         break
                     case "forward":
                         line(7, 4, 13, 10, 7, 16)
+                        break
+                    case "location":
+                        line(2, 16, 2, 4, 8, 4, 10, 6, 18, 6, 18, 16, 2, 16)
+                        line(5, 11, 14, 11)
+                        line(11, 8, 14, 11, 11, 14)
                         break
                     case "parent":
                         line(4, 10, 10, 4, 16, 10)
@@ -515,27 +536,67 @@ ApplicationWindow {
     component ToolbarPicker: ComboBox {
         id: picker
         implicitHeight: 28
-        implicitWidth: 100
+        property int labelWidth: 100
+        property bool sizePicker: false
+        Accessible.description: displayText
+        implicitWidth: chrome.packed ? 28 : labelWidth
+        popup.width: Math.max(labelWidth, width)
         hoverEnabled: true
-        leftPadding: 9
-        rightPadding: 24
+        leftPadding: chrome.packed ? 0 : 9
+        rightPadding: chrome.packed ? 0 : 24
         ToolTip.visible: hovered && !down
         ToolTip.delay: 500
-        ToolTip.text: Accessible.name
+        ToolTip.text: Accessible.name + " · " + displayText
         background: Rectangle {
             radius: 8
             color: picker.down ? theme.tokens.colors.sidebar
-                : picker.hovered ? theme.tokens.colors.surface : theme.tokens.colors.panel
+                : picker.hovered ? theme.tokens.colors.surface : chrome.packed ? "transparent" : theme.tokens.colors.panel
             border.width: picker.visualFocus ? 2 : theme.highContrast ? 1 : 0
             border.color: picker.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
         }
         contentItem: Label {
-            text: picker.displayText
+            text: chrome.packed ? "" : picker.displayText
+            Row {
+                visible: chrome.packed
+                anchors.centerIn: parent
+                spacing: 2
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    Repeater {
+                        model: !picker.sizePicker ? 3 : 1
+                        Rectangle {
+                            required property int index
+                            width: !picker.sizePicker ? 11 - 3 * index : 7 + picker.currentIndex * 2
+                            height: !picker.sizePicker ? 1.5 : width
+                            radius: !picker.sizePicker ? 0.75 : 2
+                            color: !picker.sizePicker ? picker.palette.buttonText : "transparent"
+                            border.color: picker.palette.buttonText
+                            border.width: !picker.sizePicker ? 0 : 1.5
+                        }
+                    }
+                }
+                Item {
+                    width: 8; height: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    Repeater {
+                        model: 2
+                        Rectangle {
+                            required property int index
+                            x: index * 3; y: 2
+                            width: 5; height: 1.5; radius: 0.75
+                            rotation: index ? -45 : 45
+                            color: picker.palette.buttonText
+                        }
+                    }
+                }
+            }
             color: picker.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
         indicator: Item {
+            visible: !chrome.packed
             x: picker.width - width - 8
             y: (picker.height - height) / 2
             width: 10
@@ -4660,16 +4721,18 @@ ApplicationWindow {
             Layout.fillWidth: true
             implicitHeight: root.shortBrowser ? 28 : root.compactHeight ? 38 : 44
             id: navigationBand
+            visible: !chrome.packed
             Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
             color: chrome.unified ? theme.tokens.colors.window : theme.tokens.colors.header
             RowLayout {
                 id: addressToolbar
+                parent: chrome.packed ? headerNavigation : navigationBand
                 anchors.fill: parent
-                anchors.leftMargin: root.shortBrowser ? 4 : 8
+                anchors.leftMargin: chrome.packed ? 0 : root.shortBrowser ? 4 : 8
                 anchors.rightMargin: anchors.leftMargin
-                anchors.topMargin: root.shortBrowser ? 0 : root.compactHeight ? 4 : 8
+                anchors.topMargin: chrome.packed || root.shortBrowser ? 0 : root.compactHeight ? 4 : 8
                 anchors.bottomMargin: anchors.topMargin
-                spacing: root.shortBrowser ? 2 : 4
+                spacing: chrome.packed || root.shortBrowser ? 2 : 4
                 Item {
                     id: historySlot
                     visible: !root.shortBrowser && !chrome.unified
@@ -4687,6 +4750,16 @@ ApplicationWindow {
                     }
                 }
                 ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
+                ToolbarSymbol {
+                    id: locationButton
+                    visible: chrome.single
+                    glyph: chrome.packed ? "location" : "clear"
+                    text: chrome.packed ? qsTr("Go to Folder… (Ctrl+L)") : qsTr("Close folder address")
+                    onClicked: {
+                        if (chrome.packed) root.focusAddress()
+                        else address.dismiss()
+                    }
+                }
                 FolderAddress {
                     id: address
                     Layout.fillWidth: true
@@ -4719,11 +4792,20 @@ ApplicationWindow {
                         border.width: address.activeFocus ? 2 : theme.highContrast ? 1 : 0
                         border.color: address.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
                     }
-                    visible: !root.shortBrowser || !root.nameFilterOpen
+                    visible: !chrome.packed && (!root.shortBrowser || !root.nameFilterOpen)
                     fileBrowser: browser
                     revealEntries: true
-                    onSubmitted: listing.forceActiveFocus()
-                    Keys.onEscapePressed: { browser.cancelAddress(); address.resetDraft(); listing.forceActiveFocus(); }
+                    function dismiss() {
+                        browser.cancelAddress()
+                        resetDraft()
+                        listing.forceActiveFocus()
+                        chrome.pathOpen = false
+                    }
+                    onSubmitted: {
+                        listing.forceActiveFocus()
+                        chrome.pathOpen = false
+                    }
+                    Keys.onEscapePressed: dismiss()
                 }
                 ToolbarSymbol {
                     glyph: "refresh"
@@ -4750,6 +4832,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: viewToolsSlot
+                    Layout.leftMargin: chrome.packed ? 10 : 0
                     visible: viewTools.inlineTools
                     implicitWidth: viewTools.implicitWidth
                     implicitHeight: viewTools.implicitHeight
@@ -4764,6 +4847,7 @@ ApplicationWindow {
             color: theme.tokens.colors.panel
             RowLayout {
                 id: tabToolbar
+                spacing: chrome.packed ? 2 : 5
                 parent: chrome.unified ? chrome : tabStrip
                 anchors.fill: parent
                 anchors.topMargin: chrome.unified ? 4 : 0
@@ -4774,9 +4858,13 @@ ApplicationWindow {
                     id: tabs
                     // Delegate widths are clipped to this viewport, so its size must
                     // not depend on their combined contentWidth.
-                    Layout.preferredWidth: chrome.unified ? (tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220) : -1
+                    readonly property int desiredWidth: chrome.packed ? 150
+                        : tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220
+                    Layout.preferredWidth: chrome.unified ? desiredWidth : -1
                     Layout.minimumWidth: chrome.unified ? 150 : 0
-                    Layout.fillWidth: !chrome.unified
+                    // Let the tab viewport shrink before pushing commands offscreen.
+                    Layout.maximumWidth: chrome.unified ? desiredWidth : Infinity
+                    Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: tabRow.implicitWidth
                     contentHeight: height
@@ -5085,7 +5173,15 @@ ApplicationWindow {
                     Layout.minimumWidth: 96
                 }
                 Item {
-                    implicitWidth: reopenTabButton.implicitWidth
+                    id: headerNavigation
+                    Layout.rightMargin: 10
+                    visible: chrome.packed
+                    implicitWidth: addressToolbar.implicitWidth
+                    implicitHeight: 28
+                }
+                Item {
+                    visible: !chrome.packed || browser.hasClosedTabs
+                    implicitWidth: chrome.packed ? 28 : reopenTabButton.implicitWidth
                     implicitHeight: reopenTabButton.implicitHeight
                     ToolButton {
                         id: reopenTabButton
@@ -5100,7 +5196,7 @@ ApplicationWindow {
                     }
                 }
                 ToolbarSymbol { id: newTab; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
-                ToolbarSymbol { id: closeTab; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
+                ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton {
                     id: tabPicker
                     parent: root.shortBrowser ? addressToolbar : tabToolbar
@@ -5303,7 +5399,7 @@ ApplicationWindow {
                         text: qsTr("No matching tabs")
                     }
                 }
-                ToolbarSymbol { glyph: "window"; visible: !root.compactWidth; action: newWindowAction }
+                ToolbarSymbol { glyph: "window"; visible: !root.compactWidth && !chrome.packed; action: newWindowAction }
                 Item {
                     id: inlineTaskSlot
                     visible: taskToolbar.inlineActions
@@ -5469,7 +5565,7 @@ ApplicationWindow {
                         text: qsTr("Larger Icons")
                         onTriggered: root.changeIconSize(fileWindows.iconSize + 1)
                     }
-                    CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth; command: newWindowAction }
+                    CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth || chrome.packed; command: newWindowAction }
                     ContentMenuAction {
                         id: actionsTerminal
                         objectName: "openFolderInTerminal"
@@ -5523,7 +5619,7 @@ ApplicationWindow {
                     ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
                 // Continue the material below the window controls, alongside navigation.
-                anchors.topMargin: chrome.unified && parent === sidebarSlot ? -navigationBand.height : 0
+                anchors.topMargin: chrome.unified && navigationBand.visible && parent === sidebarSlot ? -navigationBand.height : 0
                 Accessible.name: "Favorite folders and locations"
                 readonly property color tint: theme.tokens.colors.sidebar
                 color: chrome.materialActive && chrome.sidebarSize.width > 0
@@ -6040,6 +6136,7 @@ ApplicationWindow {
                 }
                 RowLayout {
                     id: viewTools
+                    spacing: chrome.packed ? 2 : 5
                     readonly property bool inlineTools: !root.shortBrowser && root.width >= implicitWidth + 460
                     parent: inlineTools ? viewToolsSlot : separateViewToolsSlot
                     anchors.fill: parent
@@ -6065,7 +6162,8 @@ ApplicationWindow {
                     }
                     ToolbarPicker {
                         id: iconSizeControl
-                        implicitWidth: 136
+                        labelWidth: 136
+                        sizePicker: true
                         visible: listing.iconView && !root.compactWidth
                         enabled: root.canChangeView
                         Accessible.name: qsTr("Icon size")
@@ -7181,6 +7279,7 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
+            singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,
             addressPending: browser.addressPending, addressError: browser.addressError,
             addressVisible: address.visible, nameFilterOpen: root.nameFilterOpen, nameFilterText: browser.nameFilter,

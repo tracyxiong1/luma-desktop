@@ -61,7 +61,12 @@ def exercise(desk, home, record, screenshot):
     if wide.get('unifiedToolbar') and 'addressLabel' in wide:
         assert wide['back']['x'] + wide['back']['width'] <= wide['forward']['x']
         assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']
-        assert wide['back']['y'] + wide['back']['height'] <= wide['address']['y']
+        if wide.get('singleToolbar'):
+            assert toolbar[-1]['x'] + toolbar[-1]['width'] <= wide['resizeFrame']['width'] - 6
+            assert not wide['addressVisible'] and wide['listing']['y'] <= 80
+            assert abs(wide['back']['y'] - wide['locationButton']['y']) <= 2
+        else:
+            assert wide['back']['y'] + wide['back']['height'] <= wide['address']['y']
         wait(lambda: view()['addressLabel'] == 'Home', 'the resting address shows Home')
     if screenshot:
         desk.send('mousemove', 100, 100)
@@ -69,11 +74,29 @@ def exercise(desk, home, record, screenshot):
             def ready_for_capture():
                 shell = HELPERS.read(desk.run/'shell-state.json')
                 menu = shell.get('top_panel', {}).get('application_menu', {})
-                return (len(menu.get('headers', [])) == 4
-                        and not shell.get('switcher_ui', {}).get('dock_name_hint'))
-            wait(ready_for_capture, 'Files headers are visible and the launcher hint is gone')
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
-                desk.session['host_window'])
+                headers = menu.get('headers', [])
+                if len(headers) != 4 or shell.get('switcher_ui', {}).get('dock_name_hint'):
+                    return None
+                # Shell state can precede presentation. Require visible text in
+                # each header in this light-on-dark, scale-one test session.
+                frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                desk.session['host_window'])
+                for header in headers:
+                    x = round(header['x'])
+                    label = frame.crop((x+6, 4, x+round(header['width'])-6, round(header['height'])-4))
+                    if sum(label.convert('L').histogram()[160:]) < 6:
+                        return None
+                return frame
+            frame = wait(ready_for_capture, 'Files headers are painted and the launcher hint is gone')
+            frame.save(desk.run/'files-window.png')
+        else:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
+                    desk.session['host_window'])
+    if wide.get('singleToolbar'):
+        click(wide['locationButton'])
+        wait(lambda: view()['addressVisible'] and view()['address']['focused'], 'path button opens editor')
+        key('Escape')
+        wait(lambda: view()['singleToolbar'] and view()['listingFocused'], 'Escape restores the one-row toolbar')
     click(wide['listing'])
     wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
     key('Escape')
@@ -154,6 +177,33 @@ def exercise(desk, home, record, screenshot):
         click(crumb(depth))
         APP['expect_tabs'](desk.run, [home], 0)
         record('the abbreviated address edits the full path and the Home trail retains its scrollable ancestors')
+        if wide.get('singleToolbar'):
+            key('ctrl+1')
+            wait(lambda: view()['iconView'], 'switch to icon view')
+            click(view()['newTab'])
+            def two_tabs():
+                snapshot = state()
+                ui = snapshot['ui']
+                if (len(snapshot['tabs']) == 2 and not snapshot['busy'] and not ui['singleToolbar']
+                        and len(ui['tabTargets']) == 2 and ui['tabPicker'].get('width', 0) > 0
+                        and ui['taskHistory']['x'] + ui['taskHistory']['width'] <= ui['resizeFrame']['width'] - 6
+                        and ui['newTab']['x'] + ui['newTab']['width'] <= ui['closeTab']['x']):
+                    return ui
+            expanded = wait(two_tabs, 'two tabs and their commands fit after layout')
+            assert expanded['chrome']['drag']['width'] >= 96
+            click(expanded['closeTab'])
+            restored = wait(lambda: (ui := view())['singleToolbar'] and ui.get('reopenTab')
+                            and ui.get('iconSizeControl') and ui, 'one tab restores all view tools')
+            controls = [restored[name] for name in (
+                'up', 'locationButton', 'refresh', 'nameFilterButton', 'sort', 'descending', 'hidden',
+                'iconSizeControl', 'changeView', 'reopenTab', 'newTab', 'newFolderTask', 'fileActionsButton',
+                'undoTask', 'queueButton', 'taskHistory')]
+            assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
+            assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
+            assert restored['chrome']['drag']['width'] >= 96
+            key('ctrl+2')
+            wait(lambda: not view()['iconView'], 'return to list')
+            record('icon size and reopen fit simultaneously after opening and closing a second tab')
 
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -194,9 +244,16 @@ def exercise(desk, home, record, screenshot):
         output_size(1120, 760)
         wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'the wider output is presented')
         click(view()['chrome']['fullscreen'])
-        wide = wait(lambda: (ui := view())['resizeFrame']['width'] >= 800 and not ui['compactWidth']
-                    and not desk.window(FILES)['layout_pending'] and ui,
-                    'the original window presents its wide toolbar after leaving the short output')
+        def fullscreen_toolbar():
+            # The client and compositor publish the intermediate windowed
+            # width separately before committing the fullscreen surface.
+            ui = view()
+            window = desk.window(FILES)
+            if (window['fullscreen'] and not window['layout_pending'] and not ui['compactWidth']
+                    and ui['resizeFrame']['width'] == window['width'] == 1120):
+                return ui
+
+        wide = wait(fullscreen_toolbar, 'the restored toolbar matches the fullscreen surface')
         # All boxes use window coordinates. The listing starts after the sidebar.
         buttons = [wide[name] for name in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
         assert all(left['x'] + left['width'] <= right['x'] for left, right in zip(buttons, buttons[1:])), buttons

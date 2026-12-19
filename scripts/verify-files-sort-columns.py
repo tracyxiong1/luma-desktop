@@ -82,8 +82,9 @@ def exercise(desk, home, record, screenshot):
     wide = view()
     area = wide['listing']
     assert area['height'] >= 10 * wide['rowHeight'], area
-    assert wide['address']['x'] + wide['address']['width'] <= wide['sort']['x']
-    assert abs(wide['sort']['y'] - wide['address']['y']) <= 2
+    location = wide['locationButton'] if wide.get('singleToolbar') else wide['address']
+    assert location['x'] + location['width'] <= wide['sort']['x']
+    assert abs(wide['sort']['y'] - location['y']) <= 2
     assert wide['crumbs'] and all(crumb['geometry']['y'] >= area['y'] + area['height']
                                   for crumb in wide['crumbs'])
     record('wide Files combines address and view tools, fits ten rows and keeps the path below the list')
