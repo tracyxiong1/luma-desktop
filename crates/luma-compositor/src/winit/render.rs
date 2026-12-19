@@ -652,6 +652,7 @@ fn output_elements(
                 }
             }
         };
+        let window_start = elements.len();
         let start;
         if desktop_popup.is_some_and(|(root, _)| root == window) {
             start = elements.len();
@@ -732,8 +733,15 @@ fn output_elements(
         };
         if let Some((kind, corner_radius)) = material.filter(|_| start < elements.len()) {
             let geometry = state.space.element_geometry(window).unwrap();
+            // A menu popup can have a separate backdrop. Exclude the popup
+            // from the bar's sampling margin just as when it is opaque.
+            let sample_start = if matches!(kind, BackdropKind::MenuBar) {
+                window_start
+            } else {
+                start
+            };
             materials.push((
-                start..elements.len(),
+                sample_start..elements.len(),
                 BackdropShape {
                     kind,
                     bounds: output_pixels(geometry, logical.loc, clip.loc, scale),

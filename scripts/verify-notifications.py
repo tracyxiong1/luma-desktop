@@ -48,7 +48,7 @@ def receipt_time(node):
 
 async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None,
                    orca=None, center_height=480, live_center=None, search_center=False, history_navigation=False,
-                   timed_quiet=False, message_preview=False):
+                   timed_quiet=False, message_preview=False, check_symbols=False):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -146,7 +146,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
                 await exercise_timed_quiet(desk, a11y, record, notify, close, event, banner, shown, note,
                                            preference, recovery, center_height)
             elif center:
-                await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
+                await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note, check_symbols)
             elif compact_center or live_center is not None:
                 await exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center)
             else:
@@ -1110,7 +1110,7 @@ async def exercise_timed_quiet(desk, a11y, record, notify, close, event, banner,
         leave_center()
 
 
-async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
+async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note, check_symbols):
     state, send = desk.state, desk.send
 
     def panel():
@@ -1135,6 +1135,25 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
         box = wait(lambda: panel().get('notification_button'), 'rendered Notifications button')
         scale = state()['outputs'][0]['scale']
         return round((box['x']+box['width']/2)*scale), round((box['y']+box['height']/2)*scale)
+
+    def verify_symbol(quiet, name):
+        if not check_symbols:
+            return
+        x, y = header_point()
+        scale = state()['outputs'][0]['scale']
+        def painted():
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            # The crescent fills the lower-left interior of the hollow bell.
+            def ink(left, top, right, bottom):
+                box = (x+round(left*scale), y+round(top*scale), x+round(right*scale), y+round(bottom*scale))
+                patch = image.crop(box).convert('L')
+                return sum(patch.histogram()[185:]) / (patch.width * patch.height)
+            interior = ink(-3, 0, 0, 3)
+            whole = ink(-9, -9, 9, 9)
+            if whole > 0.10 and (interior > 0.70 if quiet else interior < 0.30):
+                image.crop((0, 0, image.width, round(28*scale))).save(desk.run/(name+'.png'))
+                return dict(interior=interior, whole=whole)
+        return wait(painted, name)
 
     def wait_mouse_opening():
         try:
@@ -1190,10 +1209,27 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     wait(open_center, 'keyboard opens the authorized native notification center')
     a11y.node('No notifications', 'label')
     a11y.node('Do Not Disturb', 'check box', focused=True)
+    bell = verify_symbol(False, 'bar-bell')
+    if check_symbols:
+        # Compare the empty bar above the popup with the same pixels after
+        # dismissal. Avoid header glyphs and the button focus highlight.
+        x, _ = header_point()
+        scale = state()['outputs'][0]['scale']
+        points = [(x-round(dx*scale), round(y*scale))
+                  for dx in (135, 180, 220) for y in (1, 7, 14, 22, 26)]
+        def bar_pixels():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            return [frame.getpixel(point) for point in points]
+        opened_pixels = bar_pixels()
     leave_center(borrowed=True)
     send('key', 'a')
     wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'a', 'original Notes accepts text')
     record('real keyboard opening, empty center, focused switch and Escape restore the original editor')
+    if check_symbols:
+        closed_pixels = bar_pixels()
+        delta = max(abs(a-b) for before, after in zip(opened_pixels, closed_pixels) for a, b in zip(before, after))
+        assert delta <= 3, (opened_pixels, closed_pixels)
+        record('opening Notification Center leaves the menu bar background unchanged', maximum_channel_delta=delta)
 
     clock = panel()['clock_geometry']
     scale = state()['outputs'][0]['scale']
@@ -1243,6 +1279,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Present before quiet', 'label')
     a11y.node('Queued before quiet', 'label')
     assert ('NotificationClosed', visible, 1) not in signals
+    moon = verify_symbol(True, 'bar-moon')
     record('Quiet stops current and queued banners, starts queued expiry, and retains both entries')
 
     critical = await notify('Critical during Quiet', timeout=500, hints={'urgency': Variant('y', 2)},
@@ -1444,6 +1481,9 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     else:
         a11y.press('Do Not Disturb', 'check box')
     wait(lambda: checked(False), 'Quiet ends via the allowed input channel')
+    if check_symbols:
+        restored = verify_symbol(False, 'bar-restored')
+        record('the menu bar switches from bell to moon and back', bell=bell, moon=moon, restored=restored)
     assert banner() is None
     assert await notify('Suppressed ID replacement', replaces=visible) == visible
     a11y.node('Suppressed ID replacement', 'label')
@@ -2157,7 +2197,7 @@ def verify_session(session, run, args, result, record, phase, preference):
                                  recovery=phase, preference=preference, orca=orca, center_height=result['center_height'],
                                  live_center=result['live_center'], search_center=args.search_center,
                                  history_navigation=args.history_navigation, timed_quiet=args.timed_quiet,
-                                 message_preview=args.message_preview))
+                                 message_preview=args.message_preview, check_symbols=not args.installed_bundle))
             if args.expect_deferred_center:
                 opened = bool(args.center or args.compact_center or args.live_center or args.search_center
                               or args.history_navigation or args.message_preview or phase or orca)

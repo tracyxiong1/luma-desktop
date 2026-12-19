@@ -319,6 +319,8 @@ Window {
             scale: 1 / density
             visible: header.showIcon
             Accessible.ignored: true
+            readonly property bool quiet: header.compactIcon === "notifications" && notifications.doNotDisturb
+            onQuietChanged: requestPaint()
             readonly property color ink: panel.foreground
             onInkChanged: requestPaint()
             onVisibleChanged: if (visible) requestPaint()
@@ -351,20 +353,41 @@ Window {
                     pen.lineTo(15.5, 11.5)
                     break
                 case "controls":
-                    pen.roundedRect(1.5, 2, 15, 5.5, 2.75, 2.75)
-                    pen.roundedRect(1.5, 10.5, 15, 5.5, 2.75, 2.75)
-                    pen.moveTo(6, 4.75)
-                    pen.lineTo(5, 4.75)
-                    pen.moveTo(13, 13.25)
-                    pen.lineTo(12, 13.25)
-                    break
+                    pen.fillStyle = ink
+                    pen.roundedRect(1, 1.5, 16, 6.5, 3.25, 3.25)
+                    pen.fill()
+                    pen.globalCompositeOperation = "destination-out"
+                    pen.beginPath()
+                    pen.arc(4.5, 4.75, 2.1, 0, 2 * Math.PI)
+                    pen.fill()
+                    pen.globalCompositeOperation = "source-over"
+                    pen.beginPath()
+                    pen.roundedRect(1.7, 10.5, 14.6, 5.5, 2.75, 2.75)
+                    pen.stroke()
+                    pen.beginPath()
+                    pen.arc(13.3, 13.25, 1.65, 0, 2 * Math.PI)
+                    pen.fill()
+                    return
                 case "notifications":
-                    pen.moveTo(4, 13.5)
-                    pen.quadraticCurveTo(5, 11, 5, 8)
-                    pen.quadraticCurveTo(5, 4, 9, 4)
-                    pen.quadraticCurveTo(13, 4, 13, 8)
-                    pen.quadraticCurveTo(13, 11, 14, 13.5)
+                    if (quiet) {
+                        // The cutout is transparent on both solid and glass panels.
+                        pen.fillStyle = ink
+                        pen.moveTo(8, 1.5)
+                        pen.bezierCurveTo(-1, 3, 0, 16.5, 9, 16.5)
+                        pen.bezierCurveTo(12.5, 16.5, 15.5, 14, 16.5, 10.5)
+                        pen.bezierCurveTo(10.5, 13, 5.5, 7.5, 8, 1.5)
+                        pen.closePath()
+                        pen.fill()
+                        return
+                    }
+                    pen.lineWidth = 1.7
+                    pen.moveTo(3, 13)
+                    pen.quadraticCurveTo(4.5, 11, 4.5, 8)
+                    pen.bezierCurveTo(4.5, 1, 13.5, 1, 13.5, 8)
+                    pen.quadraticCurveTo(13.5, 11, 15, 13)
                     pen.closePath()
+                    pen.moveTo(9, 2.5)
+                    pen.lineTo(9, 1.5)
                     pen.moveTo(7.5, 15.5)
                     pen.quadraticCurveTo(9, 17, 10.5, 15.5)
                     break
@@ -801,16 +824,6 @@ Window {
                 radius: theme.tokens.radius.small
                 color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
                     ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
-                Rectangle {
-                    visible: notifications.doNotDisturb
-                    anchors.right: parent.right
-                    anchors.top: parent.top
-                    anchors.margins: 3
-                    width: 5
-                    height: width
-                    radius: width / 2
-                    color: theme.tokens.colors.accent
-                }
             }
             Loader {
                 id: notificationLoader
