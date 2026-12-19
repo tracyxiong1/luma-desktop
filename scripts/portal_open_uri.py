@@ -29,6 +29,8 @@ GIO_LAUNCHED_PATH = '/org/gtk/gio/DesktopAppInfo'
 GIO_LAUNCHED_RULE = ("type='signal',sender='org.freedesktop.portal.Desktop',"
                      f"path='{GIO_LAUNCHED_PATH}',interface='{GIO_LAUNCHED}',member='Launched'")
 MANAGED_SCHEMES = ('http', 'https', 'mailto')
+DEFAULT_SCHEMES = (*MANAGED_SCHEMES, 'ftp', 'webcal', 'calendar')
+PERMISSIONS = 'org.freedesktop.impl.portal.PermissionStore'
 DOCUMENTS = 'org.freedesktop.portal.Documents'
 FILE_MANAGER = 'org.freedesktop.FileManager1'
 FILE_MANAGER_PATH = '/org/freedesktop/FileManager1'
@@ -53,16 +55,21 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_CHOICES = 128
 
 
+def chooser_entry(choice, content, file_identity, environment):
+    desktop_id = choice+'.desktop'
+    path = resolve_entry_path(desktop_id, environment)
+    entry = read_entry(desktop_id, path, environment, for_handlers=True) if path else None
+    if entry is None or (file_identity and entry.isolated):
+        raise ValueError('Unavailable application choice')
+    fingerprint, _, _ = entry_plan(entry, environment, content, check_interpreter=True)
+    return entry, fingerprint
+
+
 def chooser_entries(choices, content, file_identity, environment):
     rows, fingerprints = [], {}
     for choice in dict.fromkeys(choices):
-        desktop_id = choice+'.desktop'
         try:
-            path = resolve_entry_path(desktop_id, environment)
-            entry = read_entry(desktop_id, path, environment, for_handlers=True) if path else None
-            if entry is None or (file_identity and entry.isolated):
-                continue
-            fingerprint, _, _ = entry_plan(entry, environment, content, check_interpreter=True)
+            entry, fingerprint = chooser_entry(choice, content, file_identity, environment)
         except (OSError, ValueError, ConfigError):
             continue
         rows.append(dict(name=entry.name, choice=choice))
@@ -376,6 +383,65 @@ class OpenURI:
             self.channel.close()
             return False
 
+    async def default_handler(self, message, uri, choices, options, *, default_file=False):
+        scheme = uri.partition(':')[0].lower()
+        mime = options.get('content_type')
+        if not mime or mime.signature != 's' or (scheme not in DEFAULT_SCHEMES and len(choices) != 1):
+            return None
+        if not default_file and (mime.value != 'x-scheme-handler/'+scheme
+                or not await self.backend.chooser_hints.default_requested(message, uri)):
+            return None
+        # Only a missing record has the session's default delegation policy.
+        # An explicit user policy, an uncertain origin or a lookup failure
+        # must never turn an interactive choice into an implicit launch.
+        try:
+            async with asyncio.timeout(2):
+                reply = await self.backend.bus.call(Message(destination=PERMISSIONS,
+                    path='/org/freedesktop/impl/portal/PermissionStore', interface=PERMISSIONS,
+                    member='Lookup', signature='ss', body=['desktop-used-apps', mime.value]))
+        except (OSError, EOFError, TimeoutError):
+            return None
+        if reply.message_type != MessageType.ERROR or reply.error_name != 'org.freedesktop.portal.Error.NotFound':
+            return None
+        # With no saved history, the frontend supplies GIO's current default.
+        initial = options.get('last_choice')
+        if initial and initial.signature == 's' and initial.value in choices:
+            return initial.value
+        return choices[0] if len(choices) == 1 and not initial else None
+
+    async def open_choice(self, message, value, choice, generation, *, host_file=None):
+        if generation != value['offer']['generation']:
+            return 1, {}
+        fingerprint = value['fingerprints'].get(choice)
+        if (not fingerprint or self.backend.stopping or self.lock.locked()
+                or not await self.backend.authorized(message) or value['cancelled']):
+            return 2, {}
+        async with self.lock:
+            if value['cancelled'] or self.backend.stopping or generation != value['offer']['generation']:
+                return 1, {}
+            content = value['content']
+            try:
+                entry, current = chooser_entry(choice, content, False, self.backend.environment)
+                if current != fingerprint:
+                    return 2, {}
+                if host_file is not None:
+                    # Only a matched original host descriptor can authorize a
+                    # local D-Bus Open. Leave document export to the frontend.
+                    if entry.isolated or not entry.dbus_name:
+                        return 0, {'choice': Variant('s', choice)}
+                    host_file.validate_files()
+                    content = host_file
+                    fingerprint, _, _ = entry_plan(entry, self.backend.environment, content)
+            except (OSError, ValueError, ConfigError):
+                return 2, {}
+            reader, writer = os.pipe2(os.O_CLOEXEC)
+            with os.fdopen(reader, 'rb') as lifetime, os.fdopen(writer, 'wb') as guard:
+                value['launch_writer'] = guard
+                handled = await self.dispatch_launch(choice+'.desktop', content, fingerprint, lifetime.fileno())
+        # The request is already handled. Returning a choice would ask the
+        # stock frontend to launch this URI a second time through GIO.
+        return (0 if handled else 2), {}
+
     async def choose(self, message):
         backend = self.backend
         handle, app_id, _, choices, options = message.body
@@ -408,25 +474,40 @@ class OpenURI:
         backend.record()
         handles = ExitStack()
         try:
+            managed = local_path is None and backend.chooser_hints is not None
+            if managed:
+                default = await self.default_handler(message, uri.value, choices, options)
+                if default and value['offer'] is offer:
+                    response, results = await self.open_choice(message, value, default, offer['generation'])
+                    return Message.new_method_return(message, 'ua{sv}', [response, results])
             grants = set()
             original = None
+            host_file = None
             if local_path is not None and identity is None:
                 # The caller's original FD and the conveyed native path must
                 # refer to the same file. Sandbox FD identities use a separate
                 # FUSE view and are checked through the caller's document grants.
                 try:
-                    source = None
+                    source, default_file = None, False
                     if not app_id and backend.chooser_hints:
-                        source = await backend.chooser_hints.take_file(message)
+                        source, default_file = await backend.chooser_hints.take_file(message)
                     original = pin_choice_file(handles, canonical, local_path, source)
+                    if source is not None:
+                        host_file = original
                 except (OSError, ValueError):
                     return Message.new_method_return(message, 'ua{sv}', [2, {}])
                 if app_id and backend.with_document_portal:
                     grants = await backend.application_choice_grants(app_id, local_path)
+                if host_file is not None and default_file:
+                    default = await self.default_handler(message, uri.value, choices, options, default_file=True)
+                    if default and value['offer'] is offer:
+                        response, results = await self.open_choice(
+                            message, value, default, offer['generation'], host_file=host_file)
+                        return Message.new_method_return(message, 'ua{sv}', [response, results])
             if value['cancelled']:
                 return Message.new_method_return(message, 'ua{sv}', [1, {}])
             initial = options.get('last_choice')
-            request = dict(offer, uri=canonical, app_id=app_id, local_file=local_path is not None,
+            request = dict(value['offer'], uri=canonical, app_id=app_id, local_file=local_path is not None,
                            last_choice=initial.value if initial and initial.signature == 's' else '')
             server, wayland = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
             with server, wayland, update_reader:
@@ -453,7 +534,11 @@ class OpenURI:
                         if grants_valid and await backend.authorized(message) and not value['cancelled']:
                             unchanged = original is None or await asyncio.to_thread(choice_file_unchanged, original)
                             if unchanged and not value['cancelled']:
-                                response, results = self.confirm_choice(message.sender, handle, submitted, value)
+                                if managed or host_file is not None:
+                                    response, results = await self.open_choice(
+                                        message, value, choice, submitted['generation'], host_file=host_file)
+                                else:
+                                    response, results = self.confirm_choice(message.sender, handle, submitted, value)
             if value['cancelled']:
                 response = 1
         finally:

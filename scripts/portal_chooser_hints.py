@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
+import hashlib
 import os
 import re
 import stat
@@ -45,6 +46,8 @@ class OpenFileSource:
 class Observation:
     hints: dict | None = None
     source: OpenFileSource | None = None
+    default_uri: bytes | None = None
+    default_file: bool = False
 
     def close(self):
         if self.source:
@@ -159,11 +162,19 @@ class ChooserHints:
         if len(self.originals) >= MAX_PENDING:
             return
         if operation == OPEN_URI:
+            # Bind the caller's request for default handling to this exact URI.
+            # Missing, ambiguous and malformed observations keep the chooser.
+            ask = options.get('ask')
+            use_default = ask is None or (ask.signature == 'b' and ask.value is False)
+            if message.member == 'OpenURI':
+                digest = hashlib.sha256(message.body[1].encode()).digest() if use_default else None
+                self.originals[key] = now + RETENTION, message.destination, Observation(default_uri=digest)
+                return
             try:
                 source = original_file_source(message)
             except OSError:
                 source = None
-            self.originals[key] = now + RETENTION, message.destination, Observation(source=source)
+            self.originals[key] = now + RETENTION, message.destination, Observation(source=source, default_file=use_default)
             return
         hints = {}
         for field in HINTS:
@@ -179,7 +190,7 @@ class ChooserHints:
     def remember_backend(self, message, operation, now):
         key = message.sender, message.serial
         _, destination, observed = self.originals.pop((operation, message.body[0]), (0, '', Observation()))
-        if destination not in (FRONTEND, message.sender) or (operation == OPEN_URI and message.body[1]):
+        if destination not in (FRONTEND, message.sender) or (observed.source and message.body[1]):
             observed.close()
             observed = Observation()
         if waiter := self.waiters.get(key):
@@ -197,7 +208,11 @@ class ChooserHints:
 
     async def take_file(self, message):
         observed = await self.take_observation(message)
-        return observed.source.take() if observed.source else None
+        return (observed.source.take() if observed.source else None), observed.default_file
+
+    async def default_requested(self, message, uri):
+        observed = await self.take_observation(message)
+        return observed.default_uri == hashlib.sha256(uri.encode()).digest()
 
     async def take_observation(self, message):
         key = message.sender, message.serial

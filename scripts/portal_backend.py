@@ -271,6 +271,8 @@ class Backend:
 
     async def stop_request(self,value):
         value['cancelled']=True;process=value.get('process')
+        if writer := value.get('launch_writer'):
+            writer.close()
         if process is not None and process.returncode is None:
             process.terminate()
             try:await asyncio.wait_for(process.wait(),2)

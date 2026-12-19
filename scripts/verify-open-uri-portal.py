@@ -39,15 +39,23 @@ HTTPS = 'x-scheme-handler/https'
 
 
 def portal_presentation(desk, desktop_id, window):
+    generation = window.get('launch_instance_generation')
+    source = 'session_launch' if generation else 'portal_launch'
     application = wait(lambda: next((row for row in desk.state()['applications']
-        if row['desktop_id'] == desktop_id and row['identity_source'] == 'portal_launch'
+        if row['desktop_id'] == desktop_id and row['identity_source'] == source
         and window['id'] in row['mapped_window_ids']), None), 'Portal window grouped under its desktop entry')
     dock = wait(lambda: next((row for row in HELPERS['read'](desk.run/'shell-state.json')
         .get('switcher_ui', {}).get('dock_buttons', [])
         if row['application'] == application['id'] and row['desktop_id'] == desktop_id
         and row['window_count']), None), 'named running application in the real Dock')
-    assert window['launch_instance_generation'] is None
-    assert all(row['pid'] != window['pid'] for row in HELPERS['read'](desk.run/'application-service-state.json')['launches'])
+    def launches():
+        return HELPERS['read'](desk.run/'application-service-state.json')['launches']
+    if generation:
+        wait(lambda: any(row['pid'] == window['pid'] and row['desktop_id'] == desktop_id
+                         and row['instance_generation'] == generation and window['id'] in row['window_ids']
+                         for row in launches()), 'application worker owns the exact Portal window')
+    else:
+        assert all(row['pid'] != window['pid'] for row in launches())
     return dict(application=application['id'], instance=application['instance'],
                 name=application['name'], dock_key=dock['key'])
 
@@ -293,7 +301,7 @@ def clear_link_defaults(settings, base, opened, record):
 
 
 async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None, *,
-                   scheme_lookup=False, upstream_evidence=None, live_choices=False, product=ROOT):
+                   scheme_lookup=False, upstream_evidence=None, live_choices=False, dispatch_policy=False, product=ROOT):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -336,7 +344,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         if upstream_evidence is not None:
             delivery = dict(uri=uri, app_id=app_id, pid=value['pid'],
                 window_id=window['id'], launch_instance_generation=window.get('launch_instance_generation'))
-            if live_choices:
+            if live_choices or dispatch_policy:
                 delivery['presentation'] = portal_presentation(desk, app_id+'.desktop', window)
             upstream_evidence['deliveries'].append(delivery)
             return
@@ -347,8 +355,12 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         return wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
                                  if row['handle'] == handle and row['pid']), None), 'original chooser process')
 
+    def accessibility():
+        client = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        return client(desk.session, desk.run, namespace=sandbox.a if sandbox and sandbox.flatpak_fixture else None)
+
     def choose(handle, window, application):
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        access = accessibility()
         try:
             access.request('retarget', pid=chooser_pid(handle))
             bounds = access.node('Open Link With')['rect']
@@ -439,7 +451,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         uri = 'https://example.invalid/live-choices?q=first%20and%20last#keep'
         handle = await open_uri(uri, ask=True)
         window = wait(lambda: desk.window(CHOOSER), 'original chooser mapped')
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        access = accessibility()
         try:
             pid = chooser_pid(handle)
             access.request('retarget', pid=pid)
@@ -469,7 +481,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         recipient(APP_C, uri)
         assert len(opened()) == 1
         record('a fresh confirmation opens the exact URI once in the newly registered Wayland application')
-        record('the genuine Portal launch supplies the mapped Dock identity without a managed execution instance')
+        record('the Portal launch matches its mapped Dock identity and application service records')
 
         delivered = upstream_evidence['deliveries'][-1]
         presentation = delivered['presentation']
@@ -497,7 +509,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             install_handler(profile, base, app_id, (HTTPS, fixture_mime), product)
         handle = await open_uri('luma-live-choices://fixture/no-current-handlers', ask=True)
         window = wait(lambda: desk.window(CHOOSER), 'second chooser mapped')
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        access = accessibility()
         try:
             access.request('retarget', pid=chooser_pid(handle))
             access.node('URI Handler C', 'list item')
@@ -545,7 +557,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         guarded_uri = 'https://example.invalid/moved-open'
         handle = await open_uri(guarded_uri, ask=True)
         initial = inspect('held-open-initial', resize(440, 490))
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        access = accessibility()
         try:
             access.request('retarget', pid=chooser_pid(handle))
             with held_open(access, initial) as gesture:
@@ -582,7 +594,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         original = inspect('initial', small)
         capture(desk.session['display'], desk.session['xauthority'], base/'initial-open-link.png',
                 desk.session['host_window'])
-        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        access = accessibility()
         try:
             access.request('retarget', pid=chooser_pid(handle))
 
@@ -735,6 +747,40 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
             assert broken == [2, {}]
             record('an executable whose real exec fails returns a standard unsuccessful response')
 
+        if dispatch_policy:
+            store = 'org.freedesktop.impl.portal.PermissionStore'
+            endpoint = (store, '/org/freedesktop/impl/portal/PermissionStore', store)
+            key = ['desktop-used-apps', HTTPS]
+            await caller.call(*endpoint, 'Lookup', 'ss', key, error='org.freedesktop.portal.Error.NotFound')
+            policy = Variant('a{sv}', {'always-ask': Variant('b', True)})
+            await caller.call(*endpoint, 'Set', 'sbsa{sas}v', [key[0], True, key[1], {}, policy])
+            try:
+                handle = await open_uri('https://example.invalid/explicit-policy')
+                wait(lambda: desk.window(CHOOSER), 'explicit always-ask policy despite the HTTPS default')
+                await close(handle)
+                wait(lambda: not desk.window(CHOOSER), 'dismissed policy chooser')
+                permissions, data = await caller.call(*endpoint, 'Lookup', 'ss', key)
+                assert permissions == {} and data.value['always-ask'].value is True and len(opened()) == 2
+                record('the session default leaves no stored preference and honors an explicit always-ask record')
+            finally:
+                await caller.call(*endpoint, 'Delete', 'ss', key)
+
+            # The file passes interpreter preflight but the kernel rejects its format.
+            executable = base/'broken-handler'
+            original = executable.read_bytes()
+            try:
+                executable.write_bytes(b'Invalid executable image\n')
+                assert await response(await open_uri('luma-fail:bad-image')) == [2, {}]
+                wait(lambda: any(row['desktop_id'] == 'org.luma.PortalUriFail.desktop'
+                                 and row['execution_state'] == 'exec_failed' for row in
+                                 HELPERS['read'](desk.run/'application-service-state.json')['launches']),
+                     'actual exec failure recorded by the application worker')
+                assert len(opened()) == 2
+                record('kernel exec rejection reaches the requester as failure with no fallback launch')
+            finally:
+                executable.write_bytes(original)
+
+        if upstream_evidence is None or dispatch_policy:
             supervisor = desk.session['session_pid']
             pidfd = os.pidfd_open(supervisor)
             try:
@@ -754,7 +800,7 @@ async def exercise(desk, base, record, sandbox, web_default, compact_geometry=No
         assert await response(await open_uri(recovered)) == [0, {}]
         recipient(APP_A, recovered)
         assert len(opened()) == 3
-        record('a request after the failed executable launches normally' if upstream_evidence is not None else
+        record('a request after the failed executable launches normally' if upstream_evidence is not None and not dispatch_policy else
                'the real stalled worker rejects the expired original and a subsequent request launches normally')
         if web_default:
             original, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
@@ -808,6 +854,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--flatpak-fixture', type=Path, metavar='DIR',
+                        help='exercise the real Flatpak clients and document service')
     runtime = parser.add_mutually_exclusive_group()
     runtime.add_argument('--upstream-portal', action='store_true',
                          help='run stock Portal and record launch ownership and failure-response differences')
@@ -815,11 +863,16 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--web-default', action='store_true')
     scope.add_argument('--compact', action='store_true')
+    scope.add_argument('--dispatch-policy', action='store_true',
+                       help='check explicit policy, kernel exec errors and worker expiry with the stock Portal')
     scope.add_argument('--live-choices', action='store_true',
                        help='check live handler registration with the stock Portal 1.22.1')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.flatpak_fixture:
+        args.flatpak_fixture = args.flatpak_fixture.resolve(strict=True)
+        args.sandbox = True
     if args.upstream_portal and (args.installed_bundle or args.compact):
         parser.error('--upstream-portal requires a workspace run outside the compact chooser check')
     if args.upstream_portal_version and (not args.live_choices or args.installed_bundle or args.sandbox):
@@ -836,6 +889,8 @@ def main():
         portal_version = bundle.get('portal', {}).get('version')
     if args.live_choices and portal_version != '1.22.1':
         parser.error('--live-choices requires Portal 1.22.1')
+    if args.dispatch_policy and (portal_version != '1.22.1' or args.sandbox):
+        parser.error('--dispatch-policy requires Portal 1.22.1 and the native application fixture')
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
     base = Path(tempfile.mkdtemp(prefix='open-uri-portal-', dir=ROOT/'.local/verification'))
@@ -859,6 +914,8 @@ def main():
         names += ('dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
     if portal_version:
         names += ('dependencies/portal/modern-source.json',)
+        names += tuple(name for name in ('scripts/portal_permission_bridge.py', 'scripts/portal_chooser_hints.py')
+                       if (product/name).is_file())
     inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
     if not portal_version:
         inputs.append(ROOT/('dependencies/portal/upstream-source.json' if args.upstream_portal else SCHEME_HANDLER_PATCH))
@@ -878,7 +935,13 @@ def main():
         result['checks'].append(note)
         print(note, flush=True)
     try:
-        extra_args = ['--with-document-portal' if args.sandbox else '--with-portal']
+        extra_args = ['--with-portal']
+        if args.flatpak_fixture:
+            from flatpak_document_client import fixture_digests
+            result['flatpak_fixture'] = fixture_digests(args.flatpak_fixture)
+            extra_args.append('--with-flatpak-document-portal')
+        elif args.sandbox:
+            extra_args.append('--with-document-portal')
         if bundle:
             proof = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
             result['installed_bundle'] = bundle
@@ -913,7 +976,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    sandbox = SandboxValidation(session=session, run=base, result=result) if args.sandbox else None
+                    sandbox = SandboxValidation(session=session, run=base, result=result,
+                                                flatpak_fixture=args.flatpak_fixture) if args.sandbox else None
                     try:
                         if sandbox:
                             sandbox.check_identities()
@@ -921,7 +985,8 @@ def main():
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
                                              args.web_default, compact_geometry,
                                              scheme_lookup=upstream is None and (product/SCHEME_HANDLER_PATCH).is_file(),
-                                             upstream_evidence=upstream, live_choices=args.live_choices, product=product))
+                                             upstream_evidence=upstream, live_choices=args.live_choices,
+                                             dispatch_policy=args.dispatch_policy, product=product))
                     finally:
                         if sandbox:
                             sandbox.close()

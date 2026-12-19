@@ -11,15 +11,18 @@ import sys
 from tempfile import TemporaryDirectory
 
 from portal_runtime import verify
+from desktop_catalog import scan_catalog
+from mime_associations import Associations
 
 sys.path.insert(0, str(verify()))
-from dbus_next import Message, MessageFlag, MessageType, NameFlag, RequestNameReply
+from dbus_next import Message, MessageFlag, MessageType, NameFlag, RequestNameReply, Variant
 from dbus_next.aio import MessageBus
 
 
 STORE = 'org.freedesktop.impl.portal.PermissionStore'
 PATH = '/org/freedesktop/impl/portal/PermissionStore'
 DOCUMENTS = 'org.freedesktop.portal.Documents'
+FRONTEND = 'org.freedesktop.portal.Desktop'
 BUS = 'org.freedesktop.DBus'
 WRITE = {'Set': 'sbsa{sas}v', 'Delete': 'ss', 'SetValue': 'sbsv',
          'SetPermission': 'sbssas', 'DeletePermission': 'sss'}
@@ -30,6 +33,18 @@ PROPERTIES = 'org.freedesktop.DBus.Properties'
 ERROR = 'org.freedesktop.portal.Error.'
 CHANGED = f"type='signal',sender='{STORE}',path='{PATH}',interface='{STORE}',member='Changed'"
 UNDELIVERED = {BUS+'.Error.NameHasNoOwner', BUS+'.Error.ServiceUnknown'}
+
+
+def delegate_open(mime):
+    if mime.startswith('x-scheme-handler/'):
+        return True
+    if mime == 'inode/directory':
+        return False
+    # A cold D-Bus Open can still be cancelled until the receiving app
+    # obtains its bus name. Give the backend that lifetime for native apps.
+    entries, _ = scan_catalog(os.environ, for_handlers=True)
+    handlers = Associations(entries, os.environ, None).associated(mime)
+    return any(entries[key].dbus_name and not entries[key].isolated for key in handlers)
 
 
 async def bus_call(bus, member, signature, body):
@@ -145,6 +160,16 @@ class Bridge:
             # process. A timeout after delivery is ambiguous and must not retry.
             previous = owner
         if reply.message_type == MessageType.ERROR:
+            # Delegate application selection to Luma's AppChooser by default.
+            # This is a session policy, never a write to the user's store.
+            # Preserve explicit records and keep ordinary Lookup calls intact.
+            if (message.interface == STORE and message.member == 'Lookup'
+                    and message.body[0] == 'desktop-used-apps'
+                    and reply.error_name == ERROR+'NotFound'
+                    and message.sender == await name_owner(self.session, FRONTEND)
+                    and await asyncio.to_thread(delegate_open, message.body[1])):
+                policy = Variant('a{sv}', {'always-ask': Variant('b', True)})
+                return Message.new_method_return(message, 'a{sas}v', [{}, policy])
             return Message.new_error(message, reply.error_name, reply.body[0] if reply.body else '')
         return Message.new_method_return(message, reply.signature, reply.body)
 
