@@ -1541,7 +1541,8 @@ ApplicationWindow {
                     readonly property bool denseSearchResults: shortAppResults || shortFileResults
                     readonly property bool shortPlanLayout: automationMode && height < 360
                     readonly property bool compactResultRows: shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
-                    readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout)
+                    readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
+                    readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
                     padding: theme.tokens.space.section
                     topPadding: shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
@@ -1875,7 +1876,38 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 visible: !applicationDirectory.showingActions
                                 readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
-                                placeholderText: "Search apps, > actions, >> plans, ? files, ?? text"
+                                readonly property bool wide: applicationDirectory.wideSearch
+                                readonly property string searchHelp: qsTr("Search apps, > actions, >> plans, ? files, ?? text")
+                                placeholderText: wide ? qsTr("Search applications") : searchHelp
+                                Layout.preferredHeight: wide ? 46 : implicitHeight
+                                Binding on leftPadding { when: applicationSearch.wide; value: 42 }
+                                Binding on font.pixelSize { when: applicationSearch.wide; value: 19 }
+                                background: Rectangle {
+                                    implicitHeight: applicationSearch.wide ? 46 : 24
+                                    radius: applicationSearch.wide ? 13 : 6
+                                    color: theme.tokens.colors.surface
+                                    border.width: applicationSearch.activeFocus && theme.highContrast ? 2 : 1
+                                    border.color: applicationSearch.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                    Item {
+                                        visible: applicationSearch.wide
+                                        x: 12
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 22
+                                        height: 22
+                                        Rectangle {
+                                            x: 1; y: 1; width: 16; height: 16; radius: 8
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: theme.tokens.colors.muted
+                                        }
+                                        Rectangle {
+                                            x: 13; y: 16; width: 9; height: 2
+                                            radius: 1
+                                            rotation: 45
+                                            color: theme.tokens.colors.muted
+                                        }
+                                    }
+                                }
                                 Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
                                     : desktop.directory.fileMode ? applicationDirectory.fileSearchName
                                     : desktop.directory.systemMode ? qsTr("Search desktop actions") : "Search applications"
@@ -2104,6 +2136,10 @@ ApplicationWindow {
                         }
                         ListView {
                             id: applicationList
+                            readonly property int appRowHeight: {
+                                const stride = Math.max(1, Math.floor((height + spacing) / (54 + spacing)))
+                                return Math.max(54, Math.floor((height + spacing) / stride) - spacing)
+                            }
                             visible: !applicationDirectory.shortPlanLayout || count > 0
                             Layout.row: 3
                             Layout.columnSpan: 2
@@ -2221,13 +2257,16 @@ ApplicationWindow {
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
                                 height: applicationDirectory.compactResultRows ? implicitHeight
-                                    : applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
+                                    : applicationDirectory.compactLayout ? Math.max(62, implicitHeight)
+                                    : applicationDirectory.wideSearch && applicationDirectory.searchMode === "app"
+                                    ? applicationList.appRowHeight : 62
                                 topPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
                                     : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
-                                highlighted: activeFocus
+                                highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
+                                    && applicationDirectory.wideSearch && !desktop.directory.fileMode)
                                 Accessible.role: Accessible.ListItem
                                 Accessible.name: fileResult && detailText ? catalogInfo.name + ", in " + detailText : catalogInfo.name
                                 Accessible.description: fileResult ? "Open With" : actionDescription
@@ -2337,9 +2376,11 @@ ApplicationWindow {
                                     else applicationSearch.forceActiveFocus()
                                 }
                                 background: Rectangle {
-                                    radius: theme.tokens.radius.small
+                                    radius: 10
                                     color: applicationResult.highlighted ? theme.tokens.colors.selection
-                                        : applicationResult.hovered ? theme.tokens.colors.panel : theme.tokens.colors.surface
+                                        : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"
+                                    border.width: applicationResult.activeFocus ? (theme.highContrast ? 2 : 1)
+                                        : theme.highContrast ? 1 : 0
                                     border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
                                 }
                                 contentItem: GridLayout {
@@ -2368,7 +2409,15 @@ ApplicationWindow {
                                         wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                         maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
                                         color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                                        font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body : theme.tokens.font.subtitle
+                                        TextMetrics {
+                                            id: naturalTitle
+                                            font.family: resultTitle.font.family
+                                            font.pixelSize: theme.tokens.font.subtitle
+                                            text: applicationDirectory.compactLayout ? resultTitle.text : ""
+                                        }
+                                        font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body
+                                            : applicationDirectory.compactLayout && naturalTitle.advanceWidth > width * 1.8
+                                            ? theme.tokens.font.control : theme.tokens.font.subtitle
                                         Accessible.ignored: true
                                         onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
                                             Qt.callLater(shellWindow.recordSwitcherUi)
@@ -2394,6 +2443,8 @@ ApplicationWindow {
                                     Label {
                                         id: resultAction
                                         text: applicationResult.actionText
+                                        visible: !applicationDirectory.wideSearch || text !== "Open"
+                                            || applicationResult.highlighted || applicationResult.hovered
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
                                         Layout.rowSpan: applicationResult.actionOnDetailLine ? 1 : 2
@@ -2570,6 +2621,15 @@ ApplicationWindow {
                                     if (applicationList.count) applicationList.focusResult(applicationList.currentIndex)
                                     else actionBack.forceActiveFocus()
                                 }
+                            }
+                            Label {
+                                visible: applicationDirectory.wideSearch && applicationDirectory.width >= 460
+                                    && !applicationSearch.text.length && !desktop.directory.message && !catalogFeedback.visible
+                                text: qsTr("> System   >> Plans   ? Files   ?? Text")
+                                textFormat: Text.PlainText
+                                font.pixelSize: theme.tokens.font.small
+                                color: theme.tokens.colors.muted
+                                Accessible.ignored: true
                             }
                             ToolButton {
                                 id: catalogActionsButton
