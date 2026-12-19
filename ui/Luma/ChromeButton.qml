@@ -6,6 +6,11 @@ Button {
     required property var appearance
     required property color indicatorColor
     required property string symbol
+    // Align the disc, modified marker and hover glyph on one pixel grid.
+    property int opticalOffset: 0
+    readonly property int centerX: Math.floor(width / 2) + opticalOffset
+    readonly property color symbolInk: appearance.highContrast ? appearance.tokens.colors.chromeSymbol
+        : symbol === "close" ? "#751714" : symbol === "minimize" ? "#754800" : "#065b1d"
     property bool documentModified: false
     property bool windowActive: false
     property bool groupHovered: false
@@ -21,19 +26,21 @@ Button {
     Accessible.description: documentModified ? qsTr("Unsaved changes") : ""
     background: Item {
         Rectangle {
-            anchors.centerIn: parent
-            width: 13; height: 13; radius: 6.5
+            x: button.centerX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 12; height: 12; radius: 6
             color: button.down ? Qt.darker(button.fill, 1.22) : button.fill
             opacity: button.enabled ? 1 : 0.5
             border.width: 1
-            border.color: Qt.darker(color, button.down ? 1.6 : 1.08)
+            border.color: Qt.darker(color, button.down || button.appearance.highContrast ? 1.6 : 1.13)
         }
         Rectangle {
-            anchors.centerIn: parent
-            width: 5; height: 5; radius: 2.5
+            x: button.centerX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 4; height: 4; radius: 2
             visible: button.documentModified && button.enabled
             opacity: 1 - symbolReveal.value
-            color: button.appearance.tokens.colors.chromeSymbol
+            color: button.symbolInk
         }
         Rectangle {
             anchors.fill: parent; anchors.margins: 1
@@ -54,11 +61,12 @@ Button {
         transform: Translate { y: (1 - symbolReveal.value) * 2 }
         Accessible.ignored: true
         Canvas {
-            anchors.centerIn: parent
+            x: button.centerX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
             width: 36
             height: 36
             scale: 1 / 3
-            readonly property color ink: button.appearance.tokens.colors.chromeSymbol
+            readonly property color ink: button.symbolInk
             readonly property string shape: button.symbol
             onInkChanged: requestPaint()
             onShapeChanged: requestPaint()

@@ -198,6 +198,25 @@ def main():
                            for name, color in active_colors.items())
             wait(rendered_buttons, 'actual active window button colors')
             record('active titlebar buttons render the shared color tokens', colors=active_colors)
+            if not args.installed_bundle:
+                from PIL import Image
+                title = chrome()['chrome']
+                centers = []
+                with Image.open(run/'notes-chrome.png') as image:
+                    for name in active_colors:
+                        box = title[name]
+                        assert (box['width'], box['height']) == (21, 28), box
+                        x, y = position(box)
+                        # Count the colored rim as well as the solid interior.
+                        span = []
+                        for i in range(x-9, x+10):
+                            rgb = image.getpixel((i, y))
+                            if max(rgb) - min(rgb) > 90:
+                                span.append(i)
+                        assert len(span) == 12 and span[-1]-span[0] == 11, (name, span)
+                        centers.append(span[0]+6)
+                assert [b-a for a, b in zip(centers, centers[1:])] == [20, 20], centers
+                record('12px discs share a 20px pitch inside unchanged 21x28 targets', centers=centers)
             ev('mousemove', *position(chrome()['chrome']['drag']), 'key', 'Super_L+F2')
             def inactive_group(hover):
                 title = chrome()['chrome']

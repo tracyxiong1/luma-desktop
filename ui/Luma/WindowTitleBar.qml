@@ -207,6 +207,8 @@ Rectangle {
         HoverHandler { id: controlsHover }
         ChromeButton {
             id: closeControl
+            // 20px visual pitch inside the existing 21px pointer targets.
+            opticalOffset: 1
             documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
             text: "Close " + chrome.caption; symbol: "close"
@@ -224,6 +226,7 @@ Rectangle {
         }
         ChromeButton {
             id: fullscreenControl
+            opticalOffset: -1
             x: 42; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
             text: (chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen — " : "Enter fullscreen — ") + chrome.caption
             symbol: chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
