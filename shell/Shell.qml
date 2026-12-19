@@ -64,6 +64,12 @@ ApplicationWindow {
         const thickness = verticalDock ? width : height
         return Math.round(value * Math.min(thickness, 104) / 88)
     }
+    // Flat center for fractional-scale rounding, zero slope at the outer edge.
+    function stripWeight(distance) {
+        if (distance >= 1.5) return 0
+        const t = Math.max(0, distance - 0.04) / 1.46
+        return (1 - t*t) * (1 - t*t)
+    }
     function dockAxis(point) { return verticalDock ? point.y : point.x }
     function dockExtent(item) { return verticalDock ? item.height : item.width }
     function offersDockFiles(drag) {
@@ -604,7 +610,7 @@ ApplicationWindow {
                 focused: desktop.rootFocused && control.activeFocus,
                 in_view: !control.dockEntry || (dockAxis(geometry) >= dockAxis(area) - tolerance
                     && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area) + tolerance),
-                geometry: geometry}
+                tool_scale: control.toolScale ?? 1, geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
             active: switcherState.active, instantiated: preview !== null,
@@ -964,24 +970,13 @@ ApplicationWindow {
             else if (dockHint.anchorItem === toolArtwork) dockHint.anchorItem = null
         }
         transformOrigin: Item.Bottom
-        HoverHandler {
-            id: toolPointer
-            parent: toolArtwork.button
-            enabled: toolArtwork.visible && theme.dockMagnification
-        }
-        readonly property real pointerFraction: Math.max(0, Math.min(1,
-            toolPointer.point.position.x / Math.max(1, button.width)))
         readonly property real wave: {
-            if (!visible || !theme.dockMagnification || desktop.dockKeyboard.active || button.down)
+            const pointer = toolPointer
+            if (!visible || !pointer.hovered || desktop.dockKeyboard.active || button.down)
                 return 0
-            const anchor = dockHint.pointerAnchor
-            if (!anchor || anchor.pointerFraction === undefined) return 0
-            if (anchor === toolArtwork && button === trashButton) return 1
-            const origin = shellWindow.toolStrip.indexOf(anchor.button)
-            const index = shellWindow.toolStrip.indexOf(button)
-            if (origin < 0 || index < 0) return 0
-            const distance = Math.abs(index - origin + 0.5 - anchor.pointerFraction)
-            return distance < 1.5 ? (1 + Math.cos(distance * Math.PI / 1.5)) / 2 : 0
+            const point = button.mapFromItem(pointer.parent, pointer.point.position)
+            const pitch = shellWindow.stripCell + shellWindow.stripGap
+            return shellWindow.stripWeight(Math.abs(point.x - button.width / 2) / pitch)
         }
         scale: hoverMotion.value
         opacity: button.down ? 0.72 : 1
@@ -991,13 +986,18 @@ ApplicationWindow {
             animated: theme.dockMagnification && !theme.reduceMotion
             // Tools have closer centers than pinned entries. Limit expansion
             // to their gutter and leave the pointer target stationary.
-            targetValue: 1 + 0.18 * toolArtwork.wave
+            // The rounded artwork leaves one logical pixel clear on each side.
+            readonly property real growth: Math.min(0.18,
+                (shellWindow.stripCell + shellWindow.stripGap) / shellWindow.dockMetric(46) - 1)
+            targetValue: 1 + Math.max(0, growth) * toolArtwork.wave
         }
     }
     component DockUtilityButton: DockButton {
         id: utility
+        readonly property real toolScale: utilityArtwork.scale
         padding: 0
         ToolArtwork {
+            id: utilityArtwork
             button: utility
             anchors.centerIn: parent
             width: Math.min(parent.height, shellWindow.stripIconSize)
@@ -1426,6 +1426,13 @@ ApplicationWindow {
         }
         GridLayout {
             id: dockLayout
+            // Keep tracking through gaps without extending click or hint targets.
+            HoverHandler {
+                id: toolPointer
+                enabled: shellWindow.iconStrip && theme.dockMagnification
+                blocking: false
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            }
             anchors.fill: parent
             columns: shellWindow.verticalDock ? 1 : 5
             anchors.leftMargin: shellWindow.iconStrip ? shellWindow.dockMetric(8) : shellWindow.dockSpacing
@@ -1439,6 +1446,7 @@ ApplicationWindow {
                 ? shellWindow.dockMetric(theme.tokens.space.sm) : shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
+                readonly property real toolScale: launcherButtonArtwork.scale
                 Layout.column: shellWindow.iconStrip ? 1 : -1
                 Layout.row: shellWindow.iconStrip ? 0 : -1
                 dockKey: "launcher"
@@ -1456,6 +1464,7 @@ ApplicationWindow {
                 }
                 contentItem: Item {
                     ToolArtwork {
+                        id: launcherButtonArtwork
                         button: launcherButton
                         anchors.centerIn: parent
                         width: shellWindow.stripIconSize
@@ -3126,9 +3135,7 @@ ApplicationWindow {
                                     // reach the same height where the pointer changes owners.
                                     const pitch = anchor.width + apps.spacing
                                     const distance = Math.abs(x + width / 2 - anchor.pointerX) / pitch
-                                    if (distance >= 1.5) return 0
-                                    const t = Math.max(0, distance - 0.04) / 1.46
-                                    return (1 - t*t) * (1 - t*t)
+                                    return shellWindow.stripWeight(distance)
                                 }
                                 if (anchor === applicationEntry) return 1
                                 if (compactRow || applicationInfo.recent !== anchor.applicationInfo.recent
@@ -4863,6 +4870,7 @@ ApplicationWindow {
             }
             DockButton {
                 id: trashButton
+                readonly property real toolScale: trashButtonArtwork.scale
                 Layout.column: shellWindow.iconStrip ? 4 : -1
                 Layout.row: shellWindow.iconStrip ? 0 : -1
                 Layout.leftMargin: shellWindow.stripDividerGap
@@ -5096,6 +5104,7 @@ ApplicationWindow {
                 }
                 contentItem: Item {
                     ToolArtwork {
+                        id: trashButtonArtwork
                         button: trashButton
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent

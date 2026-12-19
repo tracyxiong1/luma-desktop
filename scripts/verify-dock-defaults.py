@@ -122,6 +122,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             wait(shared_peak, 'Files and Terminal share magnification at the midpoint')
             snapshot(desk, base/'between-pins.png')
             record('the pointer crosses between Files and Terminal without shrinking both')
+            tools = ['launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash']
+            boxes = {c['key']: c['geometry'] for c in controls if c['key'] in tools}
+            for left, right in zip(tools, tools[1:]):
+                x = (boxes[left]['x'] + boxes[left]['width'] + boxes[right]['x']) / 2
+                desk.send('mousemove', round((dock['x'] + x)*scale),
+                          round((dock['y'] + dock['height']/2)*scale))
+
+                def shared_tools():
+                    current = {c['key']: c for c in ui()['dock_controls'] if c['key'] in tools}
+                    assert {k: c['geometry'] for k, c in current.items()} == boxes
+                    a, b = (current[k]['tool_scale'] for k in (left, right))
+                    return min(a, b) > 1.08 and abs(a-b) < 0.01 and all(
+                        c['tool_scale'] == 1 for k, c in current.items() if k not in (left, right))
+
+                wait(shared_tools, f'{left} and {right} share the peak without moving their buttons')
+                if right == 'desktops':
+                    snapshot(desk, base/'between-tools.png')
+            record('all five tool gaps share magnification, including the Trash divider')
         for key, label in [('apps', 'Switch applications'), ('windows', 'Switch windows in current application'),
                            ('desktops', 'Desktops'), ('top-menus', 'Menu bar desktops'), ('launcher', 'Applications')]:
             box = next(row['geometry'] for row in ui()['dock_controls'] if row['key'] == key)
