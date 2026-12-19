@@ -1677,8 +1677,8 @@ ApplicationWindow {
                     parent: filesMenu ? filesAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
-                    readonly property int menuRowHeight: filesMenu && !theme.highContrast ? 26 : 32
-                    width: systemMenu ? Math.min(filesMenu && !theme.highContrast ? 240 : 276, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
+                    readonly property int menuRowHeight: theme.highContrast ? 32 : 26
+                    width: systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
                     height: systemMenu ? Math.min(shellWindow.launcherPopupHeight,
                         12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true

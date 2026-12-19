@@ -36,7 +36,7 @@ helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, record, menu_bar=False, installed=False):
+def exercise(desk, record, menu_bar=False, installed=False, contrast=False):
     run = desk.run
 
     def shell():
@@ -73,6 +73,15 @@ def exercise(desk, record, menu_bar=False, installed=False):
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'real Launcher popup focus')
 
     if menu_bar:
+        if contrast:
+            from appearance_preferences import Preferences
+            write_private_json(run/'config/luma/appearance.json', Preferences(high_contrast=True).document())
+            state = run/'appearance'/f"{desk.session['shell_pid']}.json"
+            wait(lambda: helpers.read(state).get('high_contrast'), 'Shell applies high contrast')
+        row_height = 32 if contrast else 26
+        menu_width = 276 if contrast else 240
+        menu_size = (menu_width, 12 + 3 * row_height)
+        first_y, second_y, third_y = [6 + row_height*i + row_height//2 for i in range(3)]
         button = wait(lambda: shell().get('top_panel', {}).get('search_button'), 'menu bar search')
         assert button['visible']
         bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
@@ -87,14 +96,19 @@ def exercise(desk, record, menu_bar=False, installed=False):
         wait(lambda: system_ready('system:desktop.show'), 'Luma menu focuses Show Desktop')
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
-            if not box or box['width'] != 276 or box['height'] < 76:
+            if not box:
+                return None
+            if installed:
+                if box['width'] not in (240, 276) or box['height'] < 64:
+                    return None
+            elif (box['width'], box['height']) != menu_size:
                 return None
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-            if min(frame.getpixel((box['x']+220, box['y']+54))[:3]) > 140:
+            if min(frame.getpixel((box['x']+220, box['y']+second_y))[:3]) > 140:
                 if not installed:
                     # The final row is Settings. Require ink on both sides of
                     # the gear so a cropped or blank Canvas cannot pass.
-                    x, y = box['x'] + 21, box['y'] + box['height'] - 22
+                    x, y = box['x'] + 21, box['y'] + box['height'] - first_y
                     for edge in (x-8, x):
                         tile = frame.crop((edge, y-8, edge+8, y+8)).convert('L')
                         if sum(tile.histogram()[:125]) < 16:
@@ -107,7 +121,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
             return [row['system_action'] for row in shell()['filtered_catalog']
                     if row.get('system_action', '').startswith('system:dnd.')]
         assert quiet_choices() == ['system:dnd.on']
-        desk.send('mousemove', popup['x']+100, popup['y']+22, 'click', 1)
+        desk.send('mousemove', popup['x']+100, popup['y']+first_y, 'click', 1)
         wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
              'Luma menu shows the desktop')
         desk.send('key', 'Super_L+F2')
@@ -148,7 +162,7 @@ def exercise(desk, record, menu_bar=False, installed=False):
             if desk.remote:
                 bounds = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
                               'native system menu placement')
-                desk.send('mousemove', bounds['x']+92, bounds['y']+bounds['height']-22, 'click', 1)
+                desk.send('mousemove', bounds['x']+92, bounds['y']+bounds['height']-first_y, 'click', 1)
             else:
                 desk.send('key', 'End')
                 wait(lambda: system_ready('org.luma.Settings.desktop'), 'Settings is the final menu item')
@@ -176,19 +190,19 @@ def exercise(desk, record, menu_bar=False, installed=False):
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
                 'NewWindow', 'OpenFilesystem', 'OpenTrash']
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and (b['width'], b['height']) == (240, 90) and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
+                          and (b['width'], b['height']) == menu_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
             desk.send('key', 'Down')
             wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem', 'Go selects Filesystem')
             def painted_go():
                 image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                red, _, blue = image.getpixel((bounds['x']+204, bounds['y']+45))[:3]
+                red, _, blue = image.getpixel((bounds['x']+204, bounds['y']+second_y))[:3]
                 if blue-red < 80:
                     return False
                 image.save(run/'desktop-go-menu.png')
                 return True
             wait(painted_go, 'Go paints the Filesystem row')
             if desk.remote:
-                desk.send('mousemove', bounds['x']+90, bounds['y']+45, 'click', 1)
+                desk.send('mousemove', bounds['x']+90, bounds['y']+second_y, 'click', 1)
             else:
                 desk.send('key', 'Return')
             wait(lambda: desk.window('org.luma.Files') and not shell()['top_panel']['go_button']['visible']
@@ -208,28 +222,29 @@ def exercise(desk, record, menu_bar=False, installed=False):
             assert [row['desktop_action'] for row in shell()['filtered_catalog']] == [
                 'NewWindow', 'OpenTrash', 'ReviewEmptyTrash']
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                          and (b['width'], b['height']) == (240, 90) else None, 'three visible Files actions')
+                          and (b['width'], b['height']) == menu_size else None, 'three visible Files actions')
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
                 x, y = bounds['x'], bounds['y']
-                red, _, blue = image.getpixel((x+204, y+19))[:3]
-                if blue-red < 80 or min(image.getpixel((x+204, y+71))[:3]) < 160:
+                red, _, blue = image.getpixel((x+204, y+first_y))[:3]
+                if blue-red < 80 or min(image.getpixel((x+204, y+third_y))[:3]) < 160:
                     return False
-                for center in (45, 71):
+                for center in (second_y, third_y):
                     symbol = image.crop((x+13, y+center-8, x+29, y+center+8)).convert('L')
                     histogram = symbol.histogram()
-                    if center == 45 and sum(histogram[:125]) < 20:
+                    if center == second_y and sum(histogram[:125]) < 20:
                         return False
-                    if center == 71 and (sum(histogram[:125]) or sum(histogram[125:200]) < 20):
+                    threshold = 75 if contrast else 125
+                    if center == third_y and (sum(histogram[:threshold]) or sum(histogram[threshold:200]) < 20):
                         return False
                 image.save(run/'desktop-file-menu.png')
                 return True
 
             wait(painted_files_menu, 'File paints the selected row and both Trash symbols')
             if desk.remote:
-                desk.send('mousemove', bounds['x']+90, bounds['y']+19, 'click', 1)
+                desk.send('mousemove', bounds['x']+90, bounds['y']+first_y, 'click', 1)
             else:
                 desk.send('key', 'Return')
             wait(lambda: desk.window('org.luma.Files') and not file_header()
@@ -256,13 +271,13 @@ def exercise(desk, record, menu_bar=False, installed=False):
                 desk.send('key', 'Escape', 'key', 'ctrl+q')
                 wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Trash to desktop')
 
-            for action, center in [('NewWindow', 19), ('OpenTrash', 71)]:
+            for action, center in [('NewWindow', first_y), ('OpenTrash', third_y)]:
                 desk.click(bar, go)
                 wait(lambda: system_ready('org.luma.Files.desktop') and focused_file_action() == 'NewWindow',
                      'Go returns to Home')
                 if desk.remote:
                     box = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
-                               and b['height'] == 90 and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
+                               and b['height'] == menu_size[1] and abs(b['x'] - go['x']) <= 1 else None, 'Go is placed')
                     desk.send('mousemove', box['x']+90, box['y']+center, 'click', 1)
                 else:
                     if action == 'OpenTrash':
@@ -862,6 +877,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--contrast', action='store_true', help='test high-contrast desktop menus')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
     modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
@@ -870,6 +886,8 @@ def main():
     parser.add_argument('--right-dock', action='store_true', help='check the Launcher beside the right Dock during dual-output resize')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.contrast and (not args.menu_bar or args.installed_bundle):
+        parser.error('--contrast requires a worktree --menu-bar run')
     if args.right_dock and not args.compact:
         parser.error('--right-dock requires --compact')
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -883,7 +901,7 @@ def main():
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
-    result = dict(passed=False, checks=[], source_sha256=hashes,
+    result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast,
                   layout='menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
@@ -919,7 +937,7 @@ def main():
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock)
                     else:
-                        exercise(desk, record, args.menu_bar, installed=bool(bundle))
+                        exercise(desk, record, args.menu_bar, installed=bool(bundle), contrast=args.contrast)
                 finally:
                     if remote:
                         remote.close(control)
