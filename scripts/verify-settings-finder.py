@@ -293,9 +293,24 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     assert finder()['field']['focused'] and finder()['query'] == ''
     record('an empty result cannot navigate and Escape returns to the original page')
 
-    expected = ['Desktop Widgets'] if args.optionals else []
-    query('extension', expected)
+    order = view()['wallpaper']['desktop_item_order']
+    expected = ['Sort Desktop Items']
     if args.optionals:
+        expected.append('Desktop Widgets')
+    assert query('extension', expected)['current'] == 0
+    desk.send('key', 'Return')
+    page('wallpaper')
+    wait(lambda: view()['wallpaper']['desktop_item_order_control']['focused'],
+         'the first extension result focuses Sort Desktop Items')
+    wallpaper = view()['wallpaper']
+    assert wallpaper['desktop_item_order'] == order and not wallpaper['desktop_item_order_popup']
+    record('extension finds desktop sorting without opening the menu or changing the order')
+    if args.optionals:
+        query('extension', expected)
+        desk.send('key', 'Tab')
+        wait(lambda: finder()['list_focused'], 'Tab reaches both extension results')
+        desk.send('key', 'Down')
+        wait(lambda: finder()['current'] == 1, 'Down selects Desktop Widgets')
         desk.send('key', 'Return')
         page('widgets')
     expected = ['Usage Time'] if args.optionals else []

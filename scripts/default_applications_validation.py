@@ -18,7 +18,7 @@ from validation_remote import _transport
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,*,remote=None):
+def verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,*,remote=None,rapid_search=False):
     original_output=dict(state()['outputs'][0])
     if remote:
         remote.configure_output(640,480,1.5)
@@ -128,15 +128,18 @@ builtins.__import__=importing
             diagnostic.get('result_generation')==model().get('generation')and bounds.get('y',-1)>=viewport.get('y',0)and
             bounds.get('y',0)+bounds.get('height',0)<=viewport.get('y',0)+viewport.get('height',0)+1)
     def choose_type(mime):
-        click('search')
         def focused():
             ui = settings().get('ui', {})
             return ui.get('native_focused') and ui.get('defaults', {}).get('search', {}).get('focused')
 
-        wait(focused, 'MIME search receives keyboard focus')
-        if model().get('query'):
-            ev('key', 'ctrl+a', 'BackSpace')
-            wait(lambda: model().get('query') == '', 'the previous MIME query is cleared')
+        click('search')
+        if rapid_search:
+            ev('key', 'ctrl+a')
+        else:
+            wait(focused, 'MIME search receives keyboard focus')
+            if model().get('query'):
+                ev('key', 'ctrl+a', 'BackSpace')
+                wait(lambda: model().get('query') == '', 'the previous MIME query is cleared')
         ev('type', '--clearmodifiers', mime)
         wait(lambda: (v := model()).get('query') == mime
              and [item['mime_type'] for item in v['filtered_types']] == [mime], 'actual MIME search '+mime)
@@ -168,6 +171,12 @@ builtins.__import__=importing
     assert model()['mime_type']=='image/png'and not content_launches()and target.read_bytes()==saved
     check('actual search and new MIME selection remain usable while the original reader is stopped; its process is retired without publishing into the replacement')
     choose_type('text/plain')
+    if rapid_search:
+        for _ in range(6):
+            choose_type('image/png')
+            choose_type('text/plain')
+        assert target.read_bytes() == saved and not content_launches()
+        check('14 rapid query replacements using only click, Ctrl+A and typing select the exact MIME type')
     case=secrets.token_hex(8);(gate/'arm.json').write_text(json.dumps(dict(command='describe',case=case)))
     click('reload')
     dead_read=wait(lambda:(v if (v:=read(gate/'held.json')).get('case')==case else None),'original description reader before actual SIGKILL',8)

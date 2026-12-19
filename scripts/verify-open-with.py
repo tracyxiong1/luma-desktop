@@ -53,6 +53,8 @@ def main():
     parser.add_argument('--replay-default', action='store_true')
     parser.add_argument('--cancel-prepared-default', action='store_true')
     parser.add_argument('--settings-defaults', action='store_true')
+    parser.add_argument('--rapid-settings-search', action='store_true',
+                        help='replace the MIME query directly after a click and Ctrl+A')
     args = parser.parse_args()
     if args.remote_exporter_build and (not args.remote_input or args.installed_bundle):
         parser.error('--remote-exporter-build requires source-mode --remote-input')
@@ -73,6 +75,8 @@ def main():
     if args.default_resize and not args.default_applications:
         parser.error('--default-resize requires --default-applications')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
+    if args.rapid_settings_search and not args.settings_defaults:
+        parser.error('--rapid-settings-search requires --settings-defaults')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     if args.cancel_prepared_default and args.installed_bundle:
         parser.error('The Shell cancellation fixture requires a workspace run')
@@ -258,7 +262,9 @@ builtins.__import__=importing
         config=desktop/'config';config.mkdir(exist_ok=True);(config/'mimeapps.list').write_text('[Default Applications]\ntext/plain=org.luma.OpenProbe.desktop;\n[Added Associations]\ntext/plain=org.luma.OpenProbe.desktop;\n')
         if args.settings_defaults:
             from default_applications_validation import verify
-            verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,remote=remote)
+            result['rapid_settings_search'] = args.rapid_settings_search
+            verify(desktop,run,home,probe_argv,ev,state,read,check,result,own,remote=remote,
+                   rapid_search=args.rapid_settings_search)
         ui=wait(lambda:read(desktop/'shell-state.json')if read(desktop/'shell-state.json').get('application_service_ready')else None,'directory')
         dock=wait(lambda:next((w for w in state()['windows']if w.get('shell_panel')=='dock'and w['visible']),None),'Dock')
         button=ui['switcher_ui']['buttons']['launcher'];ev('mousemove',round(dock['x']+button['x']+button['width']/2),round(dock['y']+button['y']+button['height']/2),'click',1)

@@ -562,6 +562,11 @@ class Displays(QObject):
 
 def main():
     app = SettingsApplication(sys.argv) if os.environ.get('LUMA_AUDIO_SERVER') else QGuiApplication(sys.argv)
+    # On Wayland, compressed pointer frames can be dispatched after the
+    # following Ctrl+A, clearing the selection. Set this after Qt initializes
+    # its platform defaults, and only for the Settings process.
+    if app.platformName() == 'wayland':
+        app.setAttribute(Qt.AA_CompressHighFrequencyEvents, False)
     app.setApplicationName('Luma Settings')
     app.setDesktopFileName('org.luma.Settings')
     app.setApplicationDisplayName('System Settings')
