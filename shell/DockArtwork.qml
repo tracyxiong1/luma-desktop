@@ -10,14 +10,16 @@ Item {
     Accessible.ignored: true
     Canvas {
         anchors.centerIn: parent
-        width: 160
-        height: 160
-        scale: artwork.width / width
+        // Pad the texture for the shadow without changing the artwork or hit box.
+        width: 200
+        height: width
+        scale: artwork.width / 160
         readonly property string glyph: artwork.glyph
         onGlyphChanged: requestPaint()
         onPaint: {
             const p = getContext("2d")
             p.reset()
+            p.translate(20, 20)
             p.scale(2.5, 2.5)
             p.lineJoin = "round"
             p.lineCap = "round"
@@ -68,9 +70,12 @@ Item {
             }
             function tile(a, b) {
                 p.save()
-                p.translate(0, 1.6)
+                p.translate(0, 1.5)
+                p.shadowColor = "#66041124"
+                p.shadowOffsetY = 4
+                p.shadowBlur = 10
                 outline()
-                p.fillStyle = "#46061123"
+                p.fillStyle = "#65061123"
                 p.fill()
                 p.restore()
                 outline()

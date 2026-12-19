@@ -1360,20 +1360,25 @@ ApplicationWindow {
     Rectangle {
         anchors.fill: parent
         radius: theme.tokens.radius.dock
+        readonly property bool glass: theme.translucentDock && !theme.highContrast
         readonly property color dockColor: theme.tokens.colors.dock
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
-                       theme.translucentDock && !theme.highContrast ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.dockTintAlpha) : 1)
-        border.color: theme.translucentDock && !theme.highContrast ? "#88ffffff" : theme.tokens.colors.border
+                       glass ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.dockTintAlpha) : 1)
+        border.color: glass ? "#60ffffff" : theme.tokens.colors.border
         Rectangle {
-            visible: theme.translucentDock && !theme.highContrast
-            opacity: theme.scheme === "dark" ? 0.35 : 1
+            visible: parent.glass
+            opacity: theme.scheme === "dark" ? 0.65 : 1
             anchors.fill: parent
             anchors.margins: 1
             radius: parent.radius - 1
             gradient: Gradient {
-                GradientStop { position: 0; color: "#39ffffff" }
-                GradientStop { position: 0.52; color: "#0dffffff" }
-                GradientStop { position: 1; color: "#24ffffff" }
+                // Keep reflections near the rim so the backdrop shows through the center.
+                GradientStop { position: 0; color: "#88ffffff" }
+                GradientStop { position: 0.035; color: "#28ffffff" }
+                GradientStop { position: 0.24; color: "#0affffff" }
+                GradientStop { position: 0.70; color: "#00ffffff" }
+                GradientStop { position: 0.94; color: "#11081528" }
+                GradientStop { position: 1; color: "#44ffffff" }
             }
         }
         Repeater {
