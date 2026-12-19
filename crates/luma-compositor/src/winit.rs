@@ -29,6 +29,7 @@ use crate::{remote_input::InputSource, window_state::fit_window_origin, Luma};
 
 mod backend;
 mod display_profile;
+mod frame_export;
 mod render;
 mod shm_present;
 mod virtual_secondary;
@@ -1201,6 +1202,7 @@ pub fn init_output(
         OutputBackend::Headless { .. } => false,
     };
     let headless = backend.window().is_none();
+    let exporter = frame_export::FrameExport::install(&state.loop_handle, headless)?;
     let egl = backend.renderer().egl_context().display();
     let retain_host = !egl.supports_damage()
         && rgba_host
@@ -1532,6 +1534,9 @@ pub fn init_output(
                                 draw_cursor: true,
                             },
                         );
+                        if let Some(exporter) = &exporter {
+                            exporter.present(renderer, &framebuffer, size);
+                        }
                         (
                             capture.or_else(|| {
                                 screenshot.map(|request| request.read(renderer, &framebuffer, size))

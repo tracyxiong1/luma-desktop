@@ -36,7 +36,7 @@ from orca_runtime import ORCA_RUNTIME, OrcaRuntime, ScreenReader, verify_stock_o
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
-from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, StockCapture
+from remote_exporter import ExporterBuild, HeadlessCapture, RemoteSupervisor, SourceFailure, StockCapture
 from remote_files import FileTransfer
 from remote_origin import https_origin
 from session_profile import SessionProfile
@@ -433,8 +433,9 @@ def main():
     for option, value in (('--keyboard-layout', args.keyboard_layout), ('--keyboard-variant', args.keyboard_variant)):
         if value is not None and not keyboard_profile.KEYBOARD_NAME.fullmatch(value):
             parser.error(f'{option} expects one XKB name')
-    if args.headless and (args.with_remote or args.host_wayland is not None):
-        parser.error('--headless cannot use an X11 exporter or host Wayland window')
+    if args.headless and (args.host_wayland is not None or args.remote_stock_capture
+                          or args.remote_exporter_build is not None or args.remote_video_address):
+        parser.error('--headless cannot use a host Wayland window, X11 capture or X11 video')
     if not args.recover_core:
         return launch_generation(parser, args)
     if args.session_profile is None:
@@ -627,7 +628,7 @@ def launch_generation(parser, args, core_recovery=None):
         parser.error('--remote-exporter-build requires --with-remote')
     if args.remote_stock_capture and (not args.with_remote or args.remote_exporter_build is not None):
         parser.error('--remote-stock-capture requires --with-remote with the Debian capture runtime')
-    args.remote_stock_capture = args.with_remote and args.remote_exporter_build is None
+    args.remote_stock_capture = args.with_remote and not args.headless and args.remote_exporter_build is None
     if args.max_output_size is not None and args.with_remote:
         parser.error('--max-output-size is for native validation; --with-remote reserves 3200x2400')
     if args.with_virtual_dual_output and args.remote_input_source:
@@ -653,7 +654,7 @@ def launch_generation(parser, args, core_recovery=None):
                          'usr/lib/python3/dist-packages/websockify/__init__.py'):
             if not (ROOT / '.local/remote' / required).is_file():
                 raise RuntimeError('Run scripts/bootstrap-remote.sh before --with-remote')
-        exporter_build = (StockCapture() if args.remote_stock_capture
+        exporter_build = (HeadlessCapture() if args.headless else StockCapture() if args.remote_stock_capture
                           else ExporterBuild(args.remote_exporter_build))
     ime_versions = {}
     stock_gtk4 = None
@@ -705,6 +706,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN', None)
     env.pop('LUMA_QT_XDG_SHELL_PLUGIN_SHA256', None)
     env.pop('LUMA_HEADLESS', None)
+    env.pop('LUMA_HEADLESS_FRAME_FD', None)
     env.pop(HOST_KEYBOARD_SOURCE, None)
     env.pop(WORKER_PID, None)
     env.pop(WORKER_CAPABILITY, None)
@@ -795,6 +797,8 @@ def launch_generation(parser, args, core_recovery=None):
     notification_broker = None
     verified_fonts_fd = None
     core_health = None
+    frame_peer = None
+    frame_supervisor = None
     screenshot_portal = None
     cast_portal = None
     portal_worker = portal_launcher = None
@@ -1092,8 +1096,10 @@ def launch_generation(parser, args, core_recovery=None):
             compositor_env.pop('LUMA_REMOTE_INPUT_DELIVERY', None)
         if 'LUMA_COMPOSITOR_LOG' in os.environ:
             compositor_env['RUST_LOG'] = os.environ['LUMA_COMPOSITOR_LOG']
-        if args.with_remote:
+        if args.with_remote and use_xvfb:
             compositor_env['LUMA_REMOTE_LAYOUT_CHANGES'] = '1'
+        else:
+            compositor_env.pop('LUMA_REMOTE_LAYOUT_CHANGES', None)
         # The seat knows its startup selection separately. Keep the original
         # XKB defaults available when a running session selects Session default.
         for name in keyboard_environment:
@@ -1150,6 +1156,11 @@ def launch_generation(parser, args, core_recovery=None):
             watchdog_fd = peers.enter_context(watchdog_peer).fileno()
             compositor_env['LUMA_CORE_HEALTH_FD'] = str(watchdog_fd)
             core_fds = (*compositor_fds, watchdog_fd)
+            if args.headless and args.with_remote:
+                frame_core, frame_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                frame_fd = peers.enter_context(frame_core).fileno()
+                compositor_env['LUMA_HEADLESS_FRAME_FD'] = str(frame_fd)
+                core_fds += (frame_fd,)
             if args.with_portal:
                 screenshot_core, screenshot_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 screenshot_fd = peers.enter_context(screenshot_core).fileno()
@@ -1612,7 +1623,7 @@ def launch_generation(parser, args, core_recovery=None):
                 manifest['remote'] = None
 
         def start_exporter(next_source=None):
-            nonlocal exporter, exporter_identity, remote_environment, exporter_generation
+            nonlocal exporter, exporter_identity, remote_environment, exporter_generation, frame_supervisor
             if exporter is not None or rfb_socket.exists():
                 raise RuntimeError('Cannot replace an exporter within an existing source epoch')
             remote_environment = {key: value for key, value in env.items()
@@ -1620,30 +1631,39 @@ def launch_generation(parser, args, core_recovery=None):
                                       'LUMA_CONTROL_TOKEN', 'WAYLAND_DISPLAY', 'LD_PRELOAD',
                                       'MAX_KEYREPEAT', 'MODTWEAK_LOWEST', 'SET_DEFER',
                                       'LUMA_REMOTE_RECONNECT_TOKEN')}
-            remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
+            remote_environment.update(XDG_SESSION_TYPE='wayland' if args.headless else 'x11',
+                                      LD_LIBRARY_PATH=str(exporter_build.libdir),
                                       LUMA_REMOTE_INPUT_SOURCE=next_source or source_epoch)
-            if args.remote_stock_capture:
-                # The compositor receives input separately, so the capture
-                # process cannot use x11vnc's recent-input timing reduction.
-                capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos',
-                                   '-wait', '8', '-defer', '2']
-            else:
-                remote_environment.update(LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
-                # Send updates immediately during recent input and retain the
-                # idle cadence. Keep the legacy exporter on its checked XKB path.
-                capture_options = ['-setdefer', '-1', '-clear_all',
-                                   '-xkb', '-noadd_keysyms', '-cursor_drag']
             exporter_generation += 1
-            exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
-                               '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
-                               '-id', host_window, '-xrandr', 'resize',
-                               '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
-                               # Scheduling hints only; not measured end-to-end rates.
-                               '-speeds', '0,100000,1',
-                               '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
-                               # Accept large MIT-SHM changes, including full-window damage.
-                               '-xdamage', '-xd_area', '0', '-noremote', *capture_options],
-                              f'remote-exporter-{exporter_generation}', remote_environment)
+            if args.headless:
+                frame_supervisor, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                frame_supervisor.settimeout(1)
+                with frame_peer, receiver:
+                    fds = (frame_peer.fileno(), receiver.fileno())
+                    exporter = launch([str(exporter_build.binary), *map(str, fds), str(rfb_socket)],
+                                      f'remote-exporter-{exporter_generation}', remote_environment, fds)
+            else:
+                if args.remote_stock_capture:
+                    # The compositor receives input separately, so the capture
+                    # process cannot use x11vnc's recent-input timing reduction.
+                    capture_options = ['-viewonly', '-rfbversion', '3.8', '-nocursorpos',
+                                       '-wait', '8', '-defer', '2']
+                else:
+                    remote_environment.update(LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
+                    # Send updates immediately during recent input and retain the
+                    # idle cadence. Keep the legacy exporter on its checked XKB path.
+                    capture_options = ['-setdefer', '-1', '-clear_all',
+                                       '-xkb', '-noadd_keysyms', '-cursor_drag']
+                exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
+                                   '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
+                                   '-id', host_window, '-xrandr', 'resize',
+                                   '-rfbport', '0', '-rfbportv6', '0', '-forever', '-shared', '-nopw',
+                                   # Scheduling hints only; not measured end-to-end rates.
+                                   '-speeds', '0,100000,1',
+                                   '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
+                                   # Accept large MIT-SHM changes, including full-window damage.
+                                   '-xdamage', '-xd_area', '0', '-noremote', *capture_options],
+                                  f'remote-exporter-{exporter_generation}', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
             exporter_identity = exporter_build.verify_process(exporter, rfb_socket, next_source or source_epoch)
 
@@ -1658,7 +1678,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
-                              *(['--view-only-capture'] if args.remote_stock_capture else []),
+                              *(['--view-only-capture'] if args.remote_stock_capture or args.headless else []),
                               *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
@@ -1677,6 +1697,12 @@ def launch_generation(parser, args, core_recovery=None):
                              dict(remote_environment, LUMA_REMOTE_RECONNECT_TOKEN=gateway_token)
                              if gateway_token else remote_environment)
             gateway_pids.add(gateway.pid)
+            if frame_supervisor is not None:
+                lifetime = os.pidfd_open(gateway.pid)
+                try:
+                    socket.send_fds(frame_supervisor, [gateway.pid.to_bytes(4, sys.byteorder)], [lifetime])
+                finally:
+                    os.close(lifetime)
             # This is HTTP readiness only. The core may still be draining an
             # old owner, so the browser must use the gateway's live /session.
             wait_until(lambda: (run / 'remote.json').exists(), [exporter, gateway])
@@ -1687,8 +1713,9 @@ def launch_generation(parser, args, core_recovery=None):
                 raise RuntimeError('Gateway readiness metadata does not match this source')
             if gateway_port is not None and metadata.get('port') != gateway_port:
                 raise RuntimeError('Gateway readiness metadata does not match the requested port')
-            subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
-                           env=env, check=True, capture_output=True)
+            if use_xvfb:
+                subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
+                               env=env, check=True, capture_output=True)
             return metadata
 
         def change_remote_keyboard_layout(pending, state):
@@ -2222,7 +2249,7 @@ def launch_generation(parser, args, core_recovery=None):
                     manifest['remote_source_fault'] = fault
                     manifest['remote_pids'] = remote_pids()
                     save_manifest()
-            if (args.with_remote and not remote_source_failed and not remote_circuit_open
+            if (args.with_remote and use_xvfb and not remote_source_failed and not remote_circuit_open
                     and time.monotonic() >= remote_layout_poll):
                 remote_layout_poll = time.monotonic() + .5
                 try:
@@ -2346,6 +2373,10 @@ def launch_generation(parser, args, core_recovery=None):
             logind_monitor.close()
         if logind_control is not None:
             logind_control.close()
+        if frame_supervisor is not None:
+            frame_supervisor.close()
+        if frame_peer is not None:
+            frame_peer.close()
         if screenshot_portal is not None:
             screenshot_portal.close()
         if cast_portal is not None:

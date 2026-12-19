@@ -532,7 +532,7 @@ impl Request {
     }
 }
 
-fn read_frame(
+pub(crate) fn read_frame(
     renderer: &mut GlesRenderer,
     mapping: &GlesMapping,
     size: Size<i32, Physical>,

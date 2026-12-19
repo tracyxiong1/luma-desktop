@@ -1,0 +1,178 @@
+// Private view-only RFB exporter for Luma's surfaceless Wayland output.
+// The authenticated gateway handles all input. No TCP or HTTP listener here.
+#define _GNU_SOURCE
+#include <rfb/rfb.h>
+#include <endian.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+static int viewer = -1;
+
+static void disconnected(rfbClientPtr client) {
+    (void) client;
+    viewer = -1;
+}
+
+static int listen_local(const char *path) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof(address.sun_path)) return -1;
+    strcpy(address.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&address, sizeof(address)) || listen(fd, 1))
+        return -1;
+    return fd;
+}
+
+// Compare small tiles so a caret blink does not encode a whole desktop.
+// LibVNCServer owns the update regions. We own the writable backing pixels.
+static void refresh(rfbScreenInfoPtr screen, const char *pixels, int width, int height) {
+    size_t stride = (size_t)width * 4;
+    if (width != screen->width || height != screen->height) {
+        memcpy(screen->frameBuffer, pixels, stride * height);
+        rfbNewFramebuffer(screen, screen->frameBuffer, width, height, 8, 3, 4);
+        return;
+    }
+    for (int top = 0; top < height; top += 64) {
+        int bottom = top + 64 < height ? top + 64 : height;
+        for (int left = 0; left < width; left += 64) {
+            int right = left + 64 < width ? left + 64 : width;
+            size_t bytes = (right - left) * 4;
+            int changed = 0;
+            for (int y = top; y < bottom; ++y) {
+                size_t pos = y * stride + left * 4;
+                if (memcmp(screen->frameBuffer + pos, pixels + pos, bytes)) {
+                    memcpy(screen->frameBuffer + pos, pixels + pos, bytes);
+                    changed = 1;
+                }
+            }
+            if (changed) rfbMarkRectAsModified(screen, left, top, right, bottom);
+        }
+    }
+}
+
+static int receive_fd(int channel, void *header, size_t length) {
+    union { struct cmsghdr alignment; char bytes[CMSG_SPACE(sizeof(int))]; } control;
+    struct iovec body = {.iov_base = header, .iov_len = length};
+    struct msghdr msg = {.msg_iov = &body, .msg_iovlen = 1,
+                          .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)};
+    if (recvmsg(channel, &msg, MSG_CMSG_CLOEXEC) != (ssize_t)length ||
+        (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) return -1;
+    struct cmsghdr *item = CMSG_FIRSTHDR(&msg);
+    if (!item || item->cmsg_level != SOL_SOCKET || item->cmsg_type != SCM_RIGHTS ||
+        item->cmsg_len != CMSG_LEN(sizeof(int))) return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(item), sizeof(fd));
+    return fd;
+}
+
+static int frame(int channel, rfbScreenInfoPtr screen, int *waiting) {
+    unsigned char header[9];
+    int fd = receive_fd(channel, header, sizeof(header));
+    if (fd < 0) return -1;
+    // A previous viewer may have left a next-frame request in flight. Never
+    // initialize the next connection with pixels from that request.
+    if ((*waiting >= 0 && header[0] != 'F') || (*waiting < 0 && viewer < 0)) {
+        close(fd);
+        return 0;
+    }
+    uint32_t size[2];
+    memcpy(size, header + 1, sizeof(size));
+    uint32_t width = le32toh(size[0]), height = le32toh(size[1]);
+    if (!width || !height || width > 3200 || height > 2400) return -1;
+    size_t bytes = (size_t)width * height * 4;
+    struct stat st;
+    int seals = fcntl(fd, F_GET_SEALS);
+    int required = F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL;
+    if (seals < 0 || (seals & required) != required || fstat(fd, &st) || st.st_size != (off_t)bytes)
+        return -1;
+    void *pixels = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (pixels == MAP_FAILED) return -1;
+    refresh(screen, pixels, width, height);
+    munmap(pixels, bytes);
+
+    if (*waiting >= 0) {
+        int peer = *waiting;
+        *waiting = -1;
+        rfbClientPtr client = rfbNewClient(screen, peer);
+        if (!client) return 0;
+        client->viewOnly = TRUE;
+        client->clientGoneHook = disconnected;
+        viewer = peer;
+    }
+    return send(channel, "N", 1, MSG_NOSIGNAL) == 1 ? 0 : -1;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    int channel = atoi(argv[1]);
+    umask(0077);
+    int supervisor = atoi(argv[2]);
+    int listener = listen_local(argv[3]);
+    if (channel < 3 || supervisor < 3 || listener < 0) return 1;
+    pid_t gateway = -1;
+    int lifetime = -1;
+    int count = 1;
+    rfbScreenInfoPtr screen = rfbGetScreen(&count, argv, 1280, 800, 8, 3, 4);
+    if (!screen) return 1;
+    screen->frameBuffer = calloc(3200 * 2400, 4);
+    if (!screen->frameBuffer) return 1;
+    screen->desktopName = "Luma Desktop";
+    screen->port = screen->ipv6port = screen->httpPort = screen->http6Port = 0;
+    screen->deferUpdateTime = 0;
+    screen->maxClientWait = 3000;
+    screen->alwaysShared = TRUE;
+    rfbSetCursor(screen, NULL);
+    rfbInitServer(screen);
+    int waiting = -1;
+    for (;;) {
+        struct pollfd pollset[] = {
+            {viewer < 0 && waiting < 0 ? listener : -1, POLLIN, 0},
+            {channel, POLLIN, 0},
+            {viewer, POLLIN, 0},
+            {supervisor, POLLIN, 0},
+        };
+        if (poll(pollset, 4, -1) < 0) {
+            if (errno == EINTR) continue;
+            return 1;
+        }
+        // The private runtime is shared with desktop applications. A pathname
+        // alone must not grant access. Only the supervisor's live gateway can
+        // request a frame, even after a gateway restart or numeric PID reuse.
+        if (pollset[3].revents) {
+            if (lifetime >= 0) close(lifetime);
+            lifetime = receive_fd(supervisor, &gateway, sizeof(gateway));
+            if (lifetime < 0 || gateway <= 0) return 1;
+        }
+        if (pollset[0].revents) {
+            int peer = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+            if (peer < 0) {
+                if (errno == EINTR || errno == ECONNABORTED) continue;
+                return 1;
+            }
+            struct ucred identity;
+            socklen_t len = sizeof(identity);
+            struct pollfd alive = {lifetime, POLLIN, 0};
+            if (peer >= FD_SETSIZE || lifetime < 0 ||
+                getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &identity, &len) ||
+                identity.uid != getuid() || identity.pid != gateway || poll(&alive, 1, 0) != 0) {
+                close(peer);
+            } else {
+                waiting = peer;
+                if (send(channel, "F", 1, MSG_NOSIGNAL) != 1) return 1;
+            }
+        }
+        if (pollset[1].revents && frame(channel, screen, &waiting)) return 1;
+        if (viewer >= 0) rfbProcessEvents(screen, 0);
+    }
+}

@@ -201,6 +201,31 @@ class StockCapture(ExporterRuntime):
             raise RuntimeError('Stock capture does not match the Debian package lock')
 
 
+class HeadlessCapture(ExporterRuntime):
+    """Luma's view-only adapter and the original Debian LibVNCServer runtime."""
+
+    def __init__(self):
+        self.directory = (ROOT/'.local/remote').resolve(strict=True)
+        self.novnc_assets = verify_novnc_assets()
+        self.manifest_path = self._inside('headless-capture.json')
+        self.manifest_sha256 = digest(self.manifest_path)
+        manifest = json.loads(self.manifest_path.read_text())
+        self.inputs = {name: digest(ROOT/name) for name in (
+            'remote/headless_capture.c', 'scripts/build-headless-capture.py',
+            'dependencies/remote-exporter/source.json')}
+        lock = json.loads((DEPENDENCY/'source.json').read_text())
+        headers = next(row for row in lock['archives'] if row.get('package') == 'libvncserver-dev')
+        library = next(row for row in lock['runtime_packages'] if row['file'].startswith('libvncserver1_'))
+        self.binary = self._inside('headless-capture')
+        self.binary_sha256 = digest(self.binary)
+        server = self._inside(library['member'].removeprefix('./'))
+        self.libdir = server.parent
+        self.libraries = {str(server): library['member_sha256']}
+        if (digest(server) != library['member_sha256'] or self.binary_sha256 != manifest['binary_sha256']
+                or self.inputs != manifest['inputs'] or headers['sha256'] != manifest['headers_sha256']):
+            raise RuntimeError('Rebuild the headless adapter with scripts/build-headless-capture.py')
+
+
 class RemoteSupervisor:
     """One parent-created control peer; failure never transparently reconnects."""
 

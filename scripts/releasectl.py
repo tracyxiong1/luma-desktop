@@ -529,13 +529,19 @@ def prepare_remote(candidate, work, source):
             with package.open('rb') as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
                     raise ValueError(f'Remote package differs from the selected revision lock: {name}')
-            work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
+            if not name.startswith('libvncserver-dev_'):
+                work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
     relocate_remote_audio(remote)
     checker = ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py')]
     if source is None:
         checked = json.loads(work.output([*checker, '--check-stock-capture'], cwd=candidate, text=True))
         manifest = dict(capture='stock', exporter_sha256=checked['binary_sha256'],
                         build_manifest_sha256=checked['build_manifest_sha256'])
+        builder = candidate/'scripts/build-headless-capture.py'
+        if builder.is_file():
+            capture = json.loads(work.output(['/usr/bin/python3', '-EBs', str(builder),
+                                              '--depot', str(depot)], cwd=candidate, text=True))
+            manifest['headless_capture_sha256'] = capture['binary_sha256']
         if 'novnc_assets' in checked:
             manifest['novnc_assets'] = checked['novnc_assets']
         return manifest
@@ -1007,6 +1013,14 @@ class Releases:
         if remote.get('capture') == 'stock' and ((directory/NOVNC_LOCK).is_file() or 'novnc_assets' in remote):
             if remote.get('novnc_assets') != verify_novnc_assets(directory):
                 raise ValueError(f'Invalid bundled Debian noVNC runtime: {name}')
+        adapter = directory/'.local/remote/headless-capture'
+        if os.path.lexists(adapter) != ('headless_capture_sha256' in remote):
+            raise ValueError(f'Invalid headless capture declaration: {name}')
+        if 'headless_capture_sha256' in remote and (
+                remote.get('capture') != 'stock' or not adapter.is_file() or adapter.is_symlink()
+                or not os.access(adapter, os.X_OK)
+                or hashlib.sha256(adapter.read_bytes()).hexdigest() != remote['headless_capture_sha256']):
+            raise ValueError(f'Invalid headless capture executable: {name}')
         upstream = directory/'.local/portal-upstream-builds'
         if os.path.lexists(upstream) != ('portal' in manifest):
             raise ValueError(f'Invalid bundled upstream Portal declaration: {name}')
@@ -1415,7 +1429,10 @@ class Releases:
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
-            if manifest['remote'].get('capture') == 'stock':
+            if '--headless' in arguments:
+                if not manifest['remote'].get('headless_capture_sha256'):
+                    raise ValueError('This bundle has no headless RFB exporter')
+            elif manifest['remote'].get('capture') == 'stock':
                 if '--remote-stock-capture' not in arguments:
                     arguments = [*arguments, '--remote-stock-capture']
             else:
