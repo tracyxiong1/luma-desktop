@@ -160,12 +160,31 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     assert audio.volumes('luma_a') == (45, 22.5)
     record('keyboard volume changes the actual default sink and preserves its channel balance')
 
+    if check_audio_layout:
+        def speaker_frame():
+            return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        x, y = point('Mute')
+        scale = state()['outputs'][0]['scale']
+        def outer_wave(image):
+            return image.crop((x+round(5*scale), y-round(7*scale),
+                               x+round(9*scale), y+round(7*scale))).convert('L')
+        medium = speaker_frame()
+        medium.save(run/'volume-medium.png')
+        before_wave = outer_wave(medium)
     send('mousemove', *point('Output volume', 'slider', .45), 'mousedown', 1)
     wait(lambda: pressed('Output volume', 'slider'), 'the actual slider captures the held pointer')
     send('mousemove', *point('Output volume', 'slider', .70))
     volume(70)
-    capture(desk.session['display'], desk.session['xauthority'], run/'volume-preview.png',
-            desk.session['host_window'])
+    if check_audio_layout:
+        def third_wave():
+            image = speaker_frame()
+            current = outer_wave(image)
+            if sum(a-b > 35 for a, b in zip(before_wave.tobytes(), current.tobytes())) >= 5:
+                return image
+        wait(third_wave, 'third speaker wave appears during preview').save(run/'volume-preview.png')
+    else:
+        capture(desk.session['display'], desk.session['xauthority'], run/'volume-preview.png',
+                desk.session['host_window'])
     assert audio.volumes('luma_a') == (45, 22.5)
     send('mouseup', 1)
     volume(70)

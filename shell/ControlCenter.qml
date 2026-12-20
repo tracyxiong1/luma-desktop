@@ -367,6 +367,16 @@ Popup {
                 height: width
                 radius: slider.radius
                 color: theme.highContrast ? theme.tokens.colors.surface : "white"
+                Rectangle {
+                    visible: !theme.highContrast
+                    z: -1
+                    anchors.fill: parent
+                    anchors.margins: -1
+                    anchors.topMargin: 0
+                    anchors.bottomMargin: -2
+                    radius: height / 2
+                    color: "#24051528"
+                }
                 border.color: theme.highContrast || slider.previewing
                     ? theme.tokens.colors.accent : "#550e1c32"
                 border.width: theme.highContrast || slider.previewing ? 2 : 1
@@ -1786,6 +1796,7 @@ Popup {
     component StatusSymbol: Rectangle {
         id: symbol
         required property string kind
+        property int waves: 2
         property bool alongside: false
         Layout.rowSpan: alongside ? 2 : 1
         implicitWidth: alongside ? 32 : 26
@@ -1818,6 +1829,8 @@ Popup {
             height: width
             scale: symbol.alongside ? 0.56 : 0.5
             readonly property color ink: symbol.ink
+            readonly property int waves: symbol.waves
+            onWavesChanged: requestPaint()
             property string glyph: symbol.kind
             onGlyphChanged: requestPaint()
             onInkChanged: requestPaint()
@@ -1833,15 +1846,23 @@ Popup {
                 switch (glyph) {
                 case "muted":
                 case "sound":
-                    c.moveTo(2, 7); c.lineTo(5, 7); c.lineTo(9, 3); c.lineTo(9, 15)
-                    c.lineTo(5, 11); c.lineTo(2, 11); c.closePath()
+                    c.fillStyle = ink
+                    c.moveTo(1, 6.5); c.lineTo(4, 6.5); c.lineTo(8, 3)
+                    c.lineTo(8, 15); c.lineTo(4, 11.5); c.lineTo(1, 11.5)
+                    c.closePath()
+                    c.fill()
+                    c.beginPath()
                     if (glyph === "muted") {
-                        c.moveTo(12, 7); c.lineTo(16, 11)
-                        c.moveTo(16, 7); c.lineTo(12, 11)
+                        c.moveTo(11, 5); c.lineTo(16, 13)
+                        c.moveTo(16, 5); c.lineTo(11, 13)
                         break
                     }
-                    c.moveTo(12, 6); c.quadraticCurveTo(15, 9, 12, 12)
-                    c.moveTo(14, 4); c.quadraticCurveTo(19, 9, 14, 14)
+                    for (let i = 0; i < waves; ++i) {
+                        const x = 10.5 + i * 1.9
+                        const h = 2 + i * 2
+                        c.moveTo(x, 9-h)
+                        c.quadraticCurveTo(x + h * 0.85, 9, x, 9+h)
+                    }
                     break
                 case "display":
                     c.roundedRect(2, 3, 14, 10, 2, 2)
@@ -2018,6 +2039,7 @@ Popup {
                     ToolTip.text: text
                     contentItem: StatusSymbol {
                         kind: controls.sound.muted ? "muted" : "sound"
+                        waves: Math.ceil(volumeSlider.position * 3)
                         color: controls.sound.muted ? theme.tokens.colors.accent : "transparent"
                         ink: controls.sound.muted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                     }
