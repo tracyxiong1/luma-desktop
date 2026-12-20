@@ -3898,7 +3898,7 @@ ApplicationWindow {
                                     // Follow the layout pointer beyond the clipped app viewport.
                                     // Inside it, preserve the grip, chooser and recent-section rules.
                                     const localX = stripPointer.point.position.x - dockApplications.x
-                                    if (localX < dockApplications.width
+                                    if (localX >= 0 && localX < dockApplications.width
                                             && (!anchor?.canMagnify || applicationInfo.recent !== anchor.applicationInfo.recent))
                                         return 0
                                     const pointerX = localX + dockApplications.contentX - apps.x

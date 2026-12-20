@@ -97,6 +97,27 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         if not installed:
             wait(lambda: ui()['buttons']['launcher']['x'] < 32, 'empty strip gives space back to utilities')
             snapshot(desk, base/(phase+'.png'))
+        if phase == 'empty' and not installed:
+            desk.open_app('Files', 'org.luma.Files')
+            dock = settled_panel(1)
+            grid = ui()['buttons']['launcher']
+            first = ui()['dock_buttons'][0]['geometry']
+            boundary = (grid['x'] + grid['width'] + first['x']) / 2
+            assert grid['x'] + grid['width'] <= boundary <= first['x']
+
+            def shared_edge():
+                view = ui()
+                app = view['dock_buttons'][0]
+                tool = next(c for c in view['dock_controls'] if c['key'] == 'launcher')
+                assert app['geometry'] == first and view['buttons']['launcher'] == grid
+                return (min(app['icon_scale'], tool['tool_scale']) > 1.16
+                        and abs(app['icon_scale'] - tool['tool_scale']) < .03)
+
+            desk.send('mousemove', round((dock['x'] + boundary)*scale),
+                      round((dock['y'] + dock['height']/2)*scale))
+            wait(shared_edge, 'Applications and unpinned Files grow together at their shared edge', 4)
+            snapshot(desk, base/'launcher-first.png')
+            record('Applications and the first running app share magnification without pins')
         record(phase+' profile stays unpinned')
         return
     layout(PINS)
