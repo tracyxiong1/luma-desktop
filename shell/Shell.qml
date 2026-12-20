@@ -982,7 +982,9 @@ ApplicationWindow {
         readonly property alias previewArea: thumbnailViewport
         readonly property Item chooserButton: null
         readonly property int normalHeight: shellWindow.dockMetric(54)
-        width: Math.min(shellWindow.dockMetric(shellWindow.verticalDock ? 120 : 104), dockApplications.width)
+        readonly property bool previewOnly: shellWindow.iconStrip
+        width: Math.min(shellWindow.dockMetric(previewOnly ? 76 : shellWindow.verticalDock ? 120 : 104),
+                        dockApplications.width)
         height: shellWindow.verticalDock ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
         onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
         onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
@@ -1092,7 +1094,7 @@ ApplicationWindow {
                             && thumbnailContent.width >= height + iconSize + iconGap ? iconSize + iconGap : 0
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: Math.min(parent.width, height * 1.6 + iconLane)
-                        height: Math.max(0, Math.min(shellWindow.dockMetric(26),
+                        height: Math.max(0, Math.min(shellWindow.dockMetric(minimizedEntry.previewOnly ? 38 : 26),
                             restoreButton.availableHeight - (windowLabel.visible ? windowLabel.height + parent.spacing : 0)))
                         Rectangle {
                             id: thumbnailFrame
@@ -1110,6 +1112,8 @@ ApplicationWindow {
                         }
                         Luma.PlatformIcon {
                             anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: minimizedEntry.previewOnly && thumbnailRow.livePreview
+                                ? Math.min(height / 4, (thumbnailFrame.height - height) / 2) : 0
                             x: thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
                                 : (thumbnailFrame.width - width) / 2
                             width: thumbnailRow.livePreview ? thumbnailRow.iconSize
@@ -1122,7 +1126,7 @@ ApplicationWindow {
                     Label {
                         id: windowLabel
                         width: parent.width
-                        visible: restoreButton.availableHeight >= shellWindow.dockMetric(36)
+                        visible: !minimizedEntry.previewOnly && restoreButton.availableHeight >= shellWindow.dockMetric(36)
                         horizontalAlignment: Text.AlignHCenter
                         text: windowInfo.title
                         textFormat: Text.PlainText

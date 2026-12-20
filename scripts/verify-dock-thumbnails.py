@@ -42,7 +42,7 @@ def has_buffer(window):
 
 
 def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False,
-             launch_handoff=None, card_app_icon=False, application_actions=True, sibling_exit=False):
+             launch_handoff=None, card_app_icon=False, application_actions=True, sibling_exit=False, large_previews=False):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -354,15 +354,29 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                         return None
                     frame['app_icon'] = dict(color=APP_ICON_COLOR, point=icon_points[len(icon_points)//2],
                                              painted_width=len(icon_points))
+                image.save(run/f'strip-{palette}.png')
                 return frame
 
-            return wait(painted, label + (' alongside the app icon' if card_app_icon else ''))
+            try:
+                return wait(painted, label + (' alongside the app icon' if card_app_icon else ''))
+            except AssertionError:
+                capture(desk.session['display'], desk.session['xauthority'], run/'strip-failure.png',
+                        desk.session['host_window'])
+                (run/'strip-failure.json').write_text(json.dumps(dict(preview=preview(w), ui=ui(), window=w)))
+                raise
 
         if desk.remote:
             configure(800, 600, 1.5)
         minimize(first)
         minimize(second)
         focus(second)
+        if large_previews and not desk.remote:
+            def named_preview():
+                hint = ui().get('dock_name_hint', {})
+                row = preview(second)
+                return (hint.get('text') == second['title'] and not hint['truncated']
+                        and row and row['viewport'][3] >= 32)
+            wait(named_preview, 'large bottom preview has the full focused title')
         frame = pixels_in_strip(second, 1, 'the second minimized window supplies its own colored pixels')
         record('the second minimized card paints the same original client', **frame)
         focus(first)
@@ -1064,6 +1078,11 @@ def main():
                 config.mkdir(mode=0o700)
                 appearance = dict(version=1, scheme='light', translucent_dock=args.with_material,
                                   translucent_popups=args.with_material)
+                if args.with_material:
+                    # A known midtone keeps the tint probe independent of the default landscape.
+                    wallpaper = config.parent/'wallpaper.png'
+                    Image.new('RGB', (1280, 800), (130, 94, 60)).save(wallpaper)
+                    wallpaper.chmod(0o600)
                 if args.minimized_strip:
                     appearance.update(dock_separate_minimized=True, reduce_motion=True,
                                       dock_position='right' if args.remote_input else 'bottom')
@@ -1091,7 +1110,7 @@ def main():
                             image = capture(session['display'], session['xauthority'],
                                             run/'translucent-dock.png', session['host_window'])
                             pixel = image.getpixel(point)
-                            return pixel if 140 <= pixel[0] < 207 else None
+                            return pixel if 140 <= pixel[0] < 207 and pixel[0] > pixel[2]+18 else None
                         record('saved Dock material is visibly active before opening the menu',
                                pixel=wait(visible_material, 'painted translucent Dock at startup'))
                     if args.compact_menu:
@@ -1100,7 +1119,7 @@ def main():
                         exercise(base, run, desk, record, result['window_backend'],
                                  args.dual_output, minimized_strip=args.minimized_strip,
                                  launch_handoff=args.launch_handoff, card_app_icon=args.card_app_icon,
-                                 sibling_exit=args.sibling_exit,
+                                 sibling_exit=args.sibling_exit, large_previews=not manifest,
                                  application_actions=not manifest or 'minimize_application' in (product/'shell/Shell.qml').read_text())
                 finally:
                     if desk.remote:
