@@ -71,6 +71,7 @@ def exercise(desk, home, record, screenshot, check_hints):
             assert toolbar[-1]['x'] + toolbar[-1]['width'] <= wide['resizeFrame']['width'] - 6
             if check_hints:
                 assert all(item['width'] >= 32 for item in toolbar), toolbar
+                assert toolbar[2]['x'] - toolbar[1]['x'] - toolbar[1]['width'] >= 10, toolbar
                 assert wide['locationButton']['width'] == wide['sort']['width'] == toolbar[0]['width']
                 record('the initial list shares spare space across navigation, view and task buttons')
             assert not wide['addressVisible'] and wide['listing']['y'] <= 80
@@ -160,6 +161,32 @@ def exercise(desk, home, record, screenshot, check_hints):
                         assert frame.getpixel((col, row))[:3] != rim
                     record('the glass sidebar sits inside the window frame on both sides')
             frame.save(desk.run/'files-window.png')
+            if check_hints and wide.get('singleToolbar'):
+                # Move Notes below the Files toolbar to compare the same control.
+                notes = 'org.luma.Probe'
+                other = desk.open_app('Notes', notes, desktop_id='org.luma.Notes.desktop')
+                ox = other['x'] - other['geometry_offset']['x']
+                oy = other['y'] - other['geometry_offset']['y']
+                desk.send('mousemove', ox+125, oy+16, 'mousedown', 1, 'sleep', .08,
+                          'mousemove', ox+125, oy+48, 'sleep', .08,
+                          'mousemove', ox+125, oy+156, 'mouseup', 1)
+                history = wide['taskHistory']
+                hx = round(left + history['x'] + history['width']/2)
+                hy = round(window['y'] - window['geometry_offset']['y'] + history['y'] + history['height']/2)
+                def pixels(image):
+                    return image.crop((hx-10, hy-10, hx+10, hy+10)).getextrema()[0][0]
+                def toolbar_frame(active):
+                    if desk.window(FILES)['active'] != active:
+                        return None
+                    image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    expected = pixels(frame) if active else int(tokens['muted'][1:3], 16)
+                    return image if abs(pixels(image)-expected) <= 3 else None
+                background = wait(lambda: toolbar_frame(False), 'History icon softens behind Notes')
+                background.save(desk.run/'files-background.png')
+                desk.click(desk.window(notes), dict(x=11, y=8, width=21, height=28))
+                wait(lambda: not desk.window(notes) and toolbar_frame(True), 'History regains its original ink')
+                record('History softens in the background and recovers on return')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
                     desk.session['host_window'])

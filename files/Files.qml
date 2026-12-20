@@ -132,6 +132,12 @@ ApplicationWindow {
         }
         HeaderGroup {
             x: tabToolbar.x + (chrome.packed && restoreSlot.visible ? restoreSlot.x : inlineTaskSlot.x) - 3
+            width: tabToolbar.x + inlineTaskSlot.x
+                + (chrome.splitTasks ? fileActionsSlot.x + fileActionsSlot.width : inlineTaskSlot.width) + 3 - x
+        }
+        HeaderGroup {
+            visible: chrome.splitTasks && !theme.highContrast
+            x: tabToolbar.x + inlineTaskSlot.x + undoTask.x - 3
             width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
@@ -148,6 +154,7 @@ ApplicationWindow {
         // Keep the task group anchored while the size picker appears.
         // At 940px the full row fits 14 commands and a 96px drag region.
         readonly property int extraWidth: packed ? root.width - 940 + (browser.hasClosedTabs ? 0 : 30) : 0
+        readonly property bool splitTasks: packed && taskWidth >= 32
         readonly property int taskCount: browser.hasClosedTabs ? 6 : 5
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
         // Keep the right gap fixed too, so the view switch stays under the pointer.
@@ -440,6 +447,7 @@ ApplicationWindow {
     }
     component HeaderGroup: Rectangle {
         id: groupFace
+        opacity: root.active ? 1 : 0.55
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
         height: 32
@@ -486,7 +494,8 @@ ApplicationWindow {
                 anchors.centerIn: parent
                 width: 20
                 height: 20
-                property color ink: control.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                property color ink: !control.enabled ? theme.tokens.colors.disabled
+                    : chrome.unified && !control.hovered ? chrome.captionInk : theme.tokens.colors.text
                 property string symbol: control.glyph
                 onInkChanged: requestPaint()
                 onSymbolChanged: requestPaint()
@@ -652,6 +661,8 @@ ApplicationWindow {
         implicitHeight: 28
         property int labelWidth: 100
         property bool sizePicker: false
+        palette.buttonText: !enabled ? theme.tokens.colors.disabled
+            : chrome.packed && !hovered ? chrome.captionInk : theme.tokens.colors.text
         Accessible.description: displayText
         implicitWidth: chrome.packed ? chrome.commandWidth : labelWidth
         popup.width: Math.max(labelWidth, width)
@@ -5721,7 +5732,8 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: root.compactWidth || inlineActions ? 0 : 8
             anchors.rightMargin: anchors.leftMargin
-            spacing: 2
+            // Pool the five two-pixel gaps between file actions and task controls.
+            spacing: chrome.splitTasks ? 0 : 2
             visible: !root.shortBrowser
             Item {
                 id: placesSlot
@@ -5888,7 +5900,10 @@ ApplicationWindow {
                     }
                 }
             }
-            Item { Layout.fillWidth: true }
+            Item {
+                Layout.fillWidth: true
+                implicitWidth: chrome.splitTasks ? 10 : 0
+            }
             ToolbarSymbol { glyph: "undo"; id: undoTask; visible: !root.compactWidth; action: undoAction }
             ToolbarSymbol {
                 id: queueButton
