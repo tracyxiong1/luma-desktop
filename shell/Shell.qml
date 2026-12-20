@@ -2879,7 +2879,39 @@ ApplicationWindow {
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 Qt.callLater(shellWindow.recordSwitcherUi)
                             }
+                            property string menuPrefix: ""
+                            Timer {
+                                id: prefixTimeout
+                                interval: 850
+                                onTriggered: applicationList.menuPrefix = ""
+                            }
+                            Connections {
+                                target: applicationDirectory
+                                function onOpenedChanged() { applicationList.menuPrefix = "" }
+                            }
+                            function selectByName(event) {
+                                if (!applicationDirectory.systemMenu || !event.text.trim()
+                                    || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+                                    return false
+                                const key = event.text.toLocaleLowerCase()
+                                const prefix = menuPrefix + key
+                                // Refine the current match first. Repeating an initial cycles its matches.
+                                for (const query of menuPrefix ? [prefix, key] : [key]) {
+                                    const start = currentIndex + (query === key ? 1 : 0)
+                                    for (let i = 0; i < count; ++i) {
+                                        const index = (start + i) % count
+                                        const row = itemAtIndex(index)
+                                        if (!row?.enabled || !row.displayName.toLocaleLowerCase().startsWith(query)) continue
+                                        focusResult(index)
+                                        menuPrefix = query
+                                        prefixTimeout.restart()
+                                        return true
+                                    }
+                                }
+                                return false
+                            }
                             function focusResult(index, wrapForward = false) {
+                                menuPrefix = ""
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
                                     if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
@@ -3124,7 +3156,7 @@ ApplicationWindow {
                                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat && !activationHandle.length) beginActivation(event.key)
-                                    } else event.accepted = false
+                                    } else event.accepted = applicationList.selectByName(event)
                                 }
                                 Keys.onReleased: event => {
                                     if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {

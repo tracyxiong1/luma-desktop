@@ -341,6 +341,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             root_y = first_y + root_index * row_height
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                           and (b['width'], b['height']) == go_size and abs(b['x'] - go['x']) <= 1 else None, 'Go anchors below its header')
+            if not installed:
+                for keys, target in [(('d', 'o'), 'OpenDocuments'), (('d', 'o', 'w'), 'OpenDownloads'),
+                                     (('d',), 'OpenDesktop'), (('Home',), 'NewWindow')]:
+                    desk.send('key', *keys)
+                    wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == target,
+                         f'Go selects {target} without launching')
+                record('Go refines typed prefixes and cycles initial letters before arrow navigation')
             desk.send('key', *(['Down'] * root_index))
             wait(lambda: shell()['switcher_ui']['catalog_actions']['focused'] == 'OpenFilesystem',
                  'consecutive Down keys select Filesystem')
