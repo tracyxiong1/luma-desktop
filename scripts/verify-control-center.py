@@ -232,10 +232,36 @@ def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     assert audio.volumes('luma_b') == (35, 35) and audio.volumes('luma_a') == (63, 63)
     record('changing the default device invalidates its held operation and a fresh click targets the new device')
 
+    check_hint = check_audio_layout and not desk.remote
+    if check_hint:
+        px, py = point('Show output devices')
+        def hint_pixels(image):
+            return image.crop((px-106, py-60, px+20, py-30)).convert('L').tobytes()
+        clear = hint_pixels(speaker_frame())
+        def hint_frame():
+            frame = speaker_frame()
+            if sum(a-b > 50 for a,b in zip(clear, hint_pixels(frame))) > 80:
+                return frame
+        send('mousemove', px, py)
+        shown = wait(hint_frame, 'device hint appears above the picker')
+        shown.save(run/'show-devices-hint.png')
     click('Show output devices')
     default_device('luma_b', 'Luma_Headphones')
-    capture(desk.session['display'], desk.session['xauthority'], run/'output-devices.png',
-            desk.session['host_window'])
+    if check_hint:
+        # Remain on the button past the tooltip delay. A click must disarm it.
+        time.sleep(.65)
+        expanded = speaker_frame()
+        expanded.save(run/'output-devices.png')
+        assert hint_pixels(expanded) == clear, 'stale action remains above expanded output list'
+        send('mousemove', px-80, py)
+        send('mousemove', *point('Hide output devices'))
+        hidden = wait(hint_frame, 'updated hint appears on fresh hover')
+        hidden.save(run/'hide-devices-hint.png')
+        assert hint_pixels(hidden) != hint_pixels(shown)
+        record('device hint clears on expansion and changes on fresh hover')
+    else:
+        capture(desk.session['display'], desk.session['xauthority'], run/'output-devices.png',
+                desk.session['host_window'])
     if desk.remote:
         send('key', 'Tab')
         a11y.node('Luma_Speakers', 'radio button', focused=True)

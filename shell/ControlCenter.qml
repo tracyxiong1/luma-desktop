@@ -307,6 +307,22 @@ Popup {
         }
     }
 
+    component SoundToggle: SoundButton {
+        id: toggle
+        // A new action needs a new hover. Never leave the previous label
+        // floating over the panel after an input or a device update.
+        property bool hintAllowed: false
+        onHoveredChanged: hintAllowed = hovered
+        onDownChanged: if (down) hintAllowed = false
+        onTextChanged: hintAllowed = false
+        Luma.WindowHint {
+            appearance: theme
+            // Use the free end of the panel heading above the device picker.
+            y: toggle.operation === "devices" ? -height - 8 : toggle.height + 5
+            visible: controls.opened && toggle.hovered && toggle.hintAllowed
+            text: visible || toggle.hovered ? toggle.text : ""
+        }
+    }
     component AudioSlider: Control {
         id: slider
         Layout.fillWidth: true
@@ -2019,7 +2035,7 @@ Popup {
                         enabled: controls.sound.volume < 100
                     }
                 }
-                SoundButton {
+                SoundToggle {
                     text: controls.sound.muted ? qsTr("Unmute") : qsTr("Mute")
                     operation: "mute"
                     visible: controls.sound.available
@@ -2029,14 +2045,6 @@ Popup {
                     Layout.preferredHeight: 32
                     padding: 0
                     Accessible.name: text
-                    // A shared tooltip can retain its initial action after a toggle.
-                    property bool hintAllowed: false
-                    onHoveredChanged: hintAllowed = hovered
-                    onDownChanged: if (down) hintAllowed = false
-                    onTextChanged: hintAllowed = false
-                    ToolTip.visible: hovered && hintAllowed
-                    ToolTip.delay: 500
-                    ToolTip.text: text
                     contentItem: StatusSymbol {
                         kind: controls.sound.muted ? "muted" : "sound"
                         waves: Math.ceil(volumeSlider.position * 3)
@@ -2044,7 +2052,7 @@ Popup {
                         ink: controls.sound.muted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                     }
                 }
-                SoundButton {
+                SoundToggle {
                     id: outputPicker
                     Layout.row: 0
                     Layout.column: 2
@@ -2055,9 +2063,6 @@ Popup {
                     text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
                     Accessible.name: text
                     operation: "devices"
-                    ToolTip.visible: hovered && !down
-                    ToolTip.delay: 500
-                    ToolTip.text: text
                     contentItem: Item {
                         PanelSymbol {
                             anchors.centerIn: parent
