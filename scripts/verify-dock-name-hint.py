@@ -372,6 +372,61 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     record('Escape clears the keyboard hint and returns to the original Notes window')
 
 
+def minimized_apps(desk, scale, report, record):
+    from validation_dock import activate_window_menu
+
+    if desk.remote:
+        desk.remote.configure_output(1280, 800, scale)
+        wait(lambda: (out := desk.state()['outputs'][0])['scale'] == scale
+             and out['width'] == 1280, 'scaled desktop')
+
+    windows = [desk.open_app('Files', 'org.luma.Files'),
+               desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')]
+    for window in reversed(windows):
+        activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation='minimize')
+        wait(lambda: not desk.window(window['app_id']), 'window minimized')
+
+    def previews():
+        return {int(p['window']): p['clip'] for p in desk.state()['minimized_dock_previews']}
+
+    def hint():
+        return SESSION['read'](desk.run/'shell-state.json')['switcher_ui'].get('dock_name_hint', {})
+
+    def hover(window):
+        x, y, width, height = wait(lambda: previews().get(window['id']), 'visible '+window['title'])
+        start = time.monotonic()
+        desk.send('mousemove', round((x+width/2)*scale), round((y+height/2)*scale))
+        shown = wait(lambda: h if (h := hint()).get('source') == 'pointer' and window['title'] in h['text']
+                     and not h['truncated'] else None, 'full pointer title '+window['title'])
+        elapsed = time.monotonic()-start
+        assert not desk.control.request('metrics')['pointer_grabbed'], shown
+        capture(desk.session['display'], desk.session['xauthority'], report/(window['app_id']+'.png'),
+                desk.session['host_window'])
+        record('pointer reaches '+window['title'], hint=shown, seconds=elapsed)
+        return elapsed
+
+    wait(lambda: len(previews()) == 2, 'both original previews')
+    # The last minimized window may hand keyboard focus to the Dock.
+    if desk.state()['dock_keyboard']['active']:
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'release Dock keyboard focus')
+    layout = SESSION['read'](desk.run/'shell-state.json')['switcher_ui']
+    cards = [c for c in layout['dock_controls'] if c['key'].startswith('minimized:')]
+    assert len(cards) == 2 and all(c['in_view'] for c in cards), cards
+    assert not layout['dock_scroll']['track']['visible']
+    record('both previews fit without scrolling', cards=cards, area=layout['dock_area'])
+    hover(windows[0])
+    elapsed = hover(windows[1])
+    assert elapsed < .55, elapsed
+    for window in reversed(windows):
+        if window == windows[0]:
+            hover(window)
+        desk.send('click', 1)
+        wait(lambda: (w := desk.window(window['app_id'])) and w['active'] and w['id'] == window['id']
+             and w['id'] not in previews(), 'restore original '+window['title'])
+    record('clicks restore the two named windows', crossing_seconds=elapsed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dock-position', required=True, choices=('left', 'bottom', 'right'))
@@ -385,7 +440,11 @@ def main():
                         help='widen the output while the pointer stays over the same left Dock button')
     parser.add_argument('--expect-deferred-hint', action='store_true', help='check first use creates the tooltip window')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--minimized-apps', action='store_true')
     args = parser.parse_args()
+    if args.minimized_apps and (args.dock_position != 'bottom' or args.narrow or args.pointer_resize
+                                or args.cycle_output or args.expect_deferred_hint):
+        parser.error('--minimized-apps uses a wide bottom Dock')
     if args.narrow and args.remote_input:
         parser.error('--narrow uses a native output below the remote size minimum')
     if args.narrow and args.cycle_output:
@@ -393,6 +452,10 @@ def main():
     if args.pointer_resize and (args.narrow or args.cycle_output or args.dock_position != 'left'):
         parser.error('--pointer-resize requires a standard-size left Dock')
     size = (320, 360) if args.narrow else (640, 480)
+    if args.minimized_apps:
+        size = (1280, 800)
+        if not args.remote_input:
+            args.scale = 1
     base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme,
@@ -414,17 +477,21 @@ def main():
             SessionProfile(profile).close()
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
-            write_private_json(config/'appearance.json',
-                               {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position})
-            write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
-            for identity, name in (SHORT, LONG):
-                install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
+            if args.minimized_apps:
+                write_private_json(config/'appearance.json', dict(version=1, scheme=args.scheme,
+                                   dock_separate_minimized=True, translucent_dock=True))
+            else:
+                write_private_json(config/'appearance.json',
+                                   {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position})
+                write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
+                for identity, name in (SHORT, LONG):
+                    install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
             run = base/'session'
             flags = ('--profile', profile_name)
             if (args.scale == 2 or args.cycle_output) and not args.remote_input:
                 # Initial scale selection uses 640×480 logical pixels (1280×960 physical).
                 flags += ('--max-output-size', '3200x2400')
-            with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session), \
+            with launch(run, home, profile, demo=not args.minimized_apps, remote=args.remote_input, extra_args=flags) as (process, session), \
                     ControlClient(session['runtime']) as control:
                 result['compositor'] = session['compositor_build']
                 result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
@@ -434,9 +501,13 @@ def main():
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
-                             size, args.scale, base, record, cycle_output=args.cycle_output,
-                             pointer_resize=args.pointer_resize, expect_deferred_hint=args.expect_deferred_hint)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.minimized_apps:
+                        minimized_apps(desk, args.scale, base, record)
+                    else:
+                        exercise(desk, args.dock_position, size, args.scale, base, record,
+                                 cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
+                                 expect_deferred_hint=args.expect_deferred_hint)
                 finally:
                     if remote:
                         remote.close(control)

@@ -389,7 +389,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             hint = ui()['dock_name_hint']
             assert hint['y'] + hint['height'] <= dock['y'], hint
             if not installed:
-                assert next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24
+                wait(lambda: next(c['tool_scale'] for c in ui()['dock_controls'] if c['key'] == key) >= 1.24,
+                     'magnification settles independently of the name hint for '+key)
             if key == 'top-menus' and not installed:
                 snapshot(desk, base/'menu-tool.png')
                 with Image.open(base/'menu-tool.png') as frame:

@@ -100,12 +100,16 @@ ApplicationWindow {
     readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 5 : 8) : 0
     // Five utilities and Trash share the app pitch. Preserve full-size
     // icons at capacity, then let the app viewport handle overflow.
+    readonly property int previewWidth: dockMetric(76)
     readonly property int stripCell: {
         if (!iconStrip) return 0
         // An unpinned desktop should not reserve three blank app positions.
-        const entries = dockRepeater.count + minimizedRepeater.count
+        const entries = dockRepeater.count
         const slots = 6 + entries
-        const available = width - 2 * (dockMetric(8) + stripDividerGap)
+        // Separate window previews have a fixed aspect ratio and their own divider.
+        const previews = minimizedRepeater.count
+        const reserved = previews ? previews * (previewWidth + stripGap) + stripGap + theme.tokens.space.hairline : 0
+        const available = width - 2 * (dockMetric(8) + stripDividerGap) - reserved
         const uniform = Math.floor((available + (entries ? stripGap : 0)) / slots) - stripGap
         // Reserve enough space for 25% growth inside each app hit target.
         const appPitch = dockMetric(60) + stripGap - 2 * stripBleed
@@ -246,10 +250,19 @@ ApplicationWindow {
             interval: 600
             onTriggered: dockHint.pointerReady = true
         }
+        // Hide in gaps without restarting the full hover delay between neighbours.
+        readonly property Timer crossingDelay: Timer {
+            interval: 180
+            onTriggered: dockHint.pointerReady = false
+        }
         onPointerAnchorChanged: {
-            pointerReady = false
-            if (pointerAnchor) pointerDelay.restart()
-            else pointerDelay.stop()
+            if (pointerAnchor) {
+                crossingDelay.stop()
+                if (!pointerReady) pointerDelay.restart()
+            } else {
+                pointerDelay.stop()
+                if (pointerReady) crossingDelay.restart()
+            }
         }
     }
     DeferredWindow {
@@ -587,6 +600,14 @@ ApplicationWindow {
         return [x, y, Math.round(geometry.x + geometry.width) - x,
             Math.round(geometry.y + geometry.height) - y]
     }
+    // A resize can finish painting before the compositor publishes the new
+    // bounds. Republish once the matching layout arrives, even on an idle Dock.
+    readonly property string previewLayout: {
+        if (!theme.dockSeparateMinimized || !minimizedRepeater.count || !desktop.dockItemsSynced) return ""
+        const dock = desktop.dockGeometry
+        return [dock.x, dock.y, dock.width, dock.height, dock.visible].join(":")
+    }
+    onPreviewLayoutChanged: Qt.callLater(shellWindow.publishMinimizedDockPreviews)
     function publishMinimizedDockPreviews() {
         const tiles = []
         const strip = previewBounds(dockApplications)
@@ -981,9 +1002,9 @@ ApplicationWindow {
         readonly property alias activationButton: restoreButton
         readonly property alias previewArea: thumbnailViewport
         readonly property Item chooserButton: null
-        readonly property int normalHeight: shellWindow.dockMetric(54)
+        readonly property int normalHeight: shellWindow.dockMetric(previewOnly ? 70 : 54)
         readonly property bool previewOnly: shellWindow.iconStrip
-        width: Math.min(shellWindow.dockMetric(previewOnly ? 76 : shellWindow.verticalDock ? 120 : 104),
+        width: Math.min(previewOnly ? shellWindow.previewWidth : shellWindow.dockMetric(shellWindow.verticalDock ? 120 : 104),
                         dockApplications.width)
         height: shellWindow.verticalDock ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
         onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
@@ -1685,6 +1706,23 @@ ApplicationWindow {
             pressedSelection = shellWindow.switcherState.selected
         }
     }
+    component StripDivider: Rectangle {
+        width: theme.tokens.space.hairline
+        height: shellWindow.dockMetric(42)
+        color: theme.highContrast ? theme.tokens.colors.border
+             : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
+        // The highlight disappears on white wallpaper. Pair it with
+        // a shadow on the glass without changing the icon spacing.
+        Rectangle {
+            visible: dockSurface.glass
+            anchors.right: parent.left
+            width: parent.width
+            height: parent.height
+            color: "#40081829"
+            Accessible.ignored: true
+        }
+        Accessible.ignored: true
+    }
     Rectangle {
         id: dockSurface
         anchors.fill: parent
@@ -1711,26 +1749,11 @@ ApplicationWindow {
         }
         Repeater {
             model: shellWindow.iconStrip ? [shellWindow.launcherFirst ? switchApps.parent : launcherButton, trashButton] : []
-            delegate: Rectangle {
+            delegate: StripDivider {
                 required property Item modelData
                 visible: modelData === trashButton || dockApplications.contentWidth > 0
                 x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2)
                 anchors.verticalCenter: parent.verticalCenter
-                width: theme.tokens.space.hairline
-                height: shellWindow.dockMetric(42)
-                color: theme.highContrast ? theme.tokens.colors.border
-                     : dockSurface.glass || theme.scheme === "dark" ? "#55ffffff" : "#33000000"
-                // The highlight disappears on white wallpaper. Pair it with
-                // a shadow on the glass without changing the icon spacing.
-                Rectangle {
-                    visible: dockSurface.glass
-                    anchors.right: parent.left
-                    width: parent.width
-                    height: parent.height
-                    color: "#40081829"
-                    Accessible.ignored: true
-                }
-                Accessible.ignored: true
             }
         }
         GridLayout {
@@ -3554,6 +3577,7 @@ ApplicationWindow {
                     const minimum = shellWindow.iconStrip
                         ? shellWindow.stripCell + shellWindow.stripGap - gap
                         : Math.max(62, shellWindow.dockMetric(76))
+                    if (shellWindow.iconStrip && minimizedRepeater.count) return Math.min(width, minimum)
                     const count = Math.max(1, Math.floor((width + gap) / (minimum + gap)))
                     return Math.max(0, Math.floor((width + gap) / count) - gap)
                 }
@@ -4046,16 +4070,16 @@ ApplicationWindow {
                                                 case "starting": return "…"
                                                 case "failed": return "!"
                                                 case "unavailable": return "×"
-                                                case "minimized": return "↙"
+                                                case "minimized": return shellWindow.iconStrip && theme.dockSeparateMinimized ? "" : "↙"
                                                 case "recent": return "◷"
                                                 default: return ""
                                                 }
                                             }
-                                            visible: glyph.length > 0 || kind === "running" || kind === "running_no_window"
+                                            visible: glyph.length > 0 || kind === "running" || kind === "running_no_window" || kind === "minimized"
                                             Accessible.ignored: true
                                             Rectangle {
                                                 anchors.centerIn: parent
-                                                visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
+                                                visible: !dockStatus.glyph.length
                                                 // Local contrast stays readable across both light and dark backdrops.
                                                 readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
                                                 width: diameter + (dockStatus.onGlass ? 2 : 0)
@@ -4067,7 +4091,7 @@ ApplicationWindow {
                                                     width: parent.diameter
                                                     height: width
                                                     radius: width / 2
-                                                    color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
+                                                    color: dockStatus.kind === "running_no_window" ? "transparent" : dockStatus.ink
                                                     border.color: dockStatus.ink
                                                     border.width: 1
                                                 }
@@ -5668,11 +5692,20 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Rectangle {
+                    Item {
                         visible: minimizedRepeater.count > 0
                         width: shellWindow.verticalDock ? dockApplications.width : theme.tokens.space.hairline
-                        height: shellWindow.verticalDock ? theme.tokens.space.hairline : shellWindow.dockMetric(54)
-                        color: theme.tokens.colors.muted
+                        height: shellWindow.verticalDock ? theme.tokens.space.hairline
+                            : shellWindow.dockMetric(shellWindow.iconStrip ? 70 : 54)
+                        StripDivider {
+                            visible: shellWindow.iconStrip
+                            anchors.centerIn: parent
+                        }
+                        Rectangle {
+                            visible: !shellWindow.iconStrip
+                            anchors.fill: parent
+                            color: theme.tokens.colors.muted
+                        }
                         Accessible.ignored: true
                     }
                     Repeater {

@@ -69,7 +69,7 @@ impl Luma {
         let mut previews = None;
         if !tiles.is_empty() {
             let dock = decimal(&request["dock"])?;
-            let bounds = preview_rect(&request["bounds"], -3200, 640)?;
+            let bounds = preview_rect(&request["bounds"], -3200, 3200)?;
             let window = self
                 .space
                 .elements()
@@ -77,7 +77,7 @@ impl Luma {
             if window.and_then(|dock| self.space.element_geometry(dock)) != Some(bounds) {
                 return Err("dock_layout_changed");
             }
-            let strip = preview_rect(&request["strip"], 0, 640)?;
+            let strip = preview_rect(&request["strip"], 0, 3200)?;
             if !Rectangle::from_size(bounds.size).contains_rect(strip) {
                 return Err("thumbnail_strip_outside_dock");
             }

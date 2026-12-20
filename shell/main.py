@@ -2093,6 +2093,10 @@ class Desktop(QObject):
         state = self.last_snapshot['state'] if self.last_snapshot else {}
         return str((state.get('dock_thumbnail') or {}).get('window', ''))
 
+    @Property(bool, notify=changed)
+    def dockItemsSynced(self):
+        return bool(self.last_snapshot and self.last_snapshot['state'].get('dock_items') == self._dock_items)
+
     @Property('QVariantList', notify=changed)
     def minimizedDockPreviewWindows(self):
         state = self.last_snapshot['state'] if self.last_snapshot else {}
@@ -2108,6 +2112,9 @@ class Desktop(QObject):
                  for tile in tiles]
         request = dict(tiles=tiles)
         if tiles:
+            # set_dock_items can resize the surface before its next state arrives.
+            if not self.dockItemsSynced:
+                return
             dock = next((w for w in self.last_snapshot['state']['windows']
                          if w.get('shell_panel') == 'dock' and w['pid'] == os.getpid()
                          and w['mapped'] and w['visible']), None)
@@ -2831,7 +2838,7 @@ class Desktop(QObject):
         self.sync_dock_items()
 
     def sync_dock_items(self):
-        count = len(self._applications.rows)
+        count = len(self._applications.rows) + len(self._minimized_dock_windows.rows)
         if self.ready and count != self._dock_items:
             self._dock_items = count
             self.command("set_dock_items", count=count)
