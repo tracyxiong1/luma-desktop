@@ -95,7 +95,7 @@ ApplicationWindow {
             width: tabToolbar.x + windowButton.x + windowButton.width + 3 - x
         }
         HeaderGroup {
-            x: tabToolbar.x + inlineTaskSlot.x - 3
+            x: tabToolbar.x + (chrome.packed && restoreSlot.visible ? restoreSlot.x : inlineTaskSlot.x) - 3
             width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
