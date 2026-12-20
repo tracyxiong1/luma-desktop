@@ -1,6 +1,6 @@
 import QtQuick
 
-// Paint at a fixed design resolution so hover scaling never resamples a small icon.
+// Size the backing image from layout only. Hover transforms reuse it.
 Item {
     id: artwork
     required property string glyph
@@ -13,10 +13,11 @@ Item {
         antialiasing: true
         smooth: true
         anchors.centerIn: parent
-        // At the default 48px, each output pixel samples a full 2×2 block.
-        // Keep eight design units around the 64-unit tile for its shadow.
-        readonly property real rasterScale: 2 * 48 / 64
-        width: 80 * rasterScale
+        // Sample a 2×2 block per resting pixel at every Dock size. Round the
+        // shadow margins symmetrically to keep the tile centered on the grid.
+        readonly property real rasterScale: 2 * Math.max(1, Math.round(artwork.width)) / 64
+        width: 2 * Math.ceil(40 * rasterScale)
+        onRasterScaleChanged: requestPaint()
         height: width
         scale: artwork.width / (64 * rasterScale)
         readonly property string glyph: artwork.glyph
@@ -27,7 +28,8 @@ Item {
             const p = getContext("2d")
             p.reset()
             p.scale(rasterScale, rasterScale)
-            p.translate(8, 8)
+            const margin = width / (2 * rasterScale) - 32
+            p.translate(margin, margin)
             p.lineJoin = "round"
             p.lineCap = "round"
             function gradient(a, b, top = 2, bottom = 62) {
@@ -293,10 +295,12 @@ Item {
                 // keeps the reflection in screen space across the entire wheel.
                 function wheel(offset, finish, edge) {
                     p.beginPath()
-                    for (let tooth = 0; tooth < 20; ++tooth) {
+                    // Keep the tooth pitch near five pixels on small and fitted strips.
+                    const teeth = artwork.width < 36 ? 12 : artwork.width < 46 ? 16 : 20
+                    for (let tooth = 0; tooth < teeth; ++tooth) {
                         for (const [angle, radius] of [[-9,18],[-5,18.3],[-3.5,22],
                                                        [3.5,22],[5,18.3]]) {
-                            const a = (tooth * 18 + angle) * Math.PI / 180
+                            const a = (tooth + angle / 18) * 2 * Math.PI / teeth
                             const x = 32 + radius * Math.sin(a)
                             const y = 32 - radius * Math.cos(a) + offset
                             if (tooth === 0 && angle === -9) p.moveTo(x,y)
