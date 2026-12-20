@@ -170,9 +170,12 @@ def exercise(desk, a11y, fixture, record, mode, check_symbol):
         def painted():
             x, y, _, h = a11y.node('Bluetooth', 'heading')['rect']
             frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-            # The 26px symbol sits immediately to the left of its heading.
-            tile = frame.crop((x-31, y+h//2-13, x-5, y+h//2+13)).convert('RGB')
-            return frame if sum(n for n, rgb in tile.getcolors(676) if rgb == expected) > 200 else None
+            # The paired 32px badge spans both rows. The detail can wrap on power-up.
+            detail = 'Bluetooth on · No connected devices' if active else 'Bluetooth off'
+            _, top, _, height = a11y.node(detail, 'label')['rect']
+            cy = (y + top + height) // 2
+            tile = frame.crop((x-39, cy-16, x-7, cy+16)).convert('RGB')
+            return frame if sum(n for n, rgb in tile.getcolors(1024) if rgb == expected) > 300 else None
         wait(painted, 'Bluetooth symbol follows adapter power').save(run/('bluetooth-on.png' if active else 'bluetooth-off.png'))
 
     record('an unowned BlueZ name is distinguishable from an absent adapter')

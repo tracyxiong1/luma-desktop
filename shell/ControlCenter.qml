@@ -1763,8 +1763,16 @@ Popup {
         Layout.fillWidth: true
         implicitHeight: column.implicitHeight + 2 * inset
         radius: theme.tokens.radius.large
-        color: theme.highContrast ? surface : Qt.rgba(surface.r, surface.g, surface.b, 0.68)
-        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+        readonly property bool dark: theme.scheme === "dark"
+        color: surface
+        antialiasing: true
+        gradient: theme.highContrast ? null : tileGlass
+        border.color: theme.highContrast ? theme.tokens.colors.border : dark ? "#30ffffff" : "#88ffffff"
+        property Gradient tileGlass: Gradient {
+            GradientStop { position: 0; color: group.dark ? "#a4545864" : Qt.alpha(group.surface, 0.87) }
+            GradientStop { position: 0.32; color: group.dark ? "#a43a3d47" : Qt.alpha(group.surface, 0.72) }
+            GradientStop { position: 1; color: Qt.alpha(group.surface, 0.53) }
+        }
         property Item contents: ColumnLayout {
             id: column
             parent: group
@@ -1787,6 +1795,17 @@ Popup {
         property bool warning: false
         property color ink: !activeStatus ? (theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.text)
             : theme.highContrast ? theme.tokens.colors.onAccent : "white"
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            visible: !theme.highContrast
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#36ffffff" }
+                GradientStop { position: 0.20; color: "#00ffffff" }
+                GradientStop { position: 0.80; color: "#00000000" }
+                GradientStop { position: 1; color: "#20000000" }
+            }
+        }
         color: !activeStatus ? theme.tokens.colors.border
             : theme.highContrast ? theme.tokens.colors.accent
             : warning ? "#c33232" : kind === "power" ? "#158457"

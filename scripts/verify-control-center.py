@@ -12,6 +12,8 @@ import tempfile
 import time
 
 from capture import capture
+from profile_record import write_private_json
+from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -347,7 +349,7 @@ def exercise(desk, a11y, audio, record, configured):
     record('display readout follows the actual output and keyboard close returns editing', output=state()['outputs'][0])
 
 
-def verify_status_tiles(desk, a11y, record):
+def verify_status_tiles(desk, a11y, record, contrast):
     names = ('Displays', 'Power', 'Network', 'Bluetooth')
 
     def aligned():
@@ -355,28 +357,31 @@ def verify_status_tiles(desk, a11y, record):
         if not all(headings):
             return None
         boxes = [node['rect'] for node in headings]
+        if contrast:
+            return boxes if all(a[1]+a[3] < b[1] for a, b in zip(boxes, boxes[1:])) else None
         left, right, lower, last = boxes
         if (left[0] == lower[0] < right[0] == last[0]
                 and left[1] == right[1] < lower[1] == last[1]
                 and max(left[0]+left[2], lower[0]+lower[2]) < right[0]):
             return boxes
 
-    boxes = wait(aligned, 'two aligned pairs of status headings')
+    boxes = wait(aligned, 'stacked status headings' if contrast else 'two aligned pairs of status headings')
     # Compact visual summaries must retain the complete accessible names.
     for heading, detail in [('Sound output', 'Audio service is not configured for this session'),
                             ('Power', 'Battery status unavailable'),
                             ('Bluetooth', 'Bluetooth service unavailable')]:
         label = a11y.node(detail, 'label')['rect']
         title = a11y.node(heading, 'heading')['rect']
-        assert label[0] == title[0] and label[1] >= title[1]+title[3], (heading, title, label)
-    record('compact sound, battery and Bluetooth summaries align below their accessible headings')
+        if not contrast:
+            assert label[0] == title[0] and label[1] >= title[1]+title[3], (heading, title, label)
+    record('sound, battery and Bluetooth details remain accessible')
     popup = desk.control.request('metrics')['shell_popup_geometry']
     for x, y, width, height in boxes:
         assert popup['x'] <= x < x+width <= popup['x']+popup['width'], (boxes, popup)
         assert popup['y'] <= y < y+height <= popup['y']+popup['height'], (boxes, popup)
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'status-panel.png',
             desk.session['host_window'])
-    record('status headings form two rows inside the native popup', headings=boxes, popup=popup)
+    record('status headings fit inside the native popup', headings=boxes, popup=popup)
 
 
 def exercise_settings(desk, a11y, audio, record, configured):
@@ -782,6 +787,7 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pulse-root', type=Path, required=True)
+    parser.add_argument('--status-appearance', choices=('light', 'dark', 'light-contrast', 'dark-contrast'))
     parser.add_argument('--remote-input', action='store_true')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--status-panel', action='store_true', help='check the two-column status layout without audio')
@@ -797,6 +803,8 @@ def main():
     args = parser.parse_args()
     if args.panel_height != 480 and not args.compact_panel:
         parser.error('--panel-height requires --compact-panel')
+    if args.status_appearance and not args.status_panel:
+        parser.error('--status-appearance requires --status-panel')
     settings_mode = args.settings or args.compact_settings
     compact_topology = args.compact_panel or args.compact_settings
     compact_mode = compact_topology or args.live_panel_resize
@@ -805,6 +813,12 @@ def main():
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
+    if args.status_appearance:
+        SessionProfile(base/'profile').close()
+        preference = base/'profile/config/luma/appearance.json'
+        preference.parent.mkdir(mode=0o700, exist_ok=True)
+        write_private_json(preference, dict(version=1, scheme=args.status_appearance.split('-')[0],
+                                            high_contrast=args.status_appearance.endswith('contrast')))
     paths = [Path(__file__), ROOT/'ui/tokens.json', ROOT/'ui/Luma/PowerStatusLabel.qml', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
@@ -813,7 +827,7 @@ def main():
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
-    result = dict(passed=False, remote=args.remote_input, status_panel=args.status_panel, compact_panel=args.compact_panel,
+    result = dict(passed=False, remote=args.remote_input, status_panel=args.status_panel, status_appearance=args.status_appearance, compact_panel=args.compact_panel,
                   compact_settings=args.compact_settings, panel_height=panel_height, live_panel_resize=args.live_panel_resize,
                   checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
@@ -879,7 +893,7 @@ def main():
                                     scenario = exercise_settings if args.settings else exercise
                                     scenario(desk, a11y, audio, record, configured)
                                 if args.status_panel:
-                                    verify_status_tiles(desk, a11y, record)
+                                    verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"))
                                 if args.expect_deferred_services:
                                     wait(lambda: services_initialized(not settings_mode),
                                          'Control Center services initialize only if its popup was used')
