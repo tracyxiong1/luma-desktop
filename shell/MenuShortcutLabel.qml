@@ -24,16 +24,17 @@ Label {
         case "Right": return prefix + " →"
         case "Up": return prefix + " ↑"
         case "Down": return prefix + " ↓"
+        case "Return":
         case "Enter": return prefix + " ↵"
         default: return prefix + " " + key
         }
     }
     readonly property bool compact: symbol !== shortcut
-    // In command lists, give a single Latin key a common column so that
+    // In command lists, give single-character keys a common column so that
     // Ctrl+T and Ctrl+W place their modifiers at the same horizontal position.
     property bool alignKey: false
     readonly property bool splitKey: alignKey && compact && !pointer.hovered
-        && /\u2009[A-Z0-9]$/.test(symbol)
+        && /\u2009[A-Z0-9←→↑↓↵]$/.test(symbol)
     rightPadding: splitKey ? Math.ceil(keyWidth.advanceWidth) + 1 : 0
     TextMetrics {
         id: keyWidth

@@ -36,6 +36,8 @@ def exercise(desk, home):
     def expect(*paths, active=0):
         APP['expect_tabs'](desk.run, paths, active)
 
+    option_columns = {}
+
     def choose(group, label):
         wait(lambda: row(group, label).get('enabled'), label+' is enabled')
         # The startup label and the exported menus are laid out on separate frames.
@@ -60,7 +62,7 @@ def exercise(desk, home):
         desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
         wait(lambda: menu()['selection'] == index, label+' is selected')
         session = desk.session
-        def painted(target=index):
+        def painted(target=index, snapshot=None):
             box = desk.control.request('metrics').get('shell_popup_geometry')
             if not box:
                 return None
@@ -75,30 +77,46 @@ def exercise(desk, home):
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
                     if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                         return None
-                if target != index:
-                    frame.save(desk.run/'pointer-new-window.png')
+                if snapshot:
+                    frame.save(desk.run/snapshot)
                     return True
                 if label == 'New Tab':
                     frame.save(desk.run/'shortcut-compact.png')
                 frame.save(desk.run/(group+'.png'))
                 return True
         wait(painted, 'painted selection for '+label)
-        if label == 'New Tab':
+
+        def modifier(name, cy):
+            with Image.open(desk.run/name) as frame:
+                return [dx for dx in range(25, 40)
+                        if any(min(frame.getpixel((right-dx, cy+dy))[:3]) >= 195
+                               for dy in range(-7, 7))]
+
+        if label in ('New Tab', 'Back', 'Forward'):
             box = desk.control.request('metrics')['shell_popup_geometry']
             right, y = box['x'] + box['width'], box['y'] + 22 + 32*index
+            # Highlight each shortcut before comparing the white modifier glyphs.
+            other = 'Properties' if label == 'New Tab' else 'Parent Folder'
+            target = next(i for i, item in enumerate(rows) if item['label'] == other)
+            assert rows[target]['enabled']
+            cy = y + 32*(target-index)
+            desk.send('mousemove', box['x']+80, cy)
+            wait(lambda: menu()['selection'] == target, 'pointer selects '+other)
+            name = 'shortcut-'+other.replace(' ', '-')+'.png'
+            wait(lambda: painted(target, name), 'painted '+other)
+            option_columns[other] = modifier(name, cy)
+            if group == 'Go':
+                option_columns[label] = modifier('Go.png', y)
+            desk.send('mousemove', box['x']+80, y)
+            wait(lambda: menu()['selection'] == index, 'pointer returns to '+label)
+            wait(painted, 'highlight returns to '+label)
+        if label == 'New Tab':
 
             # Crossing rows follows the pointer. Keyboard navigation must then
             # work even while the pointer remains parked on the previous row.
             desk.send('mousemove', box['x']+80, y-32)
             wait(lambda: menu()['selection'] == index-1, 'pointer selects New Window')
-            wait(lambda: painted(index-1), 'New Window highlight follows pointer')
-            # Compare the highlighted Ctrl strokes on two different rows.
-            # A narrow T and a wider N must leave the modifier in one column.
-            def modifier(name, cy):
-                with Image.open(desk.run/name) as frame:
-                    return [dx for dx in range(25, 39)
-                            if any(min(frame.getpixel((right-dx, cy+dy))[:3]) >= 195
-                                   for dy in range(-7, 7))]
+            wait(lambda: painted(index-1, 'pointer-new-window.png'), 'New Window highlight follows pointer')
             column = modifier('shortcut-compact.png', y)
             assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-32), column
             desk.send('key', 'Down')
@@ -142,6 +160,9 @@ def exercise(desk, home):
     choose('Go', 'Back')
     expect(home, home, active=1)
     choose('Go', 'Forward')
+    assert len(option_columns) == 4 and all(len(col) >= 8 and col == option_columns['Properties']
+                                            for col in option_columns.values()), option_columns
+    print('Alt columns', option_columns, flush=True)
     expect(home, folder, active=1)
     selected_rows = APP['files_state'](desk.run)['selected_rows']
     for hidden, label in [(True, 'Hide Sidebar'), (False, 'Show Sidebar')]:
