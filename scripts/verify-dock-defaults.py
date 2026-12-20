@@ -7,7 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageStat
 
 from capture import capture
 from control_client import ControlClient
@@ -644,8 +644,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 # The top of the 53px basket has a recessed, shaded opening.
                 with Image.open(image) as frame:
                     band = frame.crop(tuple(round(v*scale) for v in (x-8, y-22, x+8, y-18))).convert('L')
-                    brightness = sum(band.getdata()) / (band.width * band.height)
-                return brightness > 190 if filled else brightness < 160
+                    brightness = ImageStat.Stat(band).mean[0]
+                    # Check the paper behind the wire independently of the rim.
+                    body = frame.crop(tuple(round(v*scale) for v in (x-15, y-3, x+15, y+16))).convert('RGB')
+                    warm = sum(n for n, (r, g, b) in body.getcolors(body.width*body.height)
+                               if r-b > 40 and g-b > 15)
+                if filled:
+                    return brightness > 190 and warm >= 30*scale*scale
+                return brightness < 160 and warm == 0
 
             wait(lambda: painted_trash(True), 'paper appears above the rim')
             desk.send('key', 'End')

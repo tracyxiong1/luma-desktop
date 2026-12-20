@@ -454,14 +454,22 @@ Item {
                 p.bezierCurveTo(49, 61, 15, 61, 14, 56)
                 p.closePath()
                 p.clip()
-                p.fillStyle = gradient("#a47f95ac", "#dfc7d4e0", 14, 59)
+                p.fillStyle = gradient("#987f95ac", "#acc7d4e0", 14, 59)
                 p.fillRect(8, 12, 48, 48)
                 if (filled) {
-                    for (let i = 0; i < 5; ++i) {
+                    // Overlapping scraps stay legible through the wire at rest.
+                    for (const [x,y,angle,light,shade] of [
+                        [25,51,-0.24,"#ffffff","#a1b0c4"],
+                        [42,46,0.58,"#eaf7ff","#7d9cbe"],
+                        [21,36,0.42,"#ffdf86","#db8435"],
+                        [35,30,-0.44,"#ffffff","#8aa3bc"],
+                        [44,20,0.65,"#6bb9ff","#3464ba"],
+                        [20,17,-0.48,"#ffffff","#95adca"]]) {
                         p.save()
-                        p.translate(23 + 16*(i%2), 49 - 7*i)
-                        p.rotate(i%2 ? 0.58 : -0.36)
-                        rect(-13,-10,26,20,2,gradient("#ffffff","#a1b0c4",-10,10))
+                        p.translate(x,y)
+                        p.rotate(angle)
+                        rect(-13,-10,26,20,2,gradient(light,shade,-10,10),"#66526988",0.9)
+                        line(-10,-8,9,-8,"#99ffffff",1)
                         p.restore()
                     }
                 }
@@ -484,15 +492,35 @@ Item {
                 line(16,18,20,54,"#69ffffff",2.1)
                 p.restore()
                 if (filled) {
-                    for (const [x,y,angle] of [[22,13,-0.47],[42,14,0.5],[32,11,0.22]]) {
+                    // Keep protruding pages behind the curved front edge.
+                    p.save()
+                    p.beginPath()
+                    p.moveTo(9,11)
+                    p.bezierCurveTo(9,20,55,20,55,11)
+                    p.lineTo(55,-6)
+                    p.lineTo(9,-6)
+                    p.closePath()
+                    p.clip()
+                    for (const [x,y,angle,note] of [[22,12,-0.45,false],[42,12,0.48,true],[31,9,0.17,false]]) {
                         p.save()
                         p.translate(x,y)
                         p.rotate(angle)
-                        rect(-8,-10,16,19,1,gradient("#fff","#bdcde1",-10,9),"#adc1d2",0.6)
-                        line(-5,-5,4,-5,"#91add0",1)
-                        line(-5,-2,1,-2,"#91add0",1)
+                        rect(-8,-10,16,16,1,gradient(note ? "#fff3a2" : "#ffffff",
+                            note ? "#f4ae34" : "#becfe3",-10,6),"#839bb2",0.8)
+                        if (!note) {
+                            line(-5,-5,4,-5,"#7494bb",1.3)
+                            line(-5,-2,1,-2,"#7494bb",1.3)
+                            p.beginPath()
+                            p.moveTo(3,-10)
+                            p.lineTo(3,-5)
+                            p.lineTo(8,-5)
+                            p.closePath()
+                            p.fillStyle = "#a5bdd4"
+                            p.fill()
+                        }
                         p.restore()
                     }
+                    p.restore()
                 }
                 p.beginPath()
                 p.moveTo(9,11)
