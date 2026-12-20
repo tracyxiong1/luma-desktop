@@ -87,6 +87,13 @@ def exercise(desk, home):
     expect(home, home, active=1)
     choose('Go', 'Forward')
     expect(home, folder, active=1)
+    selected_rows = APP['files_state'](desk.run)['selected_rows']
+    for hidden, label in [(True, 'Hide Sidebar'), (False, 'Show Sidebar')]:
+        choose('View', label)
+        wait(lambda: ui()['sidebarCollapsed'] == hidden and (ui()['listing']['x'] == 0) == hidden,
+             'the exported View action changes the sidebar')
+        expect(home, folder, active=1)
+        assert APP['files_state'](desk.run)['selected_rows'] == selected_rows
     for icons, name in [(True, 'As Icons'), (True, 'As Icons'), (False, 'As List')]:
         choose('View', name)
         wait(lambda: ui().get('iconView') is icons and row('View', 'As Icons').get('checked') is icons

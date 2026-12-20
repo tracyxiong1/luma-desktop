@@ -96,6 +96,10 @@ ApplicationWindow {
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
         readonly property bool unified: taskToolbar.inlineActions
+        // The controls keep their positions when the sidebar gives the list its width.
+        readonly property int leadingWidth: 170
+        property bool sidebarHidden: false
+        readonly property bool collapsed: unified && sidebarHidden
         // Leave room for the icon-size picker and reopening a closed tab together.
         readonly property bool single: unified && root.width >= 940 && browser.tabs.length === 1
         property bool pathOpen: false
@@ -429,6 +433,18 @@ ApplicationWindow {
                         else p.stroke()
                     }
                     switch (symbol) {
+                    case "sidebar":
+                    case "sidebarClosed":
+                        p.beginPath()
+                        p.roundedRect(1.75, 3.5, 16.5, 13, 2.5, 2.5)
+                        p.stroke()
+                        line(8, 4, 8, 16)
+                        if (symbol === "sidebar") {
+                            line(4.5, 7, 5, 7)
+                            line(4.5, 10, 5, 10)
+                            line(4.5, 13, 5, 13)
+                        }
+                        break
                     case "back":
                         line(13, 4, 7, 10, 13, 16)
                         break
@@ -4586,6 +4602,23 @@ ApplicationWindow {
         && !placesDrawer.visible && !actionsMenu.visible && !listing.Drag.active
         && !fileDrop.containsDrag && !tabs.Drag.active && !marquee.armed
 
+    Action {
+        id: toggleSidebar
+        text: chrome.collapsed ? qsTr("Show Sidebar") : qsTr("Hide Sidebar")
+        shortcut: "Ctrl+Alt+S"
+        enabled: chrome.unified && root.menuAvailable && !favoriteList.dragKey && !favoriteOrderMenu.visible
+        onTriggered: {
+            // A focused location must not keep receiving keys after it disappears.
+            for (let item = root.activeFocusItem; item; item = item.parent) {
+                if (item === sidebar || item === sidebarButton) {
+                    root.focusFiles()
+                    break
+                }
+            }
+            chrome.sidebarHidden = !chrome.sidebarHidden
+        }
+    }
+
     component FileCommand: Platform.MenuItem {
         property string hint: ""
         property Action command: null
@@ -4645,6 +4678,7 @@ ApplicationWindow {
                 checked: browser.showHidden
                 onTriggered: browser.setHidden(!browser.showHidden)
             }
+            FileCommand { command: toggleSidebar; hint: "Ctrl+Alt+S" }
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
         Platform.Menu {
@@ -4822,12 +4856,22 @@ ApplicationWindow {
                     Row {
                         id: historyPair
                         parent: chrome.unified ? chrome : historySlot
-                        x: chrome.unified ? sidebarSlot.width - width - 9 : 0
+                        x: chrome.unified ? chrome.leadingWidth - width - 8 : 0
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: chrome.unified ? 0 : 4
                         visible: !root.shortBrowser
-                        HistoryButton { id: back; backwards: true }
-                        HistoryButton { id: forward; backwards: false }
+                        ToolbarSymbol {
+                            id: sidebarButton
+                            visible: chrome.unified
+                            width: 28
+                            glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
+                            text: toggleSidebar.text
+                            enabled: toggleSidebar.enabled
+                            ToolTip.text: text + " (Ctrl+Alt+S)"
+                            onClicked: toggleSidebar.trigger()
+                        }
+                        HistoryButton { id: back; backwards: true; width: chrome.unified ? 28 : implicitWidth }
+                        HistoryButton { id: forward; backwards: false; width: chrome.unified ? 28 : implicitWidth }
                     }
                 }
                 ToolbarSymbol { glyph: "parent"; id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
@@ -4933,7 +4977,7 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.topMargin: chrome.unified ? 4 : 0
                 anchors.bottomMargin: anchors.topMargin
-                anchors.leftMargin: chrome.unified ? sidebarSlot.width + 8 : 8
+                anchors.leftMargin: chrome.unified ? chrome.leadingWidth + 8 : 8
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
@@ -5709,11 +5753,12 @@ ApplicationWindow {
             Item {
                 id: sidebarSlot
                 // Keep a visible parent ready for the sidebar while the layout widens.
-                Layout.preferredWidth: root.compactWidth ? 0 : (root.width < 700 ? 130 : 170)
+                Layout.preferredWidth: root.compactWidth || chrome.collapsed ? 0 : (root.width < 700 ? 130 : chrome.leadingWidth)
                 Layout.fillHeight: true
             }
             Rectangle {
                 id: sidebar
+                visible: !chrome.collapsed
                 // Dock the sidebar once keyboard focus has left the drawer.
                 parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
                     ? placesDrawer.contentItem : sidebarSlot
@@ -7326,12 +7371,12 @@ ApplicationWindow {
             }
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
-                if (item.objectName && item.objectName.indexOf("favorite-row-") === 0)
+                if (item.visible && item.objectName && item.objectName.indexOf("favorite-row-") === 0)
                     favoriteRows.push({path: item.favoriteEntry.path, open: box(item.openButton), handle: box(item.dragHandle),
                                        remove: box(item.removeButton), mode: item.dropMode});
             }
             for (let item of places.contentItem.children) {
-                if (item.objectName && item.objectName.indexOf("place-row-") === 0)
+                if (item.visible && item.objectName && item.objectName.indexOf("place-row-") === 0)
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
             }
             let contextEntries = [];
@@ -7430,6 +7475,7 @@ ApplicationWindow {
                 count: historyList.count, current: historyList.currentIndex, contentY: historyList.contentY,
                 rows: navigationChoices, viewport: box(historyList), filter: box(historyFilter),
                 query: historyFilter.text} : null,
+            sidebarButton: sidebarButton.visible ? box(sidebarButton) : null, sidebarCollapsed: chrome.collapsed,
             unifiedToolbar: chrome.unified, compactWidth: root.compactWidth, shortBrowser: root.shortBrowser,
             compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
             fileActionsButton: box(actionsButton),

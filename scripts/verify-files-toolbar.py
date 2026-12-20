@@ -73,7 +73,11 @@ def exercise(desk, home, record, screenshot):
         if 'addressLabel' in wide:
             previous_strip = None
             def ready_for_capture():
-                nonlocal previous_strip
+                nonlocal previous_strip, wide
+                # The first model update can precede layout of the header and sidebar.
+                wide = view()
+                if wide.get('folderTitleIcon') and (not wide.get('visiblePlaces') or not wide.get('tabTargets')):
+                    return None
                 shell = HELPERS.read(desk.run/'shell-state.json')
                 menu = shell.get('top_panel', {}).get('application_menu', {})
                 headers = menu.get('headers', [])
@@ -100,6 +104,8 @@ def exercise(desk, home, record, screenshot):
                     if blue_pixels(icon) < 8:
                         return None
                     if wide.get('folderTitleIcon'):
+                        if not any(c['depth'] == len(home.parts)-1 for c in wide['crumbs']):
+                            return None
                         title = wide['tabTargets'][0]['geometry']
                         trail = next(c['geometry'] for c in wide['crumbs']
                                      if c['depth'] == len(home.parts)-1)
@@ -128,6 +134,24 @@ def exercise(desk, home, record, screenshot):
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
                     desk.session['host_window'])
+    if wide.get('sidebarButton'):
+        selected = state()['selected_rows']
+        toggle = wide['sidebarButton']
+        assert toggle['x'] >= wide['chrome']['fullscreen']['x'] + wide['chrome']['fullscreen']['width']
+        assert toggle['x'] + toggle['width'] <= wide['back']['x']
+        click(toggle)
+        collapsed = wait(lambda: ui if (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == 0 else None,
+                         'Hide Sidebar expands the listing')
+        assert collapsed['listing']['width'] == wide['listing']['width'] + wide['listing']['x']
+        assert collapsed['back']['x'] == wide['back']['x'] and not collapsed['visiblePlaces']
+        assert collapsed['listingFocused'] and state()['selected_rows'] == selected
+        if screenshot:
+            capture(desk.session['display'], desk.session['xauthority'], desk.run/'sidebar-hidden.png',
+                    desk.session['host_window'])
+        key('ctrl+alt+s')
+        wait(lambda: not (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == wide['listing']['x'],
+             'Ctrl+Alt+S restores the sidebar')
+        record('sidebar toggle and shortcut reclaim and restore the full column without moving navigation')
     if wide.get('singleToolbar'):
         click(wide['locationButton'])
         wait(lambda: view()['addressVisible'] and view()['address']['focused'], 'path button opens editor')
