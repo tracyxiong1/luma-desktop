@@ -7404,7 +7404,9 @@ ApplicationWindow {
                                 }
                                 Text {
                                     visible: listing.detailedColumns && text.length > 0
-                                    Layout.maximumWidth: fileNameStack.width * 0.45
+                                    // The column header is sized independently of this row.
+                                    // Feeding the stack width back into its child invalidates the grid.
+                                    Layout.maximumWidth: Math.floor(sortNameColumn.availableWidth * 0.45)
                                     text: row.moveTarget ? qsTr("Move") : row.accessLabel
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
@@ -7555,7 +7557,14 @@ ApplicationWindow {
                                 // Use the actual path bar width, including space reclaimed by hiding the sidebar.
                                 readonly property bool showPlace: breadcrumbs.width >= (chrome.tabbedNavigation ? 180 : 400)
                                 leftPadding: crumbEntry.depth ? (showPlace ? 20 : 16) : 8
-                                width: Math.min(implicitWidth, breadcrumbs.width)
+                                // Measure the unelided path component independently of the clipped label.
+                                TextMetrics {
+                                    id: crumbMeasure
+                                    font: crumbLabel.font
+                                    text: crumbButton.text
+                                }
+                                width: Math.min(breadcrumbs.width, Math.ceil(crumbMeasure.advanceWidth)
+                                    + leftPadding + rightPadding + crumbLabel.leftPadding)
                                 Label {
                                     visible: crumbButton.crumbEntry.depth > 0
                                     anchors.left: parent.left
@@ -7586,6 +7595,7 @@ ApplicationWindow {
                                     pathChangedDuringPress = false
                                 }
                                 contentItem: Label {
+                                    id: crumbLabel
                                     text: crumbButton.text
                                     leftPadding: crumbButton.showPlace ? 22 : 0
                                     verticalAlignment: Text.AlignVCenter

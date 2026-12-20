@@ -7504,6 +7504,11 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             launch=next(v for v in read('application-service-state.json')['launches']if v.get('pid')==app_pid and v['desktop_id']=='org.luma.Files.desktop')
             logs=(run/'applications'/launch['instance']/'output.log').read_text()
             assert 'Traceback (most recent call last)'not in logs and 'Destroyed while process'not in logs and "of null"not in logs,logs[-4000:]
+            if args.tab_search:
+                layout_errors = [line for line in logs.splitlines() if 'Files.qml:' in line and
+                                 ('recursive rearrange' in line or 'Binding loop detected for property "width"' in line)]
+                assert not layout_errors, layout_errors[:3]
+                record('resizing between the wide and short tab layouts avoids recursive width calculations')
             record('client close retires active readers and original application worker records exit zero')
             if args.favorites:
                 (run/'files-state.json').unlink()
