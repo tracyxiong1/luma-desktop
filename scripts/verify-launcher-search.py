@@ -322,6 +322,19 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             bounds = wait(lambda: b if (b := desk.control.request('metrics').get('shell_popup_geometry'))
                           and (b['width'], b['height']) == menu_size else None, 'three visible Files actions')
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
+            if not installed:
+                original = shell()['switcher_ui']['catalog_actions']['opening']
+                for key, name, anchor, size in [('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
+                    desk.send('key', key)
+                    def moved():
+                        state = shell()
+                        actions = state['switcher_ui']['catalog_actions']
+                        box = desk.control.request('metrics').get('shell_popup_geometry')
+                        return (box and abs(box['x'] - anchor['x']) <= 1 and (box['width'], box['height']) == size
+                                and state['top_panel']['selected_menu'] == name and actions['opening'] == original
+                                and actions['focused'] == 'NewWindow')
+                    wait(moved, 'the same popup resizes and reanchors to '+name)
+                record('File grows to five Go locations and returns to three File actions without reopening')
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])

@@ -1831,12 +1831,32 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    readonly property bool goMenu: topPanel.goPopup === applicationDirectory
-                    readonly property bool filesMenu: goMenu || topPanel.filePopup === applicationDirectory
+                    readonly property bool openedFromGo: topPanel.goPopup === applicationDirectory
+                    readonly property bool filesMenu: openedFromGo || topPanel.filePopup === applicationDirectory
+                    readonly property bool navigationEnabled: filesMenu
+                    property bool switchedHeader: false
+                    readonly property bool goMenu: openedFromGo !== switchedHeader
+                    function selectFilesHeader(go) {
+                        const header = go ? topPanel.goAnchor : topPanel.fileAnchor
+                        if (!opened || !filesMenu || pendingAction.length || !header.visible || goMenu === go) return
+                        // Never carry a held confirmation across a change of actions.
+                        cancelAttempt()
+                        if (!desktop.directory.showFilesMenu(go)) {
+                            close()
+                            return
+                        }
+                        switchedHeader = go !== openedFromGo
+                        topPanel.selectedMenu = header.menuIndex
+                        actionError = ""
+                        unavailableTarget = ""
+                        applicationList.focusResult(0)
+                        Qt.callLater(reposition)
+                    }
                     readonly property Item filesAnchor: goMenu ? topPanel.goAnchor : topPanel.fileAnchor
                     readonly property bool systemMenu: filesMenu || topPanel.systemPopup === applicationDirectory
                     readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
-                    parent: filesMenu ? filesAnchor : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
+                    // Keep the native parent stable while the anchor moves.
+                    parent: filesMenu ? (openedFromGo ? topPanel.goAnchor : topPanel.fileAnchor) : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
@@ -2121,6 +2141,7 @@ ApplicationWindow {
                         openingKey = ""
                     }
                     onClosed: {
+                        switchedHeader = false
                         desktop.directory.backToApplications()
                         desktop.directory.popup(false)
                     }
@@ -2758,10 +2779,12 @@ ApplicationWindow {
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
-                                    if (hasActions) applicationDirectory.showActions()
+                                    if (applicationDirectory.filesMenu) applicationDirectory.selectFilesHeader(true)
+                                    else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
-                                    if (applicationDirectory.filesMenu) applicationDirectory.close()
+                                    if (applicationDirectory.goMenu) applicationDirectory.selectFilesHeader(false)
+                                    else if (applicationDirectory.filesMenu) applicationDirectory.close()
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {

@@ -219,6 +219,33 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 write_private_json(preference, appearance)
             wait(lambda: menu_scheme('light'), 'Go returns to light mode without losing keyboard focus')
             record('the open desktop menu follows dark and light appearances without reopening')
+            opening = ui()['catalog_actions']['opening']
+            assert opening
+            def switched(name):
+                state = shell()
+                top = state['top_panel']
+                actions = state['switcher_ui']['catalog_actions']
+                items = [row['desktop_action'] for row in state['filtered_catalog']]
+                expected = ['NewWindow', 'OpenFilesystem', 'OpenTrash'] if name == 'go' else [
+                    'NewWindow', 'OpenTrash', 'ReviewEmptyTrash']
+                box = desk.control.request('metrics').get('shell_popup_geometry')
+                return (box and abs(box['x'] - top[name+'_button']['x']) <= 1
+                        and top['selected_menu'] == name and items == expected
+                        and actions.get('opening') == opening and actions['focused'] == 'NewWindow'
+                        and state['switcher_ui']['catalog_popup_native_focused'])
+            for name in ('file', 'go'):
+                button = top[name+'_button']
+                desk.send('mousemove', round((button['x']+button['width']/2)*scale), 0)
+                wait(lambda: switched(name), 'same popup follows pointer to '+name)
+            desk.send('keydown', 'Return')
+            try:
+                desk.send('key', 'Left')
+                wait(lambda: switched('file'), 'Left cancels held Home and selects File')
+            finally:
+                desk.send('keyup', 'Return')
+            desk.send('key', 'Right')
+            wait(lambda: switched('go'), 'Right returns to Go without launching the old command')
+            record('File and Go switch under pointer and keyboard without carrying a held confirmation')
             desk.send('key', 'Escape')
             wait(lambda: not shell().get('catalog_popup_visible'), 'Go closes before Dock input')
             record('Go paints over the first-login wallpaper and closes without opening a window')

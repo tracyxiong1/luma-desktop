@@ -14,6 +14,7 @@ Window {
     readonly property var filePopup: fileButton.popup
     readonly property Item goAnchor: goButton
     readonly property var goPopup: goButton.popup
+    readonly property var activeFilesPopup: goPopup?.visible ? goPopup : filePopup?.visible ? filePopup : null
     readonly property int goIndex: 13
     readonly property int fileIndex: 12
     readonly property int systemIndex: 11
@@ -278,6 +279,13 @@ Window {
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
         }
         function onPopupPointerMoved(popup, x, y, held) {
+            if (popup && popup === panel.activeFilesPopup && !held) {
+                for (const header of [fileButton, goButton]) {
+                    if (header.visible && header.contains(header.mapFromGlobal(x, y)))
+                        popup.selectFilesHeader(header === goButton)
+                }
+                return
+            }
             if (popup !== desktopMenu || !desktopMenuOpen || desktopMenu.pendingAction.length) return
             const point = panel.contentItem.mapFromGlobal(x, y)
             const buttons = [desktopButton, windowButton]
@@ -388,7 +396,8 @@ Window {
         }
         onVisibleChanged: if (!visible) {
             catalogPress.cancel()
-            catalogHeader.popup?.close()
+            if (panel.activeFilesPopup?.filesAnchor === catalogHeader) panel.activeFilesPopup.close()
+            else catalogHeader.popup?.close()
             if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
                 panel.focusHeader(0, Qt.TabFocusReason)
         }
@@ -399,7 +408,9 @@ Window {
         onOpenFromKeyboard: ensurePopup()?.openKey()
         Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
         background: HeaderHighlight {
-            color: catalogHeader.down || catalogHeader.visualFocus || catalogHeader.popup?.visible
+            readonly property bool selected: panel.activeFilesPopup && catalogHeader.menuIndex !== panel.systemIndex
+                ? panel.activeFilesPopup.filesAnchor === catalogHeader : catalogHeader.visualFocus || !!catalogHeader.popup?.visible
+            color: catalogHeader.down || selected
                 ? panel.selectedTint : catalogHeader.hovered ? panel.hoverTint : theme.tokens.colors.transparent
         }
         Loader { id: catalogLoader; active: false; sourceComponent: panel.searchComponent }
