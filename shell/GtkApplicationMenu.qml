@@ -348,16 +348,45 @@ Popup {
     background: PopupBackdrop { appearance: theme }
     contentItem: ColumnLayout {
         spacing: theme.tokens.space.xs
-        RowLayout {
+        Item {
+            id: parentHeader
             visible: menu.showParent
             Layout.preferredHeight: 32
+            Layout.fillWidth: true
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: parent.width - 14
+                height: 1
+                color: theme.highContrast ? theme.tokens.colors.border : Qt.alpha(theme.tokens.colors.text, 0.18)
+            }
             ToolButton {
-                text: "‹"
+                id: parentButton
+                width: 27
+                height: 30
+                padding: 0
+                hoverEnabled: true
+                contentItem: Item {
+                    PanelSymbol {
+                        anchors.centerIn: parent
+                        glyph: "back"
+                        ink: theme.tokens.colors.text
+                    }
+                }
+                background: Rectangle {
+                    radius: theme.tokens.radius.small
+                    color: parentButton.down ? theme.tokens.colors.selection
+                        : parentButton.hovered ? theme.tokens.colors.panel : "transparent"
+                    border.width: parentButton.visualFocus ? 2 : 0
+                    border.color: theme.tokens.colors.focus
+                }
                 Accessible.name: qsTr("Back to parent menu")
                 onClicked: menu.back()
             }
             Label {
-                Layout.fillWidth: true
+                anchors.left: parentButton.right
+                anchors.right: parent.right
+                anchors.verticalCenter: parentButton.verticalCenter
                 text: menu.page.title
                 textFormat: Text.PlainText
                 elide: Text.ElideRight

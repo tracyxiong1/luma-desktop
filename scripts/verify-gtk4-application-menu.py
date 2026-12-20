@@ -386,7 +386,25 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'held Enter has released')
     assert menu()['opened'] and menu()['depth'] == 2 and menu()['selection'] == 2
     assert title() == 'GTK 4 menu · grid on · wide'
-    capture(desk.session['display'], desk.session['xauthority'], desk.run/'gtk4-menu.png', desk.session['host_window'])
+    def radio_frame(checked_index):
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        if not box or box['height'] != 146:
+            return None
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        scale = desk.state()['outputs'][0]['scale']
+        def ink(y, selected=False):
+            x, y = box['x'] + 20, box['y'] + y
+            patch = frame.crop(tuple(round(v*scale) for v in (x-7, y-7, x+7, y+7))).convert('L')
+            bins = patch.histogram()
+            return sum(bins[180:] if selected else bins[:120]) / scale**2
+        if ink(21) < 7 or ink(58, menu()['selection'] == 0) < 12:
+            return None
+        for index in (1, 2):
+            count = ink(58 + 32*index, menu()['selection'] == index)
+            if not (22 <= count <= 48 if index == checked_index else count <= 2):
+                return None
+        return frame
+    wait(lambda: radio_frame(1), 'only Wide layout has a dot').save(desk.run/'gtk4-menu.png')
     record('a live state update retains the selected row and cancels the held activation', atspi=updated)
 
     desk.send('key', 'Return')
@@ -395,6 +413,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     open_view()
     compact = wait(lambda: checked('Compact layout', True), 'Compact layout is now checked')
     wide = wait(lambda: checked('Wide layout', False), 'Wide layout is now unchecked')
+    wait(lambda: radio_frame(2), 'only Compact layout has a dot').save(desk.run/'gtk4-compact.png')
     record('Enter calls the typed radio action and the updated selection comes from GTK', atspi=[compact, wide])
     if orca:
         wide = speak_row('Down', 'Wide layout', 'not selected radio button')
@@ -410,6 +429,14 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     open_view()
     grid = wait(lambda: checked('Show grid', False), 'Show grid returns unchecked after GTK toggles it')
     record('a pointer click toggles the original window action and reports the resulting unchecked state', atspi=grid)
+
+    if not orca:
+        box = desk.control.request('metrics')['shell_popup_geometry']
+        desk.send('mousemove', round((box['x']+20)*scale), round((box['y']+21)*scale), 'click', 1)
+        wait(lambda: menu()['depth'] == 1 and menu()['title'] == 'Tools' and menu()['selection'] == 0,
+             'the parent chevron returns to Tools with View selected')
+        turn_page('Right', 2, 'View')
+        record('the back button restores the parent command and Right reopens its submenu')
 
     def view_rows():
         return menu()['entries'][0]['children'][0]['children']
@@ -724,7 +751,7 @@ def main():
     sources = ('scripts/verify-gtk4-application-menu.py', 'scripts/gtk_menu_worker.py', 'scripts/run-session.py',
                'scripts/verify-shell-accessibility.py', 'scripts/validation_orca.py',
                'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
-               'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml', 'shell/popup_authority.py',
+               'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml', 'shell/PanelSymbol.qml', 'shell/popup_authority.py',
                'ui/tokens.json', 'scripts/capture.py',
                'dependencies/compat-packages.txt', 'dependencies/compat-packages.sha256',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
