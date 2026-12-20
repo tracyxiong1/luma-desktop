@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise two actual Wayland outputs inside one private native host window."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -104,6 +105,9 @@ def drag(desk, window, x, y, *, release=True):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'native'
     home.mkdir(parents=True, mode=0o700)
@@ -118,7 +122,7 @@ def main():
         print(name, flush=True)
 
     try:
-        with helpers.launch(run, home, profile, extra_args=('--with-virtual-dual-output', '--max-output-size', '3200x2400')) as (_, session):
+        with helpers.launch(run, home, profile, extra_args=('--profile', args.profile, '--with-virtual-dual-output', '--max-output-size', '3200x2400')) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             report = install_probe(base, profile, run)
             with ControlClient(session['runtime']) as control:
@@ -155,10 +159,56 @@ def main():
                                          session['host_window'])
                     return screenshot.getpixel((1000, 100)) == COLOR and screenshot.getpixel((200, 100)) != COLOR
                 wait(fullscreen_frame, 'presented frame shows the actual fullscreen paint only on the right')
+                def check_preview(output, origin, name):
+                    def centered():
+                        view = desk.state()
+                        if not any(w['id'] == origin and w['active'] for w in view['windows']):
+                            return None
+                        return next((w for w in view['windows'] if w.get('shell_panel') == 'switcher_preview'
+                                     and w['visible'] and not w['active']
+                                     and abs(2*(w['x']-output['x']) + w['width'] - output['width']) <= 1
+                                     and abs(2*(w['y']-output['y']) + w['height'] - output['height']) <= 1
+                                     and w['id'] in control.request('metrics')['presented_windows']), None)
+                    desk.send('keydown', 'Super_L', 'key', 'Tab')
+                    try:
+                        panel = wait(centered, f'preview centered on {name} display')
+                        initial = desk.state()['switcher']['selected']
+                        desk.send('key', 'Tab')
+                        wait(lambda: desk.state()['switcher']['selected'] != initial and centered(),
+                             'cycling keeps the preview on its initiating output')
+                        # Wait for the newly selected tile, not just the compositor state.
+                        current = desk.state()['switcher']
+                        labels = [entry['id'] for entry in current['entries']]
+                        assert len(labels) == 2
+                        marker_x = output['x'] + output['width']//2 + 100*labels.index(current['selected']) - 50
+                        marker_y = output['y'] + output['height']//2 - 60
+                        colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+                        focus = tuple(bytes.fromhex(colors['focus'][1:]))
+
+                        def painted():
+                            image = capture(session['display'], session['xauthority'], None, session['host_window'])
+                            if (image.getpixel((marker_x, marker_y))[:3] == focus
+                                    and (image.getpixel((960, 400)) == COLOR) == (name == 'left')):
+                                return image
+
+                        wait(painted, f'painted selection on {name} output').save(run/f'{name}-preview.png')
+                    finally:
+                        desk.send('key', 'Escape', 'keyup', 'Super_L')
+                    def dismissed():
+                        view = desk.state()
+                        return (not view['switcher']['active']
+                                and not any(w.get('shell_panel') == 'switcher_preview' and w['visible']
+                                            for w in view['windows'])
+                                and any(w['id'] == origin and w['active'] for w in view['windows']))
+                    wait(dismissed, 'preview dismissed with the same active application')
+                    record(f'keyboard preview stays on the {name} display without changing focus', rect=rect(panel))
+
+                check_preview(second, full['id'], 'right')
                 note = desk.window('org.luma.Probe')
                 desk.click(note, dict(x=100, y=205, width=0, height=0))
                 desk.send('type', '--clearmodifiers', '--', 'left stays usable')
                 wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'left stays usable', 'left Notes still receives real input')
+                check_preview(first, note_id, 'left')
                 assert probe()['fullscreen']
                 record('right fullscreen keeps its pixels on that output and the left app accepts input')
 

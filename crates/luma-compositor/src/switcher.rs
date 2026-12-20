@@ -53,6 +53,8 @@ pub struct Switcher {
     pub truncated: bool,
     #[serde(skip)]
     pub(super) shortcut_prefix: Option<KeyEvent>,
+    #[serde(skip)]
+    preview_output: Option<smithay::output::Output>,
 }
 
 impl Switcher {
@@ -115,9 +117,20 @@ impl Luma {
             self.switcher.active = false;
             self.switcher.selected = None;
             self.switcher.entries.clear();
+            self.switcher.preview_output = None;
             self.switcher.shortcut_prefix = None;
             self.needs_redraw = true;
         }
+    }
+
+    // Keep the preview on the initiating display throughout the round,
+    // even when cycling over windows on another display.
+    pub(crate) fn switcher_output(&self) -> Option<&smithay::output::Output> {
+        self.switcher
+            .preview_output
+            .as_ref()
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .or_else(|| self.space.outputs().next())
     }
 
     pub fn start_switcher(&mut self, mode: &str, reverse: bool, keyboard: bool) -> bool {
@@ -228,6 +241,13 @@ impl Luma {
             entries,
             truncated,
             shortcut_prefix: None,
+            preview_output: self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .and_then(|focus| self.window_for_keyboard_focus(&focus))
+                .filter(|window| !self.is_shell(window))
+                .and_then(|window| self.window_output(&window).cloned()),
         };
         self.switcher.cycle(reverse);
         // Bound the complete state before reporting success to a key handler

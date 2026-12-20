@@ -1873,7 +1873,7 @@ impl Luma {
         if self.is_switcher_preview(window) {
             return self.switcher.active
                 && self.switcher.keyboard
-                && self.space.outputs().next() == Some(output)
+                && self.switcher_output() == Some(output)
                 && self.space.element_location(window).is_some()
                 && self.mapped_windows.contains(window)
                 && self.window_has_buffer(window);
