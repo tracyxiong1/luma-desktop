@@ -156,6 +156,43 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             assert max(high-low for low, high in middle.convert('RGB').getextrema()) > 30, 'blank desktop behind Dock'
         record('three installed pins on the first desktop, no application windows')
         if not installed:
+            if not desk.remote:
+                for width in (432, 480, 528, output['width']):
+                    height = output['height'] if width == output['width'] else 480
+                    desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+                    def fitted():
+                        state = desk.state()
+                        if state['outputs'][0]['width'] != width:
+                            return None
+                        current = panel()
+                        view = ui()
+                        apps = view['dock_buttons']
+                        controls = view['dock_controls']
+                        if not current or current['width'] != bottom_dock_width(state, width) or len(apps) != 3:
+                            return None
+                        icons = apps + [c for c in controls if c['key'] in
+                                        ('launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash')]
+                        boxes = [item['geometry'] for item in icons]
+                        if (len(boxes) != 9 or boxes[-1]['x'] + boxes[-1]['width'] < current['width']-10
+                                or boxes[-1]['x'] + boxes[-1]['width'] > current['width']
+                                or any(a['x']+a['width'] > b['x'] for a, b in zip(boxes, boxes[1:]))
+                                or view['dock_scroll']['track']['visible']):
+                            return None
+                        return [app['icon_size'] for app in apps]
+                    sizes = wait(fitted, f'all nine icons share one row at {width}px')
+                    assert min(sizes) >= 32 and len(set(sizes)) == 1, sizes
+                    if width != output['width']:
+                        snapshot(desk, base/f'desktop-{width}.png')
+                    if width == 480:
+                        box = ui()['dock_buttons'][0]['geometry']
+                        area = panel()
+                        desk.send('mousemove', round(area['x'] + box['x'] + box['width']/2),
+                                  round(area['y'] + box['y'] + box['height']/2))
+                        wait(lambda: ui()['dock_buttons'][0]['icon_scale'] > 1.12, 'fitted pin magnifies')
+                        desk.send('mousemove', 200, 100)
+                        wait(lambda: ui()['dock_buttons'][0]['icon_scale'] == 1, 'fitted pin settles')
+                    record(f'{width}px desktop fits all nine icons without scrolling, pin sizes {sizes}')
+                dock = settled_panel(3)
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
             top = shell()['top_panel']
             strip = [top[key] for key in ('search_button', 'control_button', 'notification_button', 'clock_geometry')]

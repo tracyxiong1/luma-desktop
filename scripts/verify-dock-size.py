@@ -128,13 +128,14 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                                                          button=button)
                 return None
             width = expected
-            if side == 'bottom' and panel['width'] >= round(496*SIZES[size][1]/88) and not result.get('bundle') and not result['contrast']:
+            if side == 'bottom' and panel['width'] >= round(400*SIZES[size][1]/88) and not result.get('bundle') and not result['contrast']:
                 # Full-width bottom tools share a cell size, independently of button height.
                 tools = [row['geometry'] for row in ui.get('dock_controls', []) if row['key'] in ('apps', 'windows')]
                 if len(tools) != 2 or tools[0]['x'] + tools[0]['width'] > tools[1]['x']:
                     return None
                 width = tools[0]['width']
-                if width < round(48*SIZES[size][1]/88) or abs(width-tools[1]['width']) > 1:
+                minimum = 48 if panel["width"] >= round(496*SIZES[size][1]/88) else 35
+                if width < round(minimum*SIZES[size][1]/88) or abs(width-tools[1]['width']) > 1:
                     return None
             if button.get('visible') and abs(button['width']-width) <= 1 and button['height'] == height:
                 return button

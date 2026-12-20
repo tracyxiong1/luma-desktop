@@ -464,7 +464,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                 other = layout['buttons']['windows']
                 if sidebar and dock['height'] < 280 and box['y'] != other['y']:
                     return None
-                if not sidebar and dock['width'] < 496 and box['x'] != other['x']:
+                if not sidebar and dock['width'] < (496 if layout['active'] else 400) and box['x'] != other['x']:
                     return None
             if preview is not None:
                 if (not layout['active'] or layout['generation'] != preview['generation']

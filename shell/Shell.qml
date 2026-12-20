@@ -82,7 +82,7 @@ ApplicationWindow {
     readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height + 2 * insetReduction < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
-    readonly property bool iconStrip: regularBottom && width >= dockMetric(496) && !theme.highContrast && !switcherState.active
+    readonly property bool iconStrip: regularBottom && !theme.highContrast && !switcherState.active
     // Give the labelled controls the empty app viewport on a wide contrast Dock.
     readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(496)
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
@@ -94,7 +94,20 @@ ApplicationWindow {
     readonly property bool toolArtworkEnabled: dockArtwork || stackedArtwork
     // Without pins the first running app must not take the launcher hit target.
     readonly property bool launcherFirst: iconStrip && !desktop.applications.hasPins
-    readonly property int stripIconSize: dockMetric(48)
+    // Fit the first three pins beside the six fixed controls before
+    // scrolling. Keep their pitch stable when additional applications open.
+    readonly property int fittedCell: {
+        if (!iconStrip || minimizedRepeater.count) return 0
+        const slots = 6 + Math.min(3, dockRepeater.count)
+        const usable = width - 2 * (dockMetric(8) + stripDividerGap)
+        const cell = Math.floor((usable + stripGap) / slots) - stripGap
+        return cell < dockMetric(theme.dockMagnification ? 56 : 48) ? cell : 0
+    }
+    readonly property int stripIconSize: fittedCell
+        ? Math.min(dockMetric(48), fittedCell, Math.floor((fittedCell + stripGap) * (theme.dockMagnification ? 0.8 : 0.9)))
+        : dockMetric(48)
+    readonly property int stripEdgeTarget: fittedCell ? Math.min(dockMetric(11),
+        Math.max(6, Math.floor((fittedCell - 24) / 2))) : dockMetric(11)
     readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
     readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 5 : 8) : 0
@@ -103,6 +116,7 @@ ApplicationWindow {
     readonly property int previewWidth: dockMetric(76)
     readonly property int stripCell: {
         if (!iconStrip) return 0
+        if (fittedCell) return fittedCell
         // An unpinned desktop should not reserve three blank app positions.
         const entries = dockRepeater.count
         const slots = 6 + entries
@@ -1297,7 +1311,7 @@ ApplicationWindow {
                 - (dockLayout.scrollingStrip ? 3 : 0) - shellWindow.dockMetric(2)
             readonly property real growth: Math.min(0.25,
                 headroom / Math.max(1, toolArtwork.height),
-                (shellWindow.stripCell + shellWindow.stripGap) / shellWindow.dockMetric(46) - 1)
+                (shellWindow.stripCell + shellWindow.stripGap) / (shellWindow.fittedCell ? shellWindow.stripIconSize - 2 : shellWindow.dockMetric(46)) - 1)
             targetValue: 1 + Math.max(0, growth) * toolArtwork.wave
         }
     }
@@ -4123,7 +4137,8 @@ ApplicationWindow {
                                                 Math.floor((parent.height - height - dockStatus.height) / 2))
                                             : applicationEntry.compactRow
                                             ? Math.min((parent.height + height * maximumScale) / 2, compactBottom) - height
-                                            : applicationButton.iconHeadroom
+                                            : applicationButton.iconHeadroom + (shellWindow.fittedCell
+                                                ? Math.round((shellWindow.dockMetric(48) - preferredSize) / 2) : 0)
                                         width: Math.min(height, availableWidth)
                                         height: applicationEntry.compactRow
                                             ? Math.max(0, Math.min(preferredSize, compactBottom - focusInset,
@@ -4379,7 +4394,7 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
-                                width: shellWindow.iconStrip ? shellWindow.dockMetric(11) : shellWindow.compactBottom ? 24
+                                width: shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? 24
                                     : shellWindow.dockMetric(shellWindow.verticalDock ? 21
                                         : applicationInfo.window_count <= 1 ? 20 : 28)
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
@@ -4426,7 +4441,7 @@ ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 z: theme.tokens.layer.overlay
-                                width: shellWindow.iconStrip ? shellWindow.dockMetric(11) : shellWindow.compactBottom ? Math.min(14, shellWindow.dockMetric(18))
+                                width: shellWindow.iconStrip ? shellWindow.stripEdgeTarget : shellWindow.compactBottom ? Math.min(14, shellWindow.dockMetric(18))
                                     : shellWindow.dockMetric(18)
                                 height: Math.min(parent.height, shellWindow.dockMetric(34))
                                 visible: applicationInfo.pinned || (applicationInfo.can_pin
@@ -6144,7 +6159,8 @@ ApplicationWindow {
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
                         width: shellWindow.stackedArtwork ? Math.min(parent.width, parent.height)
-                            : shellWindow.verticalDock ? Math.min(parent.height, shellWindow.dockMetric(shellWindow.spaciousSidebar ? 42 : 38)) : shellWindow.dockMetric(53)
+                            : shellWindow.verticalDock ? Math.min(parent.height, shellWindow.dockMetric(shellWindow.spaciousSidebar ? 42 : 38))
+                            : shellWindow.fittedCell ? Math.round(shellWindow.stripIconSize * 53 / 48) : shellWindow.dockMetric(53)
                         height: width
                         glyph: shellWindow.toolArtworkEnabled ? (trashButton.hasItems ? "full" : "trash") : ""
                     }
