@@ -190,6 +190,30 @@ def main():
 
         inactive, muted_fill = wait(lambda: focus_frame('settings-inactive', False),
                                     'background Settings presents the muted section and lighter shadow')
+        # Expose the Notes title beyond Settings so both focus states are visible.
+        note_x = bounds(NOTES)[0]
+        scale = output()['scale']
+        placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
+                          round((x+width-note_x)/scale), 0, window=window(NOTES))
+
+        def title_present(label, key):
+            left, top, _, _ = bounds(NOTES)
+            box = (left+round(85*scale), top+round(12*scale),
+                   left+round(145*scale), top+round(32*scale))
+            ink = tuple(bytes.fromhex(tokens['colors']['light'][key][1:]))
+            return ink in shot(label).crop(box).get_flattened_data()
+
+        wait(lambda: title_present('notes-focused', 'text'), 'active document title')
+        desk.click(window(SETTINGS), dict(x=110, y=12, width=40, height=12))
+        wait(lambda: settings_ready() and title_present('notes-background', 'muted'),
+             'background document title')
+        # Notes remembers its origin on close. Keep its resize grip on screen
+        # for the later resize exercise.
+        placement['drag'](desk, dict(x=110, y=12, width=66, height=12),
+                          round((note_x-bounds(NOTES)[0])/scale), 0, window=window(NOTES))
+        wait(lambda: window(NOTES)['active'] and bounds(NOTES)[0] == note_x,
+             'Notes returns to its original position')
+        record('Notes title softens when Settings takes focus')
         close(NOTES)
         wait(lambda: focus_frame('settings-refocused', True),
              'refocusing Settings restores the original section accent and shadow')
@@ -220,6 +244,24 @@ def main():
         setting('contrast_control')
         samples('contrast-solid', SETTINGS, lambda p: p == [contrast]*4)
         assert helpers.read(preferences)['application_blur']
+        accent = tuple(bytes.fromhex(tokens['highContrastColors']['light']['accent'][1:]))
+        desk.open_app('Notes', NOTES, desktop_id='org.luma.Notes.desktop')
+        def contrast_background():
+            if not window(NOTES)['active'] or window(SETTINGS)['active']:
+                return False
+            frame = shot('contrast-background')
+            # Reject stale foreground frames even though the selection stays blue.
+            close_pixel = frame.getpixel((x+round(22*scale), y+round(22*scale)))
+            heading_box = (x+round(180*scale), y+round(10*scale),
+                           x+round(280*scale), y+round(34*scale))
+            ink = tuple(bytes.fromhex(tokens['highContrastColors']['light']['text'][1:]))
+            return (max(close_pixel)-min(close_pixel) < 40 and frame.getpixel(point) == accent
+                    and ink in frame.crop(heading_box).get_flattened_data())
+
+        wait(contrast_background, 'inactive high contrast heading and selection')
+        record('high contrast preserves the selected section behind Notes', accent=accent)
+        close(NOTES)
+        wait(settings_ready, 'Settings regains focus in high contrast')
         setting('contrast_control')
         samples('contrast-restored', SETTINGS, lambda p: gradient(p, True))
         record('dark tint changes live and high contrast uses solid chrome without losing the preference')

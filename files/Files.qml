@@ -5340,7 +5340,7 @@ ApplicationWindow {
                                     font.pixelSize: folderTitle ? 15 : tabButton.font.pixelSize
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
-                                    color: theme.tokens.colors.text
+                                    color: folderTitle ? chrome.captionInk : theme.tokens.colors.text
                                     horizontalAlignment: folderTitle ? Text.AlignLeft : Text.AlignHCenter
                                     elide: Text.ElideMiddle
                                 }

@@ -360,7 +360,7 @@ ApplicationWindow {
             elide: Text.ElideMiddle
             font.pixelSize: theme.tokens.font.body
             font.weight: Font.DemiBold
-            color: theme.tokens.colors.text
+            color: chrome.captionInk
         }
         Row {
             id: tools

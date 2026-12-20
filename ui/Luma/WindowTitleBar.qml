@@ -8,6 +8,8 @@ Rectangle {
     required property var appearance
     property string caption: targetWindow.title
     property string displayCaption: caption
+    readonly property color captionInk: targetWindow.active || appearance.highContrast
+                                        ? appearance.tokens.colors.text : appearance.tokens.colors.muted
     property bool sectionHeading: false
     // A custom header can reserve both ends for interactive controls.
     property real dragStart: controls.x + controls.width + 8
@@ -617,7 +619,7 @@ Rectangle {
         horizontalAlignment: chrome.sectionHeading || chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
         font.weight: Font.DemiBold
         font.pixelSize: chrome.sectionHeading ? chrome.appearance.tokens.font.subtitle : chrome.appearance.tokens.font.body
-        color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
+        color: chrome.captionInk
     }
     component WindowMenuItem: MenuItem {
         id: action
