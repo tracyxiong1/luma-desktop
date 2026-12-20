@@ -118,15 +118,35 @@ Item {
                 }
                 break
             case "apps":
-                tile("#6863fa", "#3013b3")
-                for (let i=0; i<3; ++i) {
-                    const x=10+10*i, y=24-6*i
-                    rect(x-1,y+2,26,29,7,"#3008257b")
-                    rect(x,y+1,24,28,6,"#6608257b")
-                    rect(x,y,24,28,6,gradient(["#68edfc","#bc98ff","#fff3ff"][i],
-                        ["#0086ff","#6531f4","#ff76dd"][i],y,y+28),"#aeffffff")
-                    rect(x+1,y+1,22,26,5,gradient("#65ffffff","#00ffffff",y,y+15))
+                tile("#836bff", "#24118e")
+                // Fan the application cards around the same lower edge.
+                for (const [x,y,angle,top,bottom] of [
+                        [23,35,-0.24,"#9ffffe","#008cff"],
+                        [32,30,0,"#ffd5ff","#d143ff"],
+                        [41,34,0.24,"#ffffff","#d5deff"]]) {
+                    p.save()
+                    p.translate(x,y)
+                    p.rotate(angle)
+                    rect(-13,-15,26,34,7,"#440c014f")
+                    rect(-12,-15,24,33,6,"#800f0568")
+                    rect(-12,-16,24,32,6,gradient(top,bottom,-16,16),"#caffffff")
+                    rect(-11,-15,22,21,5,gradient("#66ffffff","#00ffffff",-15,5))
+                    p.restore()
                 }
+                // Use the same curved rays as the system menu mark.
+                p.save()
+                p.translate(41,34)
+                p.rotate(0.24)
+                const mark = gradient("#c954ff","#4025db",-9,9)
+                p.beginPath()
+                p.moveTo(0,-9)
+                for (let i=0; i<4; ++i) {
+                    p.bezierCurveTo(1.5,-3.25,3.25,-1.5,9,0)
+                    p.rotate(Math.PI/2)
+                }
+                p.fillStyle = mark
+                p.fill()
+                p.restore()
                 break
             case "windows":
                 tile("#7597c0", "#101e38")
@@ -142,31 +162,60 @@ Item {
                 line(26,53,38,53,"#f0f6ff",3)
                 break
             case "desktops":
-                tile("#0067f4", "#70f3ff")
+                // Echo the coastal wallpaper. Keep the bright horizon and
+                // foreground headland distinct even in the narrow Dock.
+                tile("#145dec", "#ffceb0")
                 p.save()
                 outline()
                 p.clip()
-                const sun = p.createRadialGradient(45,19,5,45,19,22)
-                sun.addColorStop(0,"#d5fff5ab")
-                sun.addColorStop(1,"#00fff5ab")
-                dot(45,19,22,sun)
-                dot(45,19,7,gradient("#fffef3","#ffe277",12,26))
-                const hills = [
-                    ["#e4fb80","#28bd68"], ["#5efacf","#008d9f"], ["#1ed0ed","#0044b8"]
-                ]
-                for (let i=0; i<hills.length; ++i) {
-                    const y = 25 + i*13
-                    p.beginPath()
-                    p.moveTo(-3,y)
-                    p.bezierCurveTo(22,y-12,34,55-i*4,67,24+12*i)
-                    p.lineTo(67,67)
-                    p.lineTo(-3,67)
-                    p.fillStyle=gradient(hills[i][0],hills[i][1],y-3,y+14)
-                    p.fill()
-                    p.lineWidth=1
-                    p.strokeStyle="#73ffffff"
-                    p.stroke()
-                }
+                const sky = gradient("#225cff", "#ffce95", 2, 32)
+                sky.addColorStop(0.46, "#709cfe")
+                sky.addColorStop(0.78, "#ffaba5")
+                p.fillStyle = sky
+                p.fillRect(0,0,64,33)
+                const sun = p.createRadialGradient(42,22,4,42,22,21)
+                sun.addColorStop(0,"#ffffda67")
+                sun.addColorStop(1,"#00ff936e")
+                dot(42,22,21,sun)
+                dot(42,22,6,gradient("#ffffff","#fff6bf",16,28))
+                const water = gradient("#ffdfba","#144bc4",32,62)
+                water.addColorStop(0.26,"#60d2f9")
+                water.addColorStop(0.52,"#128ff2")
+                p.fillStyle = water
+                p.fillRect(0,32,64,32)
+                const reflection = p.createRadialGradient(42,32,1,42,32,14)
+                reflection.addColorStop(0,"#fffff5a8")
+                reflection.addColorStop(1,"#00ffab97")
+                dot(42,32,14,reflection)
+                for (const [y, x, w] of [[32,36,12],[35,38,7],[38,40,5],[41,39,3]])
+                    line(x,y,x+w,y,"#bffffcea",1.2)
+                // Overlap the shorelines to keep a clear silhouette at 1x.
+                p.beginPath()
+                p.moveTo(0,20)
+                p.bezierCurveTo(18,17,22,29,37,32)
+                p.lineTo(0,32)
+                p.fillStyle = gradient("#765fc0","#455ca8",18,32)
+                p.fill()
+                p.beginPath()
+                p.moveTo(64,26)
+                p.bezierCurveTo(55,26,53,31,47,33)
+                p.lineTo(64,34)
+                p.fillStyle = "#645ea8"
+                p.fill()
+                p.beginPath()
+                p.moveTo(0,27)
+                p.bezierCurveTo(12,27,18,36,29,39)
+                p.lineTo(0,42)
+                p.fillStyle = gradient("#219ba9","#144692",27,41)
+                p.fill()
+                p.beginPath()
+                p.moveTo(64,38)
+                p.bezierCurveTo(47,40,55,47,29,50)
+                p.bezierCurveTo(17,52,15,58,4,60)
+                p.lineTo(0,64)
+                p.lineTo(64,64)
+                p.fillStyle = gradient("#4affbf","#064d7b",38,61)
+                p.fill()
                 p.restore()
                 break
             case "top-menus":
