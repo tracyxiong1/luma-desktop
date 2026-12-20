@@ -133,6 +133,7 @@ ApplicationWindow {
             width: tabToolbar.x + lastCommand.x + lastCommand.width + 3 - x
         }
         HeaderGroup {
+            visible: taskToolbar.inlineActions && !theme.highContrast
             x: tabToolbar.x + (chrome.packed && restoreSlot.visible ? restoreSlot.x : inlineTaskSlot.x) - 3
             width: tabToolbar.x + inlineTaskSlot.x
                 + (chrome.splitTasks ? fileActionsSlot.x + fileActionsSlot.width : inlineTaskSlot.width) + 3 - x
@@ -144,8 +145,11 @@ ApplicationWindow {
         }
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
-        readonly property bool unified: taskToolbar.inlineActions
-        // Reserve the traffic lights, 150px of tabs, a 96px drag target
+        readonly property bool unified: root.width >= 880 && !root.shortBrowser
+        // The action groups fit before there is room for inline navigation.
+        readonly property bool mediumHeader: headerTabs && root.width >= 640 && !unified
+        readonly property bool denseHeader: mediumHeader && root.width < 720
+        // Reserve the traffic lights, at least 144px of tabs, a 96px drag target
         // and the full group of tab commands before lifting the strip.
         readonly property bool headerTabs: !root.shortBrowser && root.width >= 560
         // The controls keep their positions when the sidebar gives the list its width.
@@ -460,7 +464,10 @@ ApplicationWindow {
     component ToolbarSymbol: ToolButton {
         id: control
         required property string glyph
-        implicitWidth: root.shortBrowser ? 26 : !chrome.packed ? 32
+        implicitWidth: root.shortBrowser ? 26
+            : chrome.denseHeader && (parent === tabToolbar || parent === restoreSlot) ? 26
+            : chrome.denseHeader && (parent === taskToolbar || parent === fileActionsSlot) ? 28
+            : !chrome.packed ? 32
             : parent === taskToolbar || parent === fileActionsSlot ? chrome.taskWidth : chrome.commandWidth
         implicitHeight: root.shortBrowser ? 24 : 28
         padding: 0
@@ -5108,7 +5115,7 @@ ApplicationWindow {
             color: theme.tokens.colors.panel
             RowLayout {
                 id: tabToolbar
-                spacing: chrome.packed ? 2 : 5
+                spacing: chrome.packed || chrome.denseHeader ? 2 : 5
                 parent: chrome.headerTabs ? chrome : tabStrip
                 anchors.fill: parent
                 anchors.topMargin: chrome.headerTabs ? 4 : 0
@@ -5123,7 +5130,7 @@ ApplicationWindow {
                     readonly property int desiredWidth: chrome.packed ? Math.max(150, Math.min(220, tabButtons.itemAt(0)?.implicitWidth ?? 150))
                         : tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220
                     Layout.preferredWidth: chrome.headerTabs ? desiredWidth : -1
-                    Layout.minimumWidth: chrome.headerTabs ? 150 : 0
+                    Layout.minimumWidth: chrome.denseHeader ? 144 : chrome.headerTabs ? 150 : 0
                     // Let the tab viewport shrink before pushing commands offscreen.
                     Layout.maximumWidth: chrome.headerTabs ? desiredWidth : Infinity
                     Layout.fillWidth: true
@@ -5751,7 +5758,7 @@ ApplicationWindow {
                 }
                 ToolbarSymbol {
                     id: windowButton
-                    Layout.rightMargin: chrome.unified ? 7 : 0
+                    Layout.rightMargin: chrome.denseHeader ? 10 : taskToolbar.inlineActions ? 7 : 0
                     glyph: "window"
                     visible: !root.compactWidth && !chrome.packed
                     action: newWindowAction
@@ -5773,7 +5780,7 @@ ApplicationWindow {
         RowLayout {
             id: taskToolbar
             // Keep the compact slot in place across repeated resizes.
-            readonly property bool inlineActions: root.width >= 880 && !root.shortBrowser
+            readonly property bool inlineActions: chrome.unified || chrome.mediumHeader
             parent: inlineActions ? inlineTaskSlot : taskSlot
             anchors.fill: parent
             anchors.leftMargin: root.compactWidth || inlineActions ? 0 : 8
@@ -7812,6 +7819,7 @@ ApplicationWindow {
             marqueeActive: marquee.selecting,
             changeView: changeViewButton.visible ? box(changeViewButton) : ({}),
             tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
+            newWindowButton: windowButton.visible ? box(windowButton) : ({}),
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabSearch: tabMenu.opened ? box(tabSearch) : ({}), tabSearchText: tabSearch.text,
             tabSearchEmpty: tabMenu.opened && tabSearchEmpty.visible,

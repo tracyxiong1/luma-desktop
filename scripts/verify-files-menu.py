@@ -240,10 +240,19 @@ def exercise(desk, home, startup=False, restart=False):
         tabs = view['tabs']
         first = view['tabTargets'][0]['geometry']
         lights = view['chrome']['fullscreen']
+        if bool(view['tabPicker']) != (count > 1):
+            return None
+        commands = [view[k] for k in ('reopenTab', 'newTab', 'closeTab', 'tabPicker', 'newWindowButton') if view[k]]
+        if width >= 640:
+            commands += [view[k] for k in ('newFolderTask', 'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory')]
+        if (not commands or any(b['width'] < 26 or b['y'] + b['height']/2 != 22 for b in commands)
+                or any(a['x'] + a['width'] > b['x'] for a, b in zip(commands, commands[1:]))
+                or commands[-1]['x'] + commands[-1]['width'] > width - 6):
+            return None
         if (view['folderTitleIcon'] == (count == 1) and drag['width'] >= 96
                 and lights['x'] + lights['width'] <= tabs['x']
                 and tabs['x'] + tabs['width'] <= drag['x']
-                and drag['x'] + drag['width'] <= view['newTab'].get('x', 0)
+                and drag['x'] + drag['width'] <= commands[0]['x']
                 and first['y'] + first['height']/2 == lights['y'] + lights['height']/2):
             return view
 
@@ -258,7 +267,25 @@ def exercise(desk, home, startup=False, restart=False):
         pair = wait(lambda: header_tabs(560, 2), 'two header tabs leave a drag target')
         desk.click(desk.window(FILES), pair['closeTab'])
         expect(home)
-        restored = wait(lambda: header_tabs(560, 1), 'closing a tab restores the title beside Reopen')
+        wait(lambda: header_tabs(560, 1), 'closing a tab restores the title beside Reopen')
+        resize_panel(640, 480, groups)
+        compact = wait(lambda: header_tabs(640, 1), 'tab commands and file actions share the header')
+        desk.click(desk.window(FILES), compact['newTab'])
+        expect(home, home, active=1)
+        for width in (640, 720, 879, 640):
+            resize_panel(width, 480, groups)
+            pair = wait(lambda: header_tabs(width, 2), f'title commands fit at {width}px')
+            assert pair['reopenTab'] and pair['newWindowButton'] and pair['tabs']['width'] >= 144
+            assert pair['listing']['y'] <= 110, pair['listing']
+        desk.click(desk.window(FILES), pair['closeTab'])
+        expect(home)
+        restored = wait(lambda: header_tabs(640, 1), 'the action group stays inside the title bar')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'header-actions.png',
+                desk.session['host_window'])
+        desk.click(desk.window(FILES), restored['queueButton'])
+        close = wait(lambda: ui()['queueClose'] if ui()['queueVisible'] else None, 'title bar opens the queue')
+        desk.click(desk.window(FILES), close)
+        wait(lambda: not ui()['queueVisible'], 'queue closes')
         # The close command retains keyboard focus. Select the row before
         # testing how its active highlight behaves under the global menu.
         desk.click(desk.window(FILES), dict(restored['listing'], height=restored['rowHeight']))
