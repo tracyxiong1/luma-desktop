@@ -49,15 +49,14 @@ def receipt_time(node):
 
 
 def focus_notifications(desk):
-    # On wide outputs the system header precedes Spaces. Compact and
-    # older panels wrap directly from Spaces to Notifications.
+    # End reaches the rightmost keyboard target on current and older panels.
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
-    desk.send('key', 'Left')
-    target = wait(lambda: name if (name := panel().get('selected_menu')) in ('system', 'notifications')
-                  else None, 'Left reaches the system header or Notifications')
-    if target == 'system':
+    desk.send('key', 'End')
+    target = wait(lambda: name if (name := panel().get('selected_menu')) in ('controls', 'notifications')
+                  else None, 'End reaches the last status button')
+    if target == 'controls':
         desk.send('key', 'Left')
 
 

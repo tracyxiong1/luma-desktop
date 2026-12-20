@@ -291,7 +291,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
                 return None
             boxes = [app['button'], *app['headers'], panel['desktop_button'], panel['window_button']]
             boxes.extend(panel[key] for key in ('battery', 'network', 'search_button') if panel[key]['visible'])
-            boxes.extend(panel[key] for key in ('control_button', 'notification_button', 'clock_geometry'))
+            boxes.extend(panel[key] for key in ('notification_button', 'control_button', 'clock_geometry'))
             if all(a['width'] > 0 and a['x'] + a['width'] <= b['x'] for a, b in zip(boxes, boxes[1:])) and (
                     boxes[-1]['x'] + boxes[-1]['width'] <= width):
                 return app

@@ -176,8 +176,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                    'desktop commands fit before Spaces')
                         assert top['desktop_title']['visible'] and not top['truncated'], top['application_geometry']
                         headers = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
-                                   'desktop_button', 'window_button', 'control_button',
-                                   'notification_button', 'clock_geometry')]
+                                   'desktop_button', 'window_button', 'notification_button',
+                                   'control_button', 'clock_geometry')]
                         assert all(a['x'] + a['width'] <= b['x'] for a,b in zip(headers, headers[1:])), headers
                         record(f'{width}px desktop keeps File and Go without overlapping the status strip')
                     if width in (320, 432):
@@ -282,8 +282,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
                         targets = [top[key] for key in ('system_button', 'desktop_title', 'file_button', 'go_button',
-                                   'desktop_button', 'window_button', 'search_button', 'control_button',
-                                   'notification_button', 'clock_geometry')]
+                                   'desktop_button', 'window_button', 'search_button', 'notification_button',
+                                   'control_button', 'clock_geometry')]
                         assert all(b.get('visible', True) and b['width'] > 0 for b in targets)
                         assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(targets, targets[1:]))
                         search = top['search_button']
@@ -385,17 +385,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 record('Desktop can '+verb+' items and calendar through the shared Settings preferences')
             sample.rmdir()
             sample.parent.rmdir()
-            strip = [top[key] for key in ('search_button', 'control_button', 'notification_button', 'clock_geometry')]
+            strip = [top[key] for key in ('search_button', 'notification_button', 'control_button', 'clock_geometry')]
             assert all(a['x'] + a['width'] == b['x'] for a,b in zip(strip, strip[1:])), strip
             assert all(box['width'] == 32 for box in strip[:-1]), strip
             # Hit the two pixels on opposite sides of the same top-edge seam.
             seam = round(strip[2]['x'] * scale)
-            for x, popup in ((seam-1, 'control_center'), (seam, 'notification_center')):
+            for x, popup in ((seam-1, 'notification_center'), (seam, 'control_center')):
                 desk.send('mousemove', x, 0, 'click', 1)
                 wait(lambda: shell()['top_panel'][popup]['native_focused'], popup+' opens at the seam')
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel'][popup]['visible'], popup+' closes')
             record('status targets meet at the top edge and adjacent pixels open the correct center')
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: shell()['top_panel']['desktop_focused'], 'keyboard enters the menu bar')
+            for key, button in [('End', 'control'), ('Left', 'notification'), ('Right', 'control')]:
+                desk.send('key', key)
+                wait(lambda: shell()['top_panel'][button+'_button']['focused'], key+' reaches '+button)
+            desk.send('key', 'Escape')
+            wait(lambda: not shell()['top_panel']['native_focused'], 'keyboard leaves the menu bar')
             go = shell()['top_panel']['go_button']
             assert go['visible']
             # The inset selection must not shrink the top-edge pointer target.

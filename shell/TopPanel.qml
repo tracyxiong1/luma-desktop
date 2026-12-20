@@ -245,7 +245,7 @@ Window {
         record()
     }
     function selectMenu(direction) {
-        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 2, 3]
+        const order = desktopMenuOpen ? [0, 1] : [systemIndex, desktopTitleIndex, fileIndex, goIndex, 4, 6, 7, 8, 9, 10, 0, 1, 5, 3, 2]
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
@@ -261,7 +261,7 @@ Window {
     function restoreAvailableHeader() {
         if (selectedMenu !== 4 || appMenuButton.visible || !bridge.panelRootFocused(panel))
             return
-        focusHeader(3, Qt.BacktabFocusReason)
+        focusHeader(2, Qt.BacktabFocusReason)
     }
     function pressMenu(index, button, trigger) {
         const same = selectedMenu === index
@@ -432,7 +432,7 @@ Window {
                     && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 event.accepted = true
                 const first = event.key === Qt.Key_Home
-                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : 3,
+                panel.focusHeader(first ? (appMenuButton.visible ? 4 : 0) : 2,
                     first ? Qt.BacktabFocusReason : Qt.TabFocusReason)
                 return
             }
@@ -679,7 +679,7 @@ Window {
                     if (!enabled) {
                         rootPress.cancel()
                         if (panel.selectedMenu === 6 + index && panel.bridge.panelRootFocused(panel))
-                            panel.focusHeader(appMenuButton.visible ? 4 : 3, Qt.BacktabFocusReason)
+                            panel.focusHeader(appMenuButton.visible ? 4 : 2, Qt.BacktabFocusReason)
                     }
                 }
                 onActiveFocusChanged: {
@@ -942,6 +942,68 @@ Window {
             }
         }
         MenuHeader {
+            id: notificationButton
+            compactIcon: "notifications"
+            text: showIcon ? "" : panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
+            hoverEnabled: true
+            Accessible.name: qsTr("Notifications")
+            Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on")
+                : notifications.hasNotices ? qsTr("Notifications available") : qsTr("No notifications")
+            PopupTrigger { id: notificationPress; bridge: panel.bridge }
+            Accessible.pressed: notificationPress.handle.length > 0
+            function ensurePopup() {
+                notificationLoader.active = true
+                return notificationLoader.item
+            }
+            onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
+            property bool fromClock: false
+            onClicked: openNotifications(notificationPress, false)
+            function openNotifications(trigger, clock) {
+                fromClock = clock
+                const press = trigger.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
+            onCanceled: notificationPress.cancel()
+            onActiveFocusChanged: {
+                if (!activeFocus) notificationPress.cancel()
+                else panel.selectedMenu = 3
+                panel.record()
+            }
+            Keys.onLeftPressed: panel.selectMenu(-1)
+            Keys.onRightPressed: panel.selectMenu(1)
+            Keys.onTabPressed: panel.selectMenu(1)
+            Keys.onBacktabPressed: panel.selectMenu(-1)
+            onOpenFromKeyboard: ensurePopup()?.openKey()
+            Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
+            background: HeaderHighlight {
+                color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
+                    ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
+            }
+            Loader {
+                id: notificationLoader
+                active: false
+                sourceComponent: Component {
+                    NotificationCenter {
+                        parent: notificationButton
+                        clockSource: notificationButton.fromClock ? clock : null
+                        bridge: panel.bridge
+                        controller: notifications
+                        bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        // Both entry points open the same right-aligned sheet.
+                        parentPosition: panel.statusPopupPosition(widthLimit)
+                        onClosed: notificationButton.fromClock = false
+                        onDiagnosticsChanged: Qt.callLater(panel.record)
+                    }
+                }
+            }
+        }
+        MenuHeader {
             id: controlButton
             compactIcon: "controls"
             text: showIcon ? "" : qsTr("Controls")
@@ -1000,68 +1062,6 @@ Window {
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
-                    }
-                }
-            }
-        }
-        MenuHeader {
-            id: notificationButton
-            compactIcon: "notifications"
-            text: showIcon ? "" : panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
-            hoverEnabled: true
-            Accessible.name: qsTr("Notifications")
-            Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on")
-                : notifications.hasNotices ? qsTr("Notifications available") : qsTr("No notifications")
-            PopupTrigger { id: notificationPress; bridge: panel.bridge }
-            Accessible.pressed: notificationPress.handle.length > 0
-            function ensurePopup() {
-                notificationLoader.active = true
-                return notificationLoader.item
-            }
-            onPressed: { panel.selectedMenu = 3; notificationPress.begin() }
-            property bool fromClock: false
-            onClicked: openNotifications(notificationPress, false)
-            function openNotifications(trigger, clock) {
-                fromClock = clock
-                const press = trigger.take()
-                const release = panel.bridge.capturePopupInput()
-                const popup = ensurePopup()
-                if (popup) popup.openPair(press, release)
-                else {
-                    panel.bridge.releasePopupCapture(press)
-                    panel.bridge.releasePopupCapture(release)
-                }
-            }
-            onCanceled: notificationPress.cancel()
-            onActiveFocusChanged: {
-                if (!activeFocus) notificationPress.cancel()
-                else panel.selectedMenu = 3
-                panel.record()
-            }
-            Keys.onLeftPressed: panel.selectMenu(-1)
-            Keys.onRightPressed: panel.selectMenu(1)
-            Keys.onTabPressed: panel.selectMenu(1)
-            Keys.onBacktabPressed: panel.selectMenu(-1)
-            onOpenFromKeyboard: ensurePopup()?.openKey()
-            Accessible.onPressAction: { notificationPress.cancel(); ensurePopup()?.openAccessible() }
-            background: HeaderHighlight {
-                color: notificationButton.down || notificationButton.visualFocus || (panel.notificationCenterOpen && !notificationButton.fromClock)
-                    ? panel.selectedTint : notificationButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
-            }
-            Loader {
-                id: notificationLoader
-                active: false
-                sourceComponent: Component {
-                    NotificationCenter {
-                        parent: notificationButton
-                        clockSource: notificationButton.fromClock ? clock : null
-                        bridge: panel.bridge
-                        controller: notifications
-                        bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        // Both entry points open the same right-aligned sheet.
-                        parentPosition: panel.statusPopupPosition(widthLimit)
-                        onClosed: notificationButton.fromClock = false
-                        onDiagnosticsChanged: Qt.callLater(panel.record)
                     }
                 }
             }

@@ -790,7 +790,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     headers = [('desktops', 'menu', 'Return'), ('window', 'menu', 'KP_Enter'),
                                ('controls', 'control_center', 'Return'), ('notifications', 'notification_center', 'KP_Enter')]
                     activations = []
-                    order = ['desktops', 'window', 'search', 'controls', 'notifications']
+                    order = ['desktops', 'window', 'search', 'notifications', 'controls']
                     for name, diagnostics, key in headers:
                         enter_bar()
 

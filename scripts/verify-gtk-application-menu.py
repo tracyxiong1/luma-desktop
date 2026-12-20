@@ -46,9 +46,19 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         result['last_headers'] = dict(width=snapshot['width'], boxes=headers, name=snapshot['name'],
                                      title_truncated=snapshot['truncated'])
         assert snapshot['application_menu']['visible'] and snapshot['clock']
-        assert headers['title']['x'] < headers['application']['x'] < headers['desktop']['x']
+        title, app = headers['title'], headers['application']
+        assert app['x'] < headers['desktop']['x']
+        assert headers['notification']['x'] < headers['control']['x'] < headers['clock']['x']
+        targets = dict(headers)
+        if snapshot['width'] >= 600:
+            # In the wide layout the app name labels the menu button itself.
+            assert app['x'] <= title['x'] and title['width'] > 0
+            assert title['x'] + title['width'] <= app['x'] + app['width']
+            del targets['title']
+        else:
+            assert title['x'] < app['x']
         previous_edge = 0
-        for bounds in sorted(headers.values(), key=lambda rect: rect['x']):
+        for bounds in sorted(targets.values(), key=lambda rect: rect['x']):
             assert previous_edge <= bounds['x'] and bounds['width'] > 0, headers
             previous_edge = bounds['x'] + bounds['width']
         assert previous_edge <= snapshot['width'], result['last_headers']
@@ -97,7 +107,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         actor.node('Application Menu', 'push button', focused=True)
         wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the first header')
         desk.send('key', 'End')
-        actor.node('Notifications', 'push button', focused=True)
+        actor.node('Control Center', 'push button', focused=True)
         desk.send('key', 'Home')
         desk.send('key', 'Right')
         actor.node('Desktops menu', 'push button', focused=True)
@@ -108,14 +118,14 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         actor.node('Application Menu', 'push button', focused=True)
         exporter_action('show-menu', 'false')
         wait(lambda: not panel()['application_menu']['visible'], 'the exporter withdraws the first header')
-        actor.node('Notifications', 'push button', focused=True)
+        actor.node('Control Center', 'push button', focused=True)
         desk.send('key', 'Home')
         actor.node('Desktops menu', 'push button', focused=True)
         desk.send('key', 'End')
-        actor.node('Notifications', 'push button', focused=True)
+        actor.node('Control Center', 'push button', focused=True)
         exporter_action('show-menu', 'true')
         wait(lambda: panel()['application_menu']['visible'], 'the same exporter restores its header')
-        actor.node('Notifications', 'push button', focused=True)
+        actor.node('Control Center', 'push button', focused=True)
         desk.send('key', 'Home')
         actor.node('Application Menu', 'push button', focused=True)
         assert desk.state()['dock_keyboard']['generation'] == entry['generation']
@@ -126,7 +136,7 @@ def exercise_compact_panel(desk, panel, window, exporter_action, record, result)
         confirm_popup('application_menu', 'opened', 'focused')
     record('Home and End still work after header withdrawal and an AT-SPI press creates the first popup')
 
-    menus = ('desktops', 'window', 'controls', 'notifications', 'application')
+    menus = ('desktops', 'window', 'notifications', 'controls', 'application')
     for index, name in enumerate(menus):
         desk.send('key', 'Super_L+F2')
         wait(lambda: panel().get('desktop_focused'), 'Super+F2 focuses the original top bar')
@@ -407,7 +417,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         try:
             exporter_action('show-menu', 'false')
             wait(lambda: not menu()['visible'] and not menu()['opened'], 'the exporter withdraws its last menu')
-            wait(lambda: panel()['native_focused'] and panel()['notification_button']['focused'],
+            wait(lambda: panel()['native_focused'] and panel()['control_button']['focused'],
                  'the previous visible header receives actual focus after withdrawal')
         finally:
             if popup_open:
@@ -420,14 +430,14 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
             assert original['pid'] == window['pid']
         resumed = desk.state()['dock_keyboard']
         assert resumed['generation']==borrow['generation'] and resumed['return_window']==window['id']
-        assert panel()['selected_menu']=='notifications'
+        assert panel()['selected_menu']=='controls'
         exporter_action('show-menu', 'true')
         wait(lambda: menu()['visible'] and finish_action(), 'the original exporter republishes its menu')
-        assert panel()['notification_button']['focused'] and not menu()['opened']
+        assert panel()['control_button']['focused'] and not menu()['opened']
         desk.send('key', 'Return')
-        wait(lambda: panel()['notification_center']['native_focused'], 'fresh Return opens Notifications')
+        wait(lambda: panel()['control_center']['native_focused'], 'fresh Return opens Control Center')
         desk.send('key', 'Escape')
-        wait(lambda: panel()['native_focused'] and not panel()['notification_center']['visible'],
+        wait(lambda: panel()['native_focused'] and not panel()['control_center']['visible'],
              'Escape returns to the top bar')
         desk.send('key', 'Escape')
         wait(lambda: any(w['id']==window['id'] and w['active'] for w in desk.state()['windows']),
