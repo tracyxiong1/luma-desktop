@@ -13,7 +13,7 @@ import time
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, bottom_dock_width
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,6 +48,14 @@ def diagnostic(desk):
 def current(desk, pid=None):
     return next((w for w in desk.state()['windows'] if w['app_id'] == APP and w['mapped']
                  and w['buffer'] and (pid is None or w['pid'] == pid)), None)
+
+
+def folder_heading(desk):
+    view = diagnostic(desk)
+    window = current(desk)
+    if (window and view.get('folderTitleIcon') and view['resizeFrame']['width'] == window['width']
+            and len(view['tabTargets']) == 1):
+        return view['tabTargets'][0]['geometry']
 
 
 def drag(desk, frame, dx, dy, *, window=None):
@@ -116,6 +124,31 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **fields))
         print(name, flush=True)
 
+    def open_files(desk):
+        if not bundle:
+            # Wait for the three pins and demo Notes, without the transient
+            # unmanaged entry. A click
+            # using the preceding layout can activate the adjacent switcher.
+            def ready():
+                snapshot = helpers.read(desk.run/'shell-state.json')
+                ui = snapshot.get('switcher_ui', {})
+                rows = ui.get('dock_buttons', [])
+                if len(rows) != 4 or not any(b['desktop_id'] == 'org.luma.Notes.desktop' and b['window_count'] for b in rows):
+                    return False
+                state = desk.state()
+                output = state['outputs'][0]
+                width = bottom_dock_width(state, output['width'])
+                dock = next((w for w in state['windows'] if w.get('shell_panel') == 'dock'), None)
+                trash = next((c['geometry'] for c in ui['dock_controls'] if c['key'] == 'trash'), None)
+                return (not ui['active'] and state['dock_items'] == len(rows) and dock and dock['visible']
+                        and dock['width'] == width and dock['buffer']
+                        and dock['buffer']['width'] == int(width * output['scale'] + 0.5)
+                        and abs(2*dock['x'] + width - output['width']) <= 1
+                        and trash and abs(trash['x'] + trash['width'] - (width - 8)) <= 1
+                        and not any(b['desktop_id'] == 'org.luma.Files.desktop' and b['window_count'] for b in rows))
+            wait(ready, 'Launcher follows the settled demo and pinned application entries')
+        return desk.open_app('Files', APP)
+
     def record_core(session):
         result['builds'].append(session['compositor_build']['sha256'])
         if bundle:
@@ -130,7 +163,7 @@ def main():
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
                 original_output = desk.state()['outputs'][0]
-                original = desk.open_app('Files', APP)
+                original = open_files(desk)
                 activate_window_menu(control, run, original['id'], desk.send)
                 title = wait(lambda: diagnostic(desk).get('chrome', {}).get('drag'), 'real Files titlebar')
                 drag(desk, title, 73, 21)
@@ -165,7 +198,8 @@ def main():
                     stopped = False
                     desk.send('mousemove', px, py, 'mousedown', 1)
                     try:
-                        wait(lambda: control.request('metrics')['pointer_grabbed'], 'Files resize press')
+                        wait(lambda: control.request('metrics')['pointer_resize_window'] == resized['id'],
+                             'the compositor accepts the Files resize request')
                         desk.send('mousemove', px-16, py-12)
                         wait(lambda: (w := current(desk,pid)) and rect(w) == [x,y,width-16,height-12],
                              'Files first paints a held resize')
@@ -204,6 +238,33 @@ def main():
                     wait(lambda: (w := current(desk,pid)) and not w['layout_pending'] and rect(w) == preferred,
                          'Files recovers the released preferred rectangle')
                     record('output shrink during release preserves the preferred Files placement', placement=placement)
+
+                if not bundle:
+                    resized = current(desk)
+                    x, y, width, height = rect(resized)
+                    heading = wait(lambda: folder_heading(desk), 'single folder heading after resize')
+                    drag(desk, heading, -64, 24)
+                    wait(lambda: rect(current(desk)) == [x-64, y+24, width, height],
+                         'dragging the folder name moves the same window')
+                    drag(desk, diagnostic(desk)['chrome']['drag'], 64, -24)
+                    wait(lambda: rect(current(desk)) == rect(resized), 'title bar gap returns Files to its origin')
+                    record('folder heading and blank title bar both move the resized window', size=[width, height])
+
+                    def double_click_heading():
+                        box = wait(lambda: folder_heading(desk), 'folder heading in the current title bar')
+                        w = current(desk)
+                        px, py = [round(w[k]-w['geometry_offset'][k]+box[k]+box[length]/2)
+                                  for k, length in [('x', 'width'), ('y', 'height')]]
+                        desk.send('mousemove', px, py, 'click', 1, 'sleep', .08, 'click', 1)
+
+                    double_click_heading()
+                    wait(lambda: (w := current(desk))['maximized'] and not w['layout_pending'],
+                         'double clicking the folder title fills the work area')
+                    double_click_heading()
+                    wait(lambda: (w := current(desk))['id'] == original['id'] and not w['maximized']
+                         and not w['layout_pending'] and rect(w) == rect(resized),
+                         'double clicking the filled heading restores the exact frame')
+                    record('folder title double click fills and restores the original frame', rectangle=rect(resized))
 
                 workspace.choose(desk, 'New Desktop')
                 workspace.choose(desk, 'New Desktop')
@@ -244,7 +305,7 @@ def main():
                             other.terminate()
                         other.wait(timeout=5)
                     wait(lambda: current(desk, other.pid) is None, 'unmanaged test window gone')
-                    new = desk.open_app('Files', APP)
+                    new = open_files(desk)
                     assert new['pid'] != old['pid'] and new['workspace'] == '2'
                     assert workspace.model(desk)['active'] == '2'
                     assert rect(new) == rect(old), (rect(new), rect(old))
@@ -277,7 +338,7 @@ def main():
                         return value if (value['width'], value['height'], value['scale']) == (960, 640, 1.25) else None
                     area = wait(output, 'actual narrow fractional output')['work_area']
                     workspace.expected(desk, [1, 3], 3, 'ready')
-                    new = desk.open_app('Files', APP)
+                    new = open_files(desk)
                     assert new['workspace'] == '1'
                     width = min(placement['width'], area['width'])
                     height = min(placement['height'], area['height'])
@@ -296,6 +357,14 @@ def main():
                                     and not w['layout_pending'] else None, 'the same Files window recovers the full saved rectangle')
                     assert restored['id'] == new['id'] and helpers.read(path)['windows']['files'] == migrated
                     record('the same Files window returns to the saved rectangle after the display grows', rect=rect(restored))
+                    if not bundle:
+                        tab = wait(lambda: folder_heading(desk), 'restored folder heading on the remote output')
+                        icon = dict(tab, x=tab['x']+6, width=16)
+                        drag(desk, icon, -48, 20)
+                        wait(lambda: (w := current(desk))['id'] == restored['id']
+                             and rect(w) == [restored['x']-48, restored['y']+20, restored['width'], restored['height']],
+                             'remote folder icon drag moves the restored window')
+                        record('remote input moves Files by its single folder icon')
                 finally:
                     client.close(control)
 

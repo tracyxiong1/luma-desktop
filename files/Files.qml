@@ -5315,6 +5315,11 @@ ApplicationWindow {
                                 readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
                                 readonly property bool grouped: chrome.headerTabs && tabButtons.count > 1
+                                readonly property bool folderHeading: chrome.headerTabs && tabButtons.count === 1
+                                readonly property bool movableHeading: folderHeading && !chrome.modalBlocked
+                                    && !tabMenu.visible && !tabs.Drag.active && !listing.Drag.active
+                                    && (root.visibility === Window.Windowed || root.visibility === Window.Maximized)
+                                onDoubleClicked: if (movableHeading) chrome.doubleClickTitleBar()
                                 readonly property bool accented: grouped && selected && theme.highContrast
                                 readonly property color tabInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 readonly property alias closeControl: tabClose
@@ -5392,7 +5397,7 @@ ApplicationWindow {
                                 Keys.onReturnPressed: tabs.activateTab(index)
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
-                                    readonly property bool folderTitle: chrome.headerTabs && tabButtons.count === 1
+                                    readonly property bool folderTitle: tabButton.folderHeading
                                     // Reserve both sides even when the pointer leaves so titles stay centred.
                                     leftPadding: folderTitle ? 26 : tabButton.grouped ? 18 : 0
                                     rightPadding: tabButton.grouped ? 18 : 0
@@ -5481,6 +5486,15 @@ ApplicationWindow {
                                     acceptedModifiers: Qt.NoModifier
                                     enabled: tabs.canReorder && !tabs.Drag.active && !tabContext.visible && !tabMenu.visible
                                     onTapped: tabButton.closeThisTab()
+                                }
+                                // A single folder heading belongs to the title bar. Multiple
+                                // tabs retain their horizontal reorder gesture below.
+                                DragHandler {
+                                    target: null
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                    acceptedModifiers: Qt.NoModifier
+                                    enabled: tabButton.movableHeading
+                                    onActiveChanged: if (active) root.startSystemMove()
                                 }
                                 DragHandler {
                                     target: null
