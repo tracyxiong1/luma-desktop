@@ -379,6 +379,26 @@ Popup {
                 const pagePath = menu.path.map(step => step.menuId ?? step.index).join("/")
                 return Array.from({length: menu.rowCount}, (_, index) => pagePath + ":" + index)
             }
+            // Track motion even within one row so a parked pointer never
+            // competes with arrow keys, and a small movement takes over again.
+            HoverHandler {
+                property point lastPosition: Qt.point(0, 0)
+                function followPointer() {
+                    const pos = point.position
+                    if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
+                    lastPosition = pos
+                    if (!menu.opened || menu.preparing || !list.enabled
+                            || point.pressedButtons !== Qt.NoButton || list.moving) return
+                    const index = list.indexAt(pos.x + list.contentX, pos.y + list.contentY)
+                    if (index < 0 || index >= menu.rowCount || index === list.currentIndex
+                            || !menu.isSelectable(menu.page.rows[index])) return
+                    menu.clearLabelPrefix()
+                    list.currentItem?.cancel()
+                    list.currentIndex = index
+                }
+                onHoveredChanged: if (!hovered) lastPosition = Qt.point(0, 0)
+                onPointChanged: if (hovered) followPointer()
+            }
             keyNavigationEnabled: false
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List

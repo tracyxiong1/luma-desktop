@@ -57,12 +57,12 @@ def exercise(desk, home):
         desk.send('key', 'Home', *(['Down'] * sum(r['enabled'] for r in rows[:index])))
         wait(lambda: menu()['selection'] == index, label+' is selected')
         session = desk.session
-        def painted():
+        def painted(target=index):
             box = desk.control.request('metrics').get('shell_popup_geometry')
             if not box:
                 return None
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
-            x, y = box['x']+40, box['y']+22+32*index
+            x, y = box['x']+40, box['y']+22+32*target
             pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
             if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
                 if group in ('File', 'Edit', 'Go'):
@@ -72,6 +72,9 @@ def exercise(desk, home):
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
                     if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
                         return None
+                if target != index:
+                    frame.save(desk.run/'pointer-new-window.png')
+                    return True
                 if label == 'New Tab':
                     frame.save(desk.run/'shortcut-compact.png')
                 frame.save(desk.run/(group+'.png'))
@@ -80,6 +83,18 @@ def exercise(desk, home):
         if label == 'New Tab':
             box = desk.control.request('metrics')['shell_popup_geometry']
             right, y = box['x'] + box['width'], box['y'] + 22 + 32*index
+
+            # Crossing rows follows the pointer. Keyboard navigation must then
+            # work even while the pointer remains parked on the previous row.
+            desk.send('mousemove', box['x']+80, y-32)
+            wait(lambda: menu()['selection'] == index-1, 'pointer selects New Window')
+            wait(lambda: painted(index-1), 'New Window highlight follows pointer')
+            desk.send('key', 'Down')
+            wait(lambda: menu()['selection'] == index, 'keyboard retakes selection')
+            desk.send('mousemove', box['x']+110, y-32)
+            wait(lambda: menu()['selection'] == index-1, 'motion inside New Window retakes selection')
+            desk.send('mousemove', box['x']+110, y)
+            wait(lambda: menu()['selection'] == index, 'pointer returns to New Tab')
 
             def shortcut_painted(expanded):
                 frame = capture(session['display'], session['xauthority'], None, session['host_window'])
