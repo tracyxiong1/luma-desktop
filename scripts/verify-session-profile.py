@@ -195,16 +195,16 @@ class Desktop:
             window, view = wait(ready, 'Settings control geometry settles')
             box, viewport = view[name], view['viewport']
             x = box['x'] + box['width']/2
-            y = box['y'] + box['height']/2
             if viewport['x'] <= x < viewport['x'] + viewport['width']:
-                if viewport['y'] <= y < viewport['y'] + viewport['height']:
+                if (viewport['y'] <= box['y'] and
+                        box['y'] + box['height'] <= viewport['y'] + viewport['height']):
                     self.click(window, box)
                     return
             offset = window['geometry_offset']
             scale = self.state()['outputs'][0]['scale']
             self.send('mousemove', round((window['x'] - offset['x'] + viewport['x'] + viewport['width']/2)*scale),
                       round((window['y'] - offset['y'] + viewport['y'] + viewport['height']/2)*scale),
-                      'click', 4 if y < viewport['y'] else 5)
+                      'click', 4 if box['y'] < viewport['y'] else 5)
             wait(lambda: read(self.run/'display-settings.json')['ui']['content_y'] != view['content_y'],
                  'the recorded wheel input scrolls the Appearance viewport')
         raise AssertionError(f'Settings control is outside the viewport: {name}')

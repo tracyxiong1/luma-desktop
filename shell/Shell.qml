@@ -1855,7 +1855,7 @@ ApplicationWindow {
         readonly property bool glass: theme.translucentDock && !theme.highContrast
         readonly property color dockColor: theme.tokens.colors.dock
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
-                       glass ? (theme.scheme === "dark" ? 0.76 : theme.tokens.material.dockTintAlpha) : 1)
+                       glass ? (theme.scheme === "dark" ? theme.tokens.material.darkDockTintAlpha : theme.tokens.material.dockTintAlpha) : 1)
         border.color: glass ? "#32ffffff" : theme.tokens.colors.border
         Rectangle {
             visible: parent.glass

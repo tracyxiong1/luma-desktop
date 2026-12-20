@@ -228,6 +228,8 @@ def main():
         activate_window_menu(desk.control, run, settings['id'], desk.send)
         click('dark')
         dark_dock = points('dark-dock', lambda p: gradient(p, True) and max(c[0] for c in p[:4]) < 115)
+        # Require visible wallpaper color through the dark glass after the theme switch.
+        assert dark_dock[0][0] - dark_dock[3][0] >= 64, dark_dock
         # Current menu bars use white text and the same luminance limit in both schemes.
         fixed_bar = not args.installed_bundle or tokens['material']['menuBarTintAlpha'] in (0.0, 0.04)
         def same_bar(values):
