@@ -78,13 +78,18 @@ Window {
             color: "transparent"
             visible: panel.hintHeader !== null
             width: Math.min(panel.width, Math.ceil(label.implicitWidth) + 2 * gap)
-            height: label.implicitHeight + 2 * theme.tokens.space.xs
-            readonly property int gap: theme.tokens.space.sm
+            height: label.implicitHeight + 2 * theme.tokens.space.sm + tipHeight
+            readonly property int gap: theme.tokens.space.lg
+            readonly property int tipHeight: width < 40 ? 0 : 6
+            readonly property real buttonCenter: panel.hintHeader
+                ? panel.hintHeader.mapToItem(panel.contentItem, panel.hintHeader.width / 2, 0).x : 0
+            readonly property int tipCenter: Math.round(Math.max(18, Math.min(width - 18,
+                buttonCenter - anchorPosition.x)))
             readonly property point anchorPosition: {
                 const button = panel.hintHeader
                 if (!button) return Qt.point(0, panel.height)
-                const center = button.mapToItem(panel.contentItem, button.width / 2, 0).x
-                return Qt.point(Math.max(0, Math.min(center - width / 2, panel.width - width)),
+                const center = buttonCenter
+                return Qt.point(Math.round(Math.max(0, Math.min(center - width / 2, panel.width - width))),
                                 panel.height + theme.tokens.space.xxs)
             }
             function snapshot() {
@@ -92,15 +97,37 @@ Window {
                                   width: width, height: height, focused: active} : {}
             }
             Rectangle {
+                id: face
                 anchors.fill: parent
+                anchors.topMargin: hint.tipHeight
                 color: panel.palette.toolTipBase
-                radius: theme.tokens.radius.medium
+                radius: 10
                 border.color: theme.tokens.colors.border
+                Item {
+                    visible: hint.tipHeight > 0
+                    clip: true
+                    width: 14
+                    height: hint.tipHeight + 1
+                    x: hint.tipCenter - width / 2
+                    y: 1 - height
+                    Rectangle {
+                        x: parent.width / 2 - width / 2
+                        y: parent.height - height / 2
+                        width: 10
+                        height: 10
+                        rotation: 45
+                        radius: 2
+                        color: face.color
+                        border.color: face.border.color
+                    }
+                }
             }
             Text {
                 id: label
                 anchors.fill: parent
+                anchors.topMargin: hint.tipHeight
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
+                horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: panel.hintHeader === timeLabel ? clock.fullDate : panel.hintHeader?.Accessible.name ?? ""
                 textFormat: Text.PlainText

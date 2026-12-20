@@ -68,16 +68,19 @@ void main() {
         for (int x = -2; x <= 2; ++x) {
             vec2 tap = vec2(float(x), float(y));
             float w = weight(x) * weight(y);
-            if (popup > 0.5) {
+            if (popup > 0.5 || menu_bar > 0.5) {
                 // Rotate the lattice so each axis has 25 distinct offsets.
                 // The extremes remain +/-2 steps inside the existing sample pad.
                 tap = mat2(5.0, -1.0, 1.0, 5.0) * tap / 6.0;
-                w = (4.0 - abs(float(x))) * (4.0 - abs(float(y)));
+                // Spread a horizontal window edge over all 25 rows of
+                // the bar kernel instead of repeating it in five bands.
+                w = menu_bar > 0.5 ? 14.0 - abs(5.0 * float(y) - float(x))
+                                   : (4.0 - abs(float(x))) * (4.0 - abs(float(y)));
             }
             color += texture2D(tex, uv + tap * sample_step).rgb * w;
         }
     }
-    color /= popup > 0.5 ? 196.0 : 256.0;
+    color /= menu_bar > 0.5 ? 194.0 : (popup > 0.5 ? 196.0 : 256.0);
     if (dock_scale > 0.0) {
         // Restore chroma lost to blur and the translucent shell tint.
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
@@ -87,9 +90,17 @@ void main() {
     if (menu_bar > 0.5) {
         // Leave dark scenes intact. Limit bright backgrounds under white text
         // before applying the panel tint, preserving the sampled hue.
-        float brightness = dot(color * color, vec3(0.2126, 0.7152, 0.0722));
+        const vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+        float brightness = dot(color * color, weights);
         const float limit = 0.45;
         color *= limit * inversesqrt(max(brightness, limit * limit));
+        // A saturated channel can still approach 1.0 after the neutral cap.
+        // This cubic underestimates linear sRGB by at most 0.0023 and
+        // decreases at least quadratically when dimmed. Reserve headroom
+        // below 0.1833 (4.5:1 against white) for that error and rounding.
+        float estimate = dot(color * color * (0.75 + 0.25 * color), weights);
+        const float ceiling = 0.175;
+        color *= sqrt(ceiling / max(estimate, ceiling));
     }
     gl_FragColor = vec4(color, 1.0) * alpha * coverage;
 #if defined(DEBUG_FLAGS)

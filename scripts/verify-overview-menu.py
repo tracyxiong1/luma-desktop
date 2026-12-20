@@ -1184,6 +1184,12 @@ def exercise_header_hints(desk, record, result):
     wait(lambda: notes()['active'], 'the original note accepts focus on the short output')
     desk.send('mousemove', 4, 105)
     before = screenshot('header-without-hint.png')
+    # Empty strip between the Notes title and the first compact icon.
+    # Five aligned blur rows previously caused a 58-level jump here.
+    reds = [before.getpixel((140, y))[0] for y in range(panel()['height'])]
+    jump = max(abs(a-b) for a, b in zip(reds, reds[1:]))
+    assert jump <= 24, reds
+    record(f'maximized Notes backdrop has no sharp horizontal bands (largest red step {jump})')
     boxes = result['header_hints'] = {}
     for button, label in [('desktop_button','Desktops menu'), ('window_button','Window menu'),
                           ('control_button','Control Center'), ('notification_button','Notifications')]:
@@ -1194,8 +1200,15 @@ def exercise_header_hints(desk, record, result):
         region = (round(tooltip['x'] + 3), round(tooltip['y'] + 3),
                   round(tooltip['x']+tooltip['width']-3), round(tooltip['y']+tooltip['height']-3))
         previous_pixels = before.crop(region).tobytes()
-        wait(lambda: screenshot(f'{button}-hint.png').crop(region).tobytes() != previous_pixels,
-             f'the compositor paints the {label} hint')
+        center = point(panel()[button])[0]
+        def pointed_hint():
+            frame = screenshot(f'{button}-hint.png')
+            y = round(tooltip['y']) + 2
+            changed = [x for x in range(frame.width)
+                       if frame.getpixel((x, y)) != before.getpixel((x, y))]
+            return (3 <= len(changed) <= 10 and abs(sum(changed)/len(changed) - center) <= 1
+                    and frame.crop(region).tobytes() != previous_pixels)
+        wait(pointed_hint, f'the {label} hint points at the current header')
     desk.send('mousemove', *point(boxes['notification_button']))
     wait(lambda: desk.control.request('metrics')['pointer_window'] == note['id'] and not hint(),
          'the hover hint is transparent to the pointer and retires on leave')

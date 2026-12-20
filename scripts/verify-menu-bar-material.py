@@ -62,6 +62,7 @@ def remote_strip(remote, x, width, height, *, y=0):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     parent = ROOT/'.local/verification'
     parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +87,7 @@ def main():
     contrast_header = tuple(bytes.fromhex(tokens['highContrastColors']['light']['header'][1:]))
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in reference]
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, build_profile=args.profile, remote_input=args.remote_input, checks=[],
                   source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
 
     def record(name, **values):
@@ -186,8 +187,13 @@ def main():
                 pressed = highlight(scene+'-pressed', hover)
             finally:
                 desk.send('mouseup', 1)
-                desk.send('key', 'Escape')
-                desk.send('mousemove', 640, 40)
+            # Remote key delivery may outrun the new popup's focus on release builds.
+            wait(lambda: helpers.read(run/'shell-state.json')['switcher_ui']['catalog_popup_native_focused'],
+                 'the system menu receives keyboard focus before Escape')
+            desk.send('key', 'Escape')
+            wait(lambda: not helpers.read(run/'shell-state.json')['catalog_popup_visible'],
+                 'the system menu closes before the next pointer action')
+            desk.send('mousemove', 640, 40)
             ratios = [contrast(pixel) for pixel in (hover, pressed)]
             assert min(ratios) >= 4.5, (hover, pressed, ratios)
             # The previous blue fill changed by only a few levels on pale
@@ -199,6 +205,15 @@ def main():
                    pixels=[hover, pressed], ratios=ratios, steps=steps)
 
         check_highlights('white', neutral[0])
+        # Saturated reds expose the error in a squared-channel approximation.
+        for name, rgb in [('red', (255, 0, 0)), ('magenta', (255, 0, 255))]:
+            wallpaper(target, rgb, rgb)
+            pixels = sampled(name, lambda points: all(
+                r > 160 and g < 3 and abs(b - (r if rgb[2] else 0)) <= 2
+                for r, g, b in points))
+            minimum = min(map(contrast, pixels))
+            assert minimum >= 4.5, (name, minimum, pixels)
+            record(name+' wallpaper retains hue and white text contrast', pixels=pixels, ratio=minimum)
         wallpaper(target, sky, sky)
         sampled('sky-restored', lambda points: points == sky_pixels)
         check_highlights('sky', sky_pixels[0])
@@ -278,7 +293,10 @@ def main():
         record('turning material off immediately renders the original opaque color')
 
     try:
-        with helpers.launch(base/'live', home, profile, remote=args.remote_input) as (_, session):
+        with helpers.launch(base/'live', home, profile, remote=args.remote_input,
+                            extra_args=('--profile', args.profile)) as (_, session):
+            executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+            assert executable == (ROOT/'target'/args.profile/'luma-compositor').resolve(), executable
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, base/'live', control) if args.remote_input else None
