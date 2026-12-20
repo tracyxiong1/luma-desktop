@@ -11,6 +11,8 @@ import tempfile
 import traceback
 
 from capture import capture
+from profile_record import write_private_json
+from session_profile import SessionProfile
 from control_client import ControlClient
 from validation import wait
 from validation_files import invoke_file_action
@@ -22,7 +24,8 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, record, screenshot, check_hints):
+def exercise(desk, home, record, screenshot, check_hints, scheme):
+    dark = scheme == "dark"
     (home/'Archive').mkdir()
     (home/'Meeting Notes.txt').write_text('Files toolbar verification\n')
     (home/'Project Brief.txt').write_text('Desktop delivery\n')
@@ -136,7 +139,7 @@ def exercise(desk, home, record, screenshot, check_hints):
                 window = desk.window(FILES)
                 x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']
                 y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
-                tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+                tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors'][scheme]
                 fills = [(13, 'accent'), (39, 'window'), (65, 'surface')]
                 if 'emptyBands' in wide:
                     assert wide['emptyBands'] >= 2
@@ -174,7 +177,7 @@ def exercise(desk, home, record, screenshot, check_hints):
                 hx = round(left + history['x'] + history['width']/2)
                 hy = round(window['y'] - window['geometry_offset']['y'] + history['y'] + history['height']/2)
                 def pixels(image):
-                    return image.crop((hx-10, hy-10, hx+10, hy+10)).getextrema()[0][0]
+                    return image.crop((hx-10, hy-10, hx+10, hy+10)).getextrema()[0][int(dark)]
                 def toolbar_frame(active):
                     if desk.window(FILES)['active'] != active:
                         return None
@@ -197,7 +200,7 @@ def exercise(desk, home, record, screenshot, check_hints):
         assert toggle['x'] + toggle['width'] <= wide['back']['x']
         if screenshot and check_hints:
             window = desk.window(FILES)
-            colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors'][scheme]
             panel = tuple(bytes.fromhex(colors['panel'][1:]))
             for name, target in [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]:
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
@@ -215,7 +218,9 @@ def exercise(desk, home, record, screenshot, check_hints):
                     count = sum(n for n, rgb in strip.getcolors(strip.width * strip.height) if rgb == panel)
                     if not visible:
                         return strip.tobytes() == baseline
-                    if strip.tobytes() != baseline and count > 700 and sum(strip.convert('L').histogram()[:120]) > 30:
+                    histogram = strip.convert('L').histogram()
+                    ink = sum(histogram[160:] if dark else histogram[:120])
+                    if strip.tobytes() != baseline and count > 700 and ink > 30:
                         return frame
 
                 desk.send('mousemove', x, y)
@@ -374,7 +379,8 @@ def exercise(desk, home, record, screenshot, check_hints):
                     frame = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
                     icon = frame.crop((x-10, y-10, x+10, y+10))
-                    if sum(icon.convert('L').histogram()[:145]) >= 20:
+                    histogram = icon.convert('L').histogram()
+                    if sum(histogram[145:] if dark else histogram[:145]) >= 20:
                         return frame
 
                 wait(painted, name + ' icon painted').save(desk.run/(name + '.png'))
@@ -490,6 +496,7 @@ def exercise(desk, home, record, screenshot, check_hints):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--screenshot', action='store_true')
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -498,13 +505,21 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='files-toolbar-run-', dir=ROOT/'.local/verification'))
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     home.mkdir()
+    if args.scheme == 'dark':
+        SessionProfile(profile).close()
+        config = profile/'config/luma'
+        config.mkdir(mode=0o700, exist_ok=True)
+        write_private_json(config/"qt-appmenu.json", dict(version=1, enabled=True))
+        write_private_json(config/'appearance.json', dict(version=1, scheme=args.scheme,
+                           application_blur=True, translucent_menu_bar=True,
+                           translucent_popups=True, translucent_dock=True))
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     sources = (product/'files/Files.qml', product/'files/main.py', product/'ui/Luma/WindowTitleBar.qml', ROOT/'scripts/verify-files-toolbar.py', ROOT/'scripts/validation_files.py')
     if not bundle:
-        sources += (product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+        sources += (product/'ui/tokens.json', product/'ui/Luma/ToolbarSurface.qml', product/'ui/Luma/WindowHint.qml', product/'ui/Luma/ChromeButton.qml')
+    result = dict(passed=False, scheme=args.scheme, remote_input=args.remote_input, checks=[],
                   bundle={**{key: bundle[key] for key in ('name', 'commit', 'profile')},
                           'payload_sha256': bundle['payload']['sha256']} if bundle else None,
                   sources={path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
@@ -520,7 +535,7 @@ def main():
                 product/'target'/(bundle['profile'] if bundle else 'release')/'luma-compositor')
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
-                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle)
+                exercise(HELPERS.Desktop(run, session, control, remote), home, record, args.screenshot, not bundle, args.scheme)
             finally:
                 if remote:
                     remote.close(control)

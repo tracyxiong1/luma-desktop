@@ -74,6 +74,24 @@ def contrast_minima(palette):
     return dict(text=min(ratio(*pair) for pair in text), controls=min(ratio(*pair) for pair in controls))
 
 
+def palette_minima(tokens):
+    minima = {}
+    for name, variant in tokens['accents'].items():
+        minima[name] = {}
+        for key, text_minimum in [('colors', 4.5), ('highContrastColors', 7)]:
+            for scheme in ('light', 'dark'):
+                overrides = {}
+                if name != 'default':
+                    overrides = variant[key][scheme]
+                    assert set(overrides) == {'accent', 'accentPressed', 'selection'}
+                ratios = contrast_minima(tokens[key][scheme] | overrides)
+                assert ratios['text'] >= text_minimum, (name, key, scheme, ratios)
+                if key == 'highContrastColors':
+                    assert ratios['controls'] >= 3, (name, scheme, ratios)
+                minima[name][f'{key}.{scheme}'] = ratios
+    return minima
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -230,7 +248,7 @@ def main():
                             point=(round((w['x']+box['x']+1)*scale),round((w['y']+box['y']+box['height']/2)*scale))
                             actual=shot.getpixel(point)[:3]
                             palette_key='highContrastColors' if view['high_contrast'] else 'colors'
-                            token=json.loads((product/'ui/tokens.json').read_text())[palette_key][view['scheme']]['focus']
+                            token=json.loads((product/'ui/tokens.json').read_text())[palette_key][view['scheme']]['onAccent' if view['section'] == 'appearance' else 'focus']
                             expected=tuple(bytes.fromhex(token.lstrip('#')))
                             result['keyboard_focus_pixel']=dict(point=point,actual=actual,expected=expected,ui=view)
                             assert actual==expected
@@ -389,7 +407,7 @@ def main():
                     assert len(radios)==2 and all(('checked'in node['states'])==(node['name']==scheme.title()+' appearance')for node in radios),radios
                 w=app();box=settings()['ui']['light']
                 pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
-                    sidebar=(w['x']+8,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
+                    sidebar=(w['x']+5,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
                 activate_window_menu(control,run,note['id'],ev)
                 current=next(w for w in state()['windows']if w['id']==note['id'])
                 root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
@@ -448,8 +466,8 @@ def main():
                     focus = settings()['ui']['appearance']
                     pixels('contrast-settings-'+scheme, dict(
                         window=(current['x']+170,current['y']+80,'window'),
-                        sidebar=(current['x']+8,current['y']+100,'sidebar'),
-                        focus=(current['x']+focus['x']+1,current['y']+focus['y']+focus['height']/2,'focus')), scheme)
+                        sidebar=(current['x']+5,current['y']+100,'sidebar'),
+                        focus=(current['x']+focus['x']+1,current['y']+focus['y']+focus['height']/2,'onAccent')), scheme)
                     activate_window_menu(control,run,note['id'],ev)
                     current = next(w for w in state()['windows'] if w['id']==note['id'])
                     dock = next(w for w in state()['windows'] if w['shell_panel']=='dock' and w['visible'])
@@ -504,20 +522,8 @@ def main():
                     ev('key', 'Return')
                     wait(lambda: not settings()['ui']['accent_popup'], 'actual accent menu closes')
 
-                minima = {}
-                for name, variant in tokens['accents'].items():
-                    if name == 'default':
-                        continue
-                    minima[name] = {}
-                    for key, text_minimum in [('colors', 4.5), ('highContrastColors', 7)]:
-                        for scheme in ('light', 'dark'):
-                            overrides = variant[key][scheme]
-                            assert set(overrides) == {'accent', 'accentPressed', 'selection'}
-                            ratios = contrast_minima(tokens[key][scheme] | overrides)
-                            assert ratios['text'] >= text_minimum and (key == 'colors' or ratios['controls'] >= 3)
-                            minima[name][f'{key}.{scheme}'] = ratios
-                record('all optional accent palettes meet their text targets and preserve high contrast control ratios',
-                       minima=minima)
+                record('default and optional accent palettes meet text and high contrast control targets',
+                       minima=palette_minima(tokens))
 
                 with preference.with_name('appearance.lock').open('rb') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -528,6 +534,15 @@ def main():
                     assert preference.read_bytes() == before and settings()['ui']['accent'] == 'default'
                 record('the actual accent menu keeps the previous selection on a locked save')
 
+                # The wide high-contrast Dock and the compact icon strip
+                # publish their new geometry after the palette acknowledgment.
+                def desktop_target():
+                    dock = next((w for w in state()['windows'] if w['shell_panel'] == 'dock'
+                                 and w['visible'] and w['buffer']), None)
+                    if not dock:
+                        return None
+                    return dock['x'], dock['width'], shell()['switcher_ui']['buttons']['desktops']
+                original_target = wait(desktop_target, 'visible Dock before changing contrast')
                 was_contrast = contrast_expected
                 for variant in ('teal', 'purple', 'amber', 'rose'):
                     if portal and variant == 'teal':
@@ -559,13 +574,15 @@ def main():
                     pixels('accent-' + variant, dict(
                         launcher=(dock['x'] + launcher['x'] + 9, dock['y'] + launcher['y'] + launcher['height']/2, 'accent'),
                         settings_selection=(current['x'] + nav['x'] + nav['width'] - 12,
-                                            current['y'] + nav['y'] + nav['height']/2, 'selection')),
+                                            current['y'] + nav['y'] + nav['height']/2, 'accent')),
                         settings()['ui']['scheme'])
                 click('dark')
                 wait(lambda: theme_states('dark'), 'dark mode keeps the selected accent')
                 click('contrast_control')
                 contrast_expected = was_contrast
                 wait(lambda: theme_states('dark'), 'restoring the original contrast keeps the selected accent')
+                wait(lambda: desktop_target() == original_target,
+                     'the Dock restores its original bounds and Desktops target after contrast changes')
                 record('four real accent choices update original Shell and Settings pixels and the Notes palette')
                 if portal:
                     previous = wait(lambda: portal_snapshot('dark'), 'portal steady before motion toggle')
@@ -792,7 +809,7 @@ def main():
                          'the live Settings frame reflects the new colors')
                     current = app()
                     pixels('auto-settings-'+scheme, dict(
-                        sidebar=(current['x']+8,current['y']+100,'sidebar')), scheme)
+                        sidebar=(current['x']+5,current['y']+100,'sidebar')), scheme)
                     assert current['pid'] == app_pid and (run/'input.txt').read_text() == expected_note
                     if actor:
                         assert 'checked' in actor.node('Auto appearance', 'radio button')['states']
