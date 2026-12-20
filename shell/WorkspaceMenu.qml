@@ -632,25 +632,42 @@ Popup {
                         && menu.bridge.menuInfo.window === windowTarget
                 }
                 MenuSeparator { Layout.fillWidth: true }
-                GridLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 8
                     Layout.rightMargin: 8
-                    columns: 2
-                    rowSpacing: 2
+                    spacing: 2
                     Repeater {
-                        model: [qsTr("Switch desktops"), "Super + ← / →", qsTr("Move window"), "Super + Shift + ← / →"]
-                        Label {
-                            required property int index
-                            required property string modelData
-                            Layout.fillWidth: index % 2 === 0
-                            Layout.minimumWidth: 0
-                            Layout.alignment: index % 2 ? Qt.AlignRight : Qt.AlignLeft
-                            horizontalAlignment: index % 2 ? Text.AlignRight : Text.AlignLeft
-                            font.pixelSize: theme.tokens.font.small
-                            color: theme.tokens.colors.muted
-                            text: modelData
-                            wrapMode: Text.WordWrap
+                        model: [
+                            {title: qsTr("Switch desktops"), binding: "Super+Left / Right"},
+                            {title: qsTr("Move window"), binding: "Super+Shift+Left / Right"}
+                        ]
+                        RowLayout {
+                            id: directionHint
+                            required property var modelData
+                            Layout.fillWidth: true
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                font.pixelSize: theme.tokens.font.small
+                                color: theme.tokens.colors.muted
+                                text: directionHint.modelData.title
+                                Accessible.description: directionHint.modelData.binding
+                                wrapMode: Text.WordWrap
+                            }
+                            MenuShortcutLabel {
+                                id: directionKeys
+                                // Reserve the expanded Linux binding so hover never reflows the menu.
+                                Layout.preferredWidth: Math.ceil(bindingWidth.advanceWidth)
+                                shortcut: directionHint.modelData.binding
+                                font.pixelSize: theme.tokens.font.small
+                                color: theme.tokens.colors.muted
+                                TextMetrics {
+                                    id: bindingWidth
+                                    font: directionKeys.font
+                                    text: directionKeys.shortcut
+                                }
+                            }
                         }
                     }
                 }

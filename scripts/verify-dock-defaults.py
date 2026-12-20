@@ -363,6 +363,23 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         return (ink_rows >= 8 and min(frame.getpixel((x, y))[:3]) > 130
                                 and max(frame.getpixel((x, y+round(55*scale)))[:3]) < 140)
                 wait(presented_page, 'the compositor presents the resized '+page+' page')
+                if page == 'desktops' and not desk.remote:
+                    box = desk.control.request('metrics')['shell_popup_geometry']
+                    # The expanded move binding reaches left of the compact arrow pair.
+                    def binding_ink(image):
+                        with Image.open(image) as frame:
+                            area = tuple(round((box[axis] + offset)*scale) for axis, offset in
+                                         [('x', 180), ('y', 189), ('x', 269), ('y', 204)])
+                            return frame.crop(area).convert('L').getextrema()[0]
+                    assert binding_ink(base/'from-go-desktop.png') > 150
+                    desk.send('mousemove', round((box['x']+315)*scale), round((box['y']+196)*scale))
+                    def expanded_binding():
+                        image = base/'spaces-binding.png'
+                        snapshot(desk, image)
+                        return binding_ink(image) < 145
+                    wait(expanded_binding, 'hover reveals the Linux move shortcut')
+                    assert desk.control.request('metrics')['shell_popup_geometry'] == box
+                    record('Spaces expands the directional shortcut without resizing the menu')
             desk.send('mousemove', center, 0)
             wait(lambda: switched('go'), 'Window returns to Go under the pointer')
             assert desk.state()['workspaces']['revision'] == revision

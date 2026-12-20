@@ -20,6 +20,7 @@ Label {
             }
         }
         switch (key) {
+        case "Left / Right": return prefix + " ← / →"
         case "Left": return prefix + " ←"
         case "Right": return prefix + " →"
         case "Up": return prefix + " ↑"
