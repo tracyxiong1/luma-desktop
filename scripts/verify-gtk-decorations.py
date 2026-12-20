@@ -44,7 +44,9 @@ def exercise(base, version):
                         return None
                     centers.append((x + round(sum(p[0] for p in points) / len(points)),
                                     y + round(sum(p[1] for p in points) / len(points))))
-                assert centers[0][0] < centers[1][0] < centers[2][0]
+                assert [cx - centers[0][0] for cx, _ in centers] == [0, 20, 40], centers
+                if not w['maximized']:
+                    assert centers[0][0] - x == 22, (centers, x)
                 assert len({p[1] for p in centers}) == 1
                 return frame, centers
 
@@ -72,7 +74,9 @@ def exercise(base, version):
 
                 strip = wait(revealed, 'native hover symbols')
                 strip.save(run / ('restore.png' if restore else f'hover-{index}.png'))
-                desk.send('click', 1)
+                # Exercise the inner edges facing the neighbouring control.
+                dx = 8 if index == 0 or restore else -8
+                desk.send('mousemove', centers[index][0] + dx, centers[index][1], 'click', 1)
 
             for maximized in (True, False):
                 click(2)
