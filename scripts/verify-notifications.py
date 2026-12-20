@@ -1154,6 +1154,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
             return
         x, y = header_point()
         scale = state()['outputs'][0]['scale']
+        left, top, width, height = a11y.node('Do Not Disturb', 'check box')['rect']
         def painted():
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             # The crescent fills the lower-left interior of the hollow bell.
@@ -1163,9 +1164,17 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
                 return sum(patch.histogram()[185:]) / (patch.width * patch.height)
             interior = ink(-3, 0, 0, 3)
             whole = ink(-9, -9, 9, 9)
+            # The switch thumb must reach the selected end, including after
+            # the toggle animation. Sample the centers clear of its outline.
+            level = [image.getpixel((round((left+width-dx)*scale), round((top+height/2)*scale)))[1]
+                     for dx in (29, 17)]
+            if (level[1] - level[0]) * (1 if quiet else -1) < 60:
+                return None
             if whole > 0.10 and (interior > 0.70 if quiet else interior < 0.30):
+                if name == 'bar-bell':
+                    image.save(desk.run/'empty-center.png')
                 image.crop((0, 0, image.width, round(28*scale))).save(desk.run/(name+'.png'))
-                return dict(interior=interior, whole=whole)
+                return dict(interior=interior, whole=whole, switch_green=level)
         return wait(painted, name)
 
     def wait_mouse_opening():
@@ -2124,7 +2133,7 @@ def main():
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('NotificationBanner.qml', 'NotificationCenter.qml',
-              'notifications.py', 'system_actions.py', 'TopPanel.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
+              'notifications.py', 'system_actions.py', 'TopPanel.qml', 'PanelSymbol.qml', 'PopupTrigger.qml', 'popup_authority.py', 'Shell.qml', 'main.py')],
               ROOT/'tests/clients/atspi_probe.py', *[ROOT/'scripts'/name for name in
               ('notification_service.py', 'run-session.py', 'verify-overview-accessibility.py', 'verify-session-profile.py', 'verify-shell-accessibility.py',
                'portal_runtime.py', 'validation_dock.py', 'validation_orca.py', 'validation_remote.py', 'capture.py')],

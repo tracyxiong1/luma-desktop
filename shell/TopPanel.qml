@@ -347,90 +347,12 @@ Window {
         Layout.preferredWidth: showIcon ? 28 : -1
         Binding on leftPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
         Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
-        Canvas {
+        PanelSymbol {
             anchors.centerIn: parent
-            // A fixed backing size survives output changes without a new Qt screen.
-            readonly property int density: 2
-            width: 18 * density
-            height: width
-            scale: 1 / density
             visible: header.showIcon
-            Accessible.ignored: true
-            readonly property bool quiet: header.compactIcon === "notifications" && notifications.doNotDisturb
-            onQuietChanged: requestPaint()
-            readonly property color ink: panel.foreground
-            onInkChanged: requestPaint()
-            onVisibleChanged: if (visible) requestPaint()
-            onPaint: {
-                const pen = getContext("2d")
-                pen.reset()
-                pen.scale(density, density)
-                pen.strokeStyle = ink
-                pen.lineWidth = 1.4
-                pen.lineCap = "round"
-                pen.lineJoin = "round"
-                pen.beginPath()
-                switch (header.compactIcon) {
-                case "search":
-                    pen.lineWidth = 1.65
-                    pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)
-                    pen.moveTo(11.4, 11.4)
-                    pen.lineTo(15.5, 15.5)
-                    break
-                case "desktops":
-                    pen.rect(2.5, 3.5, 5, 4)
-                    pen.rect(10.5, 3.5, 5, 4)
-                    pen.rect(2.5, 10.5, 5, 4)
-                    pen.rect(10.5, 10.5, 5, 4)
-                    break
-                case "windows":
-                    pen.rect(2.5, 6.5, 10, 8)
-                    pen.moveTo(5.5, 4)
-                    pen.lineTo(15.5, 4)
-                    pen.lineTo(15.5, 11.5)
-                    break
-                case "controls":
-                    pen.fillStyle = ink
-                    pen.roundedRect(1, 1.5, 16, 6.5, 3.25, 3.25)
-                    pen.fill()
-                    pen.globalCompositeOperation = "destination-out"
-                    pen.beginPath()
-                    pen.arc(4.5, 4.75, 2.1, 0, 2 * Math.PI)
-                    pen.fill()
-                    pen.globalCompositeOperation = "source-over"
-                    pen.beginPath()
-                    pen.roundedRect(1.7, 10.5, 14.6, 5.5, 2.75, 2.75)
-                    pen.stroke()
-                    pen.beginPath()
-                    pen.arc(13.3, 13.25, 1.65, 0, 2 * Math.PI)
-                    pen.fill()
-                    return
-                case "notifications":
-                    if (quiet) {
-                        // The cutout is transparent on both solid and glass panels.
-                        pen.fillStyle = ink
-                        pen.moveTo(8, 1.5)
-                        pen.bezierCurveTo(-1, 3, 0, 16.5, 9, 16.5)
-                        pen.bezierCurveTo(12.5, 16.5, 15.5, 14, 16.5, 10.5)
-                        pen.bezierCurveTo(10.5, 13, 5.5, 7.5, 8, 1.5)
-                        pen.closePath()
-                        pen.fill()
-                        return
-                    }
-                    pen.lineWidth = 1.7
-                    pen.moveTo(3, 13)
-                    pen.quadraticCurveTo(4.5, 11, 4.5, 8)
-                    pen.bezierCurveTo(4.5, 1, 13.5, 1, 13.5, 8)
-                    pen.quadraticCurveTo(13.5, 11, 15, 13)
-                    pen.closePath()
-                    pen.moveTo(9, 2.5)
-                    pen.lineTo(9, 1.5)
-                    pen.moveTo(7.5, 15.5)
-                    pen.quadraticCurveTo(9, 17, 10.5, 15.5)
-                    break
-                }
-                pen.stroke()
-            }
+            glyph: header.compactIcon
+            quiet: glyph === "notifications" && notifications.doNotDisturb
+            ink: panel.foreground
         }
     }
     component CatalogHeader: MenuHeader {

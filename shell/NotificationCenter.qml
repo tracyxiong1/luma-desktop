@@ -461,7 +461,23 @@ Popup {
                 }
                 ToolButton {
                     id: searchButton
-                    text: qsTr("Search")
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    padding: 0
+                    background: Rectangle {
+                        radius: height / 2
+                        color: searchButton.hovered || searchButton.down || center.searchOpen
+                            ? theme.tokens.colors.selection : theme.tokens.colors.surface
+                        border.width: searchButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
+                        border.color: searchButton.visualFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                    }
+                    contentItem: Item {
+                        PanelSymbol {
+                            anchors.centerIn: parent
+                            glyph: "search"
+                            ink: searchButton.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
+                        }
+                    }
                     Accessible.name: qsTr("Search notifications")
                     enabled: center.controller.centerAvailable
                     onClicked: center.openSearch()
@@ -476,7 +492,42 @@ Popup {
                 CenterButton {
                     id: quietButton
                     revealOnFocus: center.scrollHeader
-                    text: center.controller.doNotDisturb ? qsTr("Do Not Disturb: On") : qsTr("Do Not Disturb: Off")
+                    text: qsTr("Do Not Disturb")
+                    horizontalPadding: 8
+                    contentItem: Row {
+                        spacing: 7
+                        Item {
+                            width: 18
+                            height: 18
+                            PanelSymbol {
+                                anchors.centerIn: parent
+                                glyph: "notifications"
+                                quiet: true
+                                ink: theme.tokens.colors.text
+                            }
+                        }
+                        Label {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: quietButton.text
+                            color: theme.tokens.colors.text
+                        }
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 30
+                            height: 18
+                            radius: 9
+                            color: center.controller.doNotDisturb ? theme.tokens.colors.accent : theme.tokens.colors.muted
+                            Rectangle {
+                                x: center.controller.doNotDisturb ? 14 : 2
+                                y: 2
+                                width: 14
+                                height: width
+                                radius: 7
+                                color: center.controller.doNotDisturb ? theme.tokens.colors.onAccent : theme.tokens.colors.surface
+                                Behavior on x { enabled: !theme.reduceMotion; NumberAnimation { duration: 100 } }
+                            }
+                        }
+                    }
                     Accessible.name: qsTr("Do Not Disturb")
                     Accessible.role: Accessible.CheckBox
                     Accessible.checkable: true
@@ -538,6 +589,17 @@ Popup {
             }
             Label {
                 id: emptyState
+                readonly property bool illustrated: !center.scrollHeader && height >= 76
+                topPadding: illustrated ? 40 : 0
+                PanelSymbol {
+                    visible: emptyState.illustrated
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: (parent.height - height) / 2 - 16
+                    scale: 0.84
+                    glyph: center.controller.filtering ? "search" : "notifications"
+                    quiet: center.controller.doNotDisturb
+                    ink: theme.tokens.colors.muted
+                }
                 Layout.fillWidth: true
                 Layout.fillHeight: visible && !center.scrollHeader
                 visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
@@ -670,8 +732,10 @@ Popup {
                             Layout.fillWidth: true
                             visible: !row.collapsed
                             implicitHeight: message.implicitHeight + 2 * theme.tokens.space.sm
-                            radius: theme.tokens.radius.small
-                            color: theme.tokens.colors.header
+                            radius: theme.tokens.radius.large
+                            readonly property color surface: theme.tokens.colors.surface
+                            color: theme.highContrast ? surface : Qt.rgba(surface.r, surface.g, surface.b, 0.72)
+                            border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
                             Text {
                                 id: bodyMeasure
                                 visible: false
