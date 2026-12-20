@@ -119,7 +119,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         def shortcut_ready(label):
             title = shell()['switcher_ui']['catalog_actions']['result_title']
             return (title and title['shortcut'] == label and not title['truncated']
-                    and title['action']['visible'] and title['action']['width'] > 30)
+                    and title['shortcut_text'] == '⌘ ' + label.removeprefix('Super+')
+                    and title['action']['visible'] and 18 <= title['action']['width'] < 35)
 
         def bind_desktop(key):
             shortcuts = desk.state()['shortcuts']
@@ -185,6 +186,17 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         assert quiet_choices() == ['system:dnd.on']
         if not installed:
             opening = shell()['switcher_ui']['catalog_actions']['opening']
+            desk.send('mousemove', popup['x']+menu_width-27, popup['y']+first_y)
+            def shortcut_hint():
+                image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                right, center = popup['x'] + menu_width, popup['y'] + first_y
+                # The leading letters of Super appear left of the compact symbol.
+                low, high = image.crop((right-68, center-6, right-47, center+6)).convert('L').getextrema()
+                return image if high-low >= 90 else None
+            wait(shortcut_hint, 'full Super key name expands inline').save(run/'shortcut-hover.png')
+            assert system_ready('system:desktop.show')
+            assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+            record('hovering the compact shortcut preserves popup and action focus')
             desk.send('mousemove', popup['x']+menu_width//2, popup['y']+divider_y, 'click', 1)
             desk.send('key', 'End')
             wait(lambda: system_ready('org.luma.Settings.desktop'), 'End skips the inactive divider')
@@ -1222,7 +1234,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'shell/PanelSymbol.qml', ROOT/'shell/MenuShortcutLabel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output

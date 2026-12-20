@@ -115,7 +115,7 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
                 measured['create'] = sample(image, first['geometry'], dock, selection['onAccent'])
                 for label, key in [('Show Desktop', 'D'), ('Window Overview', 'F9'), ('Application Overview', 'F10')]:
                     row = actions[label]
-                    assert row['shortcut'] == 'Super+' + key
+                    assert row['shortcut'] == 'Super+' + key and row['shortcut_text'] == '⌘ ' + key
                     box = row['geometry']
                     measured[label] = sample(image, dict(box, x=box['x']+box['width']-68, width=64),
                                              dock, colors['muted'])

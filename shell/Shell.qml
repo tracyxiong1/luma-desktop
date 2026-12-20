@@ -2880,6 +2880,7 @@ ApplicationWindow {
                                 readonly property string launchTarget: catalogInfo.desktop_id
                                 function titleSnapshot() {
                                     return {lines: resultTitle.lineCount, truncated: resultTitle.truncated, shortcut: menuShortcut,
+                                        shortcut_text: menuShortcut ? resultAction.text : "",
                                         shows_identifier: resultDetail.visible && resultDetail.text === launchTarget,
                                         geometry: shellWindow.buttonGeometry(resultTitle, applicationDirectory.opened),
                                         detail: shellWindow.buttonGeometry(resultDetail, applicationDirectory.opened),
@@ -3095,9 +3096,10 @@ ApplicationWindow {
                                         font.pixelSize: theme.tokens.font.small
                                         Accessible.ignored: true
                                     }
-                                    Label {
+                                    MenuShortcutLabel {
                                         id: resultAction
-                                        text: applicationResult.menuShortcut || applicationResult.actionText
+                                        shortcut: applicationResult.menuShortcut
+                                        fallback: applicationResult.actionText
                                         visible: applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
                                             : (!applicationDirectory.wideSearch || text !== "Open"
                                             || applicationResult.highlighted || applicationResult.hovered)
@@ -3107,8 +3109,6 @@ ApplicationWindow {
                                         color: applicationResult.menuHighlight ? theme.menuSelection.ink
                                             : !applicationResult.enabled ? theme.tokens.colors.disabled
                                             : applicationDirectory.systemMenu ? theme.tokens.colors.muted : theme.tokens.colors.text
-                                        font.pixelSize: applicationDirectory.systemMenu ? theme.tokens.font.small : theme.tokens.font.body
-                                        Accessible.ignored: true
                                     }
                                 }
                             }

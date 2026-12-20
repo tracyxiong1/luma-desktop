@@ -204,7 +204,10 @@ Popup {
                 const action = {name: item.Accessible.name || item.text, window: item.windowTarget || "", enabled: item.enabled, hovered: !!item.hovered,
                     visible: at.y >= 0 && at.y + item.height <= menuScroll.availableHeight,
                     geometry: {x: point.x, y: point.y, width: item.width, height: item.height}}
-                if (item.showShortcut) action.shortcut = item.shortcut
+                if (item.showShortcut) {
+                    action.shortcut = item.shortcut
+                    action.shortcut_text = item.shortcutText
+                }
                 if (item.operation === "switch") {
                     action.label_lines = item.contentItem.lineCount
                     action.label_truncated = item.contentItem.truncated
@@ -350,20 +353,24 @@ Popup {
         readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
         leftPadding: 32
         property string shortcut: ""
+        readonly property alias shortcutText: hint.symbol
+        TextMetrics {
+            id: fullBinding
+            font: hint.font
+            text: desktopAction.shortcut
+        }
         readonly property bool showShortcut: shortcut.length > 0
-            && width >= leftPadding + contentItem.implicitWidth + hint.implicitWidth + 20
-        rightPadding: showShortcut ? hint.implicitWidth + 20 : 8
+            && width >= leftPadding + contentItem.implicitWidth + fullBinding.advanceWidth + 20
+        rightPadding: showShortcut ? fullBinding.advanceWidth + 20 : 8
         Accessible.description: shortcut
-        Label {
+        MenuShortcutLabel {
             id: hint
             visible: desktopAction.showShortcut
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: desktopAction.shortcut
-            font.pixelSize: theme.tokens.font.small
+            shortcut: desktopAction.shortcut
             color: desktopAction.enabled && !desktopAction.selected ? desktopAction.colors.muted : desktopAction.ink
-            Accessible.ignored: true
         }
         contentItem: Label {
             text: desktopAction.text
