@@ -1864,6 +1864,7 @@ ApplicationWindow {
             anchors.margins: 1
             radius: parent.radius - 1
             gradient: Gradient {
+                orientation: shellWindow.verticalDock ? Gradient.Horizontal : Gradient.Vertical
                 // The compositor follows the curved rim. Keep the inner wash
                 // broad so it does not draw a second line along the top edge.
                 GradientStop { position: 0; color: "#20ffffff" }
@@ -1879,6 +1880,18 @@ ApplicationWindow {
                 visible: modelData === trashButton || dockApplications.contentWidth > 0
                 x: Math.round(dockLayout.x + modelData.x - (dockLayout.columnSpacing + shellWindow.stripDividerGap) / 2)
                 anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+        Repeater {
+            // Draw across the existing gaps without adding cells to the sidebar.
+            model: shellWindow.spaciousSidebar ? [dockApplications, trashButton] : []
+            delegate: StripDivider {
+                required property Item modelData
+                visible: modelData === trashButton || dockApplications.contentHeight > 0
+                transformOrigin: Item.TopLeft
+                rotation: -90
+                x: Math.round((dockSurface.width - height) / 2)
+                y: Math.round(dockLayout.y + modelData.y - dockLayout.rowSpacing / 2)
             }
         }
         GridLayout {

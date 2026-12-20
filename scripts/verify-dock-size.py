@@ -176,8 +176,19 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             if not result['contrast']:
                 wait(positioned_hint, 'Applications hint follows the launcher on '+side)
             suffix = '-compact' if side != 'bottom' and panel['height'] < 518 else ''
-            capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}{suffix}.png',
+            frame = capture(desk.session['display'], desk.session['xauthority'], desk.run/f'{side}-{size}{suffix}.png',
                     desk.session['host_window'])
+            if side != 'bottom' and not suffix and not result['contrast']:
+                ui = shell()['switcher_ui']
+                trash = next(row['geometry'] for row in ui['dock_controls'] if row['key'] == 'trash')
+                cx = round(panel['x'] + panel['width']/2)
+                for item in (ui['dock_area'], trash):
+                    # A horizontal separator crosses the six-pixel gap, clear of both hit targets.
+                    y = round(panel['y'] + item['y'])
+                    levels = [sum(sum(frame.getpixel((x, j))[:3]) for x in range(cx-18, cx+18))/108
+                              for j in range(y-6, y)]
+                    assert max(levels)-min(levels) > 18, (side, item, levels)
+                record(side + ' Dock separates applications from both tools and Trash')
         desk.click(panel, box)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
              'the actual new Launcher hitbox opens a focused popup')
@@ -203,20 +214,30 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             view = settings()
             box, viewport = view[name], view['viewport']
             window = desk.window(SETTINGS)
-            if box['y'] >= viewport['y'] and box['y']+box['height'] <= view['window_height']:
+            # Remote sessions can place the floating keyboard over the last visible row.
+            offset = window['geometry_offset']
+            bottom = view['window_height']
+            for panel in desk.state()['windows']:
+                if panel['shell_panel'] == 'screen_keyboard' and panel['visible'] and panel['buffer']:
+                    if window['x'] - offset['x'] + box['x'] + box['width'] > panel['x']:
+                        bottom = min(bottom, panel['y'] - window['y'] + offset['y'])
+            if box['y'] >= viewport['y'] and box['y']+box['height'] <= bottom:
                 desk.click(window, box)
                 return
-            offset = window['geometry_offset']
             move(window['x']-offset['x']+viewport['x']+viewport['width']/2,
                  window['y']-offset['y']+viewport['y']+viewport['height']/2)
             previous = view['content_y']
-            desk.send('click', 5 if box['y']+box['height'] > view['window_height'] else 4)
+            desk.send('click', 5 if box['y']+box['height'] > bottom else 4)
             wait(lambda: settings()['content_y'] != previous, 'scroll to the actual Settings control')
         raise AssertionError(f'Settings control is outside the viewport: {name}')
 
     def choose(preference, values, value):
+        # The QML close signal precedes retirement of the compositor's popup grab.
+        wait(lambda: not desk.control.request('metrics')['shell_popup_geometry'],
+             'the previous Shell popup has left the scene before the Settings click')
         settings_hit(preference+'_control')
-        wait(lambda: settings()[preference+'_popup'], f'the real {preference} list opens')
+        wait(lambda: (view := settings())[preference+'_popup'] and view[preference+'_highlighted'] >= 0,
+             f'the real {preference} list opens with an initial selection')
         target = values.index(value)
         for _ in values:
             highlighted = settings()[preference+'_highlighted']
@@ -734,13 +755,16 @@ def main():
     mode.add_argument('--position', action='store_true')
     mode.add_argument('--compact-bottom', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--glass', action='store_true', help='exercise translucent side Docks')
     args = parser.parse_args()
+    if args.glass and (not args.position or args.installed_bundle or args.contrast):
+        parser.error('--glass requires a worktree --position run without --contrast')
     if args.contrast and (not args.position or args.installed_bundle):
         parser.error('--contrast requires a worktree --position run')
     prefix = 'dock-compact-bottom-' if args.compact_bottom else 'dock-position-' if args.position else 'dock-size-'
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(root, flush=True)
-    result = dict(passed=False, contrast=args.contrast, remote_input=args.remote_input, checks=[], compositor={})
+    result = dict(passed=False, glass=args.glass, contrast=args.contrast, remote_input=args.remote_input, checks=[], compositor={})
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -766,6 +790,8 @@ def main():
                 write_private_json(config/'dock-pins.json', dict(version=1, entries=PINS))
             if args.contrast:
                 write_private_json(config/'appearance.json', dict(version=1, scheme='dark', high_contrast=True))
+            if args.glass:
+                write_private_json(config/'appearance.json', dict(version=1, scheme='light', translucent_dock=True))
             flags = ('--profile', 'release')
             if args.compact_bottom:
                 write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large'))
