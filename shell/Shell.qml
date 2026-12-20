@@ -1422,6 +1422,7 @@ ApplicationWindow {
         readonly property string tileRestriction: (menu.windowInfo.tile_restrictions || {})[operation] || ""
         Layout.fillWidth: true
         readonly property bool diagram: arranging || operation.startsWith("tile_")
+        rightPadding: !diagram && Layout.columnSpan === 2 ? 3 : theme.tokens.space.sm
         Layout.columnSpan: diagram ? 1 : operation === "move_to_other_display" || operation === "untile"
             || operation === "close" || operation === "application_overview"
             || applicationWindows || workspaceMove ? 4 : 2
@@ -1442,6 +1443,7 @@ ApplicationWindow {
         }
         contentItem: Item {
             Label {
+                id: commandLabel
                 anchors.fill: parent
                 visible: !windowStateButton.diagram
                 text: windowStateButton.text
@@ -1450,6 +1452,35 @@ ApplicationWindow {
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
                 Accessible.ignored: true
+                readonly property int iconSpace: 20
+                leftPadding: symbolLoader.active ? iconSpace : 0
+                TextMetrics {
+                    id: commandMetrics
+                    text: commandLabel.text
+                    font: commandLabel.font
+                }
+                Loader {
+                    id: symbolLoader
+                    // Never elide an otherwise readable command to fit its icon.
+                    active: commandLabel.visible && Math.ceil(commandMetrics.advanceWidth) + commandLabel.iconSpace <= commandLabel.width
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: (16 - width) / 2
+                    sourceComponent: windowStateButton.quick ? fileSymbol : windowSymbol
+                    Component {
+                        id: windowSymbol
+                        PanelSymbol {
+                            glyph: windowStateButton.operation
+                            ink: windowStateButton.ink
+                        }
+                    }
+                    Component {
+                        id: fileSymbol
+                        SystemMenuSymbol {
+                            action: windowStateButton.operation === "new_files_window" ? "NewWindow" : "OpenTrash"
+                            ink: windowStateButton.ink
+                        }
+                    }
+                }
             }
             WindowLayoutDiagram {
                 anchors.centerIn: parent

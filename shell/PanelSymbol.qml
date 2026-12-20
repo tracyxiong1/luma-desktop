@@ -50,6 +50,7 @@ Canvas {
             pen.rect(2.5, 10.5, 5, 4)
             pen.rect(10.5, 10.5, 5, 4)
             break
+        case "application_overview":
         case "windows":
             pen.rect(2.5, 6.5, 10, 8)
             pen.moveTo(5.5, 4)
@@ -59,6 +60,22 @@ Canvas {
         case "activate":
             pen.roundedRect(2, 3, 14, 12, 2, 2)
             pen.moveTo(2, 6.5); pen.lineTo(16, 6.5)
+            break
+        case "move_window_here":
+        case "move_application_here":
+        case "move_window_to_workspace":
+            pen.roundedRect(1.5, 3, 15, 12, 2, 2)
+            pen.moveTo(5, 9); pen.lineTo(13, 9)
+            pen.moveTo(10, 6); pen.lineTo(13, 9); pen.lineTo(10, 12)
+            break
+        case "minimize_application":
+        case "restore_application":
+            pen.roundedRect(1.5, 5.5, 11, 10, 1.5, 1.5)
+            pen.moveTo(5, 3); pen.lineTo(16, 3); pen.lineTo(16, 12)
+            pen.moveTo(4.5, 10.5); pen.lineTo(9.5, 10.5)
+            if (glyph === "restore_application") {
+                pen.moveTo(7, 8); pen.lineTo(7, 13)
+            }
             break
         case "minimize":
             pen.arc(9, 9, 7, 0, Math.PI * 2)

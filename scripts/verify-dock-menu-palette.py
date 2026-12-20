@@ -136,6 +136,21 @@ def exercise(desk, preference, source, base, result):
                                  for pixel in iter_unpack('BBB', gutter.tobytes()))
                     if (window == selected and pixels < 8) or (window != selected and pixels):
                         return None
+                # Sample symbol and text independently so a missing label cannot
+                # pass on the strength of the icon, or vice versa.
+                for action in (minimize, restore, close, controls['application_overview']):
+                    box = action['geometry']
+                    x, y = (round(dock[k]-dock['geometry_offset'][k]+box[k]) for k in ('x', 'y'))
+                    target = rgb(colors['text' if box['enabled'] else 'disabled'])
+                    # Thin strokes on the 2x canvas blend with the panel when downsampled.
+                    for start, end, tolerance in ((5, 23, 52), (27, round(box['width'])-3, 34)):
+                        patch = image.crop((x+start, y+5, x+end, y+21)).convert('RGB')
+                        count = sum(max(abs(a-b) for a,b in zip(pixel, target)) < tolerance
+                                    for pixel in iter_unpack('BBB', patch.tobytes()))
+                        if count < 12:
+                            result['missing_ink'] = [name, action['operation'], start, count]
+                            return None
+                result.pop('missing_ink', None)
                 # The selected pane must carry the accent in each enabled diagram.
                 for control in tiles + pairs:
                     box = control['geometry']
@@ -192,6 +207,8 @@ def main():
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     source = json.loads((product/'ui/tokens.json').read_text())
     result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+    if not bundle:
+        result['symbol_sha256'] = hashlib.sha256((product/'shell/PanelSymbol.qml').read_bytes()).hexdigest()
     try:
         with tempfile.TemporaryDirectory(prefix='luma-dock-menu-palette-') as directory:
             home, profile = (Path(directory)/name for name in ('home', 'profile'))
