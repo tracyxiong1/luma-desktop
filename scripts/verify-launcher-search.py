@@ -487,7 +487,9 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         for index, prefix in enumerate(('?', '??', '>', '>>')):
             buttons = wait(scope_buttons, 'four search categories with an empty query')
             assert all(a['x']+a['width'] < b['x'] for a, b in zip(buttons, buttons[1:]))
-            popup = desk.control.request('metrics')['shell_popup_geometry']
+            # The QML focus event may arrive before the native popup maps.
+            popup = wait(lambda: desk.control.request('metrics').get('shell_popup_geometry'),
+                         'the search popup is mapped before clicking a category')
             if not index:
                 capture(desk.session['display'], desk.session['xauthority'], run/'search-categories.png',
                         desk.session['host_window'])
