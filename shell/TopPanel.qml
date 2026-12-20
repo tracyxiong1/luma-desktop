@@ -40,6 +40,18 @@ Window {
     readonly property bool iconHeaders: width < 400
     // Keep room for the status strip while the clock uses its time-only form.
     readonly property bool inlineMenus: width >= 600
+    // Below the inline app-menu breakpoint, measure the desktop pair
+    // independently. Layout-assigned widths would feed back into visibility.
+    readonly property bool desktopMenusFit: {
+        if (inlineMenus) return true
+        if (iconHeaders || statusLabel.visible) return false
+        const labels = currentApp.implicitWidth + fileButton.implicitWidth + goButton.implicitWidth
+            + desktopButton.implicitWidth + windowButton.implicitWidth
+        const status = controlButton.Layout.preferredWidth + notificationButton.Layout.preferredWidth
+            + timeLabel.Layout.preferredWidth
+        return headerRow.anchors.leftMargin + systemButton.Layout.preferredWidth
+            + labels + status + 2 * headerRow.spacing <= width
+    }
     Rectangle {
         anchors.fill: parent
         z: -1
@@ -508,7 +520,7 @@ Window {
         Label {
             id: currentApp
             visible: !appMenuButton.namedHeader
-            Layout.fillWidth: panel.compactHeaders
+            Layout.fillWidth: panel.compactHeaders && !fileButton.visible
             Layout.maximumWidth: panel.compactHeaders ? panel.width : Math.min(300, panel.width * 0.32)
             Layout.minimumWidth: 0
             text: panel.bridge.tileMessage || panel.bridge.menuInfo.name
@@ -654,7 +666,7 @@ Window {
             id: fileButton
             menuIndex: panel.fileIndex
             text: qsTr("File")
-            visible: panel.inlineMenus && !panel.bridge.menuInfo.window && !appMenuButton.visible
+            visible: panel.desktopMenusFit && !panel.bridge.menuInfo.window && !appMenuButton.visible
                 && panel.bridge.directory.filesMenuAvailable
             Accessible.name: qsTr("File")
         }
@@ -711,7 +723,7 @@ Window {
                     ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
         }
-        Item { Layout.fillWidth: true; visible: !panel.compactHeaders }
+        Item { Layout.fillWidth: true; visible: !panel.compactHeaders || fileButton.visible }
         Label {
             id: statusLabel
             readonly property var startup: panel.bridge.startupFeedback

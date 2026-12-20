@@ -183,6 +183,15 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     assert min(sizes) >= 32 and len(set(sizes)) == 1, sizes
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
+                    if 432 <= width < 600:
+                        top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
+                                   and t['go_button']['visible'] and t['file_button']['visible'] else None,
+                                   'desktop commands fit before Spaces')
+                        headers = [top[key] for key in ('system_button', 'file_button', 'go_button',
+                                   'desktop_button', 'window_button', 'control_button',
+                                   'notification_button', 'clock_geometry')]
+                        assert all(a['x'] + a['width'] <= b['x'] for a,b in zip(headers, headers[1:])), headers
+                        record(f'{width}px desktop keeps File and Go without overlapping the status strip')
                     if width == 432:
                         star = wait(lambda: t['system_button'] if (t := shell()['top_panel'])['width'] == width
                                     and t['system_button']['visible'] else None, 'compact system menu')
@@ -204,6 +213,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         desk.send('key', 'Escape')
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact system menu closes')
                         record('system menu opens and dismisses at 432px')
+                        go = top['go_button']
+                        desk.send('mousemove', round(go['x'] + go['width']/2), 0, 'click', 1)
+                        wait(lambda: ui().get('catalog_popup_native_focused') and
+                             ui()['catalog_actions']['focused'] == 'NewWindow' and
+                             any(row['desktop_action'] == 'OpenFilesystem' for row in shell()['filtered_catalog']),
+                             'top-edge click opens Go on the narrow desktop')
+                        def compact_go_painted():
+                            box = desk.control.request('metrics').get('shell_popup_geometry')
+                            if not box or box['width'] != 240 or box['height'] != 99:
+                                return False
+                            snapshot(desk, base/'go-432.png')
+                            with Image.open(base/'go-432.png') as frame:
+                                r, g, b = frame.getpixel((box['x']+208, box['y']+19))[:3]
+                                return b > 180 and b-r > 100
+                        wait(compact_go_painted, 'Go paints the selected command on the narrow desktop')
+                        desk.send('key', 'Escape')
+                        wait(lambda: not shell()['catalog_popup_visible'], 'compact Go dismisses')
+                        record('432px desktop opens Go at the top edge and dismisses with Escape')
                     if width == 600:
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
