@@ -33,8 +33,8 @@ Window {
     readonly property color foreground: glass ? "#ffffff" : theme.tokens.colors.text
     // A white overlay defeats the compositor brightness cap on pale scenes.
     // Use a midtone that lifts dark skies but stays readable under white ink.
-    readonly property color hoverTint: glass ? "#52576687" : theme.tokens.colors.panel
-    readonly property color selectedTint: glass ? "#99576687" : theme.tokens.colors.selection
+    readonly property color hoverTint: glass ? "#6050545b" : theme.tokens.colors.panel
+    readonly property color selectedTint: glass ? "#c850545b" : theme.tokens.colors.selection
     readonly property bool compactHeaders: width < 480
     readonly property bool iconHeaders: width < 400
     Rectangle {

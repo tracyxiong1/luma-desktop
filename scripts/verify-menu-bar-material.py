@@ -178,18 +178,30 @@ def main():
                     return None
                 return pixel if max(abs(a-b) for a, b in zip(pixel, previous)) >= 4 else None
             return wait(changed, name)
-        desk.send('mousemove', 28, 14)
-        hover = highlight('white-hover', neutral[0])
-        desk.send('mousedown', 1)
-        try:
-            pressed = highlight('white-pressed', hover)
-        finally:
-            desk.send('mouseup', 1)
-            desk.send('key', 'Escape')
-            desk.send('mousemove', 640, 40)
-        ratios = [contrast(pixel) for pixel in (hover, pressed)]
-        assert min(ratios) >= 4.5, (hover, pressed, ratios)
-        record('hover and press keep white menu symbols legible', pixels=[hover, pressed], ratios=ratios)
+        def check_highlights(scene, background):
+            desk.send('mousemove', 28, 14)
+            hover = highlight(scene+'-hover', background)
+            desk.send('mousedown', 1)
+            try:
+                pressed = highlight(scene+'-pressed', hover)
+            finally:
+                desk.send('mouseup', 1)
+                desk.send('key', 'Escape')
+                desk.send('mousemove', 640, 40)
+            ratios = [contrast(pixel) for pixel in (hover, pressed)]
+            assert min(ratios) >= 4.5, (hover, pressed, ratios)
+            # The previous blue fill changed by only a few levels on pale
+            # wallpaper. Check the interior independently of the bright rim.
+            steps = [max(abs(a-b) for a, b in zip(first, second))
+                     for first, second in ((background, hover), (hover, pressed))]
+            assert min(steps) >= 10, (scene, background, hover, pressed)
+            record(scene+' hover and press remain distinct under white symbols',
+                   pixels=[hover, pressed], ratios=ratios, steps=steps)
+
+        check_highlights('white', neutral[0])
+        wallpaper(target, sky, sky)
+        sampled('sky-restored', lambda points: points == sky_pixels)
+        check_highlights('sky', sky_pixels[0])
         # White menu text uses the same background treatment in both schemes.
         # Wait for the Shell itself, then replace the wallpaper so stale light
         # frames cannot satisfy the dark-mode pixel check.
