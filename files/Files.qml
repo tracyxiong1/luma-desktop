@@ -447,7 +447,7 @@ ApplicationWindow {
     }
     component HeaderGroup: Luma.ToolbarSurface {
         appearance: theme
-        windowActive: root.active
+        windowActive: chrome.decoratedActive
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
     }
@@ -4741,6 +4741,9 @@ ApplicationWindow {
     Platform.MenuBar {
         window: root
         Platform.Menu {
+            id: exportedFileMenu
+            onAboutToShow: chrome.presentedMenu = exportedFileMenu
+            onAboutToHide: if (chrome.presentedMenu === exportedFileMenu) chrome.presentedMenu = null
             title: qsTr("File")
             FileCommand { command: newWindowAction; hint: "Ctrl+N" }
             FileCommand { label: qsTr("New Tab"); hint: "Ctrl+T"; available: browser.canAddTab; onTriggered: browser.newTab() }
@@ -4753,6 +4756,9 @@ ApplicationWindow {
             FileCommand { label: browser.tabs.length > 1 ? qsTr("Close Tab") : qsTr("Close Window"); hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
         }
         Platform.Menu {
+            id: exportedEditMenu
+            onAboutToShow: chrome.presentedMenu = exportedEditMenu
+            onAboutToHide: if (chrome.presentedMenu === exportedEditMenu) chrome.presentedMenu = null
             title: qsTr("Edit")
             FileCommand { command: cutFilesAction; hint: "Ctrl+X" }
             FileCommand { command: copyFilesAction; hint: "Ctrl+C" }
@@ -4764,6 +4770,9 @@ ApplicationWindow {
             FileCommand { label: qsTr("Find by Name"); hint: "Ctrl+F"; onTriggered: root.openNameFilter(true) }
         }
         Platform.Menu {
+            id: exportedViewMenu
+            onAboutToShow: chrome.presentedMenu = exportedViewMenu
+            onAboutToHide: if (chrome.presentedMenu === exportedViewMenu) chrome.presentedMenu = null
             title: qsTr("View")
             ViewCommand { label: qsTr("As Icons"); hint: "Ctrl+1"; icons: true }
             ViewCommand { label: qsTr("As List"); hint: "Ctrl+2"; icons: false }
@@ -4778,6 +4787,9 @@ ApplicationWindow {
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
         Platform.Menu {
+            id: exportedGoMenu
+            onAboutToShow: chrome.presentedMenu = exportedGoMenu
+            onAboutToHide: if (chrome.presentedMenu === exportedGoMenu) chrome.presentedMenu = null
             title: qsTr("Go")
             FileCommand { label: qsTr("Back"); hint: "Alt+Left"; available: browser.canBack; onTriggered: browser.back() }
             FileCommand { label: qsTr("Forward"); hint: "Alt+Right"; available: browser.canForward; onTriggered: browser.forward() }
@@ -5319,7 +5331,7 @@ ApplicationWindow {
                                         color: dark ? "#636777" : "#180c1931"
                                         anchors.fill: parent
                                         appearance: theme
-                                        windowActive: root.active
+                                        windowActive: chrome.decoratedActive
                                     }
                                     color: tabButton.accented ? theme.tokens.colors.accent
                                         : tabTrack.visible && !tabButton.visualFocus
@@ -5380,7 +5392,7 @@ ApplicationWindow {
                                     rightPadding: tabButton.grouped ? 18 : 0
                                     Image {
                                         visible: parent.folderTitle
-                                        opacity: root.active || theme.highContrast ? 1 : 0.52
+                                        opacity: chrome.decoratedActive || theme.highContrast ? 1 : 0.52
                                         anchors.left: parent.left
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 20

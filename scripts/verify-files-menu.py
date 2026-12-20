@@ -234,6 +234,19 @@ def exercise(desk, home, startup=False, restart=False):
             x11.close()
     if not desk.remote:
         resize_panel(528, 480, [])
+    palette = SESSION.read(ROOT/'ui/tokens.json')['colors']['light']
+    def lights(image, active):
+        owner = desk.window(FILES)
+        chrome = ui()['chrome']
+        for name in ('close', 'minimize', 'fullscreen'):
+            box = chrome[name]
+            x, y = [round(owner[k] - owner['geometry_offset'][k] + box[k] + box[length]/2)
+                    for k, length in [('x', 'width'), ('y', 'height')]]
+            token = 'chrome' + name.capitalize() if active else 'chromeInactive'
+            if image.getpixel((x, y))[:3] != tuple(bytes.fromhex(palette[token][1:])):
+                return False
+        return True
+
     for width, height in ((640, 480), (800, 600)):
         narrow = resize_panel(width, height, groups)
         assert narrow['label'] == 'Files' and SESSION.read(desk.run/'shell-state.json')['top_panel']['search_button']['visible']
@@ -255,11 +268,26 @@ def exercise(desk, home, startup=False, restart=False):
                 r, _, b = image.getpixel((x+110, y+offset))
                 if (b-r > 80) != selected:
                     return False
+            if not lights(image, True) or not menu()['focused']:
+                return False
             image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
             return True
         wait(go_painted, 'Go menu selection is painted below the narrow menu bar')
         desk.send('key', 'Escape')
         wait(lambda: not menu()['opened'] and desk.window(FILES)['active'], 'Files regains focus after resize')
+    panel = SESSION.read(desk.run/'shell-state.json')['top_panel']
+    desk.click(bar, panel['control_button'])
+    def inactive():
+        if not SESSION.read(desk.run/'shell-state.json')['top_panel']['control_center']['native_focused']:
+            return False
+        image = capture(session['display'], session['xauthority'], None, session['host_window'])
+        if not lights(image, False):
+            return False
+        image.save(desk.run/'control-center-inactive.png')
+        return True
+    wait(inactive, 'unrelated panel popup leaves Files decoration inactive')
+    desk.send('key', 'Escape')
+    wait(lambda: desk.window(FILES)['active'], 'Files regains focus after Control Center')
     resize_panel(original['width'], original['height'], groups)
     print('Files menus fit at 800px and 640px and restore after resize', flush=True)
     assert not row('Go', 'Back')['enabled']

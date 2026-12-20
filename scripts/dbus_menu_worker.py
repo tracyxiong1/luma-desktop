@@ -102,6 +102,7 @@ class Export:
         self.update = 0
         self.revision = self.structure = 0
         self.layout = None
+        self.open_menus = set()
         self.commands, self.submenus = set(), set()
         self.layout_signals = []
 
@@ -131,6 +132,7 @@ class Export:
         changed = layout != self.layout
         if changed:
             self.revision += 1
+            self.open_menus.intersection_update(submenus)
             self.layout, self.commands, self.submenus = layout, commands, submenus
         if changed or preparation:
             message = dict(revision=str(self.revision), structure=str(self.structure), rows=layout[1])
@@ -162,6 +164,8 @@ class Export:
         if current and identity in self.submenus:
             try:
                 self.call('AboutToShow', '(i)', (identity,), '(b)', timeout=PREPARATION_TIMEOUT_MS)
+                if identity:
+                    self.open_menus.add(identity)
             except GLib.Error as error:
                 if not error.matches(Gio.dbus_error_quark(), Gio.DBusError.UNKNOWN_METHOD):
                     raise
@@ -186,7 +190,15 @@ class Export:
         try:
             if not self.endpoint or not self.is_current():
                 return GLib.SOURCE_CONTINUE
-            if token := request.get('prepare'):
+            if request.get('dismiss'):
+                # Match successful AboutToShow calls even if actions changed
+                # revision. Never block the next opening on a close reply.
+                for menu_id in self.open_menus:
+                    self.connection.call(self.endpoint['bus'], self.endpoint['menu'], INTERFACE, 'Event',
+                                         GLib.Variant('(isvu)', (menu_id, 'closed', GLib.Variant('i', 0), 0)),
+                                         None, Gio.DBusCallFlags.NO_AUTO_START, 1000, None, None)
+                self.open_menus.clear()
+            elif token := request.get('prepare'):
                 self.prepare(token, identity, current)
             elif current and identity in self.commands:
                 snapshot = self.read_layout()

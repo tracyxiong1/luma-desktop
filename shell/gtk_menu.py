@@ -156,10 +156,15 @@ class ApplicationMenu(QObject):
         QTimer.singleShot(LOADING_NOTICE_DELAY_MS, self, lambda: self.preparationSlow.emit(token))
         return token
 
-    def send(self, index, *, prepare=''):
+    @Slot(str)
+    def dismiss(self, window):
+        if window == self.window and self.target and self.target.get('dbus_menu'):
+            self.send(0, dismiss=True)
+
+    def send(self, index, *, prepare='', dismiss=False):
         if not self.process or self.process.state() != QProcess.Running:
             return False
-        payload = (json.dumps(dict(revision=self.revision, index=index, prepare=prepare))+'\n').encode()
+        payload = (json.dumps(dict(revision=self.revision, index=index, prepare=prepare, dismiss=dismiss))+'\n').encode()
         return self.process.write(payload) == len(payload)
 
     def ended(self, process):

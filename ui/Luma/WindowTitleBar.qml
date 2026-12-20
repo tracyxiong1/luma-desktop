@@ -8,7 +8,17 @@ Rectangle {
     required property var appearance
     property string caption: targetWindow.title
     property string displayCaption: caption
-    readonly property color captionInk: targetWindow.active || appearance.highContrast
+    // Menu focus belongs to the Shell. Only the decoration follows the
+    // exported menu, never keyboard shortcuts, resize or layout actions.
+    property QtObject presentedMenu: null
+    readonly property bool decoratedActive: targetWindow.active || presentedMenu !== null
+    Connections {
+        target: chrome.targetWindow
+        function onActiveChanged() {
+            if (chrome.targetWindow.active) chrome.presentedMenu = null
+        }
+    }
+    readonly property color captionInk: decoratedActive || appearance.highContrast
                                         ? appearance.tokens.colors.text : appearance.tokens.colors.muted
     property bool sectionHeading: false
     // A custom header can reserve both ends for interactive controls.
@@ -273,7 +283,7 @@ Rectangle {
             documentModified: chrome.documentModified
             x: 0; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeClose
             text: "Close " + chrome.caption; symbol: "close"
-            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
             enabled: chrome.canClose && !chrome.modalBlocked
             onClicked: chrome.targetWindow.close()
         }
@@ -281,7 +291,7 @@ Rectangle {
             id: minimizeControl
             x: 21; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeMinimize
             text: "Minimize " + chrome.caption; symbol: "minimize"
-            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
             enabled: chrome.canMinimize && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen
             onClicked: chrome.targetWindow.showMinimized()
         }
@@ -294,7 +304,7 @@ Rectangle {
                 : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen")))
                 + " — " + chrome.caption
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
-            windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
+            windowActive: chrome.decoratedActive; groupHovered: controlsHover.hovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             onHoveredChanged: {
                 if (hovered && chrome.layoutAllowed) layoutDelay.restart()

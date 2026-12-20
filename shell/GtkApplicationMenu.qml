@@ -301,6 +301,7 @@ Popup {
     }
     onPathChanged: clearLabelPrefix()
     onClosed: {
+        source.dismiss(originalWindow)
         awaitingFocus = false
         pending = null
         clearLabelPrefix()

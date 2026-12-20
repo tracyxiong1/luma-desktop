@@ -254,6 +254,9 @@ ApplicationWindow {
         sourceComponent: Platform.MenuBar {
             window: root
             Platform.Menu {
+                id: exportedFileMenu
+                onAboutToShow: chrome.presentedMenu = exportedFileMenu
+                onAboutToHide: if (chrome.presentedMenu === exportedFileMenu) chrome.presentedMenu = null
                 title: qsTr("File")
                 NoteMenuItem { label: newNote.text; keyHint: StandardKey.New; enabled: newNote.enabled; onTriggered: newNote.trigger() }
                 NoteMenuItem { label: createWindow.text; keyHint: "Ctrl+Shift+N"; enabled: createWindow.enabled; onTriggered: createWindow.trigger() }
@@ -265,6 +268,9 @@ ApplicationWindow {
                 NoteMenuItem { label: qsTr("Close Window"); keyHint: StandardKey.Close; onTriggered: root.close() }
             }
             Platform.Menu {
+                id: exportedEditMenu
+                onAboutToShow: chrome.presentedMenu = exportedEditMenu
+                onAboutToHide: if (chrome.presentedMenu === exportedEditMenu) chrome.presentedMenu = null
                 title: qsTr("Edit")
                 NoteMenuItem { label: qsTr("Undo"); keyHint: StandardKey.Undo; enabled: root.canEditDocument && editor.canUndo; onTriggered: editor.undo() }
                 NoteMenuItem { label: qsTr("Redo"); keyHint: StandardKey.Redo; enabled: root.canEditDocument && editor.canRedo; onTriggered: editor.redo() }
@@ -336,7 +342,7 @@ ApplicationWindow {
             id: face
             width: parent.width
             appearance: theme
-            windowActive: root.active
+            windowActive: chrome.decoratedActive
         }
         Row {
             id: groupRow
