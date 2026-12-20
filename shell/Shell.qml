@@ -397,9 +397,9 @@ ApplicationWindow {
         readonly property bool requested: !resettingForOutput
             && (dragAnchor !== null || fileDropAnchor !== null || keyboardAnchor !== null
                 || (pointerAnchor !== null && pointerReady))
-        readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
-            : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTr("Choose an app that opens files")
-                : qsTr("Drop files on an application icon")) : hintAnchor ? hintAnchor.text : ""
+        readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock"))
+            : fileDropAnchor ? (fileDropAnchor.rejectsFileDrop ? qsTranslate("Dock", "Choose an app that opens files")
+                : qsTranslate("Dock", "Drop files on an application icon")) : hintAnchor ? hintAnchor.text : ""
         readonly property Timer pointerDelay: Timer {
             interval: 600
             onTriggered: dockHint.pointerReady = true
@@ -801,6 +801,8 @@ ApplicationWindow {
             }
         }
         function onNativeFocusChanged() {
+            // A panel popup can take native focus without repainting the Dock.
+            if (shellWindow.launcherPopup?.visible) Qt.callLater(shellWindow.recordSwitcherUi)
             // An Escape return belongs to the next native focus change.
             if (!desktop.rootFocused) shellWindow.returningDockMenu = null
             else Qt.callLater(shellWindow.restoreDockMenuOpener)
@@ -1688,11 +1690,7 @@ ApplicationWindow {
         }
         onClicked: finishActivation()
         onCanceled: cancelActivation()
-        onHoveredChanged: {
-            if (hovered && enabled && visible && menu !== trashMenuLoader.item && desktop.windowMenuFocused(menu))
-                forceActiveFocus(Qt.MouseFocusReason)
-            Qt.callLater(shellWindow.recordSwitcherUi)
-        }
+        onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
         onActiveFocusChanged: {
             if (!activeFocus) cancelActivation()
             Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1816,7 +1814,7 @@ ApplicationWindow {
                     ? windowStateButton.colors.accent : windowStateButton.ink
             }
         }
-        text: modelData.label
+        text: qsTranslate("WindowMenuContent", modelData.label)
         focusPolicy: Qt.StrongFocus
         visible: operation === "move_to_other_display"
             ? !!(tileState && tileState.can_move_to_other_display)
@@ -2137,7 +2135,7 @@ ApplicationWindow {
                 readonly property var previewIcon: shellWindow.switcherState.active && !theme.highContrast
                     ? shellWindow.switcherIcons[shellWindow.selectedIndex] ?? ({}) : ({})
                 readonly property bool showPreview: !!previewIcon.name && !hovered && !down && !visualFocus
-                Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
+                Accessible.name: shellWindow.switcherState.active ? qsTranslate("Dock", "Cancel window switcher") : qsTranslate("Dock", "Applications")
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
                 padding: 0
                 background: Rectangle {
@@ -3813,7 +3811,7 @@ ApplicationWindow {
                                 visible: !applicationDirectory.filesMenu && applicationDirectory.showingActions && Boolean(target.desktop_id)
                                 enabled: !applicationDirectory.pendingAction.length
                                 down: pressed || Boolean(armedPin?.key)
-                                text: target.pinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
+                                text: target.pinned ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock")
                                 Accessible.name: text
                                 function capturePin(key = 0) {
                                     return {opening: applicationDirectory.openingKey, desktop_id: target.desktop_id,
@@ -3930,7 +3928,7 @@ ApplicationWindow {
                     text: "Apps"
                     font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
-                    Accessible.name: "Switch applications"
+                    Accessible.name: qsTranslate("Dock", "Switch applications")
                     Accessible.description: "Preview recently used applications"
                     PreviewGesture { id: appsGesture; operation: "start"; mode: "applications" }
                     Accessible.onPressAction: appsGesture.accessible()
@@ -3950,7 +3948,7 @@ ApplicationWindow {
                     text: "Windows"
                     font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
-                    Accessible.name: "Switch windows in current application"
+                    Accessible.name: qsTranslate("Dock", "Switch windows in current application")
                     Accessible.description: "Preview windows belonging to the active application"
                     PreviewGesture { id: windowsGesture; operation: "start"; mode: "windows" }
                     Accessible.onPressAction: windowsGesture.accessible()
@@ -3985,7 +3983,7 @@ ApplicationWindow {
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: qsTr("D%1").arg(Math.max(1, activeIndex + 1))
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
-                    Accessible.name: "Desktops"
+                    Accessible.name: qsTranslate("Dock", "Desktops")
                     Accessible.description: activeName ? qsTr("%1 is active").arg(activeName) : ""
                     menuPosition: shellWindow.popupAlongDockButton(workspaceButton,
                         shellWindow.dockWorkspaceMenuWidth, menu?.height ?? shellWindow.dockWorkspaceMenuHeight, true)
@@ -4002,7 +4000,7 @@ ApplicationWindow {
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Menus"
                     font.pixelSize: shellWindow.dockUtilityCaption
-                    Accessible.name: "Menu bar desktops"
+                    Accessible.name: qsTranslate("Dock", "Menu bar desktops")
                     menuPosition: shellWindow.dockPopupPosition(
                         theme.tokens.space.section, topPanel.height, shellWindow.dockWorkspaceMenuWidth)
                 }
@@ -4796,7 +4794,7 @@ ApplicationWindow {
                                     verticalAlignment: Text.AlignVCenter
                                 }
                                 Accessible.name: applicationEntry.desktopActions.length > 0 || applicationInfo.pinned
-                                    ? "Menu for " + applicationInfo.name : "Choose window for " + applicationInfo.name
+                                    ? qsTranslate("Dock", "Menu for %1").arg(applicationInfo.name) : qsTranslate("Dock", "Choose window for %1").arg(applicationInfo.name)
                                 PopupPress { id: chooserPopupPress }
                                 function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
                                 onPressed: chooserPopupPress.begin()
@@ -4935,6 +4933,7 @@ ApplicationWindow {
                                         native_focused: desktop.windowMenuFocused(windowsMenu),
                                         current_index: windowList.currentIndex, items: items,
                                         action_heading: shellWindow.buttonGeometry(windowActionHeading, windowsMenu.visible),
+                                        action_heading_text: windowActionHeading.text,
                                         thumbnail_enabled: windowThumbnail.visible,
                                         error: windowsMenu.actionError, state_controls: stateControls,
                                         desktop_actions: desktopActions,
@@ -4968,6 +4967,8 @@ ApplicationWindow {
                                     - (dockQuickActions.visible ? dockQuickActions.implicitHeight + windowMenuLayout.spacing : 0))
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
+                                readonly property bool trackNativeEnter: true
+                                readonly property var nativeMenuWindow: contentItem.Window.window
                                 property point openingPosition: Qt.point(0, 0)
                                 // Keep the menu's right edge by the Dock as its width changes.
                                 readonly property point parentPosition: desktop.dockPosition === "right"
@@ -5067,8 +5068,8 @@ ApplicationWindow {
                                 readonly property bool needsActionToggle: showingDesktopActions ? windowItems.count > 0
                                     : applicationActions.length > 0
                                 readonly property var filesQuickActions: [
-                                    {operation: "new_files_window", label: qsTr("New Window")},
-                                    {operation: "open_files_trash", label: qsTr("Open Trash")}
+                                    {operation: "new_files_window", label: qsTranslate("DesktopCommand", "New Window")},
+                                    {operation: "open_files_trash", label: qsTranslate("DesktopCommand", "Open Trash")}
                                 ]
                                 readonly property bool showsFilesQuickActions: {
                                     const operations = windowInfo.enabled_operations || []
@@ -5171,6 +5172,18 @@ ApplicationWindow {
                                                 button.forceActiveFocus(Qt.MouseFocusReason)
                                                 return
                                             }
+                                        }
+                                        if (windowsMenu.showingDesktopActions) {
+                                            for (let i = 0; i < desktopActionItems.count; ++i) {
+                                                const item = desktopActionItems.itemAt(i)
+                                                if (item?.enabled && item.contains(item.mapFromGlobal(x, y))
+                                                        && windowsMenu.itemInView(item, desktopActionFlick)
+                                                        && windowsMenu.itemInView(item, windowMenuViewport)) {
+                                                    item.forceActiveFocus(Qt.MouseFocusReason)
+                                                    return
+                                                }
+                                            }
+                                            return
                                         }
                                         if (!windowFlick.visible) return
                                         const at = windowFlick.mapFromGlobal(x, y)
@@ -5637,7 +5650,7 @@ ApplicationWindow {
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
                                     Accessible.name: (windowsMenu.showingDesktopActions || !applicationInfo.window_count
-                                        ? "Actions for " : "Windows for ") + applicationInfo.name
+                                        ? qsTranslate("Dock", "Actions for %1") : qsTranslate("Dock", "Windows for %1")).arg(applicationInfo.name)
                                     Flickable {
                                         id: windowMenuViewport
                                         Layout.fillWidth: true
@@ -5671,8 +5684,8 @@ ApplicationWindow {
                                             id: dockActionToggle
                                             Layout.fillWidth: true
                                             visible: windowsMenu.needsActionToggle
-                                            text: windowsMenu.showingDesktopActions ? "Back" : "Actions"
-                                            Accessible.name: windowsMenu.showingDesktopActions ? "Back to windows" : "Application actions"
+                                            text: windowsMenu.showingDesktopActions ? qsTranslate("Dock", "Back") : qsTranslate("Dock", "Actions")
+                                            Accessible.name: windowsMenu.showingDesktopActions ? qsTranslate("Dock", "Back to windows") : qsTranslate("Dock", "Application actions")
                                             onClicked: windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
                                             onActiveFocusChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                             Keys.priority: Keys.BeforeItem
@@ -5740,7 +5753,7 @@ ApplicationWindow {
                                         Label {
                                             anchors.centerIn: parent
                                             visible: !windowThumbnail.ready
-                                            text: qsTr("Preview unavailable")
+                                            text: qsTranslate("Dock", "Preview unavailable")
                                             color: theme.tokens.colors.muted
                                         }
                                     }
@@ -5944,9 +5957,11 @@ ApplicationWindow {
                                         textFormat: Text.PlainText
                                         visible: windowStateGrid.visible
                                         text: {
-                                            if (!windowsMenu.selectedWindowTarget.length) return "Window actions"
+                                            if (!windowsMenu.selectedWindowTarget.length) return qsTranslate("Dock", "Window actions")
                                             const item = windowItems.itemAt(windowList.currentIndex)
-                                            return item ? "Actions for " + (item.windowInfo.title || "Untitled window") : "Window actions"
+                                            return item ? qsTranslate("Dock", "Actions for %1").arg(item.windowInfo.title
+                                                || qsTranslate("WindowMenuContent", "Untitled window"))
+                                                : qsTranslate("Dock", "Window actions")
                                         }
                                         elide: Text.ElideRight
                                         font.pixelSize: theme.tokens.font.caption
@@ -5958,7 +5973,8 @@ ApplicationWindow {
                                         textFormat: Text.PlainText
                                         readonly property var companion: windowsMenu.windowInfo.companion
                                         visible: windowStateGrid.visible && !!companion
-                                        text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""
+                                        text: companion ? qsTranslate("WindowMenuContent", "Arrange with %1").arg(
+                                            companion.title || qsTranslate("WindowMenuContent", "Untitled window")) : ""
                                         elide: Text.ElideRight
                                         font.pixelSize: theme.tokens.font.caption
                                     }
@@ -5998,18 +6014,20 @@ ApplicationWindow {
                                                 required property string workspaceTarget
                                                 menu: windowsMenu
                                                 destinationWorkspace: workspaceTarget
+                                                readonly property string destinationName: workspaceInfo.custom_name == null
+                                                    ? qsTranslate("WorkspaceMenu", "Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
                                                 modelData: ({operation: "move_window_to_workspace",
-                                                    label: qsTr("Move to %1").arg(workspaceInfo.name)})
+                                                    label: qsTranslate("Dock", "Move to %1").arg(destinationName)})
                                                 visible: menu.windowInfo.available
                                                     && (menu.windowInfo.workspace_destinations || []).includes(destinationWorkspace)
-                                                Accessible.description: qsTr("Move the selected window to %1").arg(workspaceInfo.name)
+                                                Accessible.description: qsTranslate("Dock", "Move the selected window to %1").arg(destinationName)
                                             }
                                         }
                                     }
                                     Label {
                                         Layout.fillWidth: true
                                         visible: windowsMenu.showingDesktopActions && !desktopActionItems.count
-                                        text: "No actions available"
+                                        text: qsTranslate("Dock", "No actions available")
                                         color: theme.tokens.colors.muted
                                     }
                                     Flickable {
@@ -6065,7 +6083,8 @@ ApplicationWindow {
                                                             windowsMenu.focusDesktopAction(index - 1, -1)
                                                         Qt.callLater(shellWindow.recordSwitcherUi)
                                                     }
-                                                    text: modelData.name
+                                                    text: launchTarget === "org.luma.Files.desktop"
+                                                        ? qsTranslate("DesktopCommand", modelData.name) : modelData.name
                                                     Accessible.description: blockedReason
                                                     launchTarget: windowsMenu.dockActionDesktop
                                                     launchDesktopAction: modelData.desktop_action
@@ -6097,7 +6116,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         visible: windowsMenu.failedLaunch && launchFingerprint.length > 0
                                             && launchFingerprint === applicationInfo.entry_fingerprint
-                                        text: qsTr("Retry")
+                                        text: qsTranslate("Dock", "Retry")
                                         Accessible.description: windowsMenu.launchFailure
                                         launchTarget: windowsMenu.dockActionDesktop
                                         launchFingerprint: windowsMenu.dockActionFingerprint
@@ -6121,7 +6140,7 @@ ApplicationWindow {
                                         menu: windowsMenu
                                         Layout.fillWidth: true
                                         visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
-                                        text: windowsMenu.dockPinWasPinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
+                                        text: windowsMenu.dockPinWasPinned ? qsTranslate("Dock", "Remove from Dock") : qsTranslate("Dock", "Pin to Dock")
                                         submit: function(keyboard) {
                                             const error = desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
                                                 windowsMenu.dockActionRow, windowsMenu.dockPinId, !windowsMenu.dockPinWasPinned)
@@ -6141,7 +6160,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinLeft.length > 0
-                                            text: shellWindow.verticalDock ? qsTr("Move Up") : qsTr("Move Left")
+                                            text: shellWindow.verticalDock ? qsTranslate("Dock", "Move Up") : qsTranslate("Dock", "Move Left")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinLeftButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinLeft, -1)
@@ -6153,7 +6172,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinRight.length > 0
-                                            text: shellWindow.verticalDock ? qsTr("Move Down") : qsTr("Move Right")
+                                            text: shellWindow.verticalDock ? qsTranslate("Dock", "Move Down") : qsTranslate("Dock", "Move Right")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinRightButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinRight, 1)
@@ -6171,7 +6190,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinStart.length > 0
-                                            text: qsTr("Move to Start")
+                                            text: qsTranslate("Dock", "Move to Start")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinStartButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinStart, -1, true)
@@ -6183,7 +6202,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinEnd.length > 0
-                                            text: qsTr("Move to End")
+                                            text: qsTranslate("Dock", "Move to End")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinEndButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinEnd, 1, true)
@@ -6199,8 +6218,8 @@ ApplicationWindow {
                                             && windowsMenu.desktopActionOwnerAvailable
                                             && applicationInfo.launch_state === "stopped" && launchFingerprint.length > 0
                                             && launchFingerprint === applicationInfo.entry_fingerprint
-                                        text: qsTr("Open")
-                                        Accessible.description: qsTr("Open %1 from the Dock.").arg(applicationInfo.name)
+                                        text: qsTranslate("Dock", "Open")
+                                        Accessible.description: qsTranslate("Dock", "Open %1 from the Dock.").arg(applicationInfo.name)
                                         launchTarget: windowsMenu.dockActionDesktop
                                         launchFingerprint: windowsMenu.dockActionFingerprint
                                         launchOwnerKey: "dock-open:" + windowsMenu.dockActionRow + ":" + windowsMenu.dockActionInstance
@@ -6267,11 +6286,11 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.iconStrip ? shellWindow.stripCell : shellWindow.dockMetric(shellWindow.compactBottom ? 34 : 42)
                 Layout.preferredHeight: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 42)
                 padding: 0
-                Accessible.name: qsTr("Trash")
+                Accessible.name: qsTranslate("DesktopCommand", "Trash")
                 readonly property bool hasItems: desktop.dockTrash.contents === "full"
-                readonly property string contentsLabel: hasItems ? qsTr("Trash contains items")
-                    : desktop.dockTrash.contents === "empty" ? qsTr("Trash is empty") : ""
-                Accessible.description: desktop.dockTrash.message || contentsLabel || qsTr("Drop files here to move them to Trash")
+                readonly property string contentsLabel: hasItems ? qsTranslate("Dock", "Trash contains items")
+                    : desktop.dockTrash.contents === "empty" ? qsTranslate("Dock", "Trash is empty") : ""
+                Accessible.description: desktop.dockTrash.message || contentsLabel || qsTranslate("Dock", "Drop files here to move them to Trash")
                 ToolTip.text: desktop.dockTrash.message || contentsLabel || Accessible.name
                 ToolTip.visible: enabled && !trashDrop.containsDrag
                     && !desktop.dockTrash.busy && desktop.dockTrash.message.length > 0
@@ -6472,7 +6491,7 @@ ApplicationWindow {
                                 }
                                 menu: trashMenu
                                 quick: true
-                                modelData: ({operation: "open_files_trash", label: qsTr("Open Trash")})
+                                modelData: ({operation: "open_files_trash", label: qsTranslate("DesktopCommand", "Open Trash")})
                                 enabled: visible && !trashMenu.pendingLaunch.length
                                 Accessible.role: Accessible.MenuItem
                                 Accessible.description: qsTr("Open or return to the existing Trash window")
@@ -6484,7 +6503,7 @@ ApplicationWindow {
                                 Layout.preferredHeight: 30
                                 visible: !trashMenu.selectedWindowTarget.length
                                 enabled: visible && !!launchFingerprint && desktop.directory.ready
-                                text: qsTr("Open Trash")
+                                text: qsTranslate("DesktopCommand", "Open Trash")
                                 launchTarget: trashButton.launchTarget
                                 launchOwnerKey: "dock-trash-open"
                                 launchDesktopAction: "OpenTrash"
@@ -6509,13 +6528,13 @@ ApplicationWindow {
                                 Layout.preferredHeight: 30
                                 enabled: trashButton.hasItems && !desktop.dockTrash.busy
                                     && !!launchFingerprint && desktop.directory.ready && !trashMenu.pendingAction.length
-                                text: qsTr("Empty Trash…")
-                                Accessible.description: qsTr("Review the items before permanently deleting them")
+                                text: qsTranslate("DesktopCommand", "Empty Trash…")
+                                Accessible.description: qsTranslate("Dock", "Review the items before permanently deleting them")
                                 launchTarget: trashButton.launchTarget
                                 launchOwnerKey: "dock-trash-empty-review"
                                 launchDesktopAction: "ReviewEmptyTrash"
                                 launchFingerprint: desktop.directory.dockEmptyTrashFingerprint
-                                launchError: qsTr("Could not open the Empty Trash review.")
+                                launchError: qsTranslate("Dock", "Could not open the Empty Trash review.")
                                 onEnabledChanged: {
                                     if (!enabled && activeFocus && trashMenu.openItem().enabled)
                                         trashMenu.openItem().forceActiveFocus(Qt.OtherFocusReason)

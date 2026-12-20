@@ -5,6 +5,25 @@ from PySide6.QtCore import QTranslator
 class PanelTranslator(QTranslator):
     labels = {
         'GtkApplicationMenu': {'Open Trash…': '打开废纸篓…'},
+        'Dock': {
+            'Actions for %1': '“%1”的操作', 'Windows for %1': '“%1”的窗口', 'Window actions': '窗口操作',
+            'Back': '返回', 'Actions': '操作', 'Back to windows': '返回窗口列表', 'Application actions': '应用操作',
+            'No actions available': '没有可用操作', 'Menu for %1': '%1 菜单', 'Choose window for %1': '选择 %1 窗口',
+            'Move Up': '上移', 'Move Down': '下移', 'Move Left': '左移', 'Move Right': '右移',
+            'Move to Start': '移到开头', 'Move to End': '移到末尾', 'Retry': '重试',
+            'Preview unavailable': '无法预览', 'Move to %1': '移到%1',
+            'Move the selected window to %1': '将所选窗口移到%1',
+            'Switch applications': '切换应用', 'Switch windows in current application': '切换当前应用的窗口',
+            'Desktops': '桌面空间', 'Menu bar desktops': '打开空间菜单', 'Applications': '应用程序',
+            'Cancel window switcher': '取消窗口切换', 'Remove from Dock': '从程序坞中移除',
+            'Pin to Dock': '在程序坞中保留', 'Open': '打开', 'Open %1 from the Dock.': '从程序坞打开“%1”。',
+            'Trash contains items': '废纸篓中有项目', 'Trash is empty': '废纸篓为空',
+            'Drop files here to move them to Trash': '将文件拖到此处以移到废纸篓',
+            'Review the items before permanently deleting them': '永久删除前先检查这些项目',
+            'Could not open the Empty Trash review.': '无法打开清倒废纸篓确认窗口。',
+            'Choose an app that opens files': '选择可打开文件的应用',
+            'Drop files on an application icon': '将文件拖到应用图标上',
+        },
         'TopPanel': {
             'Desktop': '桌面', 'File': '文件', 'Go': '前往', 'Spaces': '空间', 'Window': '窗口',
             'Desktop menu': '桌面菜单', 'Window menu': '窗口菜单', 'Desktops menu': '空间菜单',
@@ -31,6 +50,9 @@ class PanelTranslator(QTranslator):
             'Close current Desktop': '关闭当前桌面',
         },
         'WindowMenuContent': {
+            'Minimize All Windows': '最小化所有窗口', 'Restore All Windows': '恢复所有窗口',
+            'Move All Windows Here': '将所有窗口移到此处', 'Move Window Here': '将窗口移到此处',
+            'Show Application Windows': '显示应用窗口',
             'Activate Window': '激活窗口',
             'Apply to the window selected when this menu opened': '应用到打开菜单时选中的窗口',
             'No selected window': '未选中窗口', 'Untitled window': '未命名窗口',

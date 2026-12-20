@@ -33,6 +33,14 @@ def snapshot(desk, image):
 
 
 def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=False, chinese=False):
+    tool_names = {
+        'apps': '切换应用' if chinese else 'Switch applications',
+        'windows': '切换当前应用的窗口' if chinese else 'Switch windows in current application',
+        'desktops': '桌面空间' if chinese else 'Desktops',
+        'top-menus': '打开空间菜单' if chinese else 'Menu bar desktops',
+        'launcher': '应用程序' if chinese else 'Applications',
+    }
+
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -258,11 +266,11 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                                     centers.append((min(ys)+max(ys)+1)/2)
                                 return all(abs(y-area['y']-area['height']/2) <= 2 for y in centers)
                         wait(centered_artwork, 'compact Files and Applications artwork is centered')
-                        for key, name in [('launcher', 'Applications'), ('apps', 'Switch applications')]:
+                        for key in ('launcher', 'apps'):
                             box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
                             desk.send('mousemove', round(area['x'] + box['x'] + box['width']/2),
                                       round(area['y'] + box['y'] + box['height']/2))
-                            wait(lambda: named(name, 'pointer'), 'compact hover names '+key)
+                            wait(lambda: named(tool_names[key], 'pointer'), 'compact hover names '+key)
                         desk.click(area, ui()['buttons']['launcher'])
                         wait(lambda: ui().get('catalog_popup_native_focused'), 'compact grid opens Applications')
                         desk.send('key', 'Escape')
@@ -338,10 +346,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 for kind, steps in [('items', 1), ('calendar', 2)]:
                     preference = Path(desk.session['session_profile'])/'config'/('show-desktop-'+kind)
                     desk.send('mousemove', round((title['x']+title['width']/2)*scale), 0, 'click', 1)
-                    wait(lambda: shell()['catalog_popup_visible']
-                         and ui()['catalog_popup_native_focused']
-                         and desk.control.request('metrics').get('shell_popup_geometry'),
-                         'Desktop popup is mapped for '+verb+' '+kind)
+                    try:
+                        wait(lambda: shell()['catalog_popup_visible']
+                             and ui()['catalog_popup_native_focused']
+                             and desk.control.request('metrics').get('shell_popup_geometry'),
+                             'Desktop popup is mapped for '+verb+' '+kind)
+                    except AssertionError:
+                        (base/'desktop-reopen.json').write_text(json.dumps(dict(
+                            shell=shell(), metrics=desk.control.request('metrics')), indent=2))
+                        snapshot(desk, base/'desktop-reopen.png')
+                        raise
                     if verb == 'show':
                         desk.send('key', 'Home', *(['Down'] * steps))
                     else:
@@ -643,8 +657,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 if right == 'desktops':
                     snapshot(desk, base/'between-tools.png')
             record('all five tool gaps share magnification, including the Trash divider')
-        for key, label in [('apps', 'Switch applications'), ('windows', 'Switch windows in current application'),
-                           ('desktops', 'Desktops'), ('top-menus', 'Menu bar desktops'), ('launcher', 'Applications')]:
+        for key, label in tool_names.items():
             box = next(row['geometry'] for row in ui()['dock_controls'] if row['key'] == key)
             desk.send('mousemove', round((dock['x'] + box['x'] + box['width']/2)*scale),
                       round((dock['y'] + box['y'] + box['height']/2)*scale))
@@ -770,6 +783,41 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel']['menu']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'Window closes')
+                if chinese:
+                    _, cell = target(entry)
+                    desk.send('mousemove', round((dock['x'] + cell['x'] + cell['width']/2)*scale),
+                              round((dock['y'] + cell['y'] + cell['height']/2)*scale), 'click', 3)
+
+                    def active_commands():
+                        return next((m for m in ui()['window_menus'] if m['dock_id'] == identity
+                                     and m['visible'] and m.get('native_focused') and m['state_controls']), None)
+
+                    active = wait(active_commands, 'running Files Dock menu')
+                    assert active['action_heading_text'] == f"“{window['title']}”的操作", active['action_heading_text']
+                    commands = {r['operation']: r['name'] for r in active['state_controls'] if r['visible']}
+                    assert commands.get('minimize') == '最小化' and commands.get('close') == '关闭窗口', commands
+                    def painted_commands():
+                        popup = desk.control.request('metrics').get('shell_popup_geometry')
+                        current = active_commands()
+                        if not popup or not current:
+                            return False
+                        row = next((r for r in current['state_controls']
+                                    if r['operation'] == 'minimize' and r['in_view']), None)
+                        if not row:
+                            return False
+                        rect = row['popup_geometry']
+                        x, y = popup['x'] + rect['x'], popup['y'] + rect['y']
+                        path = base/'running-files.png'
+                        snapshot(desk, path)
+                        with Image.open(path) as frame:
+                            area = frame.crop(tuple(round(v*scale) for v in (x+5, y+3, x+75, y+rect['height']-3)))
+                            low, high = area.convert('L').getextrema()
+                            return high - low > 100
+                    wait(painted_commands, 'running Files menu paints the Minimize command')
+                    desk.send('key', 'Escape')
+                    wait(lambda: not active_commands() and not desk.control.request('metrics').get('shell_popup_geometry'),
+                         'dismiss running Files commands')
+                    record('running Files exports localized window actions to the Dock')
         if system_chrome:
             browser = 'org.luma.Chromium.desktop'
             chrome = desk.open_app('Chrome', 'google-chrome', desktop_id=browser)
@@ -825,17 +873,40 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
 
         action = wait(lambda: m['pin_action'] if (m := menu()).get('native_focused')
                       and m['pin_action']['in_view'] else None, 'visible pin action')
-        assert action['name'] == 'Remove from Dock'
+        assert action['name'] == ('从程序坞中移除' if chinese else 'Remove from Dock')
         if entry == 'org.luma.Files.desktop' and not installed:
             actions = wait(lambda: menu().get('desktop_actions'), 'Files pin actions')
             assert [row['action'] for row in actions] == ['NewWindow', 'OpenTrash', 'ReviewEmptyTrash'], actions
+            if chinese:
+                assert [row['name'] for row in actions] == ['新建窗口', '打开废纸篓', '清倒废纸篓…'], actions
             record('the Go location does not displace actions on the Files pin')
             def review_state(enabled, focused):
                 items = menu().get('desktop_actions', [])
                 return (len(items) == 3 and items[-1]['enabled'] == enabled
                         and any(row['focused'] and row['action'] == focused for row in items))
+            wait(lambda: len(items := menu().get('desktop_actions', [])) == 3
+                 and items[0]['focused'] and all(row['enabled'] for row in items[:2]),
+                 'Files pin opens on the first enabled command before End')
             desk.send('key', 'End')
-            wait(lambda: review_state(False, 'OpenTrash'), 'End skips empty Trash review on the Files pin')
+            try:
+                wait(lambda: review_state(False, 'OpenTrash'), 'End skips empty Trash review on the Files pin')
+            except AssertionError:
+                (base/'end-focus.json').write_text(json.dumps(menu(), indent=2))
+                snapshot(desk, base/'end-focus.png')
+                raise
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            first = menu()['desktop_actions'][0]['popup_geometry']
+            x = round((popup['x'] + first['x'] + first['width']/2)*scale)
+            y = round((popup['y'] + first['y'] + first['height']/2)*scale)
+            desk.send('mousemove', x, y)
+            wait(lambda: review_state(False, 'NewWindow'), 'pointer selects New Window')
+            desk.send('key', 'End')
+            wait(lambda: review_state(False, 'OpenTrash'), 'stationary pointer yields to End')
+            desk.send('mousemove', x+4, y)
+            wait(lambda: review_state(False, 'NewWindow'), 'motion within the same row resumes pointer selection')
+            desk.send('key', 'End')
+            wait(lambda: review_state(False, 'OpenTrash'), 'End returns to Open Trash')
+            record('Files pin follows actual pointer motion and keeps keyboard focus under a stationary pointer')
             trash = Path(desk.session['session_profile'])/'data/Trash/files'
             trash.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             trash.mkdir(mode=0o700, parents=True, exist_ok=True)
