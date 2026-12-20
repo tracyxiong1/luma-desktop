@@ -1926,11 +1926,17 @@ impl Luma {
                 json!({"width":size.map(|s| s.w), "height":size.map(|s| s.h), "scale":state.buffer_scale()})
             }));
             let input_popups: Vec<_> = surface.iter().flat_map(|surface| smithay::desktop::PopupManager::popups_for_surface(surface))
-                .filter_map(|(popup, _)| {
+                .filter_map(|(popup, offset)| {
                     let smithay::desktop::PopupKind::InputMethod(popup) = popup else { return None };
                     let bbox = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
                     if bbox.size.is_empty() { return None; }
-                    let origin = location - geometry.loc;
+                    // Nested candidates carry the enclosing Shell popup's
+                    // offset as well as their own parent-relative location.
+                    let origin = if popup.get_parent().is_some_and(|parent| Some(&parent.surface) != surface.as_deref()) {
+                        location + offset - popup.location()
+                    } else {
+                        location - geometry.loc
+                    };
                     let cursor = popup.text_input_rectangle();
                     let position = origin + popup.location();
                     Some(json!({"x":position.x, "y":position.y, "width":bbox.size.w, "height":bbox.size.h,

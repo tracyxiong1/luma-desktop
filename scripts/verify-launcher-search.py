@@ -52,6 +52,9 @@ def exercise_ime(desk, record):
         capture(desk.session['display'], desk.session['xauthority'], desk.run/(name+'.png'), desk.session['host_window'])
 
     wait(lambda: shell().get('application_service_ready'), 'application directory ready')
+    dock = wait(lambda: next((w for w in desk.state()['windows']
+                              if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
+                'Dock has a visible buffer before keyboard entry')
     desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
     wait(lambda: shell()['switcher_ui'].get('dock_focus') == 'launcher', 'Dock Launcher focus')
     desk.send('key', 'space')
@@ -63,6 +66,22 @@ def exercise_ime(desk, record):
     desk.send('type', '--', 'nihao')
     try:
         wait(lambda: (ready('ab', True) or {}).get('preedit_length', 0) >= 5, 'Pinyin composition hides Clear without changing the prefix', 5)
+        panel = desk.control.request('metrics')['shell_popup_geometry']
+        field = ready('ab', True)['search']
+        # Search field geometry is relative to the Shell root, while the
+        # candidate and popup geometry use output coordinates.
+        bottom = dock['y'] - dock['geometry_offset']['y'] + field['y'] + field['height']
+
+        def candidate():
+            return next((item for window in desk.state()['windows']
+                         if window.get('shell_panel') == 'dock'
+                         for item in window['input_popups']), None)
+
+        box = wait(candidate, 'visible candidate list in the Dock popup')
+        assert panel['x'] <= box['x'] < panel['x'] + panel['width'], (box, panel)
+        gap = box['y'] - bottom
+        assert 2 <= gap <= 8, (gap, box, field, panel)
+        record(f'Pinyin candidates clear the search field by {gap:g} logical pixels')
     finally:
         shot('composing')
     desk.send('key', 'space')

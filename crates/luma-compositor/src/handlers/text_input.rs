@@ -153,9 +153,13 @@ impl Luma {
             bounds.loc.x,
             (bounds.loc.x + bounds.size.w - size.w).max(bounds.loc.x),
         );
-        let mut y = caret.y + cursor.size.h;
+        // The Shell's wide search field surrounds its text line with
+        // 12px of padding. Leave another 4px clear of the focus ring.
+        // Ordinary editors keep candidates adjacent to the text line.
+        let gap = if shell.is_some() { 16 } else { 0 };
+        let mut y = caret.y + cursor.size.h + gap;
         if y + size.h > bounds.loc.y + bounds.size.h {
-            y = caret.y - size.h;
+            y = caret.y - size.h - gap;
         }
         y = y.clamp(
             bounds.loc.y,
