@@ -38,8 +38,10 @@ GridLayout {
         Layout.columnSpan: 4
         id: unavailable
         Layout.fillWidth: true
-        font.bold: content.targetInfo.available
-        color: content.targetInfo.available ? theme.tokens.colors.text : theme.tokens.colors.muted
+        font.weight: content.targetInfo.available ? Font.DemiBold : Font.Normal
+        font.pixelSize: content.targetInfo.available ? theme.tokens.font.small : theme.tokens.font.body
+        bottomPadding: content.targetInfo.available ? 3 : 0
+        color: theme.tokens.colors.muted
         PanelSymbol {
             visible: !content.targetInfo.available
             anchors.centerIn: parent
@@ -97,7 +99,18 @@ GridLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             Layout.preferredHeight: diagram ? 36 : 26
-            Layout.topMargin: operation === "tile_left" || arranging ? 3 : 0
+            readonly property bool beginsGroup: operation === "center" || operation === "close"
+            Layout.topMargin: beginsGroup ? 9 : diagram ? 3 : 0
+            Rectangle {
+                visible: action.beginsGroup
+                x: 6
+                y: -6
+                width: Math.max(0, action.width - 12)
+                height: 1
+                color: action.colors.text
+                opacity: theme.highContrast ? 1 : 0.2
+                Accessible.ignored: true
+            }
             visible: !content.targetInfo.available ? false : operation === "move_to_other_display"
                      ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
                      : arranging ? !!content.targetInfo.companion
@@ -112,7 +125,23 @@ GridLayout {
             background: Rectangle {
                 radius: 6
                 color: action.selected ? theme.menuSelection.fill
-                    : action.diagram ? action.colors.surface : "transparent"
+                    : action.diagram && theme.highContrast ? action.colors.surface : "transparent"
+                // A single recessed strip groups each set of four layouts.
+                Rectangle {
+                    visible: action.diagram && !theme.highContrast && !action.selected
+                    readonly property bool first: ["tile_left", "tile_top_left", "arrange_left_right"].includes(action.operation)
+                    readonly property bool last: ["tile_bottom", "tile_bottom_right", "arrange_bottom_top"].includes(action.operation)
+                    x: first ? 0 : -content.columnSpacing / 2
+                    width: parent.width - x + (last ? 0 : content.columnSpacing / 2)
+                    height: parent.height
+                    topLeftRadius: first ? 8 : 0
+                    bottomLeftRadius: topLeftRadius
+                    topRightRadius: last ? 8 : 0
+                    bottomRightRadius: topRightRadius
+                    color: action.colors.text
+                    opacity: theme.scheme === "dark" ? 0.09 : 0.055
+                    Accessible.ignored: true
+                }
                 border.width: action.diagram && theme.highContrast ? 1 : 0
                 border.color: action.colors.border
             }

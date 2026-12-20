@@ -427,8 +427,22 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                             neighbor=frame.getpixel(sample_point(rows['Minimize'],2))
                             samples.append(dict(time_ns=time.monotonic_ns(),point=point,actual=actual,
                                                 trailing=trailing,neighbor=neighbor))
-                            return actual==trailing==expected and neighbor!=expected
-                        wait(focused_pixel,'only the focused Window command has a full-width accent fill')
+                            return frame if actual==trailing==expected and neighbor!=expected else None
+                        frame=wait(focused_pixel,'only the focused Window command has a full-width accent fill')
+                        if len(result['window_menu_openings']) == 1:
+                            # The first, full-size menu exposes both rows of layout diagrams.
+                            boxes = {row['name']: row['geometry'] for row in menu_ui('bar')['actions'] if row['visible']}
+                            if 'Tile Left' in boxes:
+                                tiles = [boxes[name] for name in TILE_LABELS.values()]
+                                for group in (tiles[:4], tiles[4:]):
+                                    assert len({(tile['y'], tile['height']) for tile in group}) == 1, group
+                                assert [t['x'] for t in tiles[:4]] == [t['x'] for t in tiles[4:]], tiles
+                            for name in ('Center Window', 'Close Window'):
+                                row = boxes[name]
+                                x = round((row['x'] + row['width']/2)*scale)
+                                y = round((row['y'] - 6)*scale)
+                                line = [frame.getpixel((x,y+offset))[0] for offset in range(-2,3)]
+                                assert max(line)-min(line) >= 25, (name, line)
                         result.setdefault('bar_focus_pixels',[]).append(dict(point=samples[-1]['point'],expected=expected,samples=samples))
                     def window_reply(operation):
                         reply=wait(lambda:(v if(v:=(read('shell-state.json')['window_actions'].get('last')or{})).get('event')=='reply'and v.get('operation')==operation else None),'original window menu reply '+operation)
