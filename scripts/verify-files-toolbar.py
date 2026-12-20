@@ -188,6 +188,11 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                     top, face, lower, shadow, header = samples
                     assert top > face and top - lower >= 12, samples
                     assert shadow < header < face, samples
+                    if dark:
+                        # Keep the specular highlight on the rim, outside the glyph area.
+                        shoulder = frame.getpixel((mid, center - 12))[0]
+                        assert abs(shoulder - face) <= 10, (shoulder, samples)
+                        record(f"dark toolbar shoulder and center stay close ({shoulder}, {face})")
                     record(f'history group has a brighter top rim and a contact shadow {samples}')
                 # Move Notes below the Files toolbar to compare the same control.
                 notes = 'org.luma.Probe'

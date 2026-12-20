@@ -20,10 +20,10 @@ Rectangle {
         radius: height / 2
         antialiasing: true
         gradient: Gradient {
-            GradientStop { position: 0; color: groupFace.dark ? "#68ffffff" : "#ffffff" }
-            GradientStop { position: 0.32; color: groupFace.dark ? "#25ffffff" : "#b8ffffff" }
-            GradientStop { position: 0.78; color: groupFace.dark ? "#12ffffff" : "#58ffffff" }
-            GradientStop { position: 1; color: groupFace.dark ? "#30ffffff" : "#afffffff" }
+            GradientStop { position: 0; color: groupFace.dark ? "#45ffffff" : "#ffffff" }
+            GradientStop { position: 0.16; color: groupFace.dark ? "#18ffffff" : "#b8ffffff" }
+            GradientStop { position: 0.78; color: groupFace.dark ? "#0fffffff" : "#58ffffff" }
+            GradientStop { position: 1; color: groupFace.dark ? "#22ffffff" : "#afffffff" }
         }
     }
     Rectangle {
@@ -34,9 +34,9 @@ Rectangle {
         antialiasing: true
         // The translucent face lets the selected tab tint show through.
         gradient: Gradient {
-            GradientStop { position: 0; color: groupFace.dark ? "#bc51545e" : "#f2ffffff" }
-            GradientStop { position: 0.55; color: groupFace.dark ? "#aa40424a" : "#aaffffff" }
-            GradientStop { position: 1; color: groupFace.dark ? "#a9474a53" : "#d6ffffff" }
+            GradientStop { position: 0; color: groupFace.dark ? "#d13d414b" : "#f2ffffff" }
+            GradientStop { position: 0.55; color: groupFace.dark ? "#bc383c46" : "#aaffffff" }
+            GradientStop { position: 1; color: groupFace.dark ? "#bf3b3e48" : "#d6ffffff" }
         }
     }
 }
