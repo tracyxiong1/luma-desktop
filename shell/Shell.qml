@@ -194,7 +194,13 @@ ApplicationWindow {
     function offersDockFiles(drag) {
         return drag.formats.indexOf("text/uri-list") >= 0 && (drag.supportedActions & Qt.CopyAction)
     }
-    readonly property bool narrowDock: width < dockMetric(400) || (!verticalDock && height + 2 * insetReduction < 76)
+    // Fit nine 27px targets, eight 2px gaps, two 3px separators and the
+    // outer padding. Keep the stacked layout for Large and separate previews.
+    readonly property bool denseStrip: !verticalDock && height === bottomHeight && bottomHeight <= 76
+        && width < dockMetric(400) && width >= 9 * 27 + 8 * 2 + 6 + 2 * dockMetric(8)
+        && !theme.highContrast && !switcherState.active && !minimizedRepeater.count
+    readonly property bool narrowDock: (width < dockMetric(400) && !denseStrip)
+        || (!verticalDock && height + 2 * insetReduction < 76)
     readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool regularBottom: !narrowDock && !verticalDock
     readonly property bool iconStrip: regularBottom && !theme.highContrast && !switcherState.active
@@ -226,13 +232,16 @@ ApplicationWindow {
         return cell < dockMetric(theme.dockMagnification ? 56 : 48) ? cell : 0
     }
     readonly property int stripIconSize: fittedCell
-        ? Math.min(dockMetric(48), fittedCell, Math.floor((fittedCell + stripGap) * (theme.dockMagnification ? 0.8 : 0.9)))
+        // Meet the regular strip at the same size instead of shrinking when
+        // the output widens through the layout breakpoint.
+        ? Math.min(dockMetric(denseStrip ? 33 : 48), fittedCell,
+                   Math.floor((fittedCell + stripGap) * (!theme.dockMagnification ? 0.9 : denseStrip ? 0.87 : 0.8)))
         : dockMetric(48)
     readonly property int stripEdgeTarget: fittedCell ? Math.min(dockMetric(11),
         Math.max(6, Math.floor((fittedCell - 24) / 2))) : dockMetric(11)
-    readonly property int stripGap: dockMetric(theme.dockMagnification ? 4 : 6)
+    readonly property int stripGap: denseStrip ? 2 : dockMetric(theme.dockMagnification ? 4 : 6)
     readonly property real stripBleed: iconStrip && theme.dockMagnification ? (stripGap - dockMetric(2)) / 2 : 0
-    readonly property int stripDividerGap: iconStrip ? dockMetric(theme.dockMagnification ? 5 : 8) : 0
+    readonly property int stripDividerGap: denseStrip ? 3 : iconStrip ? dockMetric(theme.dockMagnification ? 5 : 8) : 0
     // Five utilities and Trash share the app pitch. Preserve full-size
     // icons at capacity, then let the app viewport handle overflow.
     readonly property int previewWidth: dockMetric(76)

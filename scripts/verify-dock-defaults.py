@@ -157,7 +157,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         record('three installed pins on the first desktop, no application windows')
         if not installed:
             if not desk.remote:
-                for width in (320, 360, 399, 400, 432, 480, 528, 600, output['width']):
+                previous_size = 0
+                for width in (320, 360, 399, 400, 431, 432, 480, 528, 600, output['width']):
                     height = output['height'] if width == output['width'] else 480
                     desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
                     if width < 600:
@@ -209,9 +210,6 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                         desk.send('key', 'Escape')
                         wait(lambda: not shell()['catalog_popup_visible'], 'compact Go dismisses')
                         record(f'{width}px desktop opens Go at the top edge and dismisses with Escape')
-                    if width < 432:
-                        snapshot(desk, base/f'desktop-{width}.png')
-                        continue
                     def fitted():
                         state = desk.state()
                         if state['outputs'][0]['width'] != width:
@@ -232,9 +230,24 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                             return None
                         return [app['icon_size'] for app in apps]
                     sizes = wait(fitted, f'all nine icons share one row at {width}px')
-                    assert min(sizes) >= 32 and len(set(sizes)) == 1, sizes
+                    assert min(sizes) >= (25 if width < 432 else 32) and len(set(sizes)) == 1, sizes
+                    assert sizes[0] >= previous_size, (width, sizes, previous_size)
+                    previous_size = sizes[0]
                     if width != output['width']:
                         snapshot(desk, base/f'desktop-{width}.png')
+                    if width == 320:
+                        area = settled_panel(3)
+                        for key, name in [('launcher', 'Applications'), ('apps', 'Switch applications')]:
+                            box = next(c['geometry'] for c in ui()['dock_controls'] if c['key'] == key)
+                            desk.send('mousemove', round(area['x'] + box['x'] + box['width']/2),
+                                      round(area['y'] + box['y'] + box['height']/2))
+                            wait(lambda: named(name, 'pointer'), 'compact hover names '+key)
+                        desk.click(area, ui()['buttons']['launcher'])
+                        wait(lambda: ui().get('catalog_popup_native_focused'), 'compact grid opens Applications')
+                        desk.send('key', 'Escape')
+                        wait(lambda: not shell()['catalog_popup_visible'], 'compact grid closes')
+                        desk.send('mousemove', 160, 150)
+                        record('320px grid and app switcher have distinct targets and the grid opens Applications')
                     if width == 600:
                         top = wait(lambda: t if (t := shell()['top_panel'])['width'] == width
                                    and t['go_button']['visible'] else None, 'compact desktop menus')
