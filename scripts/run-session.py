@@ -1460,9 +1460,8 @@ def launch_generation(parser, args, core_recovery=None):
             desktop_actions=[
                 ('NewWindow', 'New Window', [*files_command, '--new-window']),
                 # Keep action identities stable. Shell checks folder availability on menu open.
-                ('OpenDesktop', 'Desktop', [*files_command, '--desktop-folder']),
-                *[('Open' + name, name, [*files_command, '--directory', str(Path.home() / name)])
-                  for name in ('Documents', 'Downloads')],
+                *[('Open' + name, name, [*files_command, '--place', name])
+                  for name in ('Desktop', 'Documents', 'Downloads')],
                 ('OpenFilesystem', 'Filesystem', [*files_command, '--directory', '/']),
                 ('OpenTrash', 'Open Trash', [*files_command, '--trash']),
                 ('ReviewEmptyTrash', 'Empty Trash…', [*files_command, '--review-empty-trash']),

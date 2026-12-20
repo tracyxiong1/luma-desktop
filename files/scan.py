@@ -90,18 +90,11 @@ def inspect_place(item):
                 **directory_target(item['path'], item.get('read_only', False)))
 
 
-def ordinary_places(initial, desktop):
+def ordinary_places(initial, folders):
     home = str(Path.home())
     result = [dict(label='Home', path=home, mount=False)]
-    if desktop and os.path.isabs(desktop):
-        desktop = os.path.normpath(desktop)
-        if desktop != home and os.path.isdir(desktop):
-            result.append(dict(label='Desktop', path=desktop, mount=False))
-        else:
-            desktop = None
-    for label in ('Documents', 'Downloads'):
-        path = str(Path(home) / label)
-        if os.path.isdir(path):
+    for label, path in folders.items():
+        if os.path.isdir(path) and not any(item['path'] == path for item in result):
             result.append(dict(label=label, path=path, mount=False))
     remote = os.environ.get('LUMA_REMOTE_FILE_ROOT')
     if remote:
@@ -109,7 +102,7 @@ def ordinary_places(initial, desktop):
             path = str(Path(remote) / label)
             if os.path.isdir(path):
                 result.append(dict(label='Remote ' + label, path=path, mount=False))
-    if initial != home and initial != desktop:
+    if not any(item['path'] == initial for item in result):
         result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
     return [inspect_place(item) for item in result]
 
@@ -395,7 +388,7 @@ def main():
 
     def refresh_places(*, check_mounts=False, periodic=False, publish=False):
         nonlocal locations, candidates, volumes, volume_cursor, mounted
-        current_locations = ordinary_places(request['initial'], request.get('desktop'))
+        current_locations = ordinary_places(request['initial'], request.get('standard_folders', {}))
         changed = current_locations != locations
         locations = current_locations
         affects_folder = False
@@ -494,7 +487,7 @@ def main():
         emit(dict(event='begin', count=len(entries)))
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
-        locations = ordinary_places(request['initial'], request.get('desktop'))
+        locations = ordinary_places(request['initial'], request.get('standard_folders', {}))
         candidates = volume_candidates(mounted)
         volumes = [inspect_volume(candidate) for candidate in candidates]
         emit(dict(event='done', read_only=read_only,

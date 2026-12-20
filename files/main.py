@@ -19,12 +19,13 @@ from qt_runtime import preload_python_gui
 PROJECT_QT_GUI = preload_python_gui() is not None
 
 from PySide6.QtCore import (
-    QAbstractListModel, QEvent, QModelIndex, QObject, Property, QProcess, QStandardPaths, Qt, QTimer, QUrl,
+    QAbstractListModel, QEvent, QModelIndex, QObject, Property, QProcess, Qt, QTimer, QUrl,
     Signal, Slot,
 )
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
+from standard_folders import LOCATIONS, standard_folders
 from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from desktop_catalog import normalize_uri
@@ -1251,7 +1252,7 @@ class Browser(QAbstractListModel):
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
                        sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending,
                        parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None,
-                       desktop=QStandardPaths.writableLocation(QStandardPaths.DesktopLocation))
+                       standard_folders=standard_folders())
         request.update(self.scanOptions())
         def started():
             if not live():
@@ -2323,7 +2324,8 @@ def main():
     parser.add_argument('--directory')
     parser.add_argument('--reveal-selection')
     startup_view = parser.add_mutually_exclusive_group()
-    startup_view.add_argument('--desktop-folder', action='store_true')
+    startup_view.add_argument('--desktop-folder', dest='place', action='store_const', const='Desktop')
+    startup_view.add_argument('--place', choices=LOCATIONS)
     startup_view.add_argument('--trash', action='store_true')
     startup_view.add_argument('--review-empty-trash', action='store_true', help='open Trash and review its current contents for deletion')
     startup_view.add_argument('--new-window', action='store_true', help='open a fresh Files window in Home')
@@ -2332,12 +2334,12 @@ def main():
     if args.directory is not None and args.folders:
         parser.error('Use either --directory or positional folders')
     folders = [args.directory] if args.directory is not None else args.folders
-    if args.desktop_folder:
+    if args.place:
         if folders or args.reveal_selection is not None:
-            parser.error('Desktop cannot be combined with a folder or selection')
-        location = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
-        if not os.path.isabs(location) or Path(location) == Path.home():
-            parser.error('No separate desktop folder configured')
+            parser.error('A standard location cannot be combined with a folder or selection')
+        location = standard_folders().get(args.place)
+        if not location:
+            parser.error(f'No separate {args.place} folder configured')
         folders = [location]
     if len(folders) > MAX_TABS:
         parser.error(f'Choose at most {MAX_TABS} folders')

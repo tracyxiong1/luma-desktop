@@ -23,7 +23,7 @@ from appearance import Appearance
 from atspi_announcements import announcement_listeners
 from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QStandardPaths, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickItem
@@ -34,6 +34,7 @@ from actions import ActionError, DockActions, U64_MAX, identity_string, canonica
 from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, BUILTIN_ARTWORK, PROVIDER, icon_url
 from application_content import FOLDER_HANDLER
+from standard_folders import LOCATIONS, standard_folders
 from dock_trash import DockTrash
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
@@ -430,12 +431,9 @@ class ApplicationDirectory(QObject):
         # Snapshot once so a catalog update cannot move a row under a held click.
         self.unavailable_places = set()
         if desktop_id == FOLDER_HANDLER and files_menu != 'file':
-            home = Path.home()
-            self.unavailable_places = {'Open' + name for name in ('Documents', 'Downloads')
-                                       if not os.path.isdir(home / name)}
-            location = QStandardPaths.writableLocation(QStandardPaths.DesktopLocation)
-            if not os.path.isabs(location) or Path(location) == home or not os.path.isdir(location):
-                self.unavailable_places.add('OpenDesktop')
+            folders = standard_folders()
+            self.unavailable_places = {'Open' + name for name in LOCATIONS
+                                       if name not in folders or not os.path.isdir(folders[name])}
         self.files_menu = files_menu
         self.action_desktop_id = desktop_id
         self.filter()

@@ -272,11 +272,18 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             (home/'Downloads').rename(home/'Moved')
             check_places(['NewWindow', 'OpenDocuments', 'OpenFilesystem', 'OpenTrash'])
             (home/'Moved').rename(home/'Downloads')
-            desktop_folder = home/'Desktop'
+            destinations = {name: home/name for name in ('Desktop', 'Documents', 'Downloads')}
             if desk.remote:
-                desktop_folder = home/'我的桌面'
-                (run/'config/user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/我的桌面"\n')
-            desktop_folder.mkdir(mode=0o700)
+                destinations = dict(Desktop=home/'我的桌面', Documents=home/'我的文稿', Downloads=home/'下载文件')
+                config = run/'config/user-dirs.dirs'
+                config.write_text('XDG_DOCUMENTS_DIR="$HOME/"\nXDG_DOWNLOAD_DIR="$HOME/"\n')
+                check_places(['NewWindow', 'OpenFilesystem', 'OpenTrash'])
+                config.write_text('XDG_DESKTOP_DIR="$HOME/我的桌面"\nXDG_DOCUMENTS_DIR="$HOME/我的文稿"\n'
+                                  'XDG_DOWNLOAD_DIR="$HOME/下载文件"\n')
+                check_places(['NewWindow', 'OpenFilesystem', 'OpenTrash'])
+                destinations['Documents'].mkdir(mode=0o700)
+                destinations['Downloads'].mkdir(mode=0o700)
+            destinations['Desktop'].mkdir(mode=0o700)
             record('Go refreshes after folder creation and rename and ignores a same-name file')
             if desk.remote:
                 desk.click(bar, go)
@@ -442,14 +449,16 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                          and not ui['trashLoading'] and not ui['trashDeleteVisible'], 'Go browses Trash safely')
                     close_trash()
                 else:
-                    destination = run.parent/'home'
-                    if action == 'OpenDesktop':
-                        destination = desktop_folder
-                    elif action != 'NewWindow':
-                        destination /= action.removeprefix('Open')
-                    wait(lambda: (w := desk.window('org.luma.Files')) and w['active'] and not w.get('showing_trash')
-                         and helpers.read(run/'files-state.json').get('path') == str(destination),
-                         'Go opens '+str(destination))
+                    place = 'Home' if action == 'NewWindow' else action.removeprefix('Open')
+                    destination = home if place == 'Home' else destinations[place]
+                    def opened_place():
+                        state = helpers.read(run/'files-state.json')
+                        window = desk.window('org.luma.Files')
+                        return (window and window['active'] and not window.get('showing_trash')
+                                and state.get('path') == str(destination) and not state.get('busy', True)
+                                and [row['label'] for row in state.get('places', [])
+                                     if row['path'] == str(destination)] == [place])
+                    wait(opened_place, 'Go opens a unique sidebar location '+str(destination))
                     desk.send('key', 'ctrl+w')
                     wait(lambda: not desk.window('org.luma.Files') and file_header(), 'return from Home')
             record('Go opens Home, Desktop, Documents, Downloads and browses Trash without a delete prompt')
@@ -1095,7 +1104,7 @@ def main():
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
-               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py',
+               ROOT/'shell/search-requirements.txt', ROOT/'shell/TopPanel.qml', ROOT/'files/Files.qml', ROOT/'files/main.py', ROOT/'files/scan.py', ROOT/'scripts/standard_folders.py',
                ROOT/'shell/dock_trash.py', ROOT/'files/trash_monitor.py']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
