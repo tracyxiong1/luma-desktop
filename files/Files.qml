@@ -7332,7 +7332,8 @@ ApplicationWindow {
                                 property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: crumbEntry.home ? qsTr("Home") : crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
-                                readonly property bool showPlace: chrome.unified
+                                // Use the actual path bar width, including space reclaimed by hiding the sidebar.
+                                readonly property bool showPlace: breadcrumbs.width >= 400
                                 leftPadding: crumbEntry.depth ? (showPlace ? 20 : 16) : 8
                                 width: Math.min(implicitWidth, breadcrumbs.width)
                                 Label {
@@ -7426,12 +7427,12 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: !root.compactHeight && !root.compactWidth
+                    visible: !root.compactWidth && (!root.compactHeight || (!listing.iconView && !statusFooter.hasTaskFeedback))
                     padding: 4
                     horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.tokens.font.caption
                     id: listingStatus
-                    text: chrome.unified && !listing.iconView && !browser.addressPending && !browser.busy
+                    text: !listing.iconView && !browser.addressPending && !browser.busy
                         ? browser.selectionSummary : root.browsingStatus
                     Accessible.description: text !== root.browsingStatus ? root.browsingStatus : ""
                     HoverHandler { id: statusHover }
@@ -7455,7 +7456,7 @@ ApplicationWindow {
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
             visible: hasTaskFeedback || !!fileOpener.message
-                || (!root.shortBrowser && (root.compactHeight || root.compactWidth))
+                || (!root.shortBrowser && !listingStatus.visible)
             columns: 3
             rowSpacing: 0
             columnSpacing: 8
@@ -7464,7 +7465,7 @@ ApplicationWindow {
                 Layout.row: 0
                 Layout.column: 0
                 Layout.fillWidth: true
-                visible: root.compactWidth || root.compactHeight || statusFooter.hasTaskFeedback
+                visible: !listingStatus.visible || statusFooter.hasTaskFeedback
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
                 text: fileTasks.busy ? (fileTasks.message || fileTasks.progress)

@@ -280,8 +280,18 @@ def exercise(desk, home, startup=False, restart=False):
         desk.click(desk.window(FILES), pair['closeTab'])
         expect(home)
         restored = wait(lambda: header_tabs(640, 1), 'the action group stays inside the title bar')
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'header-actions.png',
-                desk.session['host_window'])
+        wait(lambda: ui()['listingStatus'] == '1 of 1 selected', 'short window counts the selected Documents folder')
+        def painted_count():
+            owner = desk.window(FILES)
+            box = ui()['listingStatusBox']
+            x, y = (round(owner[k] - owner['geometry_offset'][k] + box[k] + box[size]/2)
+                    for k, size in [('x', 'width'), ('y', 'height')])
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            # The centered count is wider than the preceding Loading… message.
+            if all(sum(frame.crop((x+i, y-7, x+i+10, y+7)).convert('L').histogram()[:165]) >= 3
+                   for i in (-39, 29)):
+                return frame
+        wait(painted_count, 'selection count is painted').save(desk.run/'header-actions.png')
         desk.click(desk.window(FILES), restored['queueButton'])
         close = wait(lambda: ui()['queueClose'] if ui()['queueVisible'] else None, 'title bar opens the queue')
         desk.click(desk.window(FILES), close)
@@ -316,6 +326,7 @@ def exercise(desk, home, startup=False, restart=False):
     for width, height in ((640, 480), (800, 600)):
         narrow = resize_panel(width, height, groups)
         wait(lambda: header_tabs(width, 1), 'title and control alignment after resizing')
+        wait(lambda: ui()['listingStatus'] == '1 of 1 selected', 'selection count survives resizing')
         assert narrow['label'] == 'Files' and SESSION.read(desk.run/'shell-state.json')['top_panel']['search_button']['visible']
         wait(lambda: ui()['listingFocused'] and ui()['vividSelection'], 'focused file list uses accent')
         desk.click(bar, narrow['headers'][-1])
@@ -340,13 +351,21 @@ def exercise(desk, home, startup=False, restart=False):
                 return False
             # Home stays identifiable in the 130px sidebar, including when selected.
             owner = desk.window(FILES)
-            home = next((row['geometry'] for row in ui()['visiblePlaces'] if row['index'] == 0), None)
-            if not home:
+            home_row = next((row['geometry'] for row in ui()['visiblePlaces'] if row['index'] == 0), None)
+            if not home_row:
                 return False
-            left = round(owner['x'] - owner['geometry_offset']['x'] + home['x'])
-            top = round(owner['y'] - owner['geometry_offset']['y'] + home['y'])
-            icon = image.crop((left+4, top+4, left+25, top+round(home['height'])-4)).convert('RGB')
+            left = round(owner['x'] - owner['geometry_offset']['x'] + home_row['x'])
+            top = round(owner['y'] - owner['geometry_offset']['y'] + home_row['y'])
+            icon = image.crop((left+4, top+4, left+25, top+round(home_row['height'])-4)).convert('RGB')
             if sum(n for n, (r, _, b) in icon.getcolors(icon.width * icon.height) if b-r > 90) < 9:
+                return False
+            trail = next((c['geometry'] for c in ui()['crumbs'] if c['depth'] == len(home.parts)-1), None)
+            if not trail:
+                return False
+            x = round(owner['x'] - owner['geometry_offset']['x'] + trail['x'] + 20)
+            y = round(owner['y'] - owner['geometry_offset']['y'] + trail['y'])
+            symbol = image.crop((x, y, x+17, y+round(trail['height']))).convert('RGB')
+            if sum(n for n, (r, _, b) in symbol.getcolors(symbol.width * symbol.height) if b-r > 90) < 9:
                 return False
             image.save(desk.run/('narrow-go.png' if width == 800 else 'compact-go.png'))
             return True
