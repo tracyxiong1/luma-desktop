@@ -7,6 +7,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
 from validation_remote import RemoteInput
@@ -16,7 +17,7 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
-def exercise(desk, first):
+def exercise(desk, first, *, contrast_save=None):
     note = desk.open_app('Luma Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
 
     def menu():
@@ -44,6 +45,7 @@ def exercise(desk, first):
 
     def check_close(name, marked, *, hovered=False):
         session = desk.session
+        cross = hovered or (contrast_save is not None and not marked)
         def painted():
             window = desk.window(NOTES['APP'])
             button = chrome()['chrome']['close']
@@ -52,12 +54,16 @@ def exercise(desk, first):
             frame = capture(session['display'], session['xauthority'], None, session['host_window'])
             center = frame.getpixel((x, y))
             rim = frame.getpixel((x+4, y))
-            if not hovered and button['symbol']['progress'] > 0.01:
+            if contrast_save is not None:
+                assert not button['symbol']['running']
+            if not cross and (button['symbol']['progress'] > 0.01
+                              or frame.getpixel((x-3, y-3))[0] < 200):
                 return None
-            if hovered and (button['symbol']['progress'] < 0.99
+            if cross and (button['symbol']['progress'] < 0.99
                             or frame.getpixel((x-3, y-3))[0] > 175):
                 return None
-            if rim[0] > 200 and rim[1] < 145 and (center[0] < 110 if marked else center[0] > 200):
+            dark_center = marked or cross
+            if rim[0] > 200 and rim[1] < 145 and (center[0] < 110 if dark_center else center[0] > 200):
                 frame.save(desk.run/(name+'.png'))
                 return x, y
         return wait(painted, name)
@@ -97,6 +103,14 @@ def exercise(desk, first):
         check_close('hover-cross', True, hovered=True)
         desk.send('mousemove', x+100, y+60)
         check_close('after-hover', True)
+        if contrast_save is not None:
+            desk.send('key', 'ctrl+s')
+            NOTES['save_dialog'](desk, contrast_save)
+            NOTES['note_state'](desk.run, note, 'D', name=contrast_save.name, dirty=False)
+            assert contrast_save.read_bytes() == b'D'
+            desk.send('mousemove', x+100, y+60)
+            check_close('saved', False)
+            return
         open_menu('File')
         desk.send('key', 'Return')
         wait(lambda: chrome().get('cancelDiscard'), 'New prompts before discarding edits')
@@ -162,7 +176,18 @@ def main():
             assert not (run/'appmenu-registrar.log').exists()
         print(name, 'passed', flush=True)
     assert json.loads((base/'profile/config/luma/qt-appmenu.json').read_text())['enabled'] is True
-    (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['fresh', 'relogin', 'local', 'legacy']))+'\n')
+    profile = base/'contrast-profile'
+    SessionProfile(profile).close()
+    config = profile/'config/luma'
+    config.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private_json(config/'qt-appmenu.json', dict(version=1, enabled=True))
+    write_private_json(config/'appearance.json', dict(version=1, scheme='dark', high_contrast=True))
+    run = base/'contrast'
+    with SESSION.launch(run, home, profile, demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'},
+                        extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+        exercise(SESSION.Desktop(run, session, control), True, contrast_save=home/'Saved.txt')
+    print('contrast passed', flush=True)
+    (base/'result.json').write_text(json.dumps(dict(passed=True, sessions=['fresh', 'relogin', 'local', 'legacy', 'contrast']))+'\n')
 
 
 if __name__ == '__main__':

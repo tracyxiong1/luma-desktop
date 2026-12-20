@@ -52,7 +52,9 @@ Button {
     MotionValue {
         id: symbolReveal
         duration: button.appearance.tokens.motion.control
+        // Saving removes the dot immediately. Keep a legible symbol on that same frame.
         animated: button.visible && button.enabled && !button.appearance.reduceMotion
+            && !button.appearance.highContrast
         // Keep the dirty-document dot until the user targets the controls.
         targetValue: button.enabled && (button.groupHovered || button.visualFocus || button.down
             || (button.appearance.highContrast && !button.documentModified)) ? 1 : 0
