@@ -19,6 +19,21 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 SESSION, FILES = APP['helpers'], APP['FILES']
 
 
+def assert_header_edge(frame, owner, mode):
+    # Sample the empty drag region where the 44px title meets navigation.
+    # At 640px this band stays clear of both tool groups and their shadows.
+    contrast = mode.endswith('contrast')
+    palette = SESSION.read(ROOT/'ui/tokens.json')['highContrastColors' if contrast else 'colors'][mode.split('-')[0]]
+    left = owner['x'] - owner['geometry_offset']['x']
+    edge = owner['y'] - owner['geometry_offset']['y'] + 44
+    for y in range(edge - 1, edge + 3):
+        token = ('text' if y < edge else 'header') if contrast else 'window'
+        fill = tuple(bytes.fromhex(palette[token][1:]))
+        for x in range(left + 290, left + 330):
+            color = frame.getpixel((x, y))[:3]
+            assert max(abs(a-b) for a, b in zip(color, fill)) <= 2, (x, y, color, fill)
+
+
 def exercise(desk, home, startup=False, restart=False, chinese=False):
     window = desk.open_app('Files', FILES)
     bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
@@ -261,6 +276,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
             print('All four Files menus retain their positions during startup', flush=True)
         finally:
             x11.close()
+
     def header_tabs(width, count):
         view = ui()
         if view['resizeFrame']['width'] != width or len(view['tabTargets']) != count:
@@ -320,7 +336,9 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
             if all(sum(frame.crop((x+i, y-7, x+i+10, y+7)).convert('L').histogram()[:165]) >= 3
                    for i in (-39, 29)):
                 return frame
-        wait(painted_count, 'selection count is painted').save(desk.run/'header-actions.png')
+        frame = wait(painted_count, 'selection count is painted')
+        frame.save(desk.run/'header-actions.png')
+        assert_header_edge(frame, desk.window(FILES), 'light')
         desk.click(desk.window(FILES), restored['queueButton'])
         close = wait(lambda: ui()['queueClose'] if ui()['queueVisible'] else None, 'title bar opens the queue')
         desk.click(desk.window(FILES), close)
@@ -329,6 +347,7 @@ def exercise(desk, home, startup=False, restart=False, chinese=False):
         # testing how its active highlight behaves under the global menu.
         desk.click(desk.window(FILES), dict(restored['listing'], height=restored['rowHeight']))
     palette = SESSION.read(ROOT/'ui/tokens.json')['colors']['light']
+
     def lights(image, active):
         owner = desk.window(FILES)
         chrome = ui()['chrome']
@@ -625,6 +644,19 @@ def main():
                 APP['navigate'](desk, home/'Documents')
                 expect(home, home/'Documents', active=1)
                 check_tabs(desk, home, ui, expect, mode)
+                if not remote:
+                    desk.send('windowsize', '--sync', session['host_window'], 640, 480)
+                    wait(lambda: ui()['resizeFrame']['width'] == 640, 'compact title layout')
+                    def compact_header():
+                        frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                        if frame.width != 640:
+                            return False
+                        try:
+                            assert_header_edge(frame, desk.window(FILES), mode)
+                        except AssertionError:
+                            return False
+                        return frame
+                    wait(compact_header, 'compact toolbar edge in '+mode).save(run/'compact-header.png')
             else:
                 exercise(desk, home, args.startup, args.restart_shell, args.chinese)
         finally:

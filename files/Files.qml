@@ -121,7 +121,7 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
-        blendIntoContent: unified
+        blendIntoContent: headerTabs
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
         HeaderGroup {
@@ -5106,7 +5106,7 @@ ApplicationWindow {
             id: navigationBand
             visible: !chrome.packed
             Layout.leftMargin: chrome.unified ? sidebarSlot.width : 0
-            color: chrome.unified ? theme.tokens.colors.window : theme.tokens.colors.header
+            color: chrome.unified || chrome.blended ? theme.tokens.colors.window : theme.tokens.colors.header
             HeaderGroup {
                 visible: chrome.navigationOnly && !theme.highContrast
                 x: addressToolbar.x + (historySlot.visible ? historySlot.x : up.x) - 3
