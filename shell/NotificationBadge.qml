@@ -30,7 +30,9 @@ Rectangle {
         GradientStop { position: 0; color: theme.highContrast ? badge.base : Qt.lighter(badge.base, 1.12) }
         GradientStop { position: 1; color: badge.base }
     }
+    readonly property bool artworkReady: !tile.active || (tile.item?.ready ?? false)
     Loader {
+        id: tile
         anchors.fill: parent
         active: badge.dockFiles || badge.raised
         sourceComponent: DockArtwork {

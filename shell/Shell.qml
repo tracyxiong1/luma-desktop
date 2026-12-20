@@ -31,8 +31,9 @@ ApplicationWindow {
     }
     DeferredWindow {
         id: keyboardPreview
+        readonly property var display: desktop.switcherOutput
         requested: shellWindow.switcherState.active && shellWindow.switcherState.keyboard
-            && shellWindow.switcherState.mode === "applications" && desktop.outputHeight >= 360
+            && shellWindow.switcherState.mode === "applications" && keyboardPreview.display.height >= 360
         sourceComponent: Window {
             id: overlay
             title: "Luma Switcher Preview"
@@ -40,7 +41,7 @@ ApplicationWindow {
             flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
             visible: keyboardPreview.requested
             color: "transparent"
-            width: Math.min(760, desktop.outputWidth - 24)
+            width: Math.min(760, (keyboardPreview.display.width ?? 784) - 24)
             height: 192
             readonly property int total: shellWindow.switcherIcons.length
             // Fit more apps before scrolling, keeping a legible minimum tile.
@@ -48,6 +49,10 @@ ApplicationWindow {
             readonly property int pitch: Math.min(100, Math.floor((width - 60) / Math.max(1, slots)))
             readonly property int first: Math.max(0, Math.min(total - slots,
                 shellWindow.selectedIndex - Math.floor(slots / 2)))
+            // The first mapped frame can precede Canvas textures on a new output.
+            // Present the plate and its artwork together.
+            readonly property bool painted: slots > 0 && iconRow.children.length >= slots
+                && Array.from(iconRow.children).every(item => item.artworkReady !== false)
             // Keep the shadow inside the transparent input-free surface.
             Repeater {
                 model: theme.highContrast ? 0 : 8
@@ -59,11 +64,12 @@ ApplicationWindow {
                     height: previewPlate.height + 4 * index
                     radius: previewPlate.radius + 2 * index
                     color: "#091327"
-                    opacity: 0.055 - index * 0.006
+                    opacity: overlay.painted ? 0.055 - index * 0.006 : 0
                 }
             }
             Rectangle {
                 id: previewPlate
+                opacity: overlay.painted ? 1 : 0
                 anchors.centerIn: parent
                 width: overlay.slots * overlay.pitch + 32
                 height: 144
@@ -89,6 +95,7 @@ ApplicationWindow {
                     }
                 }
                 Row {
+                    id: iconRow
                     anchors.horizontalCenter: parent.horizontalCenter
                     y: 10 + (100 - overlay.pitch) / 2
                     Repeater {
@@ -96,6 +103,7 @@ ApplicationWindow {
                         delegate: Item {
                             required property int index
                             readonly property int position: overlay.first + index
+                            readonly property bool artworkReady: previewIcon.artworkReady
                             width: overlay.pitch
                             height: width
                             Rectangle {
@@ -108,6 +116,7 @@ ApplicationWindow {
                                 border.width: theme.highContrast ? 3 : 1
                             }
                             ApplicationIcon {
+                                id: previewIcon
                                 anchors.centerIn: parent
                                 width: parent.width - 16
                                 height: width
@@ -1214,13 +1223,17 @@ ApplicationWindow {
         // Keep supplied icons, including custom desktop entries, authoritative.
         readonly property bool monogram: !glyph && !info.has_icon && !info.icon
             && notifications.applicationBadge(label).initials.length > 0
+        readonly property bool artworkReady: glyph ? artworkLoader.item?.ready ?? false
+            : monogram ? badgeLoader.item?.artworkReady ?? false : status !== Image.Loading
         source: !glyph && !monogram ? info.icon_url : ""
         Loader {
+            id: artworkLoader
             anchors.fill: parent
             active: appImage.visible && appImage.glyph.length > 0
             sourceComponent: DockArtwork { glyph: appImage.glyph }
         }
         Loader {
+            id: badgeLoader
             anchors.centerIn: parent
             active: appImage.visible && appImage.monogram
             sourceComponent: NotificationBadge {

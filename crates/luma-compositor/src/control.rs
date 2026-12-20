@@ -1898,6 +1898,9 @@ impl Luma {
                 },
                 false,
             );
+            if preview {
+                self.update_window_scale(&window);
+            }
             if !background {
                 self.space.raise_element(&window, false);
             }
@@ -2159,6 +2162,7 @@ impl Luma {
             "dock_icon_pitch":self.dock_size.icon_pitch(),
             "dock_bottom_thickness":self.dock_size.bottom_thickness(),
             "dock_bottom_edge_inset":crate::dock_visibility::BOTTOM_EDGE_INSET,
+            "switcher_output":self.switcher_output().map(|output| output.name()),
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),

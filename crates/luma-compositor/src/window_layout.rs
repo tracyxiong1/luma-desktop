@@ -403,6 +403,9 @@ impl Luma {
     }
 
     pub(crate) fn window_output(&self, window: &Window) -> Option<&Output> {
+        if self.is_switcher_preview(window) {
+            return self.switcher_output();
+        }
         if self.is_wallpaper(window) {
             return self.wallpaper_output(window);
         }

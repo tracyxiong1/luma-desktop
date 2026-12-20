@@ -72,9 +72,11 @@ def report():
         return
     def describe(screen):
         return dict(name=screen.name(), rect=screen.geometry().getRect(), scale=screen.devicePixelRatio())
+    margins = window.windowHandle().frameMargins()
     temporary = Path(REPORT).with_suffix('.tmp')
     temporary.write_text(json.dumps(dict(screens=[describe(s) for s in app.screens()],
         window=describe(window.screen()), dpr=window.devicePixelRatioF(), click=window.last_click,
+        content_origin=[margins.left(), margins.top()],
         click_count=window.click_count, sampled_ns=time.monotonic_ns(),
         surface_size=[window.width(), window.height()], fullscreen=window.isFullScreen())))
     temporary.replace(REPORT)

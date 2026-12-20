@@ -1126,6 +1126,13 @@ class Desktop(QObject):
         return dict(active=False, generation=0, mode='applications', keyboard=False,
                     selected=None, entries=[], truncated=False)
 
+    @Property('QVariantMap', notify=changed)
+    def switcherOutput(self):
+        state = self.last_snapshot['state'] if self.last_snapshot else {}
+        outputs = state.get('outputs', [])
+        return next((output for output in outputs if output['name'] == state.get('switcher_output')),
+                    outputs[0] if outputs else {})
+
     @Property('QVariantList', notify=changed)
     def switcherIcons(self):
         preview = self.switcher

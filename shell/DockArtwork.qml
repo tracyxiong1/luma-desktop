@@ -7,9 +7,13 @@ Item {
     property color monogramColor: "transparent"
     readonly property bool supported: ["monogram", "launcher", "apps", "windows", "desktops", "top-menus",
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
+    readonly property bool ready: !supported || raster.paintedOnce
     visible: supported
     Accessible.ignored: true
     Canvas {
+        id: raster
+        property bool paintedOnce: false
+        onPainted: paintedOnce = true
         antialiasing: true
         smooth: true
         anchors.centerIn: parent

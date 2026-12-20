@@ -57,6 +57,7 @@ def main():
     parser.add_argument('--scale', type=float, choices=(1.25, 1.5, 2.0), default=1.5)
     parser.add_argument('--primary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0), default=1.0)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--switcher', action='store_true', help='verify the keyboard preview on each output')
     args = parser.parse_args()
     scale, primary_scale = args.scale, args.primary_scale
     base = ROOT/'.local/verification'/f'mixed-dpi-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -104,6 +105,8 @@ def main():
                 colors = sample(desk, 'wallpaper', [(60, 60), (1800, 900)], [LEFT, RIGHT])
                 record('different Wayland logical modes fill their respective physical regions', pixels=colors)
 
+                if args.switcher:
+                    desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
                 probe = desk.open_app('Output Probe', dual.APP)
                 def report_on(name, ratio):
                     data = helpers.read(report)
@@ -111,14 +114,14 @@ def main():
 
                 initial = wait(lambda: report_on(PRIMARY, primary_scale), 'real Qt starts with the left scale')
                 assert sorted(row['rect'] for row in initial['screens']) == [dual.rect(first), dual.rect(second)]
-                assert probe['buffer']['width'] == round(probe['width'] * primary_scale)
+                assert probe['buffer']['width'] == math.floor(probe['width'] * primary_scale + 0.5)
                 desk.send('mousemove', *physical(first, 30, 15, probe), 'mousedown', 1,
                           'sleep', '.12', 'mousemove', 1280, 315, 'mouseup', 1)
 
                 def mapped_buffer(ratio):
                     w = desk.window(dual.APP)
                     if w and (w['buffer']['width'], w['buffer']['height']) == (
-                            round(w['width'] * ratio), round(w['height'] * ratio)):
+                            math.floor(w['width'] * ratio + 0.5), math.floor(w['height'] * ratio + 0.5)):
                         return w
 
                 wait(lambda: report_on(SECONDARY, scale), 'Qt gets actual preferred scale on the right')
@@ -126,7 +129,8 @@ def main():
                              'right client commits a buffer at its new scale')
                 record('crossing the seam updates the real client screen, DPR and buffer', buffer=moved['buffer'])
 
-                desk.send('mousemove', *physical(second, 81, 105, moved, host_x=960), 'click', 1)
+                dx, dy = helpers.read(report)['content_origin']
+                desk.send('mousemove', *physical(second, dx+81, dy+105, moved, host_x=960), 'click', 1)
                 position = wait(lambda: helpers.read(report).get('click'), 'real right-output pointer delivery')
                 assert all(abs(actual - expected) <= 1 for actual, expected in zip(position, (81, 105), strict=True))
                 record('a right-output host pixel click reaches the exact logical client coordinate', click=position)
@@ -136,6 +140,56 @@ def main():
                      and dual.rect(w) == dual.rect(second), 'right fullscreen commits at its own scale')
                 colors = sample(desk, 'right-fullscreen', [(60, 60), (1900, 942)], [LEFT, dual.COLOR])
                 record('right fullscreen fills its physical output while the left retains its own wall pixels', pixels=colors)
+
+                def preview(output, host_x, label):
+                    ratio = output['scale']
+                    def ready():
+                        state = desk.state()
+                        for w in state['windows']:
+                            if w.get('shell_panel') != 'switcher_preview' or not w['visible'] or not w['buffer']:
+                                continue
+                            if (abs(2*(w['x']-output['x'])+w['width']-output['width']) <= 1
+                                    and abs(2*w['y']+w['height']-output['height']) <= 1
+                                    and abs(w['buffer']['width']-w['width']*ratio) <= 1
+                                    and abs(w['buffer']['height']-w['height']*ratio) <= 1
+                                    and w['id'] in control.request('metrics')['presented_windows']):
+                                return w
+                    desk.send('keydown', 'Super_L', 'key', 'Tab')
+                    try:
+                        try:
+                            panel = wait(ready, f'{label} centered preview with native buffer at {ratio}x', 5)
+                        except AssertionError:
+                            (run/f'{label}-state.json').write_text(json.dumps(desk.state()))
+                            raise
+                        assert desk.window(dual.APP)['active'] and not panel['active']
+                        # Canvas artwork may be populated after the first mapped buffer.
+                        def painted():
+                            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+                            center = host_x + output['physical_width']//2
+                            y = output['physical_height']//2
+                            # On the red fullscreen probe, ignore an entirely transparent
+                            # startup frame, but reject a visible plate with missing icons.
+                            if label == 'right' and frame.getpixel((center, y))[:3] == dual.COLOR:
+                                return None
+                            for side in (-1, 1):
+                                x = center + round(side*50*ratio)
+                                r = round(32*ratio)
+                                lo, hi = frame.crop((x-r,y-r,x+r,y+r)).convert('L').getextrema()
+                                if hi-lo <= 60:
+                                    if label == 'right':
+                                        frame.save(run/'incomplete-preview.png')
+                                        raise AssertionError(f'missing icon on visible preview at {x}')
+                                    return None
+                            return frame
+                        wait(painted, f'{label} application artwork rendered', 4).save(run/f'{label}-switcher.png')
+                        record(f'{label} preview uses the focused output scale', rect=dual.rect(panel), buffer=panel['buffer'])
+                    finally:
+                        desk.send('key', 'Escape', 'keyup', 'Super_L')
+                    wait(lambda: not desk.state()['switcher']['active'] and desk.window(dual.APP)['active'],
+                         'cancel keeps focus on the original client')
+
+                if args.switcher:
+                    preview(second, 960, 'right')
 
                 stationary_x, stationary_y = 1090, 450
 
@@ -176,6 +230,8 @@ def main():
                                 and w['x'] + w['width'] < left['width'] else None, 'actual restored left buffer')
                 assert returned['id'] == moved['id']
                 record('dragging back restores the same client surface to its original left scale', buffer=returned['buffer'])
+                if args.switcher:
+                    preview(left, 0, 'left')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
