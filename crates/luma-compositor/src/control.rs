@@ -2176,6 +2176,7 @@ impl Luma {
         // Transfer the existing JSON trees into the snapshot. Passing them
         // through json! would serialize each window and output a second time.
         model["windows"] = Value::Array(windows);
+        model["dock_fits_unpinned"] = Value::Bool(true);
         model["minimized_window_order"] = json!(self
             .minimized_windows
             .keys()

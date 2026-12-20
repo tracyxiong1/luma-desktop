@@ -102,6 +102,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
     scale = desk.state()['outputs'][0]['scale']
     if phase in ('empty', 'legacy'):
         layout([])
+        settled_panel(0)
         if not installed:
             wait(lambda: ui()['buttons']['launcher']['x'] < 32, 'empty strip gives space back to utilities')
             snapshot(desk, base/(phase+'.png'))
