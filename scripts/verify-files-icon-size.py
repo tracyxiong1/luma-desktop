@@ -193,6 +193,12 @@ def exercise(desk, home, profile, record, *, screenshot):
 
     desk.send('key', 'ctrl+q')
     wait(lambda: not desk.window(FILES), 'the original Files process closes')
+    # Closing the last surface precedes process retirement. A cold launch
+    # must not target the outgoing single-instance owner.
+    wait(lambda: any(item.get('pid') == window['pid'] and item.get('state') == 'exited'
+                     and item.get('exit_code') == 0
+                     for item in HELPERS.read(desk.run/'shell-state.json').get('launches', [])),
+         'Shell observes clean exit of the original Files process')
     reopened = desk.open_app('Files', FILES)
     assert reopened['pid'] != window['pid']
     icon_size(2)

@@ -21,7 +21,7 @@ APP = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 HELPERS, FILES = APP['helpers'], APP['FILES']
 
 
-def exercise(desk, home, config, record, *, screenshot=False):
+def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
     workspace = home/'Project Files'
     workspace.mkdir()
     archive, inbox = workspace/'Archive', workspace/'Inbox'
@@ -87,8 +87,37 @@ def exercise(desk, home, config, record, *, screenshot=False):
     record('the toolbar switches list to a real multicolumn grid without losing the selected folder')
 
     if screenshot:
-        capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-icons.png',
-                desk.session['host_window'])
+        # Layout diagnostics can arrive while the previous list is still on screen.
+        def grid_frame():
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            for folder in (archive, inbox):
+                cx, cy = point(tile(folder.name)['geometry'])
+                patch = image.crop((cx-12, cy-18, cx+12, cy))
+                if sum(n for n, (r, g, b) in patch.convert('RGB').getcolors(432)
+                       if b > 210 and g > 125 and b-r > 55) < 160:
+                    return None
+            if worktree:
+                # The toolbar releases focus one frame after changing the layout.
+                cx, cy = point(tile(archive.name)['geometry'])
+                scale = desk.state()['outputs'][0]['scale']
+                r, _, b = image.getpixel((round(cx - 25*scale), round(cy + 29*scale)))[:3]
+                if b-r <= 120:
+                    return None
+            return image
+        image = wait(grid_frame, 'both folders and the focused filename are painted')
+        image.save(desk.run/'files-icons.png')
+        if worktree:
+            assert view['vividSelection']
+            cx, cy = point(tile(archive.name)['geometry'])
+            scale = desk.state()['outputs'][0]['scale']
+            def sample(dx, dy):
+                return image.getpixel((round(cx + scale*dx), round(cy + scale*dy)))[:3]
+            # Compare the neutral icon surround, filename highlight and empty tile margin.
+            halo, margin = sample(-23, -10), sample(-36, -10)
+            assert max(halo)-min(halo) < 10 and sum(halo) < sum(margin)-40, (halo, margin)
+            label = sample(-25, 29)
+            assert label[2]-label[0] > 120 and sample(-36, 29) == margin, (label, margin)
+            record('selection hugs the filename and leaves neutral space around the icon')
 
     names = [row['name'] for row in state()['rows']]
     columns = view['columns']
@@ -189,6 +218,12 @@ def exercise(desk, home, config, record, *, screenshot=False):
 
     desk.send('key', 'ctrl+q')
     wait(lambda: not desk.window(FILES), 'Files closes before restarting')
+    # Closing the last surface precedes process retirement. A cold launch
+    # must not target the outgoing single-instance owner.
+    wait(lambda: any(item.get('pid') == window['pid'] and item.get('state') == 'exited'
+                     and item.get('exit_code') == 0
+                     for item in HELPERS.read(desk.run/'shell-state.json').get('launches', [])),
+         'Shell observes clean exit of the original Files process')
     reopened = desk.open_app('Files', FILES)
     assert reopened['pid'] != window['pid']
     check_mode(True)
@@ -229,7 +264,7 @@ def main():
             remote = RemoteInput(session, run, control) if args.remote_input else None
             try:
                 exercise(HELPERS.Desktop(run, session, control, remote), home,
-                         profile/'config/luma/files-view.json', record, screenshot=args.screenshot)
+                         profile/'config/luma/files-view.json', record, screenshot=args.screenshot, worktree=not bundle)
             finally:
                 if remote:
                     remote.close(control)

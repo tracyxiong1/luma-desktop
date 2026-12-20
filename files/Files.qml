@@ -6709,7 +6709,7 @@ ApplicationWindow {
                         ? Qt.tint(listBase, "#08ffffff") : theme.tokens.colors.window
                     // The exported menu borrows keyboard focus while operating on
                     // this selection. Keep the highlight only for the focused pane.
-                    readonly property bool vividSelection: !iconView && !theme.highContrast
+                    readonly property bool vividSelection: !theme.highContrast
                         && ((root.active && activeFocus) || (chrome.presentedMenu !== null && focus))
                     readonly property int listIconWidth: root.shortBrowser ? 18 : detailedColumns ? 18 : 25
                     Rectangle {
@@ -7062,6 +7062,7 @@ ApplicationWindow {
                         readonly property string kind: entryInfo.type_label || entryInfo.kind
                         readonly property string accessLabel: !entryInfo.readable ? qsTr("Not accessible")
                             : entryInfo.read_only ? qsTr("Read-only") : ""
+                        readonly property bool iconSelection: listing.iconView && highlighted && !theme.highContrast
                         readonly property bool accented: highlighted && listing.vividSelection
                         readonly property color metadataInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.muted
                         property bool selectionEventsReady: false
@@ -7146,7 +7147,8 @@ ApplicationWindow {
                             anchors.fill: parent
                             anchors.leftMargin: listing.roundedRows ? 3 : 0
                             anchors.rightMargin: anchors.leftMargin
-                            color: row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
+                            color: row.iconSelection ? "transparent"
+                                : row.accented ? theme.tokens.colors.accent : row.highlighted ? root.passiveSelection
                                 : row.hovered ? theme.tokens.colors.sidebar
                                 : !listing.detailedColumns || theme.highContrast ? "transparent"
                                 : row.index % 2 ? listing.alternateRow : listing.listBase
@@ -7167,6 +7169,14 @@ ApplicationWindow {
                                 Layout.preferredWidth: listing.iconView ? listing.iconWidth : listing.listIconWidth
                                 Layout.preferredHeight: listing.iconView ? listing.iconWidth + (root.shortBrowser ? 1 : 2)
                                                                         : (root.shortBrowser ? 20 : listing.detailedColumns ? 22 : 29)
+                                Rectangle {
+                                    visible: row.iconSelection
+                                    anchors.fill: parent
+                                    anchors.margins: root.shortBrowser ? -1 : -3
+                                    radius: 6
+                                    color: theme.scheme === "dark" ? "#36ffffff" : "#21000000"
+                                    Accessible.ignored: true
+                                }
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
@@ -7219,6 +7229,16 @@ ApplicationWindow {
                                     elide: Text.ElideMiddle
                                     horizontalAlignment: listing.iconView ? Text.AlignHCenter : Text.AlignLeft
                                     color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                                    Rectangle {
+                                        visible: row.iconSelection
+                                        z: -1
+                                        anchors.centerIn: parent
+                                        width: Math.min(parent.width, parent.contentWidth) + 8
+                                        height: parent.contentHeight + (root.shortBrowser ? 0 : 3)
+                                        radius: 5
+                                        color: row.accented ? theme.tokens.colors.accent : root.passiveSelection
+                                        Accessible.ignored: true
+                                    }
                                     Accessible.ignored: true
                                 }
                                 Text {
@@ -7268,7 +7288,7 @@ ApplicationWindow {
                                 visible: row.moveTarget && !listing.detailedColumns
                                 text: "Move"
                                 font: row.font
-                                color: row.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                                color: row.accented && !listing.iconView ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 Accessible.ignored: true
                             }
                             Text {
