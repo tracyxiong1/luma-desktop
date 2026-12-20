@@ -136,10 +136,19 @@ def exercise(desk, home, record, screenshot, check_hints):
                 x = window['x'] - window['geometry_offset']['x'] + wide['listing']['x']
                 y = window['y'] - window['geometry_offset']['y'] + wide['listing']['y']
                 tokens = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
-                for offset, color_key in ((13, 'accent'), (39, 'window'), (65, 'surface'), (91, 'surface')):
+                fills = [(13, 'accent'), (39, 'window'), (65, 'surface')]
+                if 'emptyBands' in wide:
+                    assert wide['emptyBands'] >= 2
+                    fills.extend([(91, 'window'), (117, 'surface'), (143, 'window')])
+                    kind = wide['sortColumns'][1]['geometry']
+                    divider = round(window['x'] - window['geometry_offset']['x'] + kind['x'] - 5)
+                    assert frame.getpixel((divider, round(y-14)))[:3] == tuple(bytes.fromhex(tokens['border'][1:]))
+                else:
+                    fills.append((91, 'surface'))
+                for offset, color_key in fills:
                     actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
                     assert actual == tuple(bytes.fromhex(tokens[color_key][1:])), (offset, actual)
-                record('the 26px active row uses the accent above alternating rows and a clear list surface')
+                record('the 26px active row uses the accent above alternating rows')
                 if check_hints:
                     left = round(window['x'] - window['geometry_offset']['x'])
                     edge = round(x)

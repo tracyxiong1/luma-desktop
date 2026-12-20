@@ -4823,8 +4823,39 @@ ApplicationWindow {
         Accessible.name: qsTr("Sort by %1").arg(text)
         Accessible.description: sorted ? (browser.descending ? qsTr("Sorted descending") : qsTr("Sorted ascending")) : ""
         onClicked: browser.sortByColumn(sortField)
+        Rectangle {
+            visible: columnButton.sortField !== 0
+            anchors.verticalCenter: parent.verticalCenter
+            x: -listing.columnGap / 2
+            width: 1
+            height: 14
+            color: theme.tokens.colors.border
+        }
         contentItem: Label {
-            text: columnButton.text + (columnButton.orderMark ? "  " + columnButton.orderMark : "")
+            text: columnButton.text
+            rightPadding: columnButton.sorted ? 16 : 0
+            Item {
+                visible: columnButton.sorted
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: 12
+                height: 8
+                rotation: browser.descending ? 180 : 0
+                Repeater {
+                    model: 2
+                    Rectangle {
+                        required property int index
+                        x: index ? 5 : 1
+                        y: 3
+                        width: 6
+                        height: 2
+                        radius: 1
+                        rotation: index ? 40 : -40
+                        antialiasing: true
+                        color: theme.tokens.colors.text
+                    }
+                }
+            }
             color: columnButton.sorted ? theme.tokens.colors.text : theme.tokens.colors.muted
             font.bold: columnButton.sorted
             horizontalAlignment: columnButton.alignRight ? Text.AlignRight : Text.AlignLeft
@@ -6576,6 +6607,24 @@ ApplicationWindow {
                         z: -1
                         visible: listing.detailedColumns && !theme.highContrast
                         color: theme.tokens.colors.surface
+                        // Continue odd rows below the model without adding selectable items.
+                        readonly property int firstOddRow: listing.count % 2 ? listing.count : listing.count + 1
+                        readonly property real firstBand: firstOddRow * listing.rowHeight
+                            + listing.originY - listing.contentY
+                        Repeater {
+                            id: emptyBands
+                            model: parent.visible ? Math.max(0, Math.ceil((parent.height - parent.firstBand)
+                                / (2 * listing.rowHeight))) : 0
+                            Rectangle {
+                                required property int index
+                                x: 3
+                                y: parent.firstBand + index * 2 * listing.rowHeight
+                                width: Math.max(0, parent.width - 6)
+                                height: listing.rowHeight
+                                radius: 6
+                                color: theme.tokens.colors.window
+                            }
+                        }
                     }
                     readonly property int kindColumnWidth: 142
                     readonly property int modifiedColumnWidth: 154
@@ -7674,7 +7723,7 @@ ApplicationWindow {
             up: box(up), refresh: refresh.visible ? box(refresh) : {}, newTab: newTab.visible ? box(newTab) : {}, closeTab: box(closeTab), hidden: box(hidden),
             reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            sortColumns: sortColumns,
+            sortColumns: sortColumns, emptyBands: emptyBands.count,
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             favoriteReorder: {active: favoriteList.dragging, insertion: favoriteList.insertionIndex,
