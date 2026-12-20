@@ -4362,7 +4362,7 @@ ApplicationWindow {
                                     // The menu can stay open with its preview scrolled out of view.
                                     if (visible) desktop.identifyDockWindowMenu(windowsMenu)
                                     if (visible && selectedWindowTarget.length && itemInView(windowThumbnail, windowMenuViewport))
-                                        desktop.showDockThumbnail(windowsMenu, windowThumbnail,
+                                        desktop.showDockThumbnail(windowsMenu, thumbnailViewport,
                                             applicationTarget, selectedWindowTarget)
                                     else desktop.clearDockThumbnail(windowsMenu)
                                 }
@@ -4910,7 +4910,39 @@ ApplicationWindow {
                                         Layout.preferredHeight: windowsMenu.previewHeight
                                         visible: !windowsMenu.showingDesktopActions
                                             && Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
-                                        color: theme.tokens.colors.surface
+                                        radius: theme.tokens.radius.control
+                                        color: theme.tokens.colors.sidebar
+                                        readonly property bool ready: desktop.dockThumbnailWindow === windowsMenu.selectedWindowTarget
+                                        // Smithay fits the live surface inside this inset viewport.
+                                        // Draw the edge behind the fitted window, not the letterbox.
+                                        Item {
+                                            id: thumbnailViewport
+                                            anchors.fill: parent
+                                            anchors.margins: 5
+                                            readonly property var sourceWindow: windowsMenu.windowInfo.window
+                                            readonly property real sourceWidth: Math.max(1, sourceWindow?.width || 1)
+                                            readonly property real sourceHeight: Math.max(1, sourceWindow?.height || 1)
+                                            readonly property real fit: Math.min(width / sourceWidth, height / sourceHeight)
+                                            Rectangle {
+                                                visible: windowThumbnail.ready
+                                                anchors.centerIn: parent
+                                                width: Math.round(thumbnailViewport.sourceWidth * thumbnailViewport.fit) + 2
+                                                height: Math.round(thumbnailViewport.sourceHeight * thumbnailViewport.fit) + 2
+                                                radius: 3
+                                                color: theme.tokens.colors.border
+                                                Repeater {
+                                                    model: theme.highContrast ? 0 : 3
+                                                    Rectangle {
+                                                        required property int index
+                                                        anchors.fill: parent
+                                                        anchors.margins: -index - 1
+                                                        transform: Translate { y: 1 }
+                                                        radius: 4 + index
+                                                        color: "#12071326"
+                                                    }
+                                                }
+                                            }
+                                        }
                                         onXChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         onYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         onWidthChanged: Qt.callLater(windowsMenu.refreshThumbnail)
@@ -4918,8 +4950,8 @@ ApplicationWindow {
                                         onVisibleChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         Label {
                                             anchors.centerIn: parent
-                                            visible: desktop.dockThumbnailWindow !== windowsMenu.selectedWindowTarget
-                                            text: "Preview unavailable"
+                                            visible: !windowThumbnail.ready
+                                            text: qsTr("Preview unavailable")
                                             color: theme.tokens.colors.muted
                                         }
                                     }

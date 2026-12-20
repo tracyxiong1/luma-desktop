@@ -106,10 +106,25 @@ def exercise(desk, preference, source, base, result):
                     assert all(a['x'] + a['width'] < b['x'] for a, b in zip(boxes, boxes[1:]))
                 assert current['pin_action']['in_view']
             rows = {row['window']: row['geometry'] for row in current['items']}
-            dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
+            snapshot = desk.state()
+            dock = next(w for w in snapshot['windows'] if w.get('shell_panel') == 'dock' and w['visible'])
             heading = current.get('action_heading') or dict(minimize['geometry'], y=minimize['geometry']['y']-17, height=13)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             if 'bundle' not in result:
+                # Notes leaves a gutter on either side of the fitted live window.
+                preview = snapshot.get('dock_thumbnail')
+                if not preview or str(preview['window']) != selected:
+                    return None
+                source_window = next(w for w in snapshot['windows'] if str(w['id']) == selected)
+                mid = preview['y'] + preview['height']//2
+                fitted = round(source_window['width'] * preview['height'] / source_window['height'])
+                left = preview['x'] + (preview['width'] - fitted)//2
+                for x, edge in ((preview['x']+6, left), (preview['x']+preview['width']-6, left+fitted)):
+                    background = image.getpixel((x, mid))[:3]
+                    if background != rgb(colors['sidebar']):
+                        return None
+                    if all(image.getpixel((edge+dx, mid))[:3] == background for dx in range(-1, 2)):
+                        return None
                 # Selection remains identifiable without hue after focus enters the action grid.
                 for window, row in rows.items():
                     x, y = (round(dock[k]-dock['geometry_offset'][k]+row[k]) for k in ('x', 'y'))
