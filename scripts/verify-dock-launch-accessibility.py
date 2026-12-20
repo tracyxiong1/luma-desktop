@@ -329,27 +329,38 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     if position != 'bottom':
         wait(lambda: desk.state().get('dock_position') == position and view().get('dock_scroll', {}).get('vertical'),
              'the original session presents the selected sidebar')
+    measure = not vertical and 'bundle' not in result
+    if measure and desk.remote:
+        desk.remote.configure_output(800, 600, 1.5)
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == 800 and out['scale'] == 1.5,
+             'fractional scale applies before the first launch')
     stopped = state('stopped') if not vertical else None
     visual('stopped', 'org.luma.Settings.desktop' if vertical else ENTRY)
     visual('unavailable', MISSING_PIN)
-    measure = not vertical and 'bundle' not in result
     if measure:
         from capture import capture
         dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
         initial = next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)
         box = initial['geometry']
-        x = round(dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)
-        y = dock['y'] - dock['geometry_offset']['y']
+        scale = desk.state()['outputs'][0]['scale']
+        x = round((dock['x'] - dock['geometry_offset']['x'] + box['x'] + box['width']/2)*scale)
+        y = round((dock['y'] - dock['geometry_offset']['y'])*scale)
+        half, height = round(31*scale), round(dock['height']*scale)
         def icon_edge():
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-            strip = image.crop((x-31, y, x+31, y+dock['height']))
-            rows = [i for i in range(strip.height) if strip.getpixel((31, i)) == (20, 230, 125)]
-            return (rows[-1] if result['hover_launch'] else rows[0], strip) if rows else None
+            strip = image.crop((x-half, y, x+half, y+height))
+            rows = [i for i in range(height) if strip.getpixel((half, i)) == (20, 230, 125)]
+            if not rows:
+                return None
+            cols = [i for i in range(strip.width) if strip.getpixel((i, rows[len(rows)//2])) == (20, 230, 125)]
+            return (rows[-1] if result['hover_launch'] else rows[0], strip, len(rows), len(cols), rows[-1])
         if result['hover_launch']:
-            desk.send('mousemove', x, y + dock['height']//2)
+            desk.send('mousemove', x, y + height//2)
             wait(lambda: next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['icon_scale'] > 1.24,
                  'the pinned icon fully magnifies')
-        rest, original_icon = wait(icon_edge, 'fixture icon painted before launch')
+        expected_size = round((60 if result['hover_launch'] else 48)*scale)
+        rest, original_icon, _, _, _ = wait(lambda: sample if (sample := icon_edge()) and abs(sample[2]-expected_size) <= 1 else None,
+                                         'fixture icon painted at its full size before launch')
         original_icon.save(run/'rest.png')
     if result['hover_launch']:
         desk.click(dock, box)
@@ -366,15 +377,32 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             if current:
                 frames.append(current)
         assert frames, "launch icon disappeared"
-        top, peak = min(frames, key=lambda frame: frame[0])
+        top, peak, _, _, _ = min(frames, key=lambda frame: frame[0])
         peak.save(run/'lift.png')
         frames[-1][1].save(run/'land.png')
         reduced = view()['motion']['reduced']
         assert reduced == result['reduce_motion']
         expected = 0 if reduced else 5 if result['hover_launch'] else 10
-        assert frames[-1][0] == rest and abs(rest-top-expected) <= (0 if reduced else 1), (rest, top, frames[-1][0])
+        # A square icon must stay square, even at the top of the viewport.
+        shape_error = max(abs(h-w) for _, _, h, w, _ in frames)
+        assert shape_error <= 2, (shape_error, [(h, w) for _, _, h, w, _ in frames])
+        mark = next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['status_mark']
+        assert mark['kind'] == 'starting'
+        mark_box = mark['geometry']
+        cy = int((mark_box['y'] + mark_box['height']/2)*scale)
+        ink = tuple(bytes.fromhex(mark['color'].lstrip('#')))
+        def dots(strip):
+            line = [max(abs(c-v) for c, v in zip(strip.getpixel((i, cy)), ink)) < 32
+                    for i in range(half-round(8*scale), half+round(8*scale))]
+            return sum(on and not previous for previous, on in zip([False]+line, line))
+        # Initial captures may precede the first presentation of the starting state.
+        marked = [dots(strip) for _, strip, _, _, _ in frames]
+        assert 3 in marked and all(n == 3 for n in marked[marked.index(3):]), marked
+        clearance = min(cy-bottom for _, _, _, _, bottom in frames)
+        assert clearance >= 3*scale, clearance
+        assert frames[-1][0] == rest and abs(rest-top-expected*scale) <= (0 if reduced else 1), (rest, top, frames[-1][0])
         assert next(item for item in view()['dock_buttons'] if item['desktop_id'] == ENTRY)['geometry'] == box
-        record('launch lift respects motion preferences and lands at the original position', lift=rest-top, reduced=reduced)
+        record('launch lift respects motion preferences and lands at the original position', lift=rest-top, reduced=reduced, scale=scale, shape_error=shape_error, clearance=clearance)
     visual('starting')
     starting_node = accessibility.node(f'{NAME}, starting', 'push button')
     result['observations']['starting'] = starting_node
