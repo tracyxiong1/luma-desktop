@@ -8,15 +8,18 @@ from desktop_preferences import DesktopVisibilityPreference
 
 def month_view(today, locale):
     first = locale.firstDayOfWeek().value - 1
-    weekdays = [locale.standaloneDayName((first + index) % 7 + 1, QLocale.ShortFormat)
-                for index in range(7)]
+    columns = [(first + index) % 7 + 1 for index in range(7)]
     weeks = Calendar(first).monthdayscalendar(today.year(), today.month())
     days = [day for week in weeks for day in week]
+    working = {day.value for day in locale.weekdays()}
     days.extend([0] * (42 - len(days)))
     return dict(month=locale.standaloneMonthName(today.month(), QLocale.LongFormat),
                 year=locale.toString(today, 'yyyy'), day=today.day(),
                 today=locale.toString(today, QLocale.LongFormat),
-                iso=today.toString('yyyy-MM-dd'), weekdays=weekdays, days=days,
+                iso=today.toString('yyyy-MM-dd'), days=days, weeks=len(weeks),
+                weekdays=[locale.standaloneDayName(day, QLocale.ShortFormat) for day in columns],
+                restColumns=[day not in working for day in columns],
+                initials=[locale.standaloneDayName(day, QLocale.NarrowFormat) for day in columns],
                 dayLabels=[locale.toString(day) if day else '' for day in days])
 
 

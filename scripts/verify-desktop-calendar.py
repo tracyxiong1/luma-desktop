@@ -42,13 +42,19 @@ def set_calendar(desk, enabled, *, keyboard=False):
     button = wait(lambda: state().get('desktop_calendar'), 'real calendar checkbox')
     assert state()['calendar_shown'] != enabled
     if keyboard:
-        for _ in range(12):
-            if state()['desktop_calendar']['focused']:
-                break
+        # Walk the real focus chain, including the sidebar on wider outputs.
+        # Stop if focus wraps instead of assuming a fixed number of controls.
+        seen = set()
+        def focused():
+            ui = wallpaper.ui(desk)
+            return ui.get('focus_item') if ui.get('native_focused') else None
+        while not state()['desktop_calendar']['focused']:
+            item = wait(focused, 'Settings reports the current keyboard focus')
+            assert item not in seen, ('Tab wrapped before Calendar', item)
+            seen.add(item)
             desk.send('key', 'Tab')
-            time.sleep(.13)
-        else:
-            raise AssertionError('Calendar setting was not reachable by Tab')
+            wait(lambda: (next_item := focused()) and next_item != item, 'Tab advances Settings focus')
+        print(f'Calendar reached after {len(seen)} Tab steps', flush=True)
         desk.send('key', 'space')
     else:
         desk.click(desk.window(wallpaper.SETTINGS), button)
@@ -66,12 +72,15 @@ def highlight(desk, filename):
         if not value:
             return None
         geometry = value['today']
+        assert geometry['width'] == geometry['height'] == 22
+        assert value['weeks'] == value['days'].index(max(value['days'])) // 7 + 1
+        assert value['width'] == 210 and value['height'] <= 80 + value['weeks'] * 24, value
         scale = desk.state()['outputs'][0]['scale']
         x, y, width, height = [geometry[key] for key in ('x', 'y', 'width', 'height')]
         rect = tuple(round(edge * scale) for edge in (x, y, x + width, y + height))
         image = screen(desk, filename)
         color = ImageColor.getrgb(value['highlight'])
-        count = sum(pixel == color for pixel in image.crop(rect).getdata())
+        count = sum(pixel == color for pixel in image.crop(rect).get_flattened_data())
         return dict(rect=rect, color=color, accent_pixels=count) if count > 100 else None
     return wait(highlighted, 'actual today highlight pixels')
 
@@ -88,6 +97,12 @@ common = month_view(QDate(2100, 2, 28), QLocale("en_GB"))
 assert uk["weekdays"][0] == "Mon" and uk["days"].index(1) == 3
 assert us["weekdays"][0] == "Sun" and us["days"].index(1) == 4
 assert uk["days"].count(29) == us["days"].count(29) == 1
+assert uk['restColumns'] == [False]*5 + [True, True]
+assert us['restColumns'] == [True] + [False]*5 + [True]
+assert us['initials'][0] == 'S' and uk['initials'][0] == 'M'
+for year, month, count in [(2021, 2, 4), (2024, 2, 5), (2024, 9, 6)]:
+    view = month_view(QDate(year, month, 1), QLocale('en_GB'))
+    assert view['weeks'] == count and view['days'].index(max(view['days'])) // 7 == count - 1
 assert 29 not in common["days"] and max(common["days"]) == 28
 assert len(uk["days"]) == len(us["days"]) == len(common["days"]) == 42
 '''], env=environment, text=True, timeout=10)
@@ -154,12 +169,30 @@ def main():
 
                 panel_id = wallpaper.background(desk)['id']
                 pending_image = config/'.test-wallpaper.png'
-                Image.new('RGB', (320, 180), wallpaper_rgb).save(pending_image)
-                pending_image.chmod(0o600)
-                pending_image.replace(image_path)
-                wallpaper.pixels(desk, 'calendar-with-wallpaper', wallpaper_rgb)
-                assert wallpaper.background(desk)['id'] == panel_id
-                highlight(desk, 'calendar-above-wallpaper')
+                def luminance(rgb):
+                    values = [v / 255 for v in rgb]
+                    linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055)**2.4 for v in values]
+                    return sum(c*w for c, w in zip(linear, (.2126, .7152, .0722)))
+
+                samples = []
+                for name, rgb in [('white', (255, 255, 255)), ('wallpaper', wallpaper_rgb)]:
+                    Image.new('RGB', (320, 180), rgb).save(pending_image)
+                    pending_image.chmod(0o600)
+                    pending_image.replace(image_path)
+                    wallpaper.pixels(desk, 'calendar-with-'+name, rgb)
+                    assert wallpaper.background(desk)['id'] == panel_id
+                    highlight(desk, 'calendar-above-'+name)
+                    with Image.open(run/('calendar-above-'+name+'.png')) as frame:
+                        x, y = visible['x'], visible['y']
+                        # Compare painted date strokes and the empty right margin.
+                        background = frame.getpixel((x+201, y+88))
+                        grid = frame.crop((x+14, y+60, x+196, y+130))
+                        darkest = min(map(luminance, grid.get_flattened_data()))
+                        ratio = (luminance(background)+.05)/(darkest+.05)
+                        assert ratio >= 4.5, (background, ratio)
+                        samples.append((background, ratio))
+                assert samples[0][0] != samples[1][0], samples
+                record('date ink contrasts with the tinted panel over white and navy', samples=samples)
                 items.toggled(desk, True)
                 icon = wait(lambda: items.row(desk, 'One folder'), 'real icon with calendar enabled')
                 assert current(desk)['x'] + current(desk)['width'] <= icon['x']
@@ -225,6 +258,10 @@ def main():
                            pixels=pixels)
                 finally:
                     client.close(control)
+        for phase in ('native', 'remote'):
+            errors = [line for line in (base/phase/'shell.log').read_text().splitlines() if 'DesktopCalendar.qml:' in line]
+            assert not errors, errors[:3]
+        record('calendar bindings stay valid when the preference clears its page')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
