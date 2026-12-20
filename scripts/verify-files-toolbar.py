@@ -260,13 +260,16 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
         if screenshot and check_hints:
             window = desk.window(FILES)
             panel = tuple(bytes.fromhex(tokens['panel'][1:]))
-            for name, target in [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]:
+            hints = [('minimize', wide['chrome']['minimize']), ('sidebar', toggle)]
+            if wide.get('listingStatusBox'):
+                hints.append(('selection', wide['listingStatusBox']))
+            for name, target in hints:
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
 
                 # The hint sample overlaps the column header, which
                 # already uses the tooltip panel color. Compare to the idle frame.
-                area = (x-25, y+20, x+85, y+43)
+                area = (x-55, y-40, x+55, y-17) if name == 'selection' else (x-25, y+20, x+85, y+43)
                 baseline = frame.crop(area).convert('RGB').tobytes()
 
                 def hint_frame(visible):
@@ -285,7 +288,7 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
                 wait(lambda: hint_frame(True), name + ' hint appears').save(desk.run/(name+'-hint.png'))
                 desk.send('mousemove', 100, 100)
                 wait(lambda: hint_frame(False), name + ' hint disappears on leave')
-            record('title controls and toolbar show readable hints below the pointer')
+            record('window hints appear and leave without residue')
         click(toggle)
         collapsed = wait(lambda: ui if (ui := view())['sidebarCollapsed'] and ui['listing']['x'] == 0 else None,
                          'Hide Sidebar expands the listing')
@@ -314,6 +317,12 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
     wait(lambda: view()['listingFocused'], 'the listing receives keyboard input')
     key('Escape')
     wait(lambda: not state()['selected_rows'], 'the original file selection is cleared')
+    if 'listingStatus' in wide:
+        wait(lambda: view()['listingStatus'] == '3 items', 'footer counts all visible items')
+        key('ctrl+a')
+        wait(lambda: view()['listingStatus'] == '3 of 3 selected', 'footer tracks Select All')
+        key('Escape')
+        wait(lambda: view()['listingStatus'] == '3 items', 'footer tracks deselection')
     click(wide['fileActionsButton'])
     empty = wait(lambda: (ui := view())['compactActionsOpen'] and ui['compactActions'], 'the Actions menu opens')
     commands = {item['name']: item['geometry']['enabled'] for item in empty}
@@ -331,6 +340,8 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
     click(wide['listing'])
     key('Home')
     wait(lambda: state()['selected_rows'] == [0], 'the Archive directory is selected')
+    if 'listingStatus' in wide:
+        wait(lambda: view()['listingStatus'] == '1 of 3 selected', 'footer counts the selected folder')
     click(view()['fileActionsButton'])
 
     def focused(name):

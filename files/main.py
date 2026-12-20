@@ -700,12 +700,25 @@ class Browser(QAbstractListModel):
 
     @Property(str, notify=changed)
     def status(self):
+        return self._status(summary=False)
+
+    @Property(str, notify=changed)
+    def selectionSummary(self):
+        return self._status(summary=True)
+
+    def _status(self, *, summary):
         tab = self.current
-        selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < len(tab.rows) else None
-        if len(tab.selection)>1:return f'{len(tab.selection)} selected · {len(tab.rows)} items'
-        text = f'{len(tab.rows)} items' if selected is None else ' · '.join(
-            (selected['name'], selected.get('type_label', selected['kind']), selected['size_label']))
-        if selected is not None:
+        count, total = len(tab.selection), len(tab.rows)
+        selected = tab.rows[tab.selected_row] if 0 <= tab.selected_row < total else None
+        if summary and count:
+            text = f'{count} of {total} selected'
+        elif count > 1:
+            text = f'{count} selected · {total} items'
+        elif summary or selected is None:
+            text = '1 item' if total == 1 else f'{total} items'
+        else:
+            text = ' · '.join((selected['name'], selected.get('type_label', selected['kind']), selected['size_label']))
+        if selected is not None and count == 1:
             text += ' · Not accessible' if not selected['readable'] else (' · Read-only' if selected['read_only'] else '')
         return text + (' · Read-only folder' if tab.read_only else '') + (
             ' · Refresh to check for changes' if not tab.watching and not tab.loading and not tab.error else '')

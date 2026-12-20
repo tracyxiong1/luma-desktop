@@ -7430,7 +7430,18 @@ ApplicationWindow {
                     padding: 4
                     horizontalAlignment: Text.AlignHCenter
                     font.pixelSize: theme.tokens.font.caption
-                    text: root.browsingStatus
+                    id: listingStatus
+                    text: chrome.unified && !listing.iconView && !browser.addressPending && !browser.busy
+                        ? browser.selectionSummary : root.browsingStatus
+                    Accessible.description: text !== root.browsingStatus ? root.browsingStatus : ""
+                    HoverHandler { id: statusHover }
+                    Luma.WindowHint {
+                        appearance: theme
+                        y: -height - 5
+                        text: root.browsingStatus
+                        visible: statusHover.hovered && browser.selectedCount === 1
+                            && listingStatus.visible && listingStatus.text !== root.browsingStatus
+                    }
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: theme.tokens.colors.muted
@@ -7810,6 +7821,8 @@ ApplicationWindow {
             favoriteOrderMenu: {opened: favoriteOrderMenu.opened, target: favoriteOrderMenu.target,
                 up: box(favoriteMoveUp), down: box(favoriteMoveDown)},
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus, vividSelection: listing.vividSelection,
+            listingStatusBox: box(listingStatus),
+            listingStatus: listingStatus.visible ? listingStatus.text : "",
             iconView: listing.iconView, iconSize: listing.iconSize, columns: listing.columnCount,
             iconSizeControl: iconSizeControl.visible ? box(iconSizeControl) : ({}),
             iconSizePopup: iconSizeControl.popup.opened,
