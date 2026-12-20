@@ -232,10 +232,28 @@ Item {
                 p.save()
                 outline()
                 p.clip()
-                rect(2,2,60,19,0,gradient("#ffe980","#ffbd00",2,21))
-                rect(2,21,60,7,0,gradient("#dbd9d0","#ffffff",21,25))
-                for(let i=0; i<12; ++i) line(4+i*5,17,6+i*5,17,"#90ffffff",1.2)
-                for(let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#bbbfc1",0.9)
+                // Offset sheets share the tile contour, including its curved corners.
+                for (const y of [-2,-4]) {
+                    p.save()
+                    p.translate(0,y)
+                    outline()
+                    p.fillStyle = gradient("#ffffff","#fafafa")
+                    p.fill()
+                    p.strokeStyle = "#acafb6"
+                    p.lineWidth = 1
+                    p.stroke()
+                    p.restore()
+                }
+                const binding = gradient("#fff18a","#ffae00",2,21)
+                binding.addColorStop(0.55,"#ffd127")
+                rect(2,2,60,19,0,binding)
+                rect(2,21,60,5,0,gradient("#c4bca8","#ffffff",21,26))
+                for (let i=0; i<12; ++i) {
+                    const x = 3.5 + i*5
+                    line(x,16,x+2,16,"#a6bd7100",1.6)
+                    line(x,17,x+2,17,"#fff9dc",1.3)
+                }
+                for (let i=0; i<3; ++i) line(3,29+10*i,61,29+10*i,"#b4b9c1",1)
                 p.restore()
                 break
             case "Terminal":
