@@ -130,6 +130,16 @@ def exercise(desk, home, record, screenshot, check_hints):
                     actual = frame.getpixel((round(x+210), round(y+offset)))[:3]
                     assert actual == tuple(bytes.fromhex(tokens[color_key][1:])), (offset, actual)
                 record('the 26px active row uses the accent above alternating rows and a clear list surface')
+                if check_hints:
+                    left = round(window['x'] - window['geometry_offset']['x'])
+                    edge = round(x)
+                    row = round(y + 220)
+                    rim = tuple(bytes.fromhex(tokens['window'][1:]))
+                    for col in (left+2, edge-2):
+                        assert frame.getpixel((col, row))[:3] == rim
+                    for col in (left+6, edge-6):
+                        assert frame.getpixel((col, row))[:3] != rim
+                    record('the glass sidebar sits inside the window frame on both sides')
             frame.save(desk.run/'files-window.png')
         else:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-window.png',
