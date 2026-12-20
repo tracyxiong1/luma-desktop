@@ -90,6 +90,33 @@ Canvas {
             }
             pen.rect(6, 6, 6, 6)
             break
+        case "icon_view":
+            for (let x of [2, 10.5])
+                for (let y of [2, 10.5])
+                    pen.roundedRect(x, y, 5.5, 5.5, 1.3, 1.3)
+            break
+        case "list_view":
+            for (let y of [4.5, 9.5, 14.5]) {
+                pen.moveTo(2, y); pen.lineTo(3, y)
+                pen.moveTo(6, y); pen.lineTo(16, y)
+            }
+            break
+        case "show_hidden":
+            pen.moveTo(1, 9)
+            pen.bezierCurveTo(5, 2, 13, 2, 17, 9)
+            pen.bezierCurveTo(13, 16, 5, 16, 1, 9)
+            pen.moveTo(11.5, 9); pen.arc(9, 9, 2.5, 0, 2 * Math.PI)
+            break
+        case "sidebar":
+            pen.roundedRect(1.5, 3, 15, 12, 2.5, 2.5)
+            pen.moveTo(7, 3); pen.lineTo(7, 15)
+            pen.moveTo(4, 6.5); pen.lineTo(4.5, 6.5)
+            pen.moveTo(4, 9); pen.lineTo(4.5, 9)
+            break
+        case "refresh":
+            pen.arc(9, 9, 6.4, -0.72, 4.6)
+            pen.moveTo(6.5, 0.9); pen.lineTo(9, 2.7); pen.lineTo(7, 5)
+            break
         case "new_tab":
             pen.roundedRect(2, 2, 14, 14, 3, 3)
             pen.moveTo(5, 9); pen.lineTo(13, 9)

@@ -70,13 +70,24 @@ def exercise(desk, home, startup=False, restart=False):
             x, y = box['x']+40, box['y']+22+32*target
             pixels = frame.crop((x, y, x+150, y+1)).convert('RGB').load()
             if sum(pixels[i, 0][2] - pixels[i, 0][0] > 80 for i in range(150)) > 90:
-                if group in ('File', 'Edit', 'Go'):
+                if group in ('File', 'Edit', 'Go', 'View'):
                     # The selected symbol is white, with a clear gap before its label.
                     def ink(left, right):
                         region = frame.crop((box['x']+left, y-9, box['x']+right, y+9))
                         return sum(n for n, rgb in region.convert('RGB').getcolors(region.width * region.height) if min(rgb) >= 195)
-                    if ink(10, 28) < 7 or ink(28, 31) or ink(32, 70) < 12:
+                    offset = 21 if group == 'View' else 0
+                    if (ink(10+offset, 28+offset) < 7 or ink(28+offset, 31+offset)
+                            or ink(32+offset, 70+offset) < 12):
                         return None
+                    if group == 'View':
+                        # A checkmark belongs to the leading column only.
+                        if (ink(10, 28) >= 4) != bool(rows[target].get('checked')):
+                            return None
+                        # Refresh stays unselected in this sequence.
+                        bottom = box['y'] + 22 + 32*(len(rows)-1)
+                        refresh = frame.crop((x-9, bottom-9, x+9, bottom+9)).convert('L')
+                        if sum(refresh.histogram()[:130]) < 8:
+                            return None
                 if snapshot:
                     frame.save(desk.run/snapshot)
                     return True

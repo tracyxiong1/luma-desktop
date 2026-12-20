@@ -40,8 +40,8 @@ Popup {
     // Luma applications export stable hints alongside translated labels. They identify
     // artwork only. The original D-Bus action still determines activation.
     readonly property bool notesMenu: bridge.menuInfo.app_id === "org.luma.Probe"
-    readonly property bool symbolColumn: (notesMenu || bridge.menuInfo.app_id === "org.luma.Files")
-        && bridge.menuInfo.window === source.window && !indicatorColumn
+    readonly property bool symbolColumn: bridge.menuInfo.window === source.window
+        && (bridge.menuInfo.app_id === "org.luma.Files" || (notesMenu && !indicatorColumn))
     function commandSymbol(entry) {
         if (!symbolColumn || entry.kind !== "action") return ""
         if (notesMenu) {
@@ -57,6 +57,11 @@ Popup {
             }
         }
         switch (entry.shortcut) {
+        case "Ctrl+1": return "icon_view"
+        case "Ctrl+2": return "list_view"
+        case "Ctrl+H": return "show_hidden"
+        case "Ctrl+Alt+S": return "sidebar"
+        case "Ctrl+R": return "refresh"
         case "Ctrl+N": return "activate"
         case "Ctrl+T": return "new_tab"
         case "Ctrl+Shift+N": return "new_folder"
@@ -92,6 +97,7 @@ Popup {
                 preferred = Math.max(preferred, Math.ceil(text) + 84)
             }
         }
+        if (indicatorColumn && symbolColumn) preferred += 21
         return Math.max(1, Math.min(350, preferred, bridge.outputWidth - 24))
     }
     readonly property real heightLimit: Math.max(1, Math.min(
@@ -486,6 +492,14 @@ Popup {
                         submit()
                 }
                 contentItem: RowLayout {
+                    Label {
+                        color: row.ink
+                        visible: menu.indicatorColumn
+                        Layout.preferredWidth: 16
+                        horizontalAlignment: Text.AlignHCenter
+                        text: row.hasIndicator && row.checked ? (row.radio ? "●" : "✓") : ""
+                        Accessible.ignored: true
+                    }
                     Loader {
                         id: commandGlyph
                         Layout.preferredWidth: 16
@@ -500,14 +514,6 @@ Popup {
                                 ink: row.ink
                             }
                         }
-                    }
-                    Label {
-                        color: row.ink
-                        visible: menu.indicatorColumn
-                        Layout.preferredWidth: 16
-                        horizontalAlignment: Text.AlignHCenter
-                        text: row.hasIndicator && row.checked ? (row.radio ? "●" : "✓") : ""
-                        Accessible.ignored: true
                     }
                     Label {
                         color: row.ink
