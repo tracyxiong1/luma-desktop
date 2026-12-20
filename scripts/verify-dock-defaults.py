@@ -715,19 +715,33 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                              for r in rows()), 'running pin owns its new window')
             assert [r['pin_id'] for r in rows()] == PINS
             record(entry+' shows its name and launches in place without a duplicate')
-            if chinese and entry == PINS[0]:
-                button = shell()['top_panel']['window_button']
-                desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0, 'click', 1)
+            if entry == PINS[0] and not installed:
+                def open_window_menu():
+                    button = shell()['top_panel']['window_button']
+                    desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0, 'click', 1)
+                    wait(files_menu, 'window commands target Files')
+                    return button['x'], shell()['top_panel']['menu']['opening']
+
+                expected = {'激活窗口', '最小化', '关闭窗口'} if chinese else {'Activate Window', 'Minimize', 'Close Window'}
+
                 def files_menu():
                     menu = shell()['top_panel']['menu']
                     return (menu.get('native_focused') and menu.get('window') == str(window['id'])
-                            and {'激活窗口', '最小化', '关闭窗口'} <= {row['name'] for row in menu['actions']})
-                wait(files_menu, 'Chinese window commands target Files')
-                def painted_files_menu():
+                            and expected <= {row['name'] for row in menu['actions']})
+                start, opening = open_window_menu()
+
+                def painted_files_menu(width=output['width']):
                     bounds = desk.control.request('metrics').get('shell_popup_geometry')
-                    if not bounds:
+                    top = shell()['top_panel']
+                    if (not bounds or top['width'] != width or top['menu']['opening'] != opening
+                            or bool(top['application_menu']['headers']) != (width >= 600)):
                         return False
-                    image = base/'files-window-menu.png'
+                    if top['menu']['window'] != str(window['id']) or not top['menu']['native_focused']:
+                        return False
+                    left = min(top['window_button']['x'], top['width'] - bounds['width'])
+                    if abs(bounds['x'] - left) > 1:
+                        return False
+                    image = base/('files-window-menu.png' if width >= 600 else 'files-window-compact.png')
                     snapshot(desk, image)
                     with Image.open(image) as frame:
                         x, y = bounds['x'], bounds['y']
@@ -735,10 +749,27 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                         colors = area.convert('RGB').getcolors(area.width * area.height)
                         return sum(n for n, (r, g, b) in colors if b-r > 100) > 500
                 wait(painted_files_menu, 'the Files window menu paints its selected row')
+                initial = shell()['top_panel']['window_button']['x']
+                record(f"Files menu follows the Window header at {start} → {initial}")
+                if not desk.remote:
+                    for width in (560, output['width']):
+                        desk.send('windowsize', '--sync', desk.session['host_window'], width, output['height'])
+                        # This host resize dismisses the open panel popup.
+                        # A new click must bind the reflowed header and the same Files window.
+                        wait(lambda: (top := shell()['top_panel'])['width'] == width and not top['menu']['visible']
+                             and not desk.control.request('metrics').get('shell_popup_geometry'),
+                             'output change dismisses the previous panel popup')
+                        previous = opening
+                        _, opening = open_window_menu()
+                        assert opening and opening != previous
+                        wait(lambda: painted_files_menu(width), 'Window popup fits the reflowed bar at '+str(width))
+                        left = shell()['top_panel']['window_button']['x']
+                        assert (left < initial) if width == 560 else (left == initial)
+                        popup_x = desk.control.request('metrics')['shell_popup_geometry']['x']
+                        record(f'{width}px: Window header at {left}, popup at {popup_x} within output bounds')
                 desk.send('key', 'Escape')
                 wait(lambda: not shell()['top_panel']['menu']['visible']
                      and not desk.control.request('metrics').get('shell_popup_geometry'), 'Window closes')
-                record('Chinese window commands target the active Files window')
         if system_chrome:
             browser = 'org.luma.Chromium.desktop'
             chrome = desk.open_app('Chrome', 'google-chrome', desktop_id=browser)

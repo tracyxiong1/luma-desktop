@@ -2415,6 +2415,10 @@ ApplicationWindow {
                         fitHeight()
                     }
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
+                    // Exported application headers may arrive while the first
+                    // popup configure is still in flight. Reconcile the full
+                    // rectangle even when Qt already cached the new anchor.
+                    onHeaderLeftChanged: if (workspacePage && opened) Qt.callLater(fitWorkspacePage)
                     // A late Wayland configure for the previous header can
                     // arrive after the user has already switched back.
                     function fitCatalogPage() {
@@ -2430,7 +2434,8 @@ ApplicationWindow {
                         }
                         function onXChanged() {
                             Qt.callLater(topPanel.record)
-                            Qt.callLater(applicationDirectory.fitCatalogPage)
+                            if (applicationDirectory.workspacePage) Qt.callLater(applicationDirectory.fitWorkspacePage)
+                            else Qt.callLater(applicationDirectory.fitCatalogPage)
                         }
                     }
                     readonly property rect catalogGeometry: {
@@ -2675,7 +2680,10 @@ ApplicationWindow {
                         open()
                     }
                     background: PopupBackdrop { appearance: theme; desktopMenu: applicationDirectory.systemMenu }
-                    onOpened: if (!workspacePage) startDirectory()
+                    onOpened: {
+                        if (workspacePage) Qt.callLater(fitWorkspacePage)
+                        else startDirectory()
+                    }
                     function startDirectory() {
                         pendingAction = ""
                         actionError = ""
