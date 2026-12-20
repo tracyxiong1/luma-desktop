@@ -492,13 +492,18 @@ Popup {
                         submit()
                 }
                 contentItem: RowLayout {
-                    Label {
-                        color: row.ink
+                    Loader {
                         visible: menu.indicatorColumn
                         Layout.preferredWidth: 16
-                        horizontalAlignment: Text.AlignHCenter
-                        text: row.hasIndicator && row.checked ? (row.radio ? "●" : "✓") : ""
-                        Accessible.ignored: true
+                        Layout.preferredHeight: 18
+                        active: visible && row.hasIndicator && row.checked
+                        sourceComponent: Item {
+                            PanelSymbol {
+                                anchors.centerIn: parent
+                                glyph: row.radio ? "menu_radio" : "menu_check"
+                                ink: row.ink
+                            }
+                        }
                     }
                     Loader {
                         id: commandGlyph

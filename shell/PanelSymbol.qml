@@ -90,6 +90,15 @@ Canvas {
             }
             pen.rect(6, 6, 6, 6)
             break
+        case "menu_check":
+            pen.lineWidth = 1.9
+            pen.moveTo(3.5, 9); pen.lineTo(7.5, 13); pen.lineTo(14.5, 5)
+            break
+        case "menu_radio":
+            pen.fillStyle = ink
+            pen.arc(9, 9, 3.5, 0, 2 * Math.PI)
+            pen.fill()
+            return
         case "icon_view":
             for (let x of [2, 10.5])
                 for (let y of [2, 10.5])
