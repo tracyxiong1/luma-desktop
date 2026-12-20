@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Real mouse use of the native Shell switcher, preserving application focus."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import time
@@ -14,6 +16,7 @@ from validation_launch import launch_fifo_fixture
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import bottom_dock_width
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,9 +26,12 @@ def sha(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     run = ROOT/'.local/verification'/f'switcher-shell-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT/'.local'/('build-'+run.name)
-    sources = [Path(__file__), ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py')),
+    sources = [Path(__file__), ROOT/'shell/Shell.qml', ROOT/'shell/DockArtwork.qml', ROOT/'scripts/validation_dock.py', *sorted((ROOT/'shell').glob('*.py')),
                ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                ROOT/'Cargo.toml', ROOT/'Cargo.lock', ROOT/'protocols/luma-shell-input-v1.xml',
                ROOT/'dependencies/smithay/source.json', ROOT/'dependencies/winit/source.json',
@@ -51,7 +57,7 @@ def main():
         result['source_sha256'].update(protocols)
         sources.extend(ROOT/name for name in protocols)
         result['client_sha256'] = sha(binary)
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--max-output-size', '3200x2400',
+        command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk', '--with-ime', '--max-output-size', '3200x2400',
                    '--output-dir', str(run)]
         result['session_command'] = command
         process = subprocess.Popen(command, env=dict(os.environ, WAYLAND_DEBUG='client'),
@@ -230,7 +236,13 @@ def main():
                 dock, scale = shell(), state()['outputs'][0]['scale']
                 color = image.getpixel((round((dock['x']+10)*scale), round((dock['y']+44)*scale)))
                 assert all(abs(actual-expected)<=8 for actual, expected in zip(color, (232,237,244))), color
-                return dict(path=name, sha256=sha(run/name), dock_background=color)
+                tile = ui()['buttons']['launcher']
+                x = round((dock['x'] + tile['x'] + tile['width']/2)*scale)
+                y = round((dock['y'] + tile['y'] + tile['height']/2)*scale)
+                size = round(16*scale)
+                pixels = image.crop((x-size, y-size, x+size, y+size)).tobytes()
+                return dict(path=name, sha256=sha(run/name), dock_background=color,
+                            preview=hashlib.sha256(pixels).hexdigest())
 
             fixture=launch_fifo_fixture(control,session,run,ev,desktop_id='org.luma.SwitcherProbe.desktop',
                 name='Switcher Probe',argv=[binary],app_ids=['org.luma.ModalProtocol'],
@@ -251,14 +263,24 @@ def main():
             assert len(initial['entries'])>=3 and not initial['keyboard']
             order = [e['id'] for e in initial['entries']]
             before = initial['selected']
+            first_icon = capture_dock('preview-first.png')['preview']
             click('next')
             expected = order[(order.index(before)+1)%len(order)]
             wait(lambda: switcher()['selected']==expected, 'forward follows core MRU order')
+            next_icon = capture_dock('preview-next.png')['preview']
+            assert first_icon != next_icon, 'cycling must change the rendered application preview'
             click('previous')
             wait(lambda: switcher()['selected']==before, 'reverse returns to original preview')
             assert active()==origin and client()['keyboard']==-1
             assert json.loads((run/'qt-ime.json').read_text())['focused']
             shot = capture_dock('applications.png')
+            assert shot['preview'] == first_icon, 'reverse must restore the original preview'
+            choose(lambda entry: entry['window'] == origin)
+            wait(synced_ui, 'Shell shows the original Notes application')
+            notes_icon = capture_dock('preview-notes.png')
+            assert notes_icon['preview'] not in (first_icon, next_icon)
+            assert active() == origin
+            record('cycling replaces the application icon and reverse restores it', notes=notes_icon)
             cancel()
             assert active()==origin and json.loads((run/'qt-ime.json').read_text())['focused']
             record('mouse start, forward, reverse and cancel keep actual Notes keyboard focus', order=order, screenshot=shot)
@@ -336,7 +358,7 @@ def main():
                 response = control.request('configure_output', width=640, height=480, scale=scale)
                 assert response['status']=='accepted', response
                 wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'], 'scaled output applied')
-                wait(lambda: shell()['buffer']['width']==round(520*scale) and shell()['buffer']['height']==round(state().get('dock_bottom_thickness', 88)*scale), 'native scaled Dock buffer')
+                wait(lambda: shell()['buffer']['width']==round(bottom_dock_width(state(), 640)*scale) and shell()['buffer']['height']==round(state().get('dock_bottom_thickness', 88)*scale), 'native scaled Dock buffer')
                 start('applications')
                 choose(lambda entry: entry['application']==application)
                 shot = capture_dock(f'switcher-{scale}x.png')
@@ -348,7 +370,7 @@ def main():
             generation, selected = switcher()['generation'], switcher()['selected']
             response = control.request('configure_output', width=640, height=480, scale=2)
             assert response['status']=='accepted', response
-            wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'] and shell()['buffer']['width']==1040, 'open switcher follows scale')
+            wait(lambda: state()['outputs'][0]['configuration_id']==response['configuration_id'] and shell()['buffer']['width']==2*bottom_dock_width(state(), 640), 'open switcher follows scale')
             assert switcher()['generation']==generation and switcher()['selected']==selected
             cancel()
             record('an open preview follows an output scale change without replacing its round or selection')
@@ -409,6 +431,8 @@ def main():
             result['cleanup'] = result['cleanup_details']['runtime_removed'] and not result['cleanup_details']['remaining_pids']
         result['source_sha256_after'] = {str(path.relative_to(ROOT)): sha(path) for path in sources}
         result['sources_unchanged'] = result['source_sha256']==result['source_sha256_after']
+        if build.exists() and result.get('cleanup'):
+            shutil.rmtree(build)
         result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
         run.mkdir(parents=True, exist_ok=True, mode=0o700)
         (run/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')

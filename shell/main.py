@@ -1126,6 +1126,22 @@ class Desktop(QObject):
         return dict(active=False, generation=0, mode='applications', keyboard=False,
                     selected=None, entries=[], truncated=False)
 
+    @Property('QVariantMap', notify=changed)
+    def switcherIcon(self):
+        preview = self.switcher
+        if not preview['active']:
+            return {}
+        entry = next((e for e in preview['entries'] if e['id'] == preview['selected']), None)
+        if not entry:
+            return {}
+        # Match by application identity even when the preview is a window
+        # whose title changes or matches a different application's name.
+        app = next((row for row in self._applications.rows
+                    if row.get('application_id') == entry['application']), None)
+        if not app:
+            return dict(name=entry['name'])
+        return {key: app[key] for key in ('name', 'artwork', 'has_icon', 'icon_url')}
+
     @Property(str, notify=changed)
     def switcherWorkspace(self):
         preview = self.switcher

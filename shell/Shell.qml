@@ -1982,12 +1982,15 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.iconStrip ? shellWindow.stripCell : shellWindow.dockMetric(54)
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
+                readonly property var previewIcon: shellWindow.switcherState.active && !theme.highContrast
+                    ? desktop.switcherIcon : ({})
+                readonly property bool showPreview: !!previewIcon.name && !hovered && !down && !visualFocus
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
                 padding: 0
                 background: Rectangle {
                     radius: shellWindow.dockMetric(theme.tokens.radius.panel)
-                    color: shellWindow.toolArtworkEnabled ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
+                    color: shellWindow.toolArtworkEnabled || launcherButton.showPreview ? "transparent" : launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent
                 }
                 contentItem: Item {
                     ToolArtwork {
@@ -2016,17 +2019,33 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Item {
-                        anchors.fill: parent
+                    Loader {
+                        active: launcherButton.showPreview
+                        anchors.centerIn: parent
+                        width: Math.min(parent.width, parent.height, shellWindow.dockMetric(48))
+                        height: width
+                        sourceComponent: ApplicationIcon {
+                            info: launcherButton.previewIcon
+                            useArtwork: true
+                            Accessible.ignored: true
+                        }
+                    }
+                    Rectangle {
                         visible: shellWindow.switcherState.active
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: launcherButton.showPreview ? shellWindow.dockMetric(18) : parent.width
+                        height: launcherButton.showPreview ? width : parent.height
+                        radius: width / 2
+                        color: launcherButton.showPreview ? theme.tokens.colors.accent : "transparent"
                         Repeater {
                             model: 2
                             Rectangle {
                                 required property int index
                                 anchors.centerIn: parent
                                 rotation: index ? 45 : -45
-                                width: shellWindow.dockMetric(30)
-                                height: shellWindow.dockMetric(3)
+                                width: shellWindow.dockMetric(launcherButton.showPreview ? 9 : 30)
+                                height: shellWindow.dockMetric(launcherButton.showPreview ? 2 : 3)
                                 radius: height / 2
                                 color: theme.tokens.colors.onAccent
                             }
