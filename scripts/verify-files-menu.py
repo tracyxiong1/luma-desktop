@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from PIL import Image
 import runpy
 import tempfile
 
@@ -91,6 +92,15 @@ def exercise(desk, home):
             desk.send('mousemove', box['x']+80, y-32)
             wait(lambda: menu()['selection'] == index-1, 'pointer selects New Window')
             wait(lambda: painted(index-1), 'New Window highlight follows pointer')
+            # Compare the highlighted Ctrl strokes on two different rows.
+            # A narrow T and a wider N must leave the modifier in one column.
+            def modifier(name, cy):
+                with Image.open(desk.run/name) as frame:
+                    return [dx for dx in range(25, 39)
+                            if any(min(frame.getpixel((right-dx, cy+dy))[:3]) >= 195
+                                   for dy in range(-7, 7))]
+            column = modifier('shortcut-compact.png', y)
+            assert len(column) >= 4 and column == modifier('pointer-new-window.png', y-32), column
             desk.send('key', 'Down')
             wait(lambda: menu()['selection'] == index, 'keyboard retakes selection')
             desk.send('mousemove', box['x']+110, y-32)

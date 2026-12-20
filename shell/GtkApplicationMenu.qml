@@ -515,6 +515,7 @@ Popup {
                         Accessible.ignored: true
                     }
                     MenuShortcutLabel {
+                        alignKey: true
                         color: row.highlighted || !row.enabled ? row.ink : theme.tokens.colors.muted
                         visible: row.shortcut.length > 0
                         Layout.maximumWidth: row.width * 0.45
