@@ -652,6 +652,65 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
     record('a pinyin result uses the original desktop-file ID and command arguments')
 
 
+def exercise_panel_placement(desk, record):
+    run = desk.run
+    # Same label and description, with identifiers that only differ at the end.
+    prefix = 'org.luma.' + 'SharedNamespace.' * 6
+    identities = [prefix + suffix + '.desktop' for suffix in ('Personal', 'Work')]
+    for identity in identities:
+        entry = install_fixture_entry(run/'data', identity, 'Twin Studio',
+                                      [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', identity],
+                                      visible=True, app_ids=[APP_ID])
+        with entry.open('a') as stream:
+            stream.write('Comment=Shared description\n')
+
+    def shell():
+        return helpers.read(run/'shell-state.json')
+
+    def current():
+        return shell()['switcher_ui']['catalog_actions']
+
+    wait(lambda: set(identities) <= {item['desktop_id'] for item in shell()['application_catalog']},
+         'two same-name applications enter the catalog')
+    appearance = run/'config/luma/appearance.json'
+    appearance.parent.mkdir(mode=0o700, exist_ok=True)
+    for side in ('left', 'right'):
+        write_private_json(appearance, dict(version=1, scheme='light', dock_position=side))
+        wait(lambda: desk.state()['dock_position'] == shell()['state']['dock_position'] == side,
+             'both processes apply the side Dock')
+        bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+        desk.click(bar, shell()['top_panel']['search_button'])
+        wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'Search has native focus')
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', 'twin studio')
+        rows = wait(lambda: entries if (entries := shell()['filtered_catalog'])
+                    and {e['desktop_id'] for e in entries} == set(identities) else None, 'both twins match')
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        dock = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock')
+        left = dock['x'] + dock['width'] + 8 if side == 'left' else 0
+        right = dock['x'] - 8 if side == 'right' else bar['width']
+        assert left <= popup['x'] < popup['x'] + popup['width'] <= right
+        assert abs(2*popup['x'] + popup['width'] - left - right) <= 1, (side, popup, dock)
+        for row in rows:
+            desk.send('key', 'Down')
+            selected = wait(lambda: ui if (ui := current())['result_focused'] and ui['result_desktop_id'] == row['desktop_id']
+                            and ui['result_title']['shows_identifier'] and ui['result_popup_geometry'] else None,
+                            'the selected twin displays its own identifier')
+        capture(desk.session['display'], desk.session['xauthority'], run/f'search-{side}.png', desk.session['host_window'])
+        record(f'{side} Dock leaves Search centered and both identifiers visible {popup}')
+        if side == 'left':
+            desk.send('key', 'Escape')
+            wait(lambda: not shell()['catalog_popup_visible'], 'dismiss the left-side search')
+    target = selected['result_popup_geometry']
+    desk.send('mousemove', *(round(popup[k]+target[k]+target[size]/2)
+                             for k, size in (('x', 'width'), ('y', 'height'))), 'click', 1)
+    window = wait(lambda: desk.window(APP_ID), 'second twin opens a real application')
+    launch, = helpers.read(run/'application-service-state.json')['launches']
+    assert launch['desktop_id'] == rows[1]['desktop_id'] and launch['pid'] == window['pid']
+    probe = run/'applications'/launch['instance']/'probe.json'
+    wait(lambda: helpers.read(probe)['argv'] == [launch['desktop_id']], 'selected twin receives its own arguments')
+    record('the second result starts only the matching process')
+
+
 def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False, right_dock=False):
     run = desk.run
     output_count = 2 if dual_output else 1
@@ -1093,6 +1152,7 @@ def main():
     parser.add_argument('--dark', action='store_true', help='test dark desktop menus')
     parser.add_argument('--contrast', action='store_true', help='test high-contrast desktop menus')
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--panel-placement', action='store_true', help='check same-name apps beside both side Docks')
     modes.add_argument('--menu-bar', action='store_true', help='launch via menu bar Search then reopen via Dock')
     modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
     modes.add_argument('--live-resize', action='store_true')
@@ -1102,6 +1162,8 @@ def main():
     args = parser.parse_args()
     if (args.dark or args.contrast) and (not args.menu_bar or args.installed_bundle):
         parser.error('--dark or --contrast requires a worktree --menu-bar run')
+    if args.panel_placement and args.installed_bundle:
+        parser.error('--panel-placement checks worktree search diagnostics')
     if args.right_dock and not args.compact:
         parser.error('--right-dock requires --compact')
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -1116,7 +1178,7 @@ def main():
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
     live_resize = args.live_resize or args.short_output
     result = dict(passed=False, checks=[], source_sha256=hashes, high_contrast=args.contrast, dark=args.dark,
-                  layout='menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
+                  layout='panel-placement' if args.panel_placement else 'menu-bar' if args.menu_bar else 'short-output' if args.short_output else 'live-resize' if args.live_resize
                   else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST', right_dock=args.right_dock)
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -1147,7 +1209,9 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
-                    if args.compact or live_resize:
+                    if args.panel_placement:
+                        exercise_panel_placement(desk, record)
+                    elif args.compact or live_resize:
                         exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output, right_dock=args.right_dock)
                     else:

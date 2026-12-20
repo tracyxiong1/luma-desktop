@@ -2783,7 +2783,7 @@ ApplicationWindow {
                                     }
                                 }
                                 readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction
-                                    ? "" : catalogInfo.comment || appSummary)
+                                    ? "" : catalogInfo.duplicate_name ? catalogInfo.desktop_id : catalogInfo.comment || appSummary)
                                 readonly property string menuShortcut: {
                                     if (!applicationDirectory.systemMenu) return ""
                                     switch (systemAction) {
@@ -2825,6 +2825,7 @@ ApplicationWindow {
                                 readonly property string launchTarget: catalogInfo.desktop_id
                                 function titleSnapshot() {
                                     return {lines: resultTitle.lineCount, truncated: resultTitle.truncated, shortcut: menuShortcut,
+                                        shows_identifier: resultDetail.visible && resultDetail.text === launchTarget,
                                         geometry: shellWindow.buttonGeometry(resultTitle, applicationDirectory.opened),
                                         detail: shellWindow.buttonGeometry(resultDetail, applicationDirectory.opened),
                                         action: shellWindow.buttonGeometry(resultAction, applicationDirectory.opened)}
@@ -3031,7 +3032,8 @@ ApplicationWindow {
                                         Layout.row: 1
                                         Layout.column: 1
                                         Layout.fillWidth: true
-                                        elide: Text.ElideRight
+                                        elide: catalogInfo.duplicate_name && text === applicationResult.launchTarget
+                                            ? Text.ElideMiddle : Text.ElideRight
                                         color: !applicationResult.enabled ? theme.tokens.colors.disabled
                                             : catalogInfo.state === "failed" || applicationResult.launchError.length
                                               ? theme.tokens.colors.error : theme.tokens.colors.muted
