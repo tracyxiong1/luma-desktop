@@ -997,6 +997,18 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 def tab_target(index):
                     return next(entry['geometry'] for entry in files()['ui']['tabTargets'] if entry['index'] == index)
 
+                def point_at_tab(index):
+                    def visible_center():
+                        strip = files()['ui']['tabs']
+                        box = tab_target(index)
+                        center = box['x'] + box['width']/2
+                        return box if strip['x'] < center < strip['x'] + strip['width'] else None
+                    if not visible_center():
+                        strip = files()['ui']['tabs']
+                        direction = 4 if tab_target(index)['x'] < strip['x'] else 5
+                        ev('mousemove', *box_point(strip), 'click', direction)
+                    return box_point(wait(visible_center, 'wheel exposes the target tab without selecting it'))
+
                 def focus_tab(index):
                     wait(lambda: tab_target(index)['focused'], f'keyboard focus returns to tab {index + 1}')
 
@@ -1025,7 +1037,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 
                 choose('note.txt', False)
                 before = expect_tabs(folders, folders[3])
-                ev('mousemove', *box_point(tab_target(2)), 'click', 2)
+                ev('mousemove', *point_at_tab(2), 'click', 2)
                 after = expect_tabs([folders[0], folders[1], folders[3]], folders[3])
                 assert [tab['id'] for tab in after['tabs']] == [before['tabs'][i]['id'] for i in (0, 1, 3)]
                 assert reader_view(after) == reader_view(before)
@@ -1042,8 +1054,12 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 record('a middle click closes the targeted background tab, and reopening restores its index, history and filter')
 
                 before = reader_view(expect_tabs(folders, folders[3]))
-                ev('mousemove', *box_point(tab_target(1)), 'click', 3)
+                ev('mousemove', *point_at_tab(1), 'click', 3)
                 menu = context_for(1)
+                ev('mousemove', *box_point(menu['close']))
+                wait(lambda: files()['ui']['tabContext']['close']['focused'], 'hover focuses the named tab command')
+                assert files()['active'] == 3
+                capture(session['display'], session['xauthority'], run/'tab-context.png', session['host_window'])
                 click_box(menu['close'])
                 assert reader_view(expect_tabs([folders[0], folders[2], folders[3]], folders[3])) == before
                 wait(lambda: tab_target(2)['focused'], 'the unchanged active tab receives focus after the menu closes')
@@ -1091,7 +1107,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 expect_tabs(folders, folders[3])
                 record('the last tab disables Close Tabs to the Right and Escape returns focus without changing the strip')
 
-                ev('mousemove', *box_point(tab_target(1)), 'click', 3)
+                ev('mousemove', *point_at_tab(1), 'click', 3)
                 menu = context_for(1)
                 assert menu['rightEnabled'] and files()['path'] == str(folders[3])
                 click_box(menu['right'])

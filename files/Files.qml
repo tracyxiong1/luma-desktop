@@ -396,17 +396,6 @@ ApplicationWindow {
             }
         }
     }
-    component TabContextAction: ContextAction {
-        id: tabAction
-        keyboardMenu: tabContext
-        included: true
-        hoverEnabled: false
-        HoverHandler { id: pointerHover; enabled: tabAction.enabled }
-        background: Rectangle {
-            color: tabAction.highlighted || tabAction.down ? tabAction.palette.highlight
-                : pointerHover.hovered ? tabAction.palette.alternateBase : "transparent"
-        }
-    }
     component FileActionMenu: Menu {
         id: panelMenu
         padding: 6
@@ -457,6 +446,10 @@ ApplicationWindow {
         contentItem: ActionRowLabel { entry: menuRow; hint: menuRow.hint }
         background: ActionRowFill { entry: menuRow }
         hoverEnabled: false
+    }
+    component TabContextAction: FileActionRow {
+        keyboardMenu: tabContext
+        included: true
     }
     component ContentMenuAction: FileActionRow {
         required property Menu owner
@@ -1022,11 +1015,12 @@ ApplicationWindow {
         else if (!root.shortBrowser && index >= 0) tabs.focusTab(index)
         else root.focusFiles()
     }
-    Menu {
+    FileActionMenu {
         id: tabContext
+        onAvailableHeightChanged: Qt.callLater(root.revealMenuItem, tabContext)
         popupType: Popup.Item
         margins: 8
-        width: Math.min(implicitWidth, root.width - 16)
+        width: Math.min(256, root.width - 16)
         height: Math.min(implicitHeight, root.contentItem.height - 16)
         property int target: 0
         property var openedOrder: []
@@ -1068,12 +1062,15 @@ ApplicationWindow {
         TabContextAction {
             id: closeNamedTab
             text: qsTr("Close Tab")
+            // Ctrl+W always acts on the active tab, even when another tab was targeted.
+            hint: tabContext.target === browser.activeTabId ? "Ctrl+W" : ""
             enabled: tabContext.current
             onTriggered: {
                 if (tabContext.current && browser.closeTabById(tabContext.target))
                     tabContext.target = browser.activeTabId
             }
         }
+        MenuSeparator {}
         TabContextAction {
             id: duplicateTabAction
             text: qsTr("Duplicate Tab")
@@ -1102,8 +1099,9 @@ ApplicationWindow {
             onTriggered: if (tabContext.current) fileWindows.moveTabToNewWindow(browser, tabContext.target)
         }
     }
-    Menu {
+    FileActionMenu {
         id: tabMoveTargets
+        onAvailableHeightChanged: Qt.callLater(root.revealMenuItem, tabMoveTargets)
         popupType: Popup.Item
         margins: 8
         width: Math.min(360, root.width - 16)
@@ -1141,7 +1139,7 @@ ApplicationWindow {
             model: tabMoveTargets.destinations
             onObjectAdded: (index, item) => tabMoveTargets.insertItem(index, item)
             onObjectRemoved: (index, item) => tabMoveTargets.removeItem(item)
-            delegate: ContextAction {
+            delegate: FileActionRow {
                 id: moveTarget
                 required property var modelData
                 readonly property string location: modelData.repeated
@@ -1159,7 +1157,7 @@ ApplicationWindow {
                     textFormat: Text.PlainText
                     elide: Text.ElideMiddle
                     color: !moveTarget.enabled ? theme.tokens.colors.disabled
-                        : moveTarget.highlighted ? moveTarget.palette.highlightedText : moveTarget.palette.text
+                        : moveTarget.highlighted || moveTarget.down ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                 }
             }
         }
@@ -5436,7 +5434,9 @@ ApplicationWindow {
                         id: tabTrack
                         visible: chrome.headerTabs && tabButtons.count > 1 && !theme.highContrast
                         anchors.verticalCenter: tabRow.verticalCenter
-                        width: tabRow.width
+                        // Keep both end caps visible while the tabs scroll.
+                        x: tabs.contentX
+                        width: Math.min(tabs.width, tabRow.width)
                         height: tabRow.height - 4
                         radius: height / 2
                         color: theme.scheme === "dark" ? "#40000000" : "#220c1931"
