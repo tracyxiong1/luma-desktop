@@ -2,6 +2,7 @@
 """Exercise first-login Dock pins, actual app launch and persistent removal."""
 import argparse
 import json
+import math
 from pathlib import Path
 import runpy
 import tempfile
@@ -345,6 +346,19 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 wait(crossover, f'continuous Settings and Applications magnification at offset {dx}', 4)
                 if dx == 0:
                     snapshot(desk, base/'between-sections.png')
+            # Sample teeth and gaps at radius 20 in the 64-unit drawing.
+            # The 48px icon scales about its bottom edge at the crossover.
+            for name, zoom in (('desktop', 1), ('between-sections', 1.2)):
+                with Image.open(base/(name+'.png')) as image:
+                    gray = image.convert('L')
+                cx = round((dock['x'] + settings['x'] + settings['width']/2)*scale)
+                cy = round((dock['y'] + dock['height']/2 - 24*(zoom-1))*scale)
+                radius = 15 * zoom * scale
+                ring = [gray.getpixel((int(cx + radius*math.sin(i*math.pi/20)),
+                                       int(cy - radius*math.cos(i*math.pi/20)))) for i in range(40)]
+                separation = min(ring[i] - max(ring[i-1], ring[i+1]) for i in range(0, 40, 2))
+                assert separation >= 55, (name, cx, cy, separation, ring)
+                record(f'{name}: all Settings teeth separate from both gaps by at least {separation} gray levels')
             record('magnification transfers from Settings to Applications across the divider')
             for left, right in zip(tools, tools[1:]):
                 x = (boxes[left]['x'] + boxes[left]['width'] + boxes[right]['x']) / 2

@@ -267,18 +267,33 @@ Item {
                 dot(32,32,26,gradient("#434855","#e7eef8",6,58))
                 dot(32,32,24.5,gradient("#eaf2ff","#737d8b",8,56))
                 dot(32,32,23.5,gradient("#141823","#474e59",8,56))
-                // Light stays above the wheel as each tooth turns.
-                p.save()
-                p.translate(32,32)
-                for(let i=0; i<24; ++i) {
-                    line(0.6,18,0.6,23,"#121621",2.6)
-                    line(0,17,0,22,"#a6afbf",2.3)
-                    line(-0.45,17,-0.45,21.5,"#edf4ff",0.85)
-                    p.rotate(Math.PI/12)
+                // Machine the rim and teeth as one silhouette. A single gradient
+                // keeps the reflection in screen space across the entire wheel.
+                function wheel(offset, finish, edge) {
+                    p.beginPath()
+                    for (let tooth = 0; tooth < 20; ++tooth) {
+                        for (const [angle, radius] of [[-9,18],[-5,18.3],[-3.5,22],
+                                                       [3.5,22],[5,18.3]]) {
+                            const a = (tooth * 18 + angle) * Math.PI / 180
+                            const x = 32 + radius * Math.sin(a)
+                            const y = 32 - radius * Math.cos(a) + offset
+                            if (tooth === 0 && angle === -9) p.moveTo(x,y)
+                            else p.lineTo(x,y)
+                        }
+                    }
+                    p.closePath()
+                    p.fillStyle = finish
+                    p.fill()
+                    p.strokeStyle = edge
+                    p.lineWidth = 0.8
+                    p.stroke()
                 }
-                p.restore()
-                dot(32,33,18.5,"#90060c19")
-                dot(32,32,18,gradient("#ffffff","#8d97a7",14,50))
+                const steel = gradient("#f7fbff","#a2adbd",10,54)
+                steel.addColorStop(0.35,"#c5d0df")
+                steel.addColorStop(0.53,"#f5f9ff")
+                steel.addColorStop(0.76,"#8995a6")
+                wheel(1.25,"#151b27","#151b27")
+                wheel(0,steel,gradient("#ffffff","#cbd4e1",10,54))
                 dot(32,32,15,gradient("#111621","#424956",17,47))
                 p.save()
                 p.translate(32,32)
