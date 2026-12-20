@@ -126,9 +126,11 @@ ApplicationWindow {
             width: historyPair.x + historyPair.width + 2 - x
         }
         HeaderGroup {
-            visible: chrome.unified && !chrome.packed && !theme.highContrast
+            visible: chrome.headerTabs && !chrome.packed && !theme.highContrast
             x: tabToolbar.x + (restoreSlot.visible ? restoreSlot.x : newTab.x) - 3
-            width: tabToolbar.x + windowButton.x + windowButton.width + 3 - x
+            readonly property Item lastCommand: windowButton.visible ? windowButton
+                : tabPicker.visible ? tabPicker : closeTab
+            width: tabToolbar.x + lastCommand.x + lastCommand.width + 3 - x
         }
         HeaderGroup {
             x: tabToolbar.x + (chrome.packed && restoreSlot.visible ? restoreSlot.x : inlineTaskSlot.x) - 3
@@ -143,6 +145,9 @@ ApplicationWindow {
         sidebarSize: unified && sidebar.parent === sidebarSlot
             ? Qt.size(sidebarSlot.width, sidebar.height) : Qt.size(0, 0)
         readonly property bool unified: taskToolbar.inlineActions
+        // Reserve the traffic lights, 150px of tabs, a 96px drag target
+        // and the full group of tab commands before lifting the strip.
+        readonly property bool headerTabs: !root.shortBrowser && root.width >= 560
         // The controls keep their positions when the sidebar gives the list its width.
         readonly property int leadingWidth: 170
         property bool sidebarHidden: false
@@ -186,9 +191,10 @@ ApplicationWindow {
             hintText: text + " (Ctrl+Alt+S)"
             onClicked: toggleSidebar.trigger()
         }
-        displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
-        Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
-        Binding on dragEnd { when: chrome.unified; value: tabToolbar.x + titleSpace.x + titleSpace.width }
+        displayCaption: headerTabs ? "" : browser.tabs[browser.activeTab]?.home
+            ? qsTr("Home") : browser.tabs[browser.activeTab]?.title || root.title
+        Binding on dragStart { when: chrome.headerTabs; value: tabToolbar.x + titleSpace.x }
+        Binding on dragEnd { when: chrome.headerTabs; value: tabToolbar.x + titleSpace.x + titleSpace.width }
         targetWindow: root
         appearance: theme
         height: root.shortBrowser ? 28 : implicitHeight
@@ -5075,7 +5081,7 @@ ApplicationWindow {
                     id: nameFilterButton
                     // Keep the tab strip in the keyboard path when it moves into the header.
                     Keys.onTabPressed: event => {
-                        event.accepted = chrome.unified && tabs.keyboardIndex >= 0
+                        event.accepted = chrome.headerTabs && tabs.keyboardIndex >= 0
                         if (event.accepted) tabs.focusTab(tabs.keyboardIndex)
                     }
                     enabled: root.canChangeView
@@ -5097,18 +5103,18 @@ ApplicationWindow {
         Rectangle {
             Layout.fillWidth: true
             id: tabStrip
-            visible: !root.shortBrowser && !chrome.unified
+            visible: !root.shortBrowser && !chrome.headerTabs
             implicitHeight: root.compactHeight ? 32 : 40
             color: theme.tokens.colors.panel
             RowLayout {
                 id: tabToolbar
                 spacing: chrome.packed ? 2 : 5
-                parent: chrome.unified ? chrome : tabStrip
+                parent: chrome.headerTabs ? chrome : tabStrip
                 anchors.fill: parent
-                anchors.topMargin: chrome.unified ? 4 : 0
+                anchors.topMargin: chrome.headerTabs ? 4 : 0
                 anchors.bottomMargin: anchors.topMargin
                 anchors.leftMargin: chrome.splitNavigation ? historyPair.x + historyPair.width + 6
-                    : chrome.unified ? chrome.leadingWidth + 8 : 8
+                    : chrome.unified ? chrome.leadingWidth + 8 : chrome.headerTabs ? 88 : 8
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
@@ -5116,10 +5122,10 @@ ApplicationWindow {
                     // not depend on their combined contentWidth.
                     readonly property int desiredWidth: chrome.packed ? Math.max(150, Math.min(220, tabButtons.itemAt(0)?.implicitWidth ?? 150))
                         : tabButtons.count > 1 ? Math.floor(root.width * 0.4) : 220
-                    Layout.preferredWidth: chrome.unified ? desiredWidth : -1
-                    Layout.minimumWidth: chrome.unified ? 150 : 0
+                    Layout.preferredWidth: chrome.headerTabs ? desiredWidth : -1
+                    Layout.minimumWidth: chrome.headerTabs ? 150 : 0
                     // Let the tab viewport shrink before pushing commands offscreen.
-                    Layout.maximumWidth: chrome.unified ? desiredWidth : Infinity
+                    Layout.maximumWidth: chrome.headerTabs ? desiredWidth : Infinity
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: tabRow.implicitWidth
@@ -5286,7 +5292,7 @@ ApplicationWindow {
                     }
                     Rectangle {
                         id: tabTrack
-                        visible: chrome.unified && tabButtons.count > 1 && !theme.highContrast
+                        visible: chrome.headerTabs && tabButtons.count > 1 && !theme.highContrast
                         anchors.verticalCenter: tabRow.verticalCenter
                         width: tabRow.width
                         height: tabRow.height - 4
@@ -5308,7 +5314,7 @@ ApplicationWindow {
                                 property bool selectionEventsReady: false
                                 readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
-                                readonly property bool grouped: chrome.unified && tabButtons.count > 1
+                                readonly property bool grouped: chrome.headerTabs && tabButtons.count > 1
                                 readonly property bool accented: grouped && selected && theme.highContrast
                                 readonly property color tabInk: accented ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 readonly property alias closeControl: tabClose
@@ -5316,7 +5322,7 @@ ApplicationWindow {
                                     ? Math.min(tabs.width, 220, Math.max(112,
                                         Math.floor((tabs.width + tabRow.spacing) / tabButtons.count) - tabRow.spacing))
                                     : Math.min(tabs.width, 220, Math.max(100, implicitWidth))
-                                height: root.compactHeight ? 28 : 36
+                                height: root.compactHeight && !chrome.headerTabs ? 28 : 36
                                 text: tabEntry.title
                                 checked: selected
                                 background: Rectangle {
@@ -5337,7 +5343,7 @@ ApplicationWindow {
                                         : tabTrack.visible && !tabButton.visualFocus
                                         ? (!tabButton.selected && tabHover.hovered
                                             ? (theme.scheme === "dark" ? "#12ffffff" : "#30ffffff") : "transparent")
-                                        : chrome.unified && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
+                                        : chrome.headerTabs && tabButtons.count === 1 && !tabButton.hovered ? "transparent"
                                         : tabButton.selected ? theme.tokens.colors.surface
                                         : tabButton.hovered ? theme.tokens.colors.sidebar : "transparent"
                                     border.width: tabButton.visualFocus ? 2 : theme.highContrast ? 1 : 0
@@ -5359,7 +5365,7 @@ ApplicationWindow {
                                 onClicked: tabs.activateTab(index)
                                 onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
                                 Keys.onBacktabPressed: event => {
-                                    event.accepted = chrome.unified
+                                    event.accepted = chrome.headerTabs
                                     if (event.accepted) nameFilterButton.forceActiveFocus(Qt.BacktabFocusReason)
                                 }
                                 Keys.onLeftPressed: event => {
@@ -5386,7 +5392,7 @@ ApplicationWindow {
                                 Keys.onReturnPressed: tabs.activateTab(index)
                                 Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
-                                    readonly property bool folderTitle: chrome.unified && tabButtons.count === 1
+                                    readonly property bool folderTitle: chrome.headerTabs && tabButtons.count === 1
                                     // Reserve both sides even when the pointer leaves so titles stay centred.
                                     leftPadding: folderTitle ? 26 : tabButton.grouped ? 18 : 0
                                     rightPadding: tabButton.grouped ? 18 : 0
@@ -5403,7 +5409,7 @@ ApplicationWindow {
                                     }
                                     text: tabEntry.home
                                         ? qsTr("Home") : tabButton.text
-                                    font.weight: chrome.unified && tabButton.selected ? Font.DemiBold : Font.Normal
+                                    font.weight: chrome.headerTabs && tabButton.selected ? Font.DemiBold : Font.Normal
                                     font.pixelSize: folderTitle ? 15 : tabButton.font.pixelSize
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
@@ -5496,7 +5502,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: titleSpace
-                    visible: chrome.unified
+                    visible: chrome.headerTabs
                     Layout.fillWidth: true
                     Layout.minimumWidth: 96
                 }
@@ -7714,7 +7720,7 @@ ApplicationWindow {
                 }
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
-            folderTitleIcon: chrome.unified && tabButtons.count === 1,
+            folderTitleIcon: chrome.headerTabs && tabButtons.count === 1,
             singleToolbar: chrome.packed, locationButton: locationButton.visible ? box(locationButton) : ({}),
             addressLabel: address.abbreviate ? browser.locationLabel : address.text,
             addressPending: browser.addressPending, addressError: browser.addressError,
