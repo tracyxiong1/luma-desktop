@@ -1117,7 +1117,8 @@ ApplicationWindow {
             sourceComponent: NotificationBadge {
                 controller: notifications
                 sourceLabel: appImage.label
-                size: Math.round(Math.min(appImage.width, appImage.height) * 0.94)
+                applicationTile: appImage.useArtwork
+                size: Math.round(Math.min(appImage.width, appImage.height) * (raised ? 1 : 0.94))
                 width: size
                 height: size
             }

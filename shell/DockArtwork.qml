@@ -4,7 +4,8 @@ import QtQuick
 Item {
     id: artwork
     required property string glyph
-    readonly property bool supported: ["launcher", "apps", "windows", "desktops", "top-menus",
+    property color monogramColor: "transparent"
+    readonly property bool supported: ["monogram", "launcher", "apps", "windows", "desktops", "top-menus",
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
     visible: supported
     Accessible.ignored: true
@@ -19,6 +20,8 @@ Item {
         height: width
         scale: artwork.width / (64 * rasterScale)
         readonly property string glyph: artwork.glyph
+        readonly property color monogramColor: artwork.monogramColor
+        onMonogramColorChanged: requestPaint()
         onGlyphChanged: requestPaint()
         onPaint: {
             const p = getContext("2d")
@@ -95,6 +98,10 @@ Item {
                 p.restore()
             }
             switch (glyph) {
+            case "monogram":
+                // Keep the central lettering on a saturated field under the shared rim light.
+                tile(monogramColor.toString(), Qt.darker(monogramColor, 1.18).toString())
+                break
             case "launcher":
                 tile("#ffffff", "#d3ddec")
                 const colors = ["#ff6555", "#fca80a", "#53c947", "#32c8fa", "#2681fb", "#6c61eb",

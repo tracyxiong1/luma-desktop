@@ -409,6 +409,21 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
             area = sum(n for n, (r, g, b) in tile.convert('RGB').getcolors(tile.width*tile.height)
                        if b > r+25 and (g-r)*direction > 18)
             assert area >= 140*scale*scale, (identity, area)
+            # Sample matching pixels above and below the lettering, excluding
+            # the neutral surface and the white or black text.
+            rgb = tile.convert('RGB')
+            rows = []
+            for y in range(rgb.height):
+                colors = [r+g+b for x in range(rgb.width)
+                          for r, g, b in [rgb.getpixel((x, y))]
+                          if b > r+25 and (g-r)*direction > 18]
+                if len(colors) >= 10*scale:
+                    rows.append(sum(colors)/len(colors))
+            # The activation target is taller than the artwork.
+            assert len(rows) >= 12*scale, (identity, len(rows))
+            edge = len(rows)//6
+            assert rows[edge] > rows[-edge-1] + 45, (identity, rows)
+        record('monogram highlights fade into darker lower edges')
         record('two iconless entries use distinct colored initials')
         record('all four compact side tools show their full names on the matching row')
 

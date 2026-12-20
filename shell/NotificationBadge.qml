@@ -7,6 +7,8 @@ Rectangle {
     required property int size
     property bool critical: false
     property bool dockFiles: false
+    property bool applicationTile: false
+    readonly property bool raised: applicationTile && !theme.highContrast
     readonly property var mark: controller.applicationBadge(sourceLabel)
     readonly property bool dark: theme.scheme === "dark"
     readonly property color base: {
@@ -21,14 +23,20 @@ Rectangle {
     implicitHeight: size
     radius: Math.round(size * 0.29)
     Accessible.ignored: true
-    gradient: Gradient {
+    color: "transparent"
+    gradient: raised ? null : badgeGradient
+    Gradient {
+        id: badgeGradient
         GradientStop { position: 0; color: theme.highContrast ? badge.base : Qt.lighter(badge.base, 1.12) }
         GradientStop { position: 1; color: badge.base }
     }
     Loader {
         anchors.fill: parent
-        active: badge.dockFiles
-        sourceComponent: DockArtwork { glyph: "Files" }
+        active: badge.dockFiles || badge.raised
+        sourceComponent: DockArtwork {
+            glyph: badge.dockFiles ? "Files" : "monogram"
+            monogramColor: badge.base
+        }
     }
     Text {
         visible: !badge.dockFiles
