@@ -25,6 +25,7 @@ SETTINGS, LEFT, RIGHT = (menu[name] for name in ('SETTINGS', 'LEFT', 'RIGHT'))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--release', action='store_true')
     args = parser.parse_args()
     directory = ROOT/'.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
@@ -51,7 +52,7 @@ def main():
     contrast_panel = tuple(bytes.fromhex(tokens['highContrastColors']['light']['panel'][1:]))
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in reference]
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, release=args.release, remote_input=args.remote_input, checks=[],
                   source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in inputs})
 
     def record(name, **values):
@@ -93,15 +94,32 @@ def main():
             temporary.replace(target)
             wait(lambda: shot('wallpaper').getpixel((2, height//2)) == left, 'live wallpaper reaches the output')
 
+        def launcher_target():
+            # Closing Settings removes its running icon, shifting the Dock.
+            positions = []
+            def target():
+                dock = panel('dock')
+                button = shell().get('switcher_ui', {}).get('buttons', {}).get('launcher')
+                if not dock or not button or not dock['visible']:
+                    positions.clear()
+                    return None
+                positions.append((dock['x'], dock['y'], dock['width'], button))
+                return (dock, button) if positions[-6:] == [positions[-1]] * 6 else None
+            return wait(target, 'actual launcher button settles')
+
         def launcher():
-            button = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
-                          'actual launcher button')
-            dock = wait(lambda: panel('dock'), 'mapped Dock')
+            dock, button = launcher_target()
             desk.click(dock, button)
             wait(lambda: shell().get('catalog_popup_visible') and
                  shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
                  'real launcher popup owns focus')
-            return rect()
+            # Dock magnification can reposition the popup after keyboard
+            # focus arrives. Sample corners only at the settled native bounds.
+            recent = []
+            def settled():
+                recent.append(rect())
+                return recent[-1] if recent[-6:] == [recent[-1]] * 6 else None
+            return wait(settled, 'launcher anchor settles after opening')
 
         def desktop_menu(button, model):
             top = wait(lambda: panel('menu_bar'), 'mapped menu bar')
@@ -144,6 +162,7 @@ def main():
             return a < l < r < b and b-a >= 28
 
         def configure(*controls):
+            launcher_target()
             desk.open_app('System Settings', SETTINGS)
             desk.control_click('display-settings.json', SETTINGS, 'appearance')
             def ready():
@@ -173,6 +192,12 @@ def main():
         wallpaper(x+width//2)
         colors = samples('launcher-blurred', bounds, lambda colors: gradient(colors) and corners(colors))
         image = shot('three-materials')
+        # A straight edge should fade continuously through the glass. Five
+        # aligned sample columns used to leave a conspicuous central step.
+        ramp = [image.getpixel((x+width//2+dx, y+7))[0] for dx in range(-14, 15)]
+        peak = max(abs(a-b) for a, b in zip(ramp, ramp[1:]))
+        assert ramp[-1] - ramp[0] >= 28 and peak <= 5, ramp
+        record('popup softens a vertical edge without visible bands', red=ramp, peak=peak)
         dock = panel('dock')
         # Sample the empty top rim of the Dock and the center of the menu bar.
         # Both must retain the hue of the underlying split wallpaper.
@@ -263,7 +288,8 @@ def main():
         record('disabling popup material preserves the separate Dock and menu bar settings')
 
     try:
-        with helpers.launch(run, home, profile, remote=args.remote_input, demo=False) as (_, session):
+        extra = ('--profile', 'release') if args.release else ()
+        with helpers.launch(run, home, profile, remote=args.remote_input, demo=False, extra_args=extra) as (_, session):
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None

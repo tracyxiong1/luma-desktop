@@ -23,6 +23,7 @@ uniform vec2 texture_size;
 uniform vec4 shape;
 uniform float corner_radius;
 uniform float menu_bar;
+uniform float popup;
 uniform float dock_scale;
 varying vec2 v_coords;
 
@@ -65,11 +66,18 @@ void main() {
     vec3 color = vec3(0.0);
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
-            vec2 offset = vec2(float(x), float(y)) * sample_step;
-            color += texture2D(tex, uv + offset).rgb * weight(x) * weight(y);
+            vec2 tap = vec2(float(x), float(y));
+            float w = weight(x) * weight(y);
+            if (popup > 0.5) {
+                // Rotate the lattice so each axis has 25 distinct offsets.
+                // The extremes remain +/-2 steps inside the existing sample pad.
+                tap = mat2(5.0, -1.0, 1.0, 5.0) * tap / 6.0;
+                w = (4.0 - abs(float(x))) * (4.0 - abs(float(y)));
+            }
+            color += texture2D(tex, uv + tap * sample_step).rgb * w;
         }
     }
-    color /= 256.0;
+    color /= popup > 0.5 ? 196.0 : 256.0;
     if (dock_scale > 0.0) {
         // Restore chroma lost to blur and the translucent shell tint.
         float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
