@@ -1929,67 +1929,83 @@ Popup {
         }
         ControlGroup {
             GridLayout {
-                id: audioHeading
-                readonly property bool compact: controlPage.tiles && !controls.sound.available
-                columns: compact ? 2 : 3
-                columnSpacing: compact ? 7 : 5
-                rowSpacing: compact ? 1 : theme.tokens.space.xs
+                columns: 3
                 Layout.fillWidth: true
-                StatusSymbol { kind: "sound"; alongside: audioHeading.compact; activeStatus: controls.sound.available }
-                Label {
-                    text: qsTr("Sound output")
-                    color: theme.tokens.colors.text
-                    font.bold: true
-                    Accessible.role: Accessible.Heading
+                columnSpacing: 8
+                rowSpacing: 6
+                // Keep the slider controls first in the keyboard focus order.
+                GridLayout {
+                    id: audioHeading
+                    Layout.row: 0
+                    Layout.column: controls.sound.available ? 1 : 0
+                    Layout.columnSpan: 3 - Layout.column - (outputPicker.visible ? 1 : 0)
+                    readonly property bool compact: controlPage.tiles && !controls.sound.available
+                    columns: compact || controls.sound.available ? 2 : 3
+                    columnSpacing: compact ? 7 : 5
+                    rowSpacing: compact ? 1 : theme.tokens.space.xs
+                    Layout.fillWidth: true
+                    StatusSymbol { visible: !controls.sound.available; kind: "sound"; alongside: audioHeading.compact; activeStatus: controls.sound.available }
+                    Label {
+                        text: qsTr("Sound output")
+                        color: theme.tokens.colors.text
+                        font.bold: true
+                        Accessible.role: Accessible.Heading
+                    }
+                    Label {
+                        visible: controls.sound.available
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        readonly property int percent: Math.round(volumeSlider.position * 100)
+                        text: qsTr("%1%").arg(percent)
+                        Accessible.name: qsTr("Output volume %1 percent").arg(percent)
+                        color: theme.tokens.colors.muted
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.columnSpan: audioHeading.columns - (audioHeading.compact ? 1 : 0)
+                        readonly property string details: controls.sound.available ? controls.sound.name : !controls.sound.configured
+                            ? qsTr("Audio service is not configured for this session")
+                            : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
+                        Accessible.name: details
+                        text: audioHeading.compact && !controls.sound.configured ? qsTr("Not configured") : details
+                        textFormat: Text.PlainText
+                        font.pixelSize: audioHeading.compact || controls.sound.available ? theme.tokens.font.small : theme.tokens.font.body
+                        wrapMode: Text.WordWrap
+                        color: theme.tokens.colors.muted
+                    }
                 }
-                Label {
+                RowLayout {
+                    Layout.row: 1
+                    Layout.column: 0
+                    Layout.columnSpan: 3
                     visible: controls.sound.available
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignRight
-                    readonly property int percent: Math.round(volumeSlider.position * 100)
-                    text: qsTr("%1%").arg(percent)
-                    Accessible.name: qsTr("Output volume %1 percent").arg(percent)
-                    color: theme.tokens.colors.muted
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.columnSpan: audioHeading.compact ? 1 : 3
-                    readonly property string details: controls.sound.available ? controls.sound.name : !controls.sound.configured
-                        ? qsTr("Audio service is not configured for this session")
-                        : controls.sound.error === "unavailable" ? qsTr("Audio service unavailable") : qsTr("No audio output")
-                    Accessible.name: details
-                    text: audioHeading.compact && !controls.sound.configured ? qsTr("Not configured") : details
-                    textFormat: Text.PlainText
-                    font.pixelSize: audioHeading.compact ? theme.tokens.font.small : theme.tokens.font.body
-                    wrapMode: Text.WordWrap
-                    color: theme.tokens.colors.muted
-                }
-            }
-            RowLayout {
-                visible: controls.sound.available
-                Layout.fillWidth: true
-                SoundButton {
-                    text: "−"
-                    Layout.preferredWidth: 28
-                    Layout.preferredHeight: 28
-                    operation: "down"
-                    Accessible.name: qsTr("Decrease volume")
-                    enabled: controls.sound.volume > 0
-                }
-                AudioSlider { id: volumeSlider }
-                SoundButton {
-                    text: "+"
-                    Layout.preferredWidth: 28
-                    Layout.preferredHeight: 28
-                    operation: "up"
-                    Accessible.name: qsTr("Increase volume")
-                    enabled: controls.sound.volume < 100
+                    SoundButton {
+                        text: "−"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        operation: "down"
+                        Accessible.name: qsTr("Decrease volume")
+                        enabled: controls.sound.volume > 0
+                    }
+                    AudioSlider { id: volumeSlider }
+                    SoundButton {
+                        text: "+"
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        operation: "up"
+                        Accessible.name: qsTr("Increase volume")
+                        enabled: controls.sound.volume < 100
+                    }
                 }
                 SoundButton {
                     text: controls.sound.muted ? qsTr("Unmute") : qsTr("Mute")
                     operation: "mute"
-                    Layout.preferredWidth: 28
-                    Layout.preferredHeight: 28
+                    visible: controls.sound.available
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
                     padding: 0
                     Accessible.name: text
                     // A shared tooltip can retain its initial action after a toggle.
@@ -2006,21 +2022,28 @@ Popup {
                         ink: controls.sound.muted ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                     }
                 }
-            }
-            SoundButton {
-                Layout.fillWidth: true
-                visible: controls.sound.count > 0
-                text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
-                operation: "devices"
-                Label {
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    text: "›"
-                    rotation: controls.devicesExpanded ? -90 : 90
-                    font.pixelSize: theme.tokens.font.heading
-                    color: theme.tokens.colors.muted
-                    Accessible.ignored: true
+                SoundButton {
+                    id: outputPicker
+                    Layout.row: 0
+                    Layout.column: 2
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                    visible: controls.sound.count > 0
+                    padding: 0
+                    text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
+                    Accessible.name: text
+                    operation: "devices"
+                    ToolTip.visible: hovered && !down
+                    ToolTip.delay: 500
+                    ToolTip.text: text
+                    contentItem: Item {
+                        PanelSymbol {
+                            anchors.centerIn: parent
+                            glyph: "disclosure"
+                            rotation: controls.devicesExpanded ? -90 : 90
+                            ink: theme.tokens.colors.text
+                        }
+                    }
                 }
             }
             Flickable {

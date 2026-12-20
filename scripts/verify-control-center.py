@@ -78,7 +78,7 @@ class PulseFixture:
         return json.loads(self.call('info'))['default_sink_name']
 
 
-def exercise(desk, a11y, audio, record, configured):
+def exercise(desk, a11y, audio, record, configured, check_audio_layout=True):
     run, state, send = desk.run, desk.state, desk.send
 
     def panel():
@@ -139,10 +139,17 @@ def exercise(desk, a11y, audio, record, configured):
         record('a session with no audio device configured still shows real display state')
         return
 
-    a11y.node('Luma_Speakers', 'label')
+    device = a11y.node('Luma_Speakers', 'label')['rect']
     readout = volume(40)['rect']
     track = a11y.node('Output volume', 'slider')['rect']
     assert readout[1]+readout[3] <= track[1] and track[2] >= 200, (readout, track)
+    if check_audio_layout:
+        mute = a11y.node('Mute', 'push button')['rect']
+        picker = a11y.node('Show output devices', 'push button')['rect']
+        assert mute[0]+mute[2] <= device[0] and readout[0]+readout[2] <= picker[0], (mute, device, readout, picker)
+        assert all(box[1]+box[3] <= track[1] for box in (mute, device, picker)), (mute, device, picker, track)
+        assert track[2] >= 240, track
+        record('mute and output selection flank the device name above the slider', mute=mute, picker=picker)
     record('volume readout sits above the expanded track', readout=readout, track=track)
     send('key', 'Tab')
     focus('Decrease volume')
@@ -890,8 +897,10 @@ def main():
                                 elif args.compact_settings:
                                     exercise_compact_settings(desk, a11y, audio, record, result)
                                 else:
-                                    scenario = exercise_settings if args.settings else exercise
-                                    scenario(desk, a11y, audio, record, configured)
+                                    if args.settings:
+                                        exercise_settings(desk, a11y, audio, record, configured)
+                                    else:
+                                        exercise(desk, a11y, audio, record, configured, check_audio_layout=not bundle)
                                 if args.status_panel:
                                     verify_status_tiles(desk, a11y, record, (args.status_appearance or "").endswith("contrast"))
                                 if args.expect_deferred_services:
