@@ -209,8 +209,17 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
                changed_pixels_box=delta)
         return
 
+    def short_label_visible():
+        # Older bundles exposed labels on wide bottom Docks. An icon-only
+        # strip needs a hint even for a short application name.
+        row = entry(SHORT[0])
+        if 'inline_label' not in row:
+            return position == 'bottom' and width > 320
+        assert row['inline_label'] in ('', SHORT[1])
+        return bool(row['inline_label'])
+
     hover(SHORT[0])
-    if position == 'bottom' and width > 320:
+    if short_label_visible():
         wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
         time.sleep(.7)  # Observe the short label beyond the tooltip's 600 ms delay.
         assert not hint(), hint()
@@ -281,7 +290,7 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     # Keep the pointer over a different app while moving focus by keyboard.
     hover(SHORT[0])
     focus_entry(SHORT[0])
-    if position == 'bottom' and width > 320:
+    if short_label_visible():
         assert not hint(), hint()
     else:
         sample_logical(keyboard_hint(SHORT[1]))

@@ -240,22 +240,34 @@ def main():
         if not args.installed_bundle:
             # The white running mark must remain distinct from the glass,
             # even over white wallpaper, without darkening the entire Dock.
-            def running_mark(value):
+            def status_mark(value, kind='running', focused=False):
                 solid = (value,) * 3
                 menu['wallpaper'](target, solid, solid)
                 def painted():
                     row = next((b for b in helpers.read(run/'shell-state.json')['switcher_ui']['dock_buttons']
                                 if b['desktop_id'] == 'org.luma.Notes.desktop'), None)
-                    if not row or row['status_mark']['kind'] != 'running':
+                    if not row or row['status_mark']['kind'] != kind:
                         return None
                     box = row['status_mark']['geometry']
                     x, y, width, height = dock_rect()
-                    image = shot(f'running-{value}')
+                    image = shot(f'{kind}-{value}' + ('-focused' if focused else ''))
                     if image.getpixel((x+3, y+3)) != solid:
                         return None
                     cx = round(x + box['x'] + box['width']/2)
                     cy = int(y + box['y'] + box['height']/2)
                     line = [image.getpixel((cx+i, cy))[0] for i in range(-6, 6)]
+                    if kind == 'minimized':
+                        # White paper needs the dark rim to separate the line
+                        # from the background. A font arrow cannot fill the span.
+                        if min(line[3:9]) < 240 or min(line[:3]) >= 145 or min(line[9:]) >= 145:
+                            return None
+                        if focused:
+                            # The dark lower rim must separate the white mark
+                            # from the white inner stroke of the focus ring.
+                            below = [image.getpixel((cx, cy+i))[0] for i in range(1, 5)]
+                            if not (min(below[:2]) < 145 and max(below[2:]) > 235):
+                                return None
+                        return line, []
                     if (line[0] > 205 if value else line[0] < 100):
                         # At 1x the unpinned strip separates Settings from
                         # Switcher and the last tool from Trash.
@@ -263,17 +275,31 @@ def main():
                         edges = [[image.getpixel((center+offset+i, y+height//2))[0]
                                   for i in range(-3, 3)] for offset in (-62, 190)]
                         return line, edges
-                line, edges = wait(painted, 'running indicator over wallpaper '+str(value))
+                line, edges = wait(painted, kind+' indicator over wallpaper '+str(value))
                 assert min(line[5:7]) >= 240 and max(min(line[:5]), min(line[7:])) < 145, line
                 for edge in edges:
                     contrast = edge[0]-min(edge) if value else max(edge)-edge[0]
                     assert contrast >= 40, (value, edge)
-                record('both glass dividers remain visible on '+str(value), edges=edges)
+                if edges:
+                    record('both glass dividers remain visible on '+str(value), edges=edges)
                 return line
 
-            bright = running_mark(255)
-            dim = running_mark(0)
+            bright = status_mark(255)
+            dim = status_mark(0)
             record('running dot keeps a white center and dark edges over white and black', bright=bright, dim=dim)
+            original = note()['id']
+            activate_window_menu(desk.control, run, original, desk.send, operation='minimize')
+            wait(lambda: desk.state()['dock_keyboard']['active'], 'minimize returns keyboard focus to the Dock')
+            status_mark(0, 'minimized', focused=True)
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock focus ring retires')
+            dim_line = status_mark(0, 'minimized')
+            bright_line = status_mark(255, 'minimized')
+            activate_window_menu(desk.control, run, original, desk.send)
+            assert note()['id'] == original and not note()['minimized']
+            activate_window_menu(desk.control, run, settings['id'], desk.send)
+            record('grouped Notes changes to a line on both backgrounds and restores the same window',
+                   dim=dim_line, bright=bright_line)
             menu['wallpaper'](target, RIGHT, LEFT)
             points('restored-gradient', lambda p: gradient(p, True) and p[4:] == [RIGHT, LEFT])
         click('contrast_control')

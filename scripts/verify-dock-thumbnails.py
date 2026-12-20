@@ -376,7 +376,14 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                 row = preview(second)
                 return (hint.get('text') == second['title'] and not hint['truncated']
                         and row and row['viewport'][3] >= 32)
-            wait(named_preview, 'large bottom preview has the full focused title')
+            try:
+                wait(named_preview, 'large bottom preview has the full focused title')
+            except AssertionError:
+                capture(desk.session['display'], desk.session['xauthority'], run/'strip-title-failure.png',
+                        desk.session['host_window'])
+                (run/'strip-title-failure.json').write_text(json.dumps(dict(
+                    preview=preview(second), ui=ui(), title=second['title'])))
+                raise
         frame = pixels_in_strip(second, 1, 'the second minimized window supplies its own colored pixels')
         record('the second minimized card paints the same original client', **frame)
         focus(first)

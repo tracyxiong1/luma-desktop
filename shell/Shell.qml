@@ -354,8 +354,20 @@ ApplicationWindow {
                 onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
                 Accessible.ignored: true
             }
+            // Closing a native Dock menu can dismiss its transient tooltip
+            // after keyboard focus has already moved to another entry. The
+            // request can remain true throughout, so no binding edge reopens it.
+            property Item recoveredAnchor: null
+            function ensureKeyboardHint() {
+                const anchor = dockHint.keyboardAnchor
+                if (visible || !dockHint.requested || !anchor || anchor !== dockHint.hintAnchor
+                        || recoveredAnchor === anchor || !shellWindow.visible) return
+                recoveredAnchor = anchor
+                show()
+            }
             onVisibleChanged: {
                 if (visible) desktop.positionPanelToolTip(hintWindow, anchorPosition)
+                else if (dockHint.keyboardAnchor) Qt.callLater(ensureKeyboardHint)
                 Qt.callLater(shellWindow.recordSwitcherUi)
             }
             onAnchorPositionChanged: {
@@ -364,6 +376,10 @@ ApplicationWindow {
             }
             Connections {
                 target: dockHint
+                function onKeyboardAnchorChanged() {
+                    hintWindow.recoveredAnchor = null
+                    if (dockHint.keyboardAnchor) Qt.callLater(hintWindow.ensureKeyboardHint)
+                }
                 function onTextChanged() { if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi) }
                 function onSourceChanged() { if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi) }
             }
@@ -683,6 +699,7 @@ ApplicationWindow {
                     icon_scale: item.icon.scale, icon_size: item.icon.width,
                     icon_bottom: theme.dockMagnification
                         ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
+                    inline_label: item.inlineLabel.visible && !item.inlineLabel.truncated ? item.inlineLabel.text : "",
                     status_mark: {kind: item.statusMark.kind, color: item.statusMark.ink.toString(),
                                   geometry: buttonGeometry(item.statusMark, !switcherState.active)},
                     geometry: buttonGeometry(item, !switcherState.active)})
@@ -3858,6 +3875,7 @@ ApplicationWindow {
                             readonly property bool showTools: theme.highContrast || applicationButton.hovered
                                 || windowChooser.hovered || pinGrip.containsMouse || dockApplications.pinDragActive
                                 || (desktop.dockKeyboard.active && (applicationButton.activeFocus || windowChooser.activeFocus))
+                            property alias inlineLabel: dockLabel
                             property alias statusMark: dockStatus
                             property alias recentSeparator: recentSectionSeparator
                             property alias icon: dockIcon
@@ -4122,7 +4140,9 @@ ApplicationWindow {
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.horizontalCenterOffset: applicationEntry.compactRow && dockStatus.visible
                                             ? (dockIcon.width + dockButtonContent.statusGap) / 2 : 0
-                                        y: applicationEntry.compactRow ? (parent.height - height) / 2 : dockIcon.y + dockIcon.height + 1
+                                        // Keep the indicator clear of the inner keyboard focus stroke.
+                                        y: applicationEntry.compactRow ? (parent.height - height) / 2
+                                            : dockIcon.y + dockIcon.height + (shellWindow.iconStrip ? -1 : 1)
                                         height: Math.max(dockStatus.visible ? dockStatus.height : 0,
                                             dockLabel.visible ? dockLabel.implicitHeight : 0)
                                         spacing: dockButtonContent.statusGap
@@ -4142,7 +4162,7 @@ ApplicationWindow {
                                                 case "starting": return "…"
                                                 case "failed": return "!"
                                                 case "unavailable": return "×"
-                                                case "minimized": return shellWindow.iconStrip && theme.dockSeparateMinimized ? "" : "↙"
+                                                case "minimized": return shellWindow.iconStrip ? "" : "↙"
                                                 case "recent": return "◷"
                                                 default: return ""
                                                 }
@@ -4154,15 +4174,21 @@ ApplicationWindow {
                                                 visible: !dockStatus.glyph.length
                                                 // Local contrast stays readable across both light and dark backdrops.
                                                 readonly property int diameter: shellWindow.dockMetric(shellWindow.dockArtwork ? 4 : 7)
-                                                width: diameter + (dockStatus.onGlass ? 2 : 0)
-                                                height: width
-                                                radius: width / 2
+                                                // A grouped minimized window collapses to a short line.
+                                                // Separate previews already identify the minimized window.
+                                                readonly property bool collapsed: shellWindow.iconStrip
+                                                    && dockStatus.kind === "minimized" && !theme.dockSeparateMinimized
+                                                readonly property int markWidth: collapsed ? shellWindow.dockMetric(10) : diameter
+                                                readonly property int markHeight: collapsed ? shellWindow.dockMetric(3) : diameter
+                                                width: markWidth + (dockStatus.onGlass ? 2 : 0)
+                                                height: markHeight + (dockStatus.onGlass ? 2 : 0)
+                                                radius: height / 2
                                                 color: dockStatus.onGlass ? "#a8101420" : "transparent"
                                                 Rectangle {
                                                     anchors.centerIn: parent
-                                                    width: parent.diameter
-                                                    height: width
-                                                    radius: width / 2
+                                                    width: parent.markWidth
+                                                    height: parent.markHeight
+                                                    radius: height / 2
                                                     color: dockStatus.kind === "running_no_window" ? "transparent" : dockStatus.ink
                                                     border.color: dockStatus.ink
                                                     border.width: 1
