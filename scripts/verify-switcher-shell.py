@@ -499,7 +499,16 @@ def main():
                             return None
                     if image.getpixel((948, 352))[:3] == selection:
                         return image
-                wait(all_icons, 'nine distinct painted tiles with the final selection').save(run/'all-apps.png')
+                frame = wait(all_icons, 'nine distinct painted tiles with the final selection')
+                frame.save(run/'all-apps.png')
+                # These two names share a base colour. Sample the upper reflections
+                # above the letters so different text cannot satisfy the check.
+                def reflection(name):
+                    slot = next(i for i, entry in enumerate(entries) if entry['name'] == name)
+                    x = 640 + (slot-4)*77
+                    return frame.crop((x-18, 368, x-8, 375)).convert('RGB').resize((1, 1)).getpixel((0, 0))
+                blue, violet = reflection('Gallery 0'), reflection('Gallery 2')
+                assert max(abs(a-b) for a, b in zip(blue, violet)) > 30, (blue, violet)
                 assert switcher()['selected'] == entries[-1]['id'] and active() == original
                 ev('key', 'Escape', 'keyup', 'Super_L')
                 wait(lambda: not switcher()['active'] and active() == original, 'cancel returns to original app')

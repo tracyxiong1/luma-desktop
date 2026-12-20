@@ -4,6 +4,7 @@ import QtQuick
 Item {
     id: artwork
     required property string glyph
+    property int monogramVariant: 0
     property color monogramColor: "transparent"
     readonly property bool supported: ["monogram", "launcher", "apps", "windows", "desktops", "top-menus",
         "Files", "Notes", "Settings", "Terminal", "trash", "full"].includes(glyph)
@@ -26,6 +27,8 @@ Item {
         scale: artwork.width / (64 * rasterScale)
         readonly property string glyph: artwork.glyph
         readonly property color monogramColor: artwork.monogramColor
+        readonly property int variant: artwork.monogramVariant
+        onVariantChanged: requestPaint()
         onMonogramColorChanged: requestPaint()
         onGlyphChanged: requestPaint()
         onPaint: {
@@ -104,10 +107,40 @@ Item {
                 p.restore()
             }
             switch (glyph) {
-            case "monogram":
-                // Keep the central lettering on a saturated field under the shared rim light.
-                tile(monogramColor.toString(), Qt.darker(monogramColor, 1.18).toString())
+            case "monogram": {
+                // Vary the reflected colour and the fold independently of the
+                // badge palette. Keep a quiet band behind the initials.
+                const hue = monogramColor.hslHue
+                const shift = (variant % 8 - 3.5) * 0.042
+                const light = monogramColor.hslLightness
+                const accent = Qt.hsla((1 + hue + shift) % 1, 0.83, light > 0.6 ? 0.78 : 0.49, 1)
+                tile(monogramColor.toString(), Qt.darker(monogramColor, 1.22).toString())
+                p.save()
+                outline()
+                p.clip()
+                if (variant >= 8) {
+                    p.translate(64, 0)
+                    p.scale(-1, 1)
+                }
+                const bloom = p.createRadialGradient(7, 1, 0, 7, 1, 52)
+                bloom.addColorStop(0, accent.toString())
+                bloom.addColorStop(1, "#00ffffff")
+                p.fillStyle = bloom
+                p.fillRect(0, 0, 64, 64)
+                p.beginPath()
+                p.moveTo(0, 58)
+                p.bezierCurveTo(24, 44, 44, 61, 65, 26)
+                p.lineTo(65, 65)
+                p.lineTo(0, 65)
+                p.closePath()
+                p.fillStyle = gradient("#00112761", accent.toString(), 35, 68)
+                p.fill()
+                p.strokeStyle = "#42ffffff"
+                p.lineWidth = 0.9
+                p.stroke()
+                p.restore()
                 break
+            }
             case "launcher":
                 tile("#ffffff", "#d3ddec")
                 const colors = ["#ff6555", "#fca80a", "#53c947", "#32c8fa", "#2681fb", "#6c61eb",

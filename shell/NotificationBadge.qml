@@ -38,6 +38,7 @@ Rectangle {
         sourceComponent: DockArtwork {
             glyph: badge.dockFiles ? "Files" : "monogram"
             monogramColor: badge.base
+            monogramVariant: badge.mark.tileVariant ?? 0
         }
     }
     Text {
