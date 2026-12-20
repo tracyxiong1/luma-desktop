@@ -97,17 +97,22 @@ Item {
                     "#f93d79", "#875ee5", "#16bfb2"]
                 for (let i=0; i<9; ++i) {
                     const x=12+14*(i%3), y=12+14*Math.floor(i/3)
+                    rect(x,y+1,12,12,3.6,"#33102a52")
                     rect(x,y,12,12,3.6,colors[i])
-                    rect(x+1,y+1,10,5,2.5,gradient("#58ffffff","transparent",y,y+6))
+                    const lens = gradient("#73ffffff","#26002061",y,y+12)
+                    lens.addColorStop(0.42,"#00ffffff")
+                    rect(x,y,12,12,3.6,lens,"#80ffffff",0.6)
                 }
                 break
             case "apps":
                 tile("#6863fa", "#3013b3")
                 for (let i=0; i<3; ++i) {
                     const x=10+10*i, y=24-6*i
-                    rect(x,y+2,24,28,6,"#3008257b")
+                    rect(x-1,y+2,26,29,7,"#3008257b")
+                    rect(x,y+1,24,28,6,"#6608257b")
                     rect(x,y,24,28,6,gradient(["#68edfc","#bc98ff","#fff3ff"][i],
-                        ["#00acff","#7642ff","#ffa0f5"][i],y,y+28),"#aeffffff")
+                        ["#0086ff","#6531f4","#ff76dd"][i],y,y+28),"#aeffffff")
+                    rect(x+1,y+1,22,26,5,gradient("#65ffffff","#00ffffff",y,y+15))
                 }
                 break
             case "windows":
@@ -336,8 +341,22 @@ Item {
             }
             if (glyph !== "trash" && glyph !== "full") {
                 outline()
-                const rim = gradient("#baffffff", "#62ffffff")
-                rim.addColorStop(0.46, "#28ffffff")
+                // Keep the bevel inside the silhouette, including full-bleed artwork.
+                p.save()
+                p.clip()
+                const bevel = gradient("#52ffffff", "#40022152")
+                bevel.addColorStop(0.36, "#00ffffff")
+                bevel.addColorStop(0.72, "#05022152")
+                p.strokeStyle = bevel
+                p.lineWidth = 5
+                p.stroke()
+                p.restore()
+                // Opposing highlights fade along the sides of the glass.
+                const rim = p.createLinearGradient(9, 6, 55, 58)
+                rim.addColorStop(0, "#f0ffffff")
+                rim.addColorStop(0.32, "#68ffffff")
+                rim.addColorStop(0.58, "#18ffffff")
+                rim.addColorStop(1, "#c8ffffff")
                 p.strokeStyle = rim
                 p.lineWidth = 1.2
                 p.stroke()
