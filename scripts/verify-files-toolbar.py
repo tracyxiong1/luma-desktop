@@ -367,6 +367,12 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
     if screenshot:
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'files-toolbar.png',
                 desk.session['host_window'])
+    if not desk.remote and check_hints:
+        copy = next(item['geometry'] for item in view()['compactActions'] if item['name'] == 'copyFiles')
+        window = desk.window(FILES)
+        desk.send('mousemove', round(window['x'] + copy['x'] + copy['width']/2),
+                  round(window['y'] + copy['y'] + copy['height']/2))
+        wait(lambda: focused('copyFiles'), 'hover moves the selection to Copy Files')
     key('End')
     last_command = 'openFolderInTerminal' if 'openFolderInTerminal' in commands else 'trashTask'
     wait(lambda: focused(last_command), 'End reveals the final command')

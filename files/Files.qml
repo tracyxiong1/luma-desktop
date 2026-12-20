@@ -4742,8 +4742,21 @@ ApplicationWindow {
         }
     }
 
+    function commandHint(command) {
+        if (command === newWindowAction) return "Ctrl+N"
+        if (command === newFolderAction) return "Ctrl+Shift+N"
+        if (command === openWithAction) return "Ctrl+O"
+        if (command === propertiesAction) return "Alt+Enter"
+        if (command === cutFilesAction) return "Ctrl+X"
+        if (command === copyFilesAction) return "Ctrl+C"
+        if (command === pasteFilesAction) return "Ctrl+V"
+        if (command === duplicateAction) return "Ctrl+Shift+D"
+        if (command === renameAction) return "F2"
+        if (command === toggleSidebar) return "Ctrl+Alt+S"
+        return ""
+    }
     component FileCommand: Platform.MenuItem {
-        property string hint: ""
+        property string hint: root.commandHint(command)
         property Action command: null
         property string label: command ? command.text : ""
         property bool available: !command || command.enabled
@@ -4772,12 +4785,12 @@ ApplicationWindow {
             onAboutToShow: chrome.presentedMenu = exportedFileMenu
             onAboutToHide: if (chrome.presentedMenu === exportedFileMenu) chrome.presentedMenu = null
             title: qsTr("File")
-            FileCommand { command: newWindowAction; hint: "Ctrl+N" }
+            FileCommand { command: newWindowAction }
             FileCommand { label: qsTr("New Tab"); hint: "Ctrl+T"; available: browser.canAddTab; onTriggered: browser.newTab() }
-            FileCommand { command: newFolderAction; hint: "Ctrl+Shift+N" }
+            FileCommand { command: newFolderAction }
             Platform.MenuSeparator {}
-            FileCommand { command: openWithAction; hint: "Ctrl+O" }
-            FileCommand { command: propertiesAction; hint: "Alt+Enter" }
+            FileCommand { command: openWithAction }
+            FileCommand { command: propertiesAction }
             Platform.MenuSeparator {}
             FileCommand { label: qsTr("Reopen Closed Tab"); hint: "Ctrl+Shift+T"; available: root.canReopenTab; onTriggered: root.reopenTab(false) }
             FileCommand { label: browser.tabs.length > 1 ? qsTr("Close Tab") : qsTr("Close Window"); hint: "Ctrl+W"; onTriggered: root.closeCurrentTab() }
@@ -4787,12 +4800,12 @@ ApplicationWindow {
             onAboutToShow: chrome.presentedMenu = exportedEditMenu
             onAboutToHide: if (chrome.presentedMenu === exportedEditMenu) chrome.presentedMenu = null
             title: qsTr("Edit")
-            FileCommand { command: cutFilesAction; hint: "Ctrl+X" }
-            FileCommand { command: copyFilesAction; hint: "Ctrl+C" }
-            FileCommand { command: pasteFilesAction; hint: "Ctrl+V" }
+            FileCommand { command: cutFilesAction }
+            FileCommand { command: copyFilesAction }
+            FileCommand { command: pasteFilesAction }
             Platform.MenuSeparator {}
-            FileCommand { command: duplicateAction; hint: "Ctrl+Shift+D" }
-            FileCommand { command: renameAction; hint: "F2" }
+            FileCommand { command: duplicateAction }
+            FileCommand { command: renameAction }
             Platform.MenuSeparator {}
             FileCommand { label: qsTr("Find by Name"); hint: "Ctrl+F"; onTriggered: root.openNameFilter(true) }
         }
@@ -4810,7 +4823,7 @@ ApplicationWindow {
                 checked: browser.showHidden
                 onTriggered: browser.setHidden(!browser.showHidden)
             }
-            FileCommand { command: toggleSidebar; hint: "Ctrl+Alt+S" }
+            FileCommand { command: toggleSidebar }
             FileCommand { label: qsTr("Refresh"); hint: "Ctrl+R"; onTriggered: browser.refresh() }
         }
         Platform.Menu {
@@ -4826,16 +4839,52 @@ ApplicationWindow {
             FileCommand { command: browseTrashAction }
         }
     }
+    component ActionRowFill: Rectangle {
+        required property MenuItem entry
+        radius: theme.tokens.radius.medium
+        color: entry.enabled && (entry.highlighted || entry.down)
+            ? theme.tokens.colors.accent : "transparent"
+    }
+    component ActionRowLabel: Item {
+        required property MenuItem entry
+        property string hint: ""
+        readonly property bool selected: entry.enabled && (entry.highlighted || entry.down)
+        implicitHeight: Math.max(20, label.implicitHeight)
+        Label {
+            id: label
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - (shortcut.visible ? shortcut.width + 12 : 0)
+            text: parent.entry.text
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: !parent.entry.enabled ? theme.tokens.colors.disabled
+                : parent.selected ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+        }
+        Label {
+            id: shortcut
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: parent.hint
+            visible: text.length > 0 && label.implicitWidth + implicitWidth + 12 <= parent.width
+            color: !parent.entry.enabled || parent.selected ? label.color : theme.tokens.colors.muted
+            Accessible.ignored: true
+        }
+    }
     component CompactMenuItem: ContextAction {
+        id: compactItem
         included: true
         keyboardMenu: actionsMenu
-        readonly property color labelColor: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-        palette.windowText: labelColor
-        palette.text: labelColor
+        property string hint: ""
+        Accessible.description: hint
+        horizontalPadding: 10
+        verticalPadding: 3
+        contentItem: ActionRowLabel { entry: compactItem; hint: compactItem.hint }
+        background: ActionRowFill { entry: compactItem }
         hoverEnabled: false
     }
     component CompactActionItem: CompactMenuItem {
         id: actionItem
+        hint: root.commandHint(command)
         required property Action command
         text: command.text
         // Read availability while the menu is visible and preserve it through closing.
@@ -5851,6 +5900,44 @@ ApplicationWindow {
                 onClicked: actionsMenu.open()
                 Menu {
                     id: actionsMenu
+                    padding: 6
+                    background: Rectangle {
+                        radius: theme.tokens.radius.large
+                        color: theme.tokens.colors.panel
+                        border.color: theme.highContrast ? theme.tokens.colors.text : theme.tokens.colors.border
+                        // Track the fixed panel, not individual rows scrolling under a stationary pointer.
+                        HoverHandler {
+                            enabled: actionsMenu.opened
+                            property point lastPosition: Qt.point(-1, -1)
+                            onPointChanged: {
+                                const pos = point.scenePosition
+                                if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
+                                lastPosition = pos
+                                const list = actionsMenu.contentItem
+                                const local = list.contentItem.mapFromItem(null, pos)
+                                const index = list.indexAt(local.x, local.y)
+                                if (index < 0 || index === actionsMenu.currentIndex) return
+                                const row = actionsMenu.itemAt(index)
+                                if (row?.enabled && row.visible && row.text) {
+                                    actionsMenu.currentIndex = index
+                                    row.forceActiveFocus(Qt.MouseFocusReason)
+                                }
+                            }
+                        }
+                        Repeater {
+                            model: theme.highContrast ? 0 : 6
+                            Rectangle {
+                                required property int index
+                                z: -1
+                                anchors.fill: parent
+                                anchors.margins: -1 - index
+                                anchors.topMargin: -index
+                                anchors.bottomMargin: -2 - index
+                                radius: parent.radius + index + 1
+                                color: "#07142440"
+                            }
+                        }
+                    }
                     popupType: Popup.Item
                     y: actionsButton.height
                     margins: 8
@@ -5896,7 +5983,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "newFolderTask"; included: root.compactWidth; command: newFolderAction }
                     CompactActionItem { objectName: "openWithFiles"; command: openWithAction }
                     CompactActionItem { objectName: "shortQueue"; included: root.shortBrowser; command: queueAction }
-                    CompactMenuItem { included: root.shortBrowser; text: qsTr("New Tab"); onTriggered: browser.newTab() }
+                    CompactMenuItem { included: root.shortBrowser; hint: "Ctrl+T"; text: qsTr("New Tab"); onTriggered: browser.newTab() }
                     CompactMenuItem {
                         objectName: "duplicateCurrentTab"
                         included: root.shortBrowser
@@ -5913,6 +6000,7 @@ ApplicationWindow {
                     CompactActionItem { objectName: "duplicateFiles"; command: duplicateAction }
                     CompactActionItem { objectName: "fileProperties"; command: propertiesAction }
                     CompactActionItem { objectName: "showOriginal"; included: browser.canShowOriginal; command: showOriginalAction }
+                    MenuSeparator {}
                     CompactActionItem { objectName: "copyTask"; command: copyAction }
                     CompactActionItem { objectName: "moveTask"; command: moveAction }
                     CompactActionItem { objectName: "renameTask"; command: renameAction }
@@ -5921,7 +6009,8 @@ ApplicationWindow {
                     MenuSeparator { visible: root.compactWidth; height: visible ? implicitHeight : 0 }
                     CompactActionItem { objectName: "undoTask"; included: root.compactWidth; command: undoAction }
                     CompactActionItem { objectName: "taskHistory"; included: root.compactWidth; command: historyAction }
-                    CompactMenuItem { objectName: "refresh"; included: root.shortBrowser || chrome.packed; text: qsTr("Refresh"); onTriggered: browser.refresh() }
+                    MenuSeparator { visible: root.shortBrowser || chrome.packed; height: visible ? implicitHeight : 0 }
+                    CompactMenuItem { objectName: "refresh"; hint: "Ctrl+R"; included: root.shortBrowser || chrome.packed; text: qsTr("Refresh"); onTriggered: browser.refresh() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canBack; text: qsTr("Back"); onTriggered: browser.back() }
                     CompactMenuItem { included: root.shortBrowser; enabled: browser.canForward; text: qsTr("Forward"); onTriggered: browser.forward() }
                     CompactMenuItem {
@@ -5966,7 +6055,7 @@ ApplicationWindow {
                         objectName: "newTab"
                         included: chrome.packed
                         enabled: browser.canAddTab
-                        text: qsTr("New Tab")
+                        hint: "Ctrl+T"; text: qsTr("New Tab")
                         onTriggered: browser.newTab()
                     }
                     CompactActionItem { objectName: "newWindowTask"; included: root.compactWidth || chrome.packed; command: newWindowAction }
@@ -5981,8 +6070,10 @@ ApplicationWindow {
                         included: true
                         enabled: browser.canOpenTerminal
                         hoverEnabled: false
-                        palette.windowText: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                        palette.text: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                        horizontalPadding: 10
+                        verticalPadding: 3
+                        contentItem: ActionRowLabel { entry: actionsTerminal }
+                        background: ActionRowFill { entry: actionsTerminal }
                     }
                 }
             }
