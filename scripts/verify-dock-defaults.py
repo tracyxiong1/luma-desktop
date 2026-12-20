@@ -358,6 +358,16 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             wait(lambda: named(label, 'pointer'), 'untruncated tool name for '+key)
             hint = ui()['dock_name_hint']
             assert hint['y'] + hint['height'] <= dock['y'], hint
+            if key == 'top-menus' and not installed:
+                snapshot(desk, base/'menu-tool.png')
+                with Image.open(base/'menu-tool.png') as frame:
+                    # The dark pointer sits inside the bright lower-right quadrant.
+                    x = (dock['x'] + box['x'] + box['width']/2)*scale
+                    y = (dock['y'] + box['y'] + box['height']/2)*scale
+                    patch = frame.crop((round(x+4*scale), round(y), round(x+20*scale), round(y+19*scale)))
+                    dark = sum(n for n, rgb in patch.convert('RGB').getcolors(patch.width*patch.height)
+                               if max(rgb) < 100)
+                    assert dark >= 18*scale*scale, dark
         record('tool names appear above the Dock without obscuring their icons')
         desk.click(dock, ui()['buttons']['launcher'])
         wait(lambda: ui().get('catalog_popup_native_focused'), 'grid opens Applications')

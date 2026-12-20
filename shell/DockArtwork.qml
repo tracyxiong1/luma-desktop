@@ -158,14 +158,37 @@ Item {
                 break
             case "top-menus":
                 tile("#ff9e33", "#ed203b")
-                rect(13,10,38,17,6,"#8affffff")
-                rect(10,17,44,39,9,"#46a12b05")
-                rect(10,15,44,38,9,gradient("#ffffff","#ffebdd",15,53),"#cfffffff")
-                for(let i=0; i<3; ++i) {
-                    const y = 24 + 10*i
-                    dot(18,y,2.3,"#fa5825")
-                    line(25,y,i === 2 ? 38 : 45,y,gradient("#ed3d27","#ff9053",y-2,y+2),3.2)
+                // A highlighted menu-bar item opens a sheet under the pointer.
+                rect(8,12,48,10,5,"#40902a09")
+                rect(8,10,48,10,5,gradient("#ffffff","#ffe1bf",10,20))
+                rect(13,11,18,8,4,gradient("#ff8442","#ed3926",11,19))
+                line(36,15,40,15,"#ed7532",2.5)
+                line(46,15,50,15,"#ed7532",2.5)
+                rect(12,24,38,31,7,"#57902a09")
+                rect(12,22,38,30,7,gradient("#ffffff","#ffe5d8",22,52),"#cfffffff")
+                rect(14,33,34,8,4,gradient("#ff7d36","#f13828",33,41))
+                for (let i=0; i<3; ++i) {
+                    const y = 28 + 9*i
+                    line(19,y,i === 2 ? 28 : 35,y,i === 1 ? "#ffffff" : "#ec652e",2.8)
                 }
+                p.save()
+                p.translate(37,35)
+                p.rotate(-0.32)
+                p.beginPath()
+                p.moveTo(0,0)
+                p.lineTo(0,18)
+                p.lineTo(5,14)
+                p.lineTo(8,22)
+                p.lineTo(13,20)
+                p.lineTo(10,12)
+                p.lineTo(17,12)
+                p.closePath()
+                p.lineWidth = 2.5
+                p.strokeStyle = "#ffffff"
+                p.stroke()
+                p.fillStyle = gradient("#434655","#10121c",0,19)
+                p.fill()
+                p.restore()
                 break
             case "Files":
                 tile("#75dcff","#0088ff")
