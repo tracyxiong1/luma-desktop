@@ -135,6 +135,18 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
         record('three installed pins on the first desktop, no application windows')
         if not installed:
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
+            top = shell()['top_panel']
+            strip = [top[key] for key in ('search_button', 'control_button', 'notification_button', 'clock_geometry')]
+            assert all(a['x'] + a['width'] == b['x'] for a,b in zip(strip, strip[1:])), strip
+            assert all(box['width'] == 32 for box in strip[:-1]), strip
+            # Hit the two pixels on opposite sides of the same top-edge seam.
+            seam = round(strip[2]['x'] * scale)
+            for x, popup in ((seam-1, 'control_center'), (seam, 'notification_center')):
+                desk.send('mousemove', x, 0, 'click', 1)
+                wait(lambda: shell()['top_panel'][popup]['native_focused'], popup+' opens at the seam')
+                desk.send('key', 'Escape')
+                wait(lambda: not shell()['top_panel'][popup]['visible'], popup+' closes')
+            record('status targets meet at the top edge and adjacent pixels open the correct center')
             go = shell()['top_panel']['go_button']
             assert go['visible']
             # The inset selection must not shrink the top-edge pointer target.

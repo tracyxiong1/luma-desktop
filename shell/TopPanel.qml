@@ -337,14 +337,16 @@ Window {
             event.accepted = true
             if (!event.isAutoRepeat) header.openFromKeyboard()
         }
-        readonly property bool showIcon: compactIcon === "search" || compactIcon === "controls" || compactIcon === "notifications"
-            || (panel.iconHeaders && compactIcon.length > 0)
+        readonly property bool statusIcon: compactIcon === "search" || compactIcon === "controls" || compactIcon === "notifications"
+        readonly property bool showIcon: statusIcon || (panel.iconHeaders && compactIcon.length > 0)
         palette.buttonText: panel.foreground
         palette.windowText: panel.foreground
         font.pixelSize: theme.tokens.font.body
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
-        Layout.preferredWidth: showIcon ? 28 : -1
+        // Keep the status strip contiguous all the way to the clock.
+        Layout.preferredWidth: statusIcon && !panel.compactHeaders ? 32 : showIcon ? 28 : -1
+        Layout.rightMargin: statusIcon ? -parent.spacing : 0
         Binding on leftPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
         Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
         PanelSymbol {
@@ -944,7 +946,7 @@ Window {
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
-            leftPadding: panel.compactHeaders ? 0 : 6
+            leftPadding: panel.compactHeaders ? 2 : 10
             rightPadding: parent.anchors.leftMargin
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
