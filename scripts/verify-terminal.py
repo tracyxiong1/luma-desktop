@@ -28,7 +28,7 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 
 
 def exercise(desk, home, product, backend, artifact, record, *, files_folder=False, selected_folder=False,
-             ime_cursor_rounds=None):
+             ime_cursor_rounds=None, check_titlebar=False):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
     terminal_type = 'xterm-256color' if backend == 'vte' else 'foot'
@@ -46,9 +46,9 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         send('type', '--clearmodifiers', '--', line)
         send('key', 'Return')
 
-    def dimensions(filename):
+    def dimensions(filename, directory=home):
         enter(f'stty size > {filename}')
-        path = home/filename
+        path = directory/filename
         return wait(lambda: path.read_text().strip() if path.exists() else None, 'live PTY dimensions')
 
     def open_terminal():
@@ -75,6 +75,58 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
     initial_size = dimensions('initial-size.txt')
     assert initial_size == '26 88', initial_size
     assert window['title'] == 'Luma Terminal'
+    if check_titlebar:
+        tokens = json.loads((product/'ui/tokens.json').read_text())
+        colors = tokens['colors']['light']
+        centers = [(window['x']+x, window['y']+22) for x in (22, 42, 62)]
+        def screen():
+            return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        idle = screen()
+        idle.save(run/'terminal-idle.png')
+        for center, key in zip(centers, ('chromeClose', 'chromeMinimize', 'chromeFullscreen')):
+            assert idle.getpixel(center) == tuple(bytes.fromhex(colors[key][1:])), (center, idle.getpixel(center))
+        send('mousemove', centers[1][0]-8, centers[1][1]+9)
+        def highlighted():
+            frame = screen()
+            for x, y in centers:
+                region = frame.crop((x-4, y-4, x+4, y+4))
+                if not any(max(rgb) < 155 for _, rgb in region.getcolors()):
+                    return None
+            return frame
+        try:
+            wait(highlighted, 'hover reveals all three terminal symbols').save(run/'terminal-hover.png')
+        except AssertionError:
+            screen().save(run/'terminal-hover.png')
+            raise
+        send('mousemove', window['x']+160, window['y']+80)
+        preference = run/'config/luma/appearance.json'
+        assert not preference.exists()
+        def palette(name, key, scheme):
+            target = tokens[key][scheme]['header']
+            def painted():
+                frame = screen()
+                return frame if frame.getpixel((window['x']+120, window['y']+16)) == tuple(bytes.fromhex(target[1:])) else None
+            wait(painted, name).save(run/(name+'.png'))
+        for contrast in (False, True):
+            temporary = preference.with_suffix('.next')
+            temporary.write_text(json.dumps(dict(version=1, scheme='dark', high_contrast=contrast)))
+            temporary.replace(preference)
+            palette('terminal-contrast' if contrast else 'terminal-dark',
+                    'highContrastColors' if contrast else 'colors', 'dark')
+        preference.unlink()
+        palette('terminal-light', 'colors', 'light')
+        send('mousemove', *centers[2], 'click', 1)
+        wait(lambda: (w := active()) and w['fullscreen'], 'green button enters fullscreen')
+        send('key', 'F11')
+        wait(lambda: (w := active()) and not w['fullscreen'] and w['width'] == window['width'],
+             'F11 restores the terminal')
+        send('mousemove', *centers[1], 'click', 1)
+        wait(lambda: any(w['id'] == window['id'] and w['minimized'] for w in desk.state()['windows']),
+             'yellow button minimizes the terminal')
+        activate_window_menu(desk.control, run, window['id'], send)
+        assert dimensions('restored-size.txt') == initial_size
+        record('terminal titlebar hover, fullscreen, minimize and Dock restore preserve the original PTY size')
+
     mappings = Path(f'/proc/{slot["pid"]}/maps').read_text()
     assert any(line.endswith(' '+str(artifact.resolve())) and 'r-xp' in line for line in mappings.splitlines())
     log = run/'applications'/slot['instance']/'output.log'
@@ -186,11 +238,12 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
     wait(lambda: (home/'original-dir.txt').exists() and (home/'original-dir.txt').read_text().strip() == str(project),
          'the first interactive shell enters its project folder')
     original_pty = init.read_text().splitlines()[-1]
+    def new_terminal():
+        return next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID and w['id'] != window['id']
+                     and w['active'] and w['mapped'] and w['buffer']), None)
+
     for label, start in (('Launcher', action_from_launcher), ('Dock', action_from_dock)):
         start()
-        def new_terminal():
-            return next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID and w['id'] != window['id']
-                         and w['active'] and w['mapped'] and w['buffer']), None)
         second = wait(new_terminal, 'an independent Terminal window takes keyboard focus')
         assert second['pid'] != window['pid']
         owner = wait(lambda: row if (row := launch_state(second['pid'])) and row['state'] == 'running'
@@ -219,6 +272,18 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         wait(lambda: path.exists() and path.read_text().strip() == str(project), 'the original PTY and folder are retained')
         record(f'{label} New Window opens an independent PTY and leaves the original shell in its project folder',
                original_window=window['id'], new_window=second['id'], original_pty=original_pty, new_pty=tty)
+
+    if check_titlebar:
+        action_from_launcher()
+        extra = wait(new_terminal, 'an extra Terminal opens for the close control')
+        wait(lambda: init.read_text().splitlines()[1] == str(extra['pid']),
+             'the extra shell is ready')
+        send('mousemove', extra['x']+22, extra['y']+22, 'click', 1)
+        wait(lambda: not any(w['id'] == extra['id'] for w in desk.state()['windows']),
+             'red button closes only the extra Terminal')
+        activate_window_menu(desk.control, run, window['id'], send)
+        assert dimensions('after-close.txt', project) == resized
+        record('red button closes a new terminal while the original remains interactive')
 
     if files_folder:
         files_id = 'org.luma.Files'
@@ -431,7 +496,7 @@ def main():
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in paths}
     if backend == 'vte':
-        for relative in ('scripts/luma-terminal.py', 'scripts/bootstrap-vte-terminal.sh',
+        for relative in ('ui/tokens.json', 'scripts/appearance_preferences.py', 'scripts/luma-terminal.py', 'scripts/bootstrap-vte-terminal.sh',
                          'dependencies/terminal-vte-packages.sha256'):
             source_files[relative] = product/relative
     fixtures = (Path(__file__), *[ROOT/'scripts'/name for name in
@@ -471,7 +536,8 @@ def main():
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product,
                                        backend, artifact, record,
                                        files_folder=files_folder, selected_folder=args.selected_folder,
-                                       ime_cursor_rounds=args.ime_cursor_stress)
+                                       ime_cursor_rounds=args.ime_cursor_stress,
+                                       check_titlebar=backend == 'vte' and not bundle)
                 finally:
                     if remote:
                         remote.close(control)

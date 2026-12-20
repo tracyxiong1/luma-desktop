@@ -1,18 +1,22 @@
 #!/usr/bin/python3
 """Luma's Wayland terminal window using the distribution's VTE widget."""
 import argparse
+import json
 from configparser import ConfigParser
 import os
 from pathlib import Path
 import sys
+import time
 
 import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 gi.require_version('Vte', '2.91')
-from gi.repository import Gdk, GLib, Gtk, Pango, Vte
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte
 
+from appearance_preferences import (Preferences, TOKENS_PATH, palette_colors, preference_path,
+                                    read_preference, seconds_until_local_minute)
 from terminal_session import APP_ID
 
 
@@ -21,6 +25,106 @@ def color(specification):
     if not rgba.parse('#' + specification):
         raise ValueError(f'Invalid terminal color: {specification}')
     return rgba
+
+
+def titlebar_css(colors):
+    return f"""
+        headerbar.luma-terminal {{
+            min-height: 44px; padding: 0 12px; border: none;
+            border-radius: 14px 14px 0 0; background: {colors['header']};
+            box-shadow: inset 0 -1px rgba(0,0,0,0.1); color: {colors['text']};
+        }}
+        headerbar.luma-terminal:backdrop {{ color: {colors['muted']}; }}
+        headerbar.luma-terminal .title {{ font-size: 13px; font-weight: 600; }}
+        headerbar.luma-terminal button {{
+            padding: 0; min-width: 20px; min-height: 28px;
+            background: none; border: none; box-shadow: none; text-shadow: none;
+        }}
+        headerbar.luma-terminal button label {{
+            min-height: 12px; min-width: 12px; border-radius: 50%;
+            font: bold 10px sans-serif; color: transparent;
+            box-shadow: inset 0 0 0 1px rgba(0,0,0,0.12);
+        }}
+        headerbar.luma-terminal button.close-dot label {{ background: {colors['chromeClose']}; }}
+        headerbar.luma-terminal button.min-dot label {{ background: {colors['chromeMinimize']}; }}
+        headerbar.luma-terminal button.full-dot label {{ background: {colors['chromeFullscreen']}; }}
+        headerbar.luma-terminal box.lights:backdrop:not(.revealed) button label {{
+            background: {colors['chromeInactive']};
+        }}
+        headerbar.luma-terminal box.lights.revealed button label,
+        headerbar.luma-terminal button:focus label {{ color: {colors['chromeSymbol']}; }}
+        headerbar.luma-terminal button:active label {{ box-shadow: inset 0 0 0 6px rgba(0,0,0,0.18); }}
+        window.maximized headerbar.luma-terminal {{ border-radius: 0; }}
+    """.encode()
+
+
+def install_titlebar(window):
+    """Use GTK's native titlebar drag and resize handling around Luma controls."""
+    tokens = json.loads(TOKENS_PATH.read_text())
+    header = Gtk.HeaderBar(title=window.get_title(), has_subtitle=False, show_close_button=False)
+    header.get_style_context().add_class('luma-terminal')
+    window.set_titlebar(header)
+    provider = Gtk.CssProvider()
+    preference = Preferences()
+    timer = None
+
+    def refresh():
+        nonlocal timer
+        now = time.time()
+        provider.load_from_data(titlebar_css(palette_colors(tokens, preference, preference.effective_scheme(now))))
+        timer = None
+        if preference.mode == 'auto':
+            timer = GLib.timeout_add(int(seconds_until_local_minute(now) * 1000) + 1, refresh)
+        return GLib.SOURCE_REMOVE
+
+    def reload_theme(*_args):
+        nonlocal preference
+        try:
+            preference = read_preference(preference_path(), tokens)
+        except (OSError, ValueError):
+            pass  # Keep the last usable theme during a partial write.
+        if timer is not None:
+            GLib.source_remove(timer)
+        refresh()
+
+    window.theme_monitor = Gio.File.new_for_path(str(preference_path())).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    window.theme_monitor.connect('changed', reload_theme)
+    reload_theme()
+    Gtk.StyleContext.add_provider_for_screen(window.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    lights = Gtk.Box()
+    lights.get_style_context().add_class('lights')
+    header.pack_start(lights)
+
+    def reveal(_button, event):
+        context = lights.get_style_context()
+        if event.type == Gdk.EventType.ENTER_NOTIFY:
+            context.add_class('revealed')
+        else:
+            context.remove_class('revealed')
+        return False
+
+    for name, style, symbol, callback in (
+            ('Close', 'close-dot', '×', window.close),
+            ('Minimize', 'min-dot', '−', window.iconify),
+            ('Enter Full Screen (F11 to exit)', 'full-dot', '⤢', window.fullscreen)):
+        button = Gtk.Button()
+        button.set_focus_on_click(False)
+        button.set_tooltip_text(name)
+        button.get_accessible().set_name(name)
+        button.get_style_context().add_class(style)
+        button.add(Gtk.Label(label=symbol, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
+        button.connect('enter-notify-event', reveal)
+        button.connect('leave-notify-event', reveal)
+        button.connect('clicked', lambda _button, action=callback: action())
+        lights.pack_start(button, False, False, 0)
+
+    def exit_fullscreen(widget, event):
+        if event.keyval == Gdk.KEY_F11 and widget.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+            widget.unfullscreen()
+            return True
+        return False
+
+    window.connect('key-press-event', exit_fullscreen)
 
 
 def configure(terminal, settings):
@@ -60,6 +164,7 @@ def main():
     settings.read(config, encoding='utf-8')
 
     window = Gtk.Window(title=args.title)
+    install_titlebar(window)
     terminal = Vte.Terminal()
     columns, rows = configure(terminal, settings)
     window.add(terminal)
