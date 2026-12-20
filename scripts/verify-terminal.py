@@ -30,7 +30,7 @@ mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 
 
 def exercise(desk, home, product, backend, artifact, record, *, files_folder=False, selected_folder=False,
-             ime_cursor_rounds=None, check_titlebar=False):
+             ime_cursor_rounds=None, check_titlebar=False, dock_rounds=1):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
     terminal_type = 'xterm-256color' if backend == 'vte' else 'foot'
@@ -335,7 +335,9 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         return next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID and w['id'] != window['id']
                      and w['active'] and w['mapped'] and w['buffer']), None)
 
-    for label, start in (('Launcher', action_from_launcher), ('Dock', action_from_dock)):
+    openings = set()
+    for cycle in range(dock_rounds * 2):
+        label, start = ('Launcher', action_from_launcher) if cycle % 2 == 0 else ('Dock', action_from_dock)
         start()
         second = wait(new_terminal, 'an independent Terminal window takes keyboard focus')
         assert second['pid'] != window['pid']
@@ -351,6 +353,7 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         assert cwd == str(home) and term == terminal_type
         child_ticks = process_start(int(child))
         assert child_ticks
+        (home/f'{label}-dir.txt').unlink(missing_ok=True)
         enter(f'pwd > "$HOME/{label}-dir.txt"')
         path = home/f'{label}-dir.txt'
         wait(lambda: path.exists() and path.read_text().strip() == str(home), 'keyboard input reaches the new PTY')
@@ -359,12 +362,16 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
              and not any(w['id'] == second['id'] for w in desk.state()['windows']),
              'closing the new shell retires only its window')
         wait(lambda: process_start(int(child)) != child_ticks, 'the new shell process is reaped')
-        activate_window_menu(desk.control, run, window['id'], send)
+        activation = activate_window_menu(desk.control, run, window['id'], send)
+        assert activation['opening'] not in openings
+        openings.add(activation['opening'])
+        (home/f'after-{label}.txt').unlink(missing_ok=True)
         enter(f'pwd > "$HOME/after-{label}.txt"')
         path = home/f'after-{label}.txt'
         wait(lambda: path.exists() and path.read_text().strip() == str(project), 'the original PTY and folder are retained')
         record(f'{label} New Window opens an independent PTY and leaves the original shell in its project folder',
-               original_window=window['id'], new_window=second['id'], original_pty=original_pty, new_pty=tty)
+               original_window=window['id'], new_window=second['id'], original_pty=original_pty, new_pty=tty,
+               activation=activation['window_action'])
 
     if check_titlebar:
         action_from_launcher()
@@ -544,11 +551,14 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--terminal-backend', choices=('foot', 'vte'))
+    parser.add_argument('--dock-rounds', type=int, default=1, help='Repeat Launcher and Dock new-window roundtrips')
     parser.add_argument('--files-folder', action='store_true', help='Exercise the Files folder actions too')
     parser.add_argument('--selected-folder', action='store_true', help='Also exercise the Files folder row and AT-SPI')
     parser.add_argument('--ime-cursor-stress', nargs='?', const=8, type=int, metavar='ROUNDS',
                         help='verify consecutive Fcitx commits while the PTY moves the terminal cursor (default: 8)')
     args = parser.parse_args()
+    if args.dock_rounds < 1:
+        parser.error('--dock-rounds must be positive')
     if args.ime_cursor_stress is not None and args.ime_cursor_stress < 1:
         parser.error('--ime-cursor-stress requires a positive number of rounds')
     files_folder = args.files_folder or args.selected_folder
@@ -629,7 +639,7 @@ def main():
                     running = exercise(helpers['Desktop'](run, session, control, remote), home, product,
                                        backend, artifact, record,
                                        files_folder=files_folder, selected_folder=args.selected_folder,
-                                       ime_cursor_rounds=args.ime_cursor_stress,
+                                       ime_cursor_rounds=args.ime_cursor_stress, dock_rounds=args.dock_rounds,
                                        check_titlebar=backend == 'vte' and not bundle)
                 finally:
                     if remote:

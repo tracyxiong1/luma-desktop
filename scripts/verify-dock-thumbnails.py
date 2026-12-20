@@ -42,7 +42,7 @@ def has_buffer(window):
 
 
 def exercise(base, run, desk, record, backend, dual_output=False, minimized_strip=False,
-             launch_handoff=None, card_app_icon=False, application_actions=True):
+             launch_handoff=None, card_app_icon=False, application_actions=True, sibling_exit=False):
     state = desk.state
 
     def resize_dual(width, height, scale):
@@ -239,6 +239,49 @@ def exercise(base, run, desk, record, backend, dual_output=False, minimized_stri
                                                                      sequence=sequence, **values)))
         wait(lambda: (process_directory/'processed').is_file()
              and (process_directory/'processed').read_text() == str(sequence), 'paint fixture acts: '+operation)
+
+    if sibling_exit:
+        from validation_dock import open_window_menu
+        _, opened, _ = open_window_menu(desk.control, run, first['id'], desk.send)
+        opening = opened['opening']
+        wait(lambda: menu() and menu()['current_index'] >= 0, 'initial row focus')
+        select(first)
+        target = str(first['id'])
+
+        def focused():
+            row = menu()
+            return row and row['opening'] == opening and any(
+                item['window'] == target and item['focused'] and item['in_view'] for item in row['items'])
+
+        def snapshot():
+            return dict(menu=menu(), actions=helpers.read(run/'shell-state.json')['window_actions'],
+                        popup=desk.control.request('metrics').get('shell_popup_geometry'))
+
+        wait(focused, 'first window has focus')
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: snapshot()['actions']['pending'] == 1, 'first row owns the press')
+            before = snapshot()
+            command('close', 1)
+            wait(lambda: second['title'] not in windows() and focused() and len(menu()['items']) == 1,
+                 'same target retains focus as its sibling exits')
+            after = wait(lambda: row if (row := snapshot())['popup']
+                         and row['popup']['height'] < before['popup']['height'] and focused() else None,
+                         'popup shrinks before key release')
+        finally:
+            desk.send('keyup', 'Return')
+        try:
+            wait(lambda: not menu() and windows()[first['title']]['active'], 'release activates original window', 5)
+        finally:
+            released = snapshot()
+            (run/'reflow.json').write_text(json.dumps(dict(before=before, after=after, released=released), indent=2))
+        assert after['actions']['pending'] == 1
+        reply = released['actions']['last']
+        assert reply['status'] == 'accepted'
+        assert reply['window'] == target and reply['operation'] == 'activate' and reply['consumed'] and not reply['replayed']
+        assert reply['popup'] == opening.split(':')[0] and reply['opening'] == opening.split(':')[-1]
+        record('Return activates the same window after its sibling exits', reply=reply)
+        return
 
     if minimized_strip:
         def configure(width, height, scale):
@@ -950,6 +993,7 @@ def exercise_compact(base, desk, record, result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sibling-exit', action='store_true', help='hold Return while a sibling window closes')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
@@ -963,6 +1007,8 @@ def main():
                         help='hold Super across the real first map of the XWayland fixture')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.sibling_exit and (args.compact_menu or args.minimized_strip or args.dual_output or args.xwayland):
+        parser.error('--sibling-exit uses the single-output Wayland window pair')
     if args.compact_menu and (args.xwayland or args.dual_output):
         parser.error('--compact-menu supplies its own Wayland dual-output fixture')
     if args.minimized_strip and (args.compact_menu or args.dual_output):
@@ -1054,6 +1100,7 @@ def main():
                         exercise(base, run, desk, record, result['window_backend'],
                                  args.dual_output, minimized_strip=args.minimized_strip,
                                  launch_handoff=args.launch_handoff, card_app_icon=args.card_app_icon,
+                                 sibling_exit=args.sibling_exit,
                                  application_actions=not manifest or 'minimize_application' in (product/'shell/Shell.qml').read_text())
                 finally:
                     if desk.remote:

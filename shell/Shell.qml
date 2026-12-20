@@ -4341,9 +4341,12 @@ ApplicationWindow {
                                 onParentPositionChanged: if (opened) Qt.callLater(reposition)
                                 readonly property rect layoutGeometry: {
                                     const dock = desktop.dockGeometry
-                                    return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, heightLimit)
+                                    // A bottom menu grows upwards. Track its fixed anchor separately
+                                    // so a shorter list cannot revoke Return on the surviving row.
+                                    return Qt.rect(dock.x + parentPosition.x, dock.y + openingPosition.y, width, heightLimit)
                                 }
                                 onLayoutGeometryChanged: if (opened) cancelPresses()
+                                onHeightChanged: if (opened) cancelPresses(false, true)
                                 readonly property real footerHeight: (dockFailureText.visible
                                     ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
@@ -4662,7 +4665,7 @@ ApplicationWindow {
                                         shellWindow.recordDockKeyboardFocus()
                                     }
                                 }
-                                function cancelPresses(keepKeyboardWindowPresses = false) {
+                                function cancelPresses(keepKeyboardWindowPresses = false, keepFocusedRow = false) {
                                     // The repeater can still reference a delegate whose QML methods
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
@@ -4674,7 +4677,8 @@ ApplicationWindow {
                                     dockPinEndButton?.cancelConfirmation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         const item = windowItems.itemAt(i)
-                                        if (!keepKeyboardWindowPresses || !item?.activationKey)
+                                        const retained = keepFocusedRow && item?.activeFocus && item.windowTarget === selectedWindowTarget
+                                        if (!(keepKeyboardWindowPresses || retained) || !item?.activationKey)
                                             item?.cancelActivation?.()
                                     }
                                     for (const item of windowStateControls()) {
