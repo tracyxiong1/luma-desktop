@@ -4966,11 +4966,29 @@ ApplicationWindow {
                                                     text: (windowInfo.minimized ? "↙ " : "") + windowTitle
                                                     focusPolicy: Qt.StrongFocus
                                                     hoverEnabled: false
+                                                    // Keep titles aligned when the selection moves between windows.
+                                                    leftPadding: 26
                                                     highlighted: activeFocus || windowList.currentIndex === index
                                                     background: Rectangle {
                                                         implicitHeight: 28
                                                         radius: theme.tokens.radius.medium
                                                         color: windowItem.highlighted ? windowItem.palette.highlight : "transparent"
+                                                        Item {
+                                                            visible: windowItem.Accessible.selected
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            x: 7
+                                                            width: 12
+                                                            height: 12
+                                                            rotation: -48
+                                                            Rectangle {
+                                                                x: 0; y: 2; width: 2; height: 6; radius: 1
+                                                                color: windowItem.palette.highlightedText
+                                                            }
+                                                            Rectangle {
+                                                                x: 0; y: 6; width: 12; height: 2; radius: 1
+                                                                color: windowItem.palette.highlightedText
+                                                            }
+                                                        }
                                                     }
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: {
@@ -5100,6 +5118,9 @@ ApplicationWindow {
                                     Label {
                                         id: windowActionHeading
                                         Layout.fillWidth: true
+                                        leftPadding: theme.tokens.space.sm
+                                        font.weight: Font.DemiBold
+                                        textFormat: Text.PlainText
                                         visible: windowStateGrid.visible
                                         text: {
                                             if (!windowsMenu.selectedWindowTarget.length) return "Window actions"
@@ -5112,6 +5133,8 @@ ApplicationWindow {
                                     Label {
                                         id: companionHeading
                                         Layout.fillWidth: true
+                                        leftPadding: theme.tokens.space.sm
+                                        textFormat: Text.PlainText
                                         readonly property var companion: windowsMenu.windowInfo.companion
                                         visible: windowStateGrid.visible && !!companion
                                         text: companion ? qsTr("Arrange with %1").arg(companion.title || qsTr("Untitled window")) : ""

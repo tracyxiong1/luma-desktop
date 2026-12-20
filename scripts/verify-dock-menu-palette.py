@@ -110,6 +110,17 @@ def exercise(desk, preference, source, base, result):
             heading = current.get('action_heading') or dict(minimize['geometry'], y=minimize['geometry']['y']-17, height=13)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             if 'bundle' not in result:
+                # Selection remains identifiable without hue after focus enters the action grid.
+                for window, row in rows.items():
+                    x, y = (round(dock[k]-dock['geometry_offset'][k]+row[k]) for k in ('x', 'y'))
+                    center = y + round(row['height']/2)
+                    gutter = image.crop((x+4, center-7, x+22, center+7)).convert('RGB')
+                    ink = rgb(colors['onAccent' if window == selected else 'text'])
+                    # Include antialiased edges of the two diagonal strokes.
+                    pixels = sum(max(abs(a-b) for a,b in zip(pixel, ink)) <= 32
+                                 for pixel in iter_unpack('BBB', gutter.tobytes()))
+                    if (window == selected and pixels < 8) or (window != selected and pixels):
+                        return None
                 # The selected pane must carry the accent in each enabled diagram.
                 for control in tiles + pairs:
                     box = control['geometry']

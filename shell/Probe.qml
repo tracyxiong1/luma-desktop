@@ -299,14 +299,17 @@ ApplicationWindow {
     }
 
     component NoteTool: ToolButton {
+        id: tool
         required property string symbol
         width: 32
         height: 30
         hoverEnabled: true
         Accessible.name: text
-        ToolTip.text: text
-        ToolTip.visible: hovered
-        ToolTip.delay: 500
+        Luma.WindowHint {
+            appearance: theme
+            text: tool.text
+            visible: root.active && tool.hovered && !tool.down
+        }
         background: Rectangle {
             radius: 15
             color: parent.down ? theme.tokens.colors.selection
