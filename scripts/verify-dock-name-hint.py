@@ -400,23 +400,20 @@ def minimized_apps(desk, scale, report, record):
                      and not h['truncated'] else None, 'full pointer title '+window['title'])
         elapsed = time.monotonic()-start
         assert not desk.control.request('metrics')['pointer_grabbed'], shown
-        def painted_badge():
-            frame = capture(desk.session['display'], desk.session['xauthority'], None,
-                            desk.session['host_window'])
-            # Check the real badge beside the live viewport, excluding the window itself.
-            left, bottom = x+width, y+height
-            badge = frame.crop(tuple(round(n*scale) for n in (left, bottom-18, left+22, bottom+2))).convert('RGB')
-            colors = badge.getcolors(badge.width*badge.height)
-            paper = sum(n for n, rgb in colors if min(rgb) > 205)
-            if window['app_id'] == NOTES:
-                accent = sum(n for n, (r, g, b) in colors if r > 230 and g > 160 and b < 150)
-            else:
-                accent = sum(n for n, (r, g, b) in colors if b > 205 and g > 110 and r < 100)
-            if min(paper, accent) >= 25*scale*scale:
-                return frame, paper, accent
-
-        frame, paper, accent = wait(painted_badge, 'painted badge for '+window['title'])
+        # Sample once after the title appears, including after Dock resize.
+        frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                        desk.session['host_window'])
+        # Check the real badge beside the live viewport, excluding the window itself.
+        left, bottom = x+width, y+height
+        badge = frame.crop(tuple(round(n*scale) for n in (left, bottom-18, left+22, bottom+2))).convert('RGB')
+        colors = badge.getcolors(badge.width*badge.height)
+        paper = sum(n for n, rgb in colors if min(rgb) > 205)
+        if window['app_id'] == NOTES:
+            accent = sum(n for n, (r, g, b) in colors if r > 230 and g > 160 and b < 150)
+        else:
+            accent = sum(n for n, (r, g, b) in colors if b > 205 and g > 110 and r < 100)
         frame.save(report/(window['app_id']+'.png'))
+        assert min(paper, accent) >= 25*scale*scale, (window['title'], paper, accent)
         record('pointer reaches '+window['title'], hint=shown, seconds=elapsed,
                badge_paper=paper, badge_accent=accent)
         return elapsed

@@ -1112,6 +1112,9 @@ ApplicationWindow {
                         readonly property bool livePreview: desktop.minimizedDockPreviewWindows.includes(minimizedEntry.windowTarget)
                         readonly property real iconSize: Math.max(0, Math.min(shellWindow.dockMetric(16), height - 6))
                         readonly property real iconGap: theme.tokens.space.xs
+                        // Keep the badge outside the viewport while Core replaces the
+                        // preview after a resize. A live frame can precede its notification.
+                        readonly property bool cornerBadge: minimizedEntry.previewOnly && iconLane > 0
                         readonly property real iconLane: iconSize >= shellWindow.dockMetric(10)
                             && thumbnailContent.width >= height + iconSize + iconGap ? iconSize + iconGap : 0
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -1130,17 +1133,28 @@ ApplicationWindow {
                                 id: thumbnailViewport
                                 anchors.fill: parent
                                 anchors.margins: 2
+                                Rectangle {
+                                    visible: thumbnailRow.cornerBadge && !thumbnailRow.livePreview
+                                    anchors.fill: parent
+                                    radius: 3
+                                    color: theme.tokens.colors.surface
+                                    Rectangle {
+                                        width: parent.width
+                                        height: Math.round(parent.height / 4)
+                                        radius: parent.radius
+                                        color: theme.tokens.colors.sidebar
+                                    }
+                                }
                             }
                         }
                         Luma.PlatformIcon {
                             anchors.verticalCenter: parent.verticalCenter
-                            readonly property bool cornerBadge: minimizedEntry.previewOnly && thumbnailRow.livePreview
                             // Touch the frame without covering compositor-owned window pixels.
-                            anchors.verticalCenterOffset: cornerBadge ? (thumbnailFrame.height - height) / 2 : 0
-                            x: cornerBadge ? thumbnailFrame.width - 1
+                            anchors.verticalCenterOffset: thumbnailRow.cornerBadge ? (thumbnailFrame.height - height) / 2 : 0
+                            x: thumbnailRow.cornerBadge ? thumbnailFrame.width - 1
                                 : thumbnailRow.livePreview ? thumbnailFrame.width + thumbnailRow.iconGap
                                 : (thumbnailFrame.width - width) / 2
-                            width: cornerBadge ? thumbnailRow.iconLane : thumbnailRow.livePreview ? thumbnailRow.iconSize
+                            width: thumbnailRow.cornerBadge ? thumbnailRow.iconLane : thumbnailRow.livePreview ? thumbnailRow.iconSize
                                 : Math.max(0, Math.min(thumbnailFrame.width, thumbnailFrame.height) - 6)
                             height: width
                             source: previewIcon.supported ? "" : windowInfo.icon_url
