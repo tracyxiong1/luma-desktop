@@ -5,12 +5,22 @@ Timer {
     property var region: Qt.locale()
     property date instant: new Date()
     readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
-    readonly property string text: format(instant, region, compact)
+    readonly property string datePrefix: compact ? "" : calendarDate(instant, region) + "  "
+    readonly property string text: datePrefix + (compact ? Qt.formatTime(instant, "HH:mm")
+        : instant.toLocaleTimeString(region, Locale.ShortFormat))
 
-    function format(now, locale, shortWidth) {
-        // Keep the corner target stable when there is only room for five digits.
-        if (shortWidth) return Qt.formatTime(now, "HH:mm")
-        const time = now.toLocaleTimeString(locale, Locale.ShortFormat)
+    // Keep adjacent status targets stationary through 9:59 → 10:00 and noon.
+    // Measure both localized day periods with the same font as the visible clock.
+    property font displayFont
+    readonly property FontMetrics metrics: FontMetrics { font: displayFont }
+    readonly property int reservedWidth: {
+        if (compact) return Math.ceil(metrics.advanceWidth("00:00")) + 1
+        const widthAt = hour => metrics.advanceWidth(datePrefix
+            + new Date(2026, 0, 1, hour, 0).toLocaleTimeString(region, Locale.ShortFormat))
+        return Math.ceil(Math.max(widthAt(10), widthAt(22))) + 1
+    }
+
+    function calendarDate(now, locale) {
         const language = locale.name.split("_")[0]
         let pattern
         if (language === "zh" || language === "ja")
@@ -22,7 +32,7 @@ Timer {
             pattern = locale.name !== "C" && order.indexOf("d") < order.indexOf("M")
                 ? "ddd d MMM" : "ddd MMM d"
         }
-        return now.toLocaleDateString(locale, pattern) + "  " + time
+        return now.toLocaleDateString(locale, pattern)
     }
 
     repeat: true

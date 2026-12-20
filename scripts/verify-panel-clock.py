@@ -2,17 +2,23 @@
 """Check the real panel clock at local day boundaries without changing system time."""
 from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QDate, QDateTime, QLocale, QTime, QUrl
+from PySide6.QtGui import QGuiApplication, QFont, QFontMetricsF
+from PySide6.QtCore import QDate, QDateTime, QLocale, QTime, QUrl
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
 
 def main():
-    app = QCoreApplication([])
+    app = QGuiApplication(["clock-test", "-platform", "offscreen"])
     engine = QQmlEngine()
     source = Path(__file__).resolve().parents[1]/'shell/PanelClock.qml'
     component = QQmlComponent(engine, QUrl.fromLocalFile(str(source)))
     clock = component.createWithInitialProperties({'compact': False})
     assert clock, component.errorString()
+    font = QFont()
+    font.setPixelSize(13)
+    font.setWeight(QFont.Medium)
+    assert clock.setProperty('displayFont', font)
+    metrics = QFontMetricsF(font)
     history_component = QQmlComponent(engine, QUrl.fromLocalFile(str(source.with_name('NotificationTime.qml'))))
     history = history_component.create()
     assert history and not history.property('running'), history_component.errorString()
@@ -45,9 +51,20 @@ def main():
         clock.setProperty('compact', True)
         assert clock.property('fullDate') == date
         assert clock.property('text') == '15:07'
+        compact_width = clock.property('reservedWidth')
+        assert metrics.horizontalAdvance('15:07') <= compact_width
+        clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(9, 59)))
+        assert clock.property('text') == '09:59' and clock.property('reservedWidth') == compact_width
+        clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))
         clock.setProperty('compact', False)
         assert ' '.join(clock.property('text').split()) == expected
-        print(name, clock.property('text'))
+        width = clock.property('reservedWidth')
+        for hour in range(24):
+            for minute in (0, 59):
+                clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(hour, minute)))
+                text = clock.property('text')
+                assert clock.property('reservedWidth') == width and metrics.horizontalAdvance(text) <= width, (name, text, width)
+        print(name, 'stable width', width)
     clock.setProperty('region', QLocale('en_US'))
     for hour, minute, label in ((23, 59, 'Thu Dec 31 11:59 PM'), (0, 0, 'Fri Jan 1 12:00 AM'),
                                 (12, 0, 'Fri Jan 1 12:00 PM')):

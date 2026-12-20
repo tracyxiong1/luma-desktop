@@ -153,6 +153,7 @@ Window {
     readonly property string clockText: clock.text
     PanelClock {
         id: clock
+        displayFont: clockFace.font
         compact: panel.width < 720
         running: panel.visible
     }
@@ -994,6 +995,7 @@ Window {
         }
         ToolButton {
             id: timeLabel
+            Layout.preferredWidth: clock.reservedWidth + leftPadding + rightPadding
             Layout.fillHeight: true
             Layout.maximumHeight: panel.height
             padding: 0
@@ -1014,6 +1016,8 @@ Window {
                 notificationButton.ensurePopup()?.openAccessible()
             }
             contentItem: Label {
+                id: clockFace
+                horizontalAlignment: Text.AlignRight
                 text: timeLabel.text
                 font.weight: Font.Medium
                 font.features: { "tnum": 1 }
