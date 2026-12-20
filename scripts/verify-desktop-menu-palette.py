@@ -249,6 +249,17 @@ def exercise(desk, preference, source, base, result, section, keyboard_top=False
             wait(remapped, 'Spaces shows all three remapped shortcuts')
             capture(desk.session['display'], desk.session['xauthority'], base/'remapped.png', desk.session['host_window'])
             result['checks'].append('Spaces follows three remapped bindings')
+            if not keyboard_top:
+                panel = shell()['top_panel']
+                strip = [panel[key] for key in ('file_button', 'go_button', 'desktop_button', 'window_button')]
+                assert all(a['x'] + a['width'] == b['x'] for a, b in zip(strip, strip[1:])), strip
+                seam = round(strip[-1]['x'] * scale)
+                for dx, page in ((1, 'window'), (-1, 'desktops')):
+                    desk.send('mousemove', seam + dx, 0)
+                    wait(lambda: top_menu()['page'] == page and top_menu()['native_focused'],
+                         'crossing the top edge selects '+page)
+                    assert top_menu()['opening'] == popup['opening']
+                result['checks'].append('Spaces and Window share a continuous top edge and the original popup')
         if keyboard_top:
             revision = desk.state()['workspaces']['revision']
             desk.send('key', 'Escape')

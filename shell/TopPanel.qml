@@ -345,10 +345,13 @@ Window {
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
         // Keep the status strip contiguous all the way to the clock.
-        Layout.preferredWidth: statusIcon && !panel.compactHeaders ? 32 : showIcon ? 28 : -1
-        Layout.rightMargin: statusIcon ? -parent.spacing : 0
-        Binding on leftPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
-        Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
+        // Split the gap between adjacent menus without moving their labels.
+        readonly property real extension: statusIcon ? 0 : parent.spacing / 2
+        Layout.preferredWidth: statusIcon && !panel.compactHeaders ? 32 : showIcon ? 28 + 2 * extension : -1
+        Layout.leftMargin: -extension
+        Layout.rightMargin: statusIcon ? -parent.spacing : -extension
+        leftPadding: (panel.compactHeaders ? theme.tokens.space.xxs : theme.tokens.space.sm) + extension
+        rightPadding: leftPadding
         PanelSymbol {
             anchors.centerIn: parent
             visible: header.showIcon
@@ -416,7 +419,7 @@ Window {
             font.pixelSize: 20
             font.bold: true
             padding: 0
-            Layout.preferredWidth: 24
+            Layout.preferredWidth: 24 + 2 * extension
             Accessible.name: qsTr("Luma desktop actions")
         }
         Label {
