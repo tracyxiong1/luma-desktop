@@ -420,6 +420,12 @@ def minimized_apps(desk, scale, report, record):
     assert elapsed < .55, elapsed
     for window in reversed(windows):
         if window == windows[0]:
+            def settled():
+                state = desk.state()
+                panel = next(w for w in state['windows'] if w.get('shell_panel') == 'dock')
+                return (state['dock_items'] == 3 and panel['width'] == 580
+                        and not panel['layout_pending'] and len(state['minimized_dock_previews']) == 1)
+            wait(settled, 'remaining card has moved into the smaller Dock')
             hover(window)
         desk.send('click', 1)
         wait(lambda: (w := desk.window(window['app_id'])) and w['active'] and w['id'] == window['id']
@@ -503,7 +509,12 @@ def main():
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
                     if args.minimized_apps:
-                        minimized_apps(desk, args.scale, base, record)
+                        try:
+                            minimized_apps(desk, args.scale, base, record)
+                        except AssertionError:
+                            (base/'failure.json').write_text(json.dumps(SESSION['read'](run/'shell-state.json')))
+                            capture(session['display'], session['xauthority'], base/'failure.png', session['host_window'])
+                            raise
                     else:
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,

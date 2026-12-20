@@ -313,6 +313,7 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 font.pixelSize: theme.tokens.font.small
                 color: shellWindow.palette.toolTipText
+                onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
                 Accessible.ignored: true
             }
             onVisibleChanged: {
