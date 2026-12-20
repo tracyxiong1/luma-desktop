@@ -184,8 +184,8 @@ ApplicationWindow {
                                      dock.y - hintHeight - theme.tokens.space.md, hintWidth)
         }
         const entry = button.parent
-        const x = dockApplications.x + apps.x + entry.x + button.x - dockApplications.contentX
-        const y = dockApplications.y + apps.y + entry.y + button.y - dockApplications.contentY
+        const x = dockLayout.x + dockApplications.x + apps.x + entry.x + button.x - dockApplications.contentX
+        const y = dockLayout.y + dockApplications.y + apps.y + entry.y + button.y - dockApplications.contentY
         const left = dock.x + x + (button.width - hintWidth) / 2
         const top = verticalDock ? Math.max(topPanel.height + theme.tokens.space.md,
             Math.min(dock.y + y + (button.height - hintHeight) / 2,
@@ -273,14 +273,21 @@ ApplicationWindow {
             transientParent: shellWindow
             flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
             color: theme.tokens.colors.transparent
-            readonly property int horizontalPadding: theme.tokens.space.md
-            readonly property int verticalPadding: theme.tokens.space.xs
+            readonly property int horizontalPadding: theme.tokens.space.lg
+            readonly property int verticalPadding: theme.tokens.space.sm
+            readonly property int tipHeight: shellWindow.verticalDock || width < 40 ? 0 : 6
+            readonly property real tipX: {
+                const button = dockHint.hintAnchor
+                if (!button || !tipHeight) return width / 2
+                const center = button.mapToItem(shellWindow.contentItem, button.width / 2, 0).x
+                return Math.max(18, Math.min(width - 18, center - anchorPosition.x))
+            }
             readonly property point anchorPosition: dockHint.hintAnchor
                 ? shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height) : Qt.point(0, 0)
             visible: dockHint.requested
             width: shellWindow.dockPopupWidth(Math.min(280,
                 Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
-            height: hintText.implicitHeight + 2 * verticalPadding
+            height: hintText.implicitHeight + 2 * verticalPadding + tipHeight
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
                     x: anchorPosition.x, y: anchorPosition.y, width: width, height: height,
@@ -292,11 +299,32 @@ ApplicationWindow {
                 text: dockHint.text
             }
             Rectangle {
+                id: hintFace
                 anchors.fill: parent
+                anchors.bottomMargin: hintWindow.tipHeight
                 color: shellWindow.palette.toolTipBase
                 border.color: theme.tokens.colors.border
-                border.width: 1
-                radius: theme.tokens.radius.medium
+                radius: 10
+                // Clip the diamond at the inner edge of the border. Using
+                // scene graph rectangles keeps the face and text in one frame.
+                Item {
+                    visible: hintWindow.tipHeight > 0
+                    clip: true
+                    x: Math.round(hintWindow.tipX) - width / 2
+                    y: parent.height - 1
+                    width: 14
+                    height: hintWindow.tipHeight + 1
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: -height / 2
+                        width: 10
+                        height: 10
+                        rotation: 45
+                        radius: 2
+                        color: hintFace.color
+                        border.color: hintFace.border.color
+                    }
+                }
             }
             Text {
                 id: hintText
@@ -311,7 +339,8 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
-                font.pixelSize: theme.tokens.font.small
+                font.pixelSize: theme.tokens.font.body
+                horizontalAlignment: Text.AlignHCenter
                 color: shellWindow.palette.toolTipText
                 onTruncatedChanged: if (hintWindow.visible) Qt.callLater(shellWindow.recordSwitcherUi)
                 Accessible.ignored: true

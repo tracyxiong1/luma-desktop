@@ -399,6 +399,10 @@ def minimized_apps(desk, scale, report, record):
         shown = wait(lambda: h if (h := hint()).get('source') == 'pointer' and window['title'] in h['text']
                      and not h['truncated'] else None, 'full pointer title '+window['title'])
         elapsed = time.monotonic()-start
+        key = 'minimized:' + str(window['id'])
+        card = next(c['geometry'] for c in SESSION['read'](desk.run/'shell-state.json')['switcher_ui']['dock_controls']
+                    if c['key'] == key)
+        assert abs(shown['x'] + shown['width']/2 - card['x'] - card['width']/2) <= 1, (shown, card)
         assert not desk.control.request('metrics')['pointer_grabbed'], shown
         # Sample once after the title appears, including after Dock resize.
         frame = capture(desk.session['display'], desk.session['xauthority'], None,
