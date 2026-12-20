@@ -2139,6 +2139,7 @@ impl Luma {
             "dock_items":self.dock_items,
             "dock_icon_pitch":self.dock_size.icon_pitch(),
             "dock_bottom_thickness":self.dock_size.bottom_thickness(),
+            "dock_bottom_edge_inset":crate::dock_visibility::BOTTOM_EDGE_INSET,
             "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),

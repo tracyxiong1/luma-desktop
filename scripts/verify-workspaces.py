@@ -952,7 +952,7 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                 assert bar['role']=='panel'and dock_window['role']=='shell'and bar['pid']==dock_window['pid']==session['shell_pid']
                 output=state()['outputs'][0]
                 assert bar['x']==0 and bar['y']==0 and bar['width']==output['width']and bar['height']==28
-                assert output['work_area']['y']==28 and output['work_area']['height']==output['height']-60-state().get('dock_bottom_thickness',88)
+                assert output['work_area']['y']==28 and output['work_area']['height']==output['height']-44-state().get('dock_bottom_edge_inset',16)-state().get('dock_bottom_thickness',88)
                 wait(lambda:read('shell-state.json').get('top_panel',{}).get('window')==str(nid),'top panel reflects actually active original Notes')
                 result['original_panels']=dict(bar=bar,dock=dock_window,ui=read('shell-state.json')['top_panel'])
                 record('authenticated Shell has distinct bar and Dock with top work-area reservation and real current application')

@@ -22,7 +22,7 @@ use std::time::Duration;
 const FULLSCREEN_DOCK_DWELL: Duration = Duration::from_millis(400);
 const COMPACT_WORK_HEIGHT: i32 = 152;
 const MIN_BOTTOM_DOCK_THICKNESS: i32 = 48;
-const MIN_BOTTOM_DOCK_MARGIN: i32 = 6;
+pub(crate) const BOTTOM_EDGE_INSET: i32 = 6;
 
 pub(crate) struct FullscreenDockReveal {
     window: Window,
@@ -139,7 +139,7 @@ impl DockSize {
     fn bottom_metrics(self, output_height: i32) -> (i32, i32) {
         // Preserve room for windows on short outputs while keeping the Dock's
         // controls usable. The stored size remains the preferred size.
-        let minimum = MIN_BOTTOM_DOCK_THICKNESS + 2 * MIN_BOTTOM_DOCK_MARGIN;
+        let minimum = MIN_BOTTOM_DOCK_THICKNESS + 2 * BOTTOM_EDGE_INSET;
         let reserve = (output_height - MENU_BAR_HEIGHT - COMPACT_WORK_HEIGHT).max(minimum);
         let margin = ((reserve - MIN_BOTTOM_DOCK_THICKNESS) / 2).min(DOCK_MARGIN);
         let thickness = self
@@ -157,7 +157,7 @@ impl Luma {
     pub(crate) fn bottom_dock_clearance(&self, output_height: i32) -> i32 {
         if self.dock_edge == DockEdge::Bottom {
             let (thickness, margin) = self.dock_size.bottom_metrics(output_height);
-            thickness + 2 * margin
+            thickness + margin + BOTTOM_EDGE_INSET
         } else {
             0
         }
@@ -181,12 +181,12 @@ impl Luma {
         let (length, thickness) = self.dock_size.dimensions();
         let (location, size) = match self.dock_edge {
             DockEdge::Bottom => {
-                let (thickness, margin) = self.dock_size.bottom_metrics(output.size.h);
+                let (thickness, _) = self.dock_size.bottom_metrics(output.size.h);
                 let width = self.dock_size.bottom_width(self.dock_items, output.size.w);
                 (
                     (
                         output.loc.x + (output.size.w - width) / 2,
-                        output.loc.y + output.size.h - thickness - margin,
+                        output.loc.y + output.size.h - thickness - BOTTOM_EDGE_INSET,
                     ),
                     (width, thickness),
                 )

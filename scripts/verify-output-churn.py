@@ -185,6 +185,10 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                 x, y, w, _ = expected_dock
                 expected_dock = [x, y+14, w, 90]
                 expected_work = [*expected_work[:3], expected_work[3]+14]
+            if 'dock_bottom_edge_inset' in state():
+                shift = mode[1] - expected_dock[1] - expected_dock[3] - 6
+                expected_dock = [expected_dock[0], expected_dock[1]+shift, *expected_dock[2:]]
+                expected_work = [*expected_work[:3], expected_work[3]+shift]
         else:
             mode = MODES[index % len(MODES)]
         width, height, scale = mode
@@ -230,7 +234,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         if not short_bottom and position == 'bottom':
             dock_height = state().get('dock_bottom_thickness', 88)
             dock_width = bottom_dock_width(state(), width)
-            expected_dock = [(width - dock_width) // 2, height - 16 - dock_height, dock_width, dock_height]
+            expected_dock = [(width - dock_width) // 2, height - state().get('dock_bottom_edge_inset', 16) - dock_height, dock_width, dock_height]
         elif not short_bottom:
             dock_height = min(520, height - 60)
             expected_dock = [16 if position == 'left' else width - 104,
@@ -328,9 +332,17 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         sample_x = dock['x'] + launcher['x'] + launcher['width'] / 10
         sample = (round(sample_x * scale) if short_bottom else round(point[0] - 18 * scale), point[1])
         rgb = accent_rgb
-        # The wide bottom launcher uses a nine-colour tile. Sample its
-        # solid blue centre below the gloss, not the old accent backdrop.
-        if position == 'bottom' and dock['width'] >= (586 if short_bottom else 496) and 'dock_bottom_thickness' in state():
+        # The centre tile has a gloss gradient that varies with physical
+        # scale and icon size. Verify its blue hue, then require byte-exact
+        # agreement between the native frame and the RFB client.
+        if 'dock_bottom_edge_inset' in state():
+            sample = tuple(point)
+            def blue_center():
+                pixel = display.read(*sample)
+                if pixel and pixel[0] < 110 and 85 < pixel[1] < 185 and pixel[2] > 205:
+                    return pixel
+            rgb = wait(blue_center, 'Launcher blue center tile through RFB', 8)
+        elif position == 'bottom' and dock['width'] >= (586 if short_bottom else 496) and 'dock_bottom_thickness' in state():
             sample = (point[0], point[1] + round(2*scale))
             rgb = (38, 129, 251)
         wait(lambda: display.read(*sample) == rgb and display.size == physical,

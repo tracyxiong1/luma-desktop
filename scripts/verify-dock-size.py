@@ -64,10 +64,11 @@ def exercise(desk, profile, phase, record, result, *, position=False):
             length, thickness = SIZES[size]
             if side == 'bottom' and 'dock_bottom_thickness' in state:
                 thickness = {'small': 66, 'medium': 76, 'large': 90}[size]
-            reserved = 0 if auto_hide else thickness+32
+            inset = state.get('dock_bottom_edge_inset', 16) if side == 'bottom' else 16
+            reserved = 0 if auto_hide else thickness+16+inset
             if side == 'bottom':
                 length = bottom_dock_width(state, out_width, size)
-                dock_rect = ((out_width-length)//2, out_height-thickness-16, length, thickness)
+                dock_rect = ((out_width-length)//2, out_height-thickness-inset, length, thickness)
                 work = dict(x=0, y=28, width=out_width, height=out_height-28-reserved)
             else:
                 length = min(length, out_height-60)
@@ -210,7 +211,7 @@ def exercise(desk, profile, phase, record, result, *, position=False):
                         and panel['y'] >= sidebar['y'] + sidebar['height'] + 16):
                     return panel, model
                 return None
-            clearance = 0 if sidebar else state.get('dock_bottom_thickness', 104) + 32
+            clearance = 0 if sidebar else state.get('dock_bottom_thickness', 104) + 16 + state.get('dock_bottom_edge_inset', 16)
             if (panel and model['expanded'] is expanded and [panel['width'],panel['height']] == model['size']
                     and panel['y']+panel['height'] == out['height']-clearance):
                 return panel, model
@@ -750,9 +751,9 @@ def exercise_compact_bottom(desk, record, result):
     record('a short bottom Dock reclaims window space and its actual button opens Launcher above the Dock')
 
     restored=resize(320)
-    assert (restored['id'], restored['pid'], restored['y']) == (panel['id'], panel['pid'], 480-16-panel['height'])
+    assert (restored['id'], restored['pid'], restored['y']) == (panel['id'], panel['pid'], 480-desk.state().get('dock_bottom_edge_inset', 16)-panel['height'])
     full_area = desk.state()['outputs'][0]['work_area']
-    assert full_area == dict(x=0,y=28,width=320,height=480-60-panel['height'])
+    assert full_area == dict(x=0,y=28,width=320,height=480-44-desk.state().get('dock_bottom_edge_inset', 16)-panel['height'])
     wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['maximized']
          and not w['layout_pending'] and {key:w[key] for key in RECT} == full_area,
          'the same maximized Notes expands after the preferred Dock size returns')
