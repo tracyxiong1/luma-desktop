@@ -13,6 +13,7 @@ Popup {
     readonly property var nativeMenuWindow: centerContent.Window.window
     readonly property int recentCount: history.count
     property bool historyMounted: false
+    property int foldAnimations: 0
     property bool initialFocusPending: false
     property bool previousQuiet: controller.doNotDisturb
     property string quietAnnouncement: ""
@@ -699,7 +700,8 @@ Popup {
                                     radius: theme.tokens.radius.large
                                     color: theme.tokens.colors.surface
                                     opacity: theme.highContrast ? 1 : 0.94 - depth * 0.21
-                                    border.color: theme.highContrast ? theme.tokens.colors.border : "#260b1526"
+                                    border.color: theme.highContrast ? theme.tokens.colors.border
+                                        : theme.scheme === "dark" ? "#40ffffff" : "#260b1526"
                                     Accessible.ignored: true
                                 }
                             }
@@ -748,7 +750,14 @@ Popup {
                                                 rotation: row.collapsed ? 0 : 90
                                                 Behavior on rotation {
                                                     enabled: !theme.reduceMotion
-                                                    NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+                                                    NumberAnimation {
+                                                        duration: theme.tokens.motion.control
+                                                        easing.type: Easing.OutCubic
+                                                        onRunningChanged: if (running) {
+                                                            center.foldAnimations++
+                                                            center.diagnosticsChanged()
+                                                        }
+                                                    }
                                                 }
                                                 ink: groupToggle.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
                                             }

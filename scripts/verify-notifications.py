@@ -14,6 +14,8 @@ import sys
 import time
 
 from capture import capture
+from session_profile import SessionProfile
+from profile_record import write_private_json
 from control_client import ControlClient
 from portal_runtime import verify
 from releasectl import Releases
@@ -679,6 +681,7 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
 
     collapse, expand = 'Collapse Accounting notifications', 'Expand Accounting notifications'
     focus_name(collapse, 'push button')
+    transitions = center().get('fold_animations', 0)
     desk.send('key', 'space')
     visible_count(2)
     assert a11y.node(expand, 'push button', focused=True)['description'] == '2 notifications'
@@ -697,12 +700,23 @@ async def exercise_center_search(desk, a11y, record, notify, close, event, note,
         popup = desk.control.request('metrics')['shell_popup_geometry']
         _, top, _, h = a11y.node(expand, 'push button', focused=True)['rect']
         x = round(popup['x'] + popup['width']/2)
+        appearance = helpers.read(desk.run/'appearance'/f"{desk.session['shell_pid']}.json")
+        preference = helpers.read(desk.run.parent/'profile/config/luma/appearance.json')
+        for key, default in [('scheme', 'light'), ('high_contrast', False), ('reduce_motion', False)]:
+            assert appearance[key] == preference.get(key, default)
+        animations = center()['fold_animations'] - transitions
+        assert animations == (0 if appearance['reduce_motion'] else 1), animations
+        record('fold motion follows the Shell preference', animations=animations,
+               scheme=appearance['scheme'], contrast=appearance['high_contrast'])
         # The front card and two inset cards end four pixels apart at 1x.
         def stack_edges():
             frame = capture(desk.session['display'], desk.session['xauthority'], None,
                             desk.session['host_window'])
             line = [frame.getpixel((x, top+h+i))[0] for i in range(2, 17)]
-            edges = [i for i in range(1, len(line)-1) if min(line[i-1], line[i+1]) - line[i] >= 10]
+            if appearance['scheme'] == 'dark':
+                line = [255-v for v in line]
+            threshold = 100 if appearance['high_contrast'] else 10
+            edges = [i for i in range(1, len(line)-1) if min(line[i-1], line[i+1]) - line[i] >= threshold]
             if any(i+4 in edges and i+8 in edges for i in edges):
                 frame.save(desk.run/'collapsed-group.png')
                 return edges
@@ -2186,7 +2200,13 @@ def main():
                         help='verify creation on first opening and a cold center during banner-only use')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--high-contrast', action='store_true')
+    parser.add_argument('--reduce-motion', action='store_true')
     args = parser.parse_args()
+    custom = args.scheme != 'light' or args.high_contrast or args.reduce_motion
+    if custom and (not args.search_center or args.installed_bundle):
+        parser.error('appearance options require --search-center in the worktree')
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
     height_modes = (args.compact_center or args.search_center or args.history_navigation or args.timed_quiet or args.message_preview)
@@ -2220,6 +2240,13 @@ def main():
     original = [path_identity(path) for path in references]
     profile = base/'profile'
     preference = profile/'config/luma/notification-quiet'
+    if custom:
+        SessionProfile(profile).close()
+        preference.parent.mkdir(mode=0o700, exist_ok=True)
+        write_private_json(preference.with_name('appearance.json'), dict(
+            version=1, scheme=args.scheme, high_contrast=args.high_contrast,
+            reduce_motion=args.reduce_motion, translucent_popups=True, translucent_menu_bar=True,
+            translucent_dock=True, application_blur=True))
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
     if args.timed_quiet:
         phases = ('start-timer', 'reload-timer', 'expire-timer', 'expired-at-startup')
