@@ -121,6 +121,7 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
         id: chrome
+        blendIntoContent: unified
         // Paint beneath the reparented controls without adding input targets.
         readonly property bool splitNavigation: unified && root.width >= 940
         HeaderGroup {

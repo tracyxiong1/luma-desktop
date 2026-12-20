@@ -117,6 +117,12 @@ def exercise(desk, home, config, record, *, screenshot=False, worktree=False):
             assert max(halo)-min(halo) < 10 and sum(halo) < sum(margin)-40, (halo, margin)
             label = sample(-25, 29)
             assert label[2]-label[0] > 120 and sample(-36, 29) == margin, (label, margin)
+            # Last row of the 44px unified header meets the empty grid gutter.
+            edge_x, edge_y = point(dict(x=450, y=43, width=0, height=0))
+            edge = image.getpixel((edge_x, edge_y))[:3]
+            gutter = image.getpixel((edge_x, edge_y + round(3*scale)))[:3]
+            assert max(abs(a-b) for a, b in zip(edge, gutter)) <= 3, (edge, gutter)
+            record('the unified toolbar fades into the grid without a horizontal rule')
             record('selection hugs the filename and leaves neutral space around the icon')
 
     names = [row['name'] for row in state()['rows']]

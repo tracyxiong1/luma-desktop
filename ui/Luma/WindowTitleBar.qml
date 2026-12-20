@@ -38,6 +38,8 @@ Rectangle {
     readonly property bool compactCaption: width < 320
     implicitHeight: 44
     readonly property color tint: appearance.tokens.colors.header
+    property bool blendIntoContent: false
+    readonly property bool blended: blendIntoContent && !appearance.highContrast
     property bool materialActive: false
     property size sidebarSize: Qt.size(0, 0)
     onSidebarSizeChanged: Qt.callLater(updateMaterial)
@@ -68,6 +70,21 @@ Rectangle {
         height: parent.height
         topRightRadius: chrome.radius
         color: chrome.headerFill
+    }
+    // Leave the top edge translucent and meet the content with its exact fill.
+    Rectangle {
+        id: contentFade
+        visible: chrome.blended
+        x: chrome.sidebarSize.width
+        width: Math.max(0, parent.width - x)
+        height: parent.height
+        topLeftRadius: chrome.splitMaterial ? 0 : chrome.radius
+        topRightRadius: chrome.radius
+        readonly property color fillColor: chrome.appearance.tokens.colors.window
+        gradient: Gradient {
+            GradientStop { position: 0.2; color: Qt.rgba(contentFade.fillColor.r, contentFade.fillColor.g, contentFade.fillColor.b, 0) }
+            GradientStop { position: 1; color: contentFade.fillColor }
+        }
     }
     radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.window : 0
     bottomLeftRadius: 0
@@ -263,6 +280,7 @@ Rectangle {
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
     Rectangle {
+        visible: !chrome.blended
         anchors.bottom: parent.bottom
         x: chrome.sidebarSize.width
         width: parent.width - x
