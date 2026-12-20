@@ -163,7 +163,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note, check_symbols)
             elif compact_center or live_center is not None:
-                await exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center)
+                await exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center, check_symbols)
             else:
                 async def bus_owner():
                     response = await owner.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
@@ -365,7 +365,7 @@ async def exercise(desk, a11y, record, center=False, compact_center=False, recov
         await asyncio.gather(owner.wait_for_disconnect(), stranger.wait_for_disconnect())
 
 
-async def exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center=None):
+async def exercise_compact_center(desk, a11y, record, notify, event, signals, note, center_height, live_center, check_symbols):
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
 
@@ -618,6 +618,34 @@ async def exercise_compact_center(desk, a11y, record, notify, event, signals, no
     assert all(before[0]+before[2] <= after[0] for before, after in zip(wide_row, wide_row[1:])), wide
     close_keyboard()
     record('restoring the wider output keeps all three actions in one accessible row', actions=wide)
+
+    if live_center is not None and check_symbols:
+        def open_clock():
+            clock = panel()['clock_geometry']
+            desk.send('mousemove', round(clock['x']+clock['width']/2), 1, 'click', 1)
+            a11y.node(panel()['clock_date'], 'label')
+            return wait(lambda: view['opening'] if (view := panel()['notification_center'])['native_focused']
+                        else None, 'clock popup owns native focus before resize')
+
+        # Qt dismisses popups on orientation changes. Same-orientation
+        # resizes below must retain the live opening and its focus.
+        previous = open_clock()
+        resize(900, 660)
+        wait(lambda: not panel()['notification_center']['visible'] and note(),
+             'rotating the output dismisses the clock and restores editor focus')
+        opening = open_clock()
+        assert opening != previous
+        anchored(320, 240, 'clock_short')
+        wait(lambda: not a11y.find(panel()['clock_date'], 'label'), 'short viewport yields space to history')
+        a11y.node('Actions on the restored wide output', 'label')
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'clock-short.png',
+                desk.session['host_window'])
+        anchored(900, 660, 'clock_wide')
+        a11y.node(panel()['clock_date'], 'label')
+        a11y.node('Actions on the restored wide output', 'label')
+        desk.send('key', 'Escape')
+        wait(note, 'clock panel restores original editor focus')
+        record('the clock week yields to notifications on a short display and returns after growing')
 
 
 async def exercise_center_search(desk, a11y, record, notify, close, event, note, height, check_symbols):
@@ -1404,6 +1432,18 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     leave_center()
     shown('Present before quiet')
     record('opening the center removes the overlapping banner and closing it restores the still-live banner')
+    if check_symbols and popup['height'] == 204:
+        send('mousemove', round((clock['x'] + clock['width']/2)*scale),
+             round((clock['y'] + clock['height']/2)*scale), 'click', 1)
+        wait_mouse_opening()
+        date_box = a11y.node(panel()['clock_date'], 'label')['rect']
+        notice_box = a11y.node('Present before quiet', 'label')['rect']
+        assert date_box[1] + date_box[3] <= notice_box[1], (date_box, notice_box)
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'clock-history.png',
+                desk.session['host_window'])
+        leave_center()
+        shown('Present before quiet')
+        record('clock shows the week above existing notifications without dismissing the live banner')
     open_mouse()
     send('key', 'space')
     wait(lambda: checked(True), 'keyboard toggles the visible Do Not Disturb switch')

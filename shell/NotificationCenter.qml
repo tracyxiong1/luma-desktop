@@ -418,6 +418,61 @@ Popup {
         }
     }
 
+    component WeekStrip: Rectangle {
+        id: week
+        radius: theme.tokens.radius.large
+        color: theme.highContrast ? theme.tokens.colors.surface
+            : theme.scheme === "dark" ? "#30000000" : "#aaffffff"
+        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
+        readonly property var region: center.clockSource?.region ?? Qt.locale()
+        readonly property int current: center.clockSource?.weekIndex ?? -1
+        Accessible.role: Accessible.StaticText
+        Accessible.name: center.clockSource?.fullDate ?? ""
+        Row {
+            anchors.fill: parent
+            anchors.margins: 4
+            Repeater {
+                model: 7
+                Item {
+                    id: weekCell
+                    required property int index
+                    width: parent.width / 7
+                    height: parent.height
+                    readonly property bool current: index === week.current
+                    readonly property date day: center.clockSource?.weekDay(index) ?? new Date()
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 2
+                        width: parent.width - 2
+                        horizontalAlignment: Text.AlignHCenter
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: 8
+                        elide: Text.ElideRight
+                        text: parent.day.toLocaleDateString(week.region, "ddd")
+                        font.pixelSize: theme.tokens.font.caption
+                        font.bold: parent.current
+                        color: theme.tokens.colors.muted
+                        Accessible.ignored: true
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 20
+                        width: 28; height: 28; radius: 14
+                        color: parent.current ? theme.tokens.colors.accent : "transparent"
+                        Text {
+                            anchors.centerIn: parent
+                            text: weekCell.day.toLocaleDateString(week.region, "d")
+                            font.pixelSize: theme.tokens.font.control
+                            font.bold: weekCell.current
+                            color: weekCell.current ? theme.tokens.colors.onAccent : theme.tokens.colors.text
+                            Accessible.ignored: true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     background: PopupBackdrop { appearance: theme }
     contentItem: ColumnLayout {
         id: centerContent
@@ -595,55 +650,7 @@ Popup {
                     y: Math.round((parent.height - height) / 2) - 14
                     width: parent.width
                     height: 60
-                    sourceComponent: Rectangle {
-                        id: week
-                        radius: theme.tokens.radius.large
-                        color: theme.highContrast ? theme.tokens.colors.surface
-                            : theme.scheme === "dark" ? "#30000000" : "#aaffffff"
-                        border.color: theme.highContrast ? theme.tokens.colors.border : "#40ffffff"
-                        readonly property var region: center.clockSource?.region ?? Qt.locale()
-                        readonly property int current: center.clockSource?.weekIndex ?? -1
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: center.clockSource?.fullDate ?? ""
-                        Row {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            Repeater {
-                                model: 7
-                                Item {
-                                    id: weekCell
-                                    required property int index
-                                    width: parent.width / 7
-                                    height: parent.height
-                                    readonly property bool current: index === week.current
-                                    readonly property date day: center.clockSource?.weekDay(index) ?? new Date()
-                                    Text {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        y: 2
-                                        text: parent.day.toLocaleDateString(week.region, "ddd")
-                                        font.pixelSize: theme.tokens.font.caption
-                                        font.bold: parent.current
-                                        color: theme.tokens.colors.muted
-                                        Accessible.ignored: true
-                                    }
-                                    Rectangle {
-                                        anchors.horizontalCenter: parent.horizontalCenter
-                                        y: 20
-                                        width: 28; height: 28; radius: 14
-                                        color: parent.current ? theme.tokens.colors.accent : "transparent"
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: weekCell.day.toLocaleDateString(week.region, "d")
-                                            font.pixelSize: theme.tokens.font.control
-                                            font.bold: weekCell.current
-                                            color: weekCell.current ? theme.tokens.colors.onAccent : theme.tokens.colors.text
-                                            Accessible.ignored: true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    sourceComponent: WeekStrip {}
                 }
                 Rectangle {
                     visible: emptyState.illustrated && !emptyState.showWeek
@@ -698,6 +705,15 @@ Popup {
                     visible: center.scrollHeader
                     width: parent.width
                     height: header.implicitHeight
+                }
+                Loader {
+                    // Scroll the week with history so it never pins a notification off screen.
+                    active: center.clockSource !== null && !center.searchOpen && history.count > 0
+                        && center.controller.centerAvailable && scroll.height >= 160
+                    visible: active
+                    width: parent.width
+                    height: 60
+                    sourceComponent: WeekStrip {}
                 }
                 Repeater {
                     id: history
