@@ -733,7 +733,7 @@ ApplicationWindow {
             anchors.fill: parent
             color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
             bottomLeftRadius: parent === sidebarSlot && window.visibility === Window.Windowed
-                ? theme.tokens.radius.large : 0
+                ? theme.tokens.radius.window : 0
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape && sectionsDrawer.visible) {
                     sectionsDrawer.close()

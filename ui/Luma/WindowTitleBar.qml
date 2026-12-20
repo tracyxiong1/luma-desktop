@@ -59,7 +59,7 @@ Rectangle {
         topRightRadius: chrome.radius
         color: chrome.headerFill
     }
-    radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.large : 0
+    radius: targetWindow.visibility === Window.Windowed ? appearance.tokens.radius.window : 0
     bottomLeftRadius: 0
     bottomRightRadius: 0
 

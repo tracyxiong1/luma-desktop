@@ -5959,7 +5959,7 @@ ApplicationWindow {
                 Accessible.name: "Favorite folders and locations"
                 color: chrome.splitMaterial ? chrome.sidebarFill : theme.tokens.colors.sidebar
                 bottomLeftRadius: parent === sidebarSlot && root.visibility === Window.Windowed
-                    ? theme.tokens.radius.large : 0
+                    ? theme.tokens.radius.window : 0
 
                 function focusFirst() {
                     if (favoriteToggle.enabled) {

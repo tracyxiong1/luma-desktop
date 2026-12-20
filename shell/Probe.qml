@@ -584,7 +584,7 @@ ApplicationWindow {
                 padding: chrome.integrated ? 20 : 6
                 background: Rectangle {
                     color: theme.tokens.colors.surface
-                    radius: root.visibility === Window.Windowed ? theme.tokens.radius.large : 0
+                    radius: root.visibility === Window.Windowed ? theme.tokens.radius.window : 0
                     topLeftRadius: 0
                     topRightRadius: 0
                 }

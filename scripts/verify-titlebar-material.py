@@ -46,6 +46,7 @@ def main():
     inputs = ['protocols/ext-background-effect-v1.xml', 'files/Files.qml', 'settings/Displays.qml', 'shell/Probe.qml', 'files/window_placement_client.c',
               'scripts/build.sh', 'scripts/appearance.py', 'scripts/window_material.py',
               'ui/tokens.json', 'ui/Luma/ToolbarSurface.qml', 'ui/Luma/WindowTitleBar.qml', 'ui/Luma/WindowBackdrop.qml',
+              'ui/Luma/WindowResizeFrame.qml', 'crates/luma-compositor/src/winit/render.rs',
               'scripts/verify-titlebar-material.py', 'crates/luma-compositor/src/background_effect.rs',
               'crates/luma-compositor/src/winit/render/backdrop.rs', 'crates/luma-compositor/src/winit/render/shadow.rs',
               'crates/luma-compositor/src/winit/render/shadow.frag']
@@ -169,6 +170,15 @@ def main():
 
         x, y, width, height = bounds(SETTINGS)
         before = shot('settings-before-wallpaper')
+        # On both halves of the test wallpaper green is 65 before shading.
+        # A 20px arc crosses the diagonal between the 4px and 7px probes.
+        corners = []
+        for cx, dx in ((x, 1), (x+width-1, -1)):
+            for cy, dy in ((y, 1), (y+height-1, -1)):
+                outside, inside = [before.getpixel((cx+dx*d, cy+dy*d)) for d in (4, 7)]
+                assert 35 < outside[1] < LEFT[1] and inside[1] > 180, (cx, cy, outside, inside)
+                corners.append((outside, inside))
+        record('all four floating corners expose shaded wallpaper before the frame', pixels=corners)
         section = settings_ready()['appearance']
         # Sample inside the leading edge before the icon, clear of the Notes window.
         point = (x + round((section['x']+4)*output()['scale']),

@@ -824,7 +824,17 @@ fn output_elements(
                     output_pixels(geometry, logical.loc, clip.loc, scale),
                     clip,
                     scale,
-                    shadow::Style::Window(state.active_window.as_ref() == Some(window)),
+                    shadow::Style::Window(
+                        state.active_window.as_ref() == Some(window),
+                        match state.trusted_root_desktop(window) {
+                            Some(
+                                "org.luma.Files.desktop"
+                                | "org.luma.Settings.desktop"
+                                | "org.luma.Notes.desktop",
+                            ) => 20.0,
+                            _ => 14.0,
+                        },
+                    ),
                     elements,
                 );
             }

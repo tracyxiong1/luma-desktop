@@ -333,34 +333,30 @@ int luma_titlebar_blur_set_regions(struct titlebar_blur *blur, struct ext_backgr
         ext_background_effect_surface_v1_set_blur_region(effect, NULL);
         return 1;
     }
-    if (radius < 0 || radius > 15 || radius > width/2 || radius > height)
+    if (radius < 0 || radius > 20 || radius > width/2 || radius > height)
         return 0;
     struct wl_region *region = wl_compositor_create_region(blur->compositor);
     if (!region) return 0;
-    /* Coalesce identical scanlines. At radius <= 15 the top takes at
-       most nine runs, leaving five for the lower corner and two bodies. */
-    int start = 0;
-    for (int row = 0; row < radius; ++row) {
+    /* Seven inward-rounded bands per corner plus two bodies fit the
+       compositor's 16 rectangles. Use finer steps near the steep tip. */
+    const int ends[] = {1, 2, 4, 6, 9, 13, 20};
+    int sidebar = side_width > radius && side_width <= width
+        && side_y >= y+height && side_height > radius;
+    int row = 0;
+    for (size_t i = 0; row < radius && i < sizeof(ends)/sizeof(ends[0]); ++i) {
+        int end = ends[i] < radius ? ends[i] : radius;
         int offset = radius-row;
         int inset = radius - (int)sqrt(radius*radius - offset*offset);
-        int next = radius - (int)sqrt(radius*radius - (offset-1)*(offset-1));
-        if (next == inset) continue;
         if (width > 2*inset)
-            wl_region_add(region, x+inset, y+start, width-2*inset, row+1-start);
-        start = row+1;
+            wl_region_add(region, x+inset, y+row, width-2*inset, end-row);
+        if (sidebar)
+            wl_region_add(region, x+inset, side_y+side_height-end, side_width-inset, end-row);
+        row = end;
     }
     if (height > radius)
         wl_region_add(region, x, y+radius, width, height-radius);
-    if (side_width > radius && side_width <= width && side_y >= y+height && side_height > radius) {
+    if (sidebar)
         wl_region_add(region, x, side_y, side_width, side_height-radius);
-        /* Round inward so the effect never escapes the bottom left corner. */
-        for (int row = 0; row < radius; row += 3) {
-            int offset = radius-row;
-            int inset = radius - (int)sqrt(radius*radius - offset*offset);
-            int rows = offset < 3 ? offset : 3;
-            wl_region_add(region, x+inset, side_y+side_height-row-rows, side_width-inset, rows);
-        }
-    }
     ext_background_effect_surface_v1_set_blur_region(effect, region);
     wl_region_destroy(region);
     return 1;

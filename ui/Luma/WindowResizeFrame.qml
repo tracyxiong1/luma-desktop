@@ -34,7 +34,7 @@ Item {
     }
     Rectangle {
         anchors.fill: parent; color: "transparent"
-        radius: frame.appearance.tokens.radius.large
+        radius: frame.appearance.tokens.radius.window
         border.width: 1; border.color: frame.appearance.tokens.colors.border
     }
     Repeater {

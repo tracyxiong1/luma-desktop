@@ -22,7 +22,7 @@ Item {
             y: -backdrop.fillFrom
             width: backdrop.width
             height: backdrop.height
-            radius: backdrop.targetWindow.visibility === Window.Windowed ? backdrop.appearance.tokens.radius.large : 0
+            radius: backdrop.targetWindow.visibility === Window.Windowed ? backdrop.appearance.tokens.radius.window : 0
             color: backdrop.appearance.tokens.colors.window
         }
     }

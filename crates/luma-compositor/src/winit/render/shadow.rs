@@ -22,7 +22,7 @@ struct Shadow {
 }
 
 pub(super) enum Style {
-    Window(bool),
+    Window(bool, f32),
     Popup(u32),
     Dock(u32, DockEdge),
 }
@@ -38,7 +38,7 @@ pub(super) fn append(
 ) {
     // Leave enough room for the diffuse lobe to fade below one alpha step.
     let extent = match style {
-        Style::Window(_) => 48.0,
+        Style::Window(..) => 48.0,
         Style::Popup(_) => 36.0,
         Style::Dock(..) => 18.0,
     };
@@ -77,8 +77,8 @@ pub(super) fn append(
         return;
     };
     let (profile, strength, offset) = match style {
-        Style::Window(true) => ([14.0, 0.0028, 0.0, 0.0], 0.225, 10.0),
-        Style::Window(false) => ([14.0, 0.0042, 0.0, 0.0], 0.115, 4.0),
+        Style::Window(true, radius) => ([radius, 0.0028, 0.0, 0.0], 0.225, 10.0),
+        Style::Window(false, radius) => ([radius, 0.0042, 0.0, 0.0], 0.115, 4.0),
         Style::Popup(radius) => ([radius as f32, 0.006, 0.0, 0.0], 0.19, 5.0),
         Style::Dock(radius, edge) => {
             let [x, y] = match edge {
