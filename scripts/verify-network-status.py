@@ -17,6 +17,7 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_panel import activate_status
 
 ROOT = Path(__file__).resolve().parents[1]
 common = runpy.run_path(str(ROOT/'scripts/verify-overview-accessibility.py'))
@@ -241,9 +242,8 @@ def exercise(desk, a11y, network, record):
     close_controls()
     icon = panel()['network']
     assert icon['visible']
-    scale = desk.state()['outputs'][0]['scale']
     capture(desk.session['display'], desk.session['xauthority'], run/'panel-link.png', desk.session['host_window'])
-    send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale), 'click', 1)
+    activate_status(desk, panel, 'network', 'Ethernet connected')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'link opens Controls')
     show('Internet available', PROFILE_A)
     record('the active Ethernet link survives closing Controls and opens it on click')
@@ -366,7 +366,7 @@ def main():
              'power_status.py', 'audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'main.py',
              'PopupTrigger.qml', 'popup_authority.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
-                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
+                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_panel.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})

@@ -69,13 +69,16 @@ Window {
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, desktopTitle, fileButton, goButton]
     readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
+        : batteryButton.visible && batteryButton.hovered ? batteryButton
+        : networkButton.visible && networkButton.hovered ? networkButton
         : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
-        if (!visible || headerMenuOpen || timeLabel.down || menuHeaders.some(button => button.down)) return null
+        if (!visible || headerMenuOpen || timeLabel.down || batteryButton.down || networkButton.down
+                || menuHeaders.some(button => button.down)) return null
         if (hoveredHeader) return hoverHintReady ? hoveredHeader : null
         return active ? focusedHeader : null
     }
@@ -146,7 +149,10 @@ Window {
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                text: panel.hintHeader === timeLabel ? clock.fullDate : panel.hintHeader?.Accessible.name ?? ""
+                text: panel.hintHeader === timeLabel ? clock.fullDate
+                    : panel.hintHeader === batteryButton ? batteryButton.hintText
+                    : panel.hintHeader?.Accessible.name ?? ""
+                onTextChanged: if (hint.visible) Qt.callLater(panel.record)
                 textFormat: Text.PlainText
                 font.pixelSize: theme.tokens.font.small
                 color: panel.palette.toolTipText
@@ -777,9 +783,7 @@ Window {
             padding: 0
             Accessible.name: (supply.ups ? qsTr("UPS %1%") : qsTr("Battery %1%")).arg(supply.percentage ?? 0)
             Accessible.description: charging ? qsTr("Charging") : supply.warning ? qsTr("Low power") : qsTr("Open Control Center")
-            ToolTip.visible: hovered && !down && !panel.controlCenter?.visible
-            ToolTip.delay: 500
-            ToolTip.text: Accessible.name + (charging || supply.warning ? " · " + Accessible.description : "")
+            readonly property string hintText: Accessible.name + (charging || supply.warning ? " · " + Accessible.description : "")
             PopupTrigger { id: batteryPress; bridge: panel.bridge }
             onPressed: batteryPress.begin()
             onCanceled: batteryPress.cancel()
@@ -868,9 +872,6 @@ Window {
             padding: 0
             Accessible.name: kind === "wifi" ? qsTr("Wi-Fi connected") : qsTr("Ethernet connected")
             Accessible.description: qsTr("Open Control Center")
-            ToolTip.visible: hovered && !down && !panel.controlCenter?.visible
-            ToolTip.delay: 500
-            ToolTip.text: Accessible.name
             PopupTrigger { id: networkPress; bridge: panel.bridge }
             onPressed: networkPress.begin()
             onCanceled: networkPress.cancel()

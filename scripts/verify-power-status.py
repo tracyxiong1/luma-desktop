@@ -18,6 +18,7 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_panel import activate_status
 
 ROOT = Path(__file__).resolve().parents[1]
 common = runpy.run_path(str(ROOT/'scripts/verify-overview-accessibility.py'))
@@ -171,7 +172,7 @@ def exercise(desk, a11y, power, record):
         if colored >= 6*scale*scale:
             return frame
 
-    send('mousemove', round((icon['x'] + icon['width']/2)*scale), round(14*scale), 'click', 1)
+    activate_status(desk, panel, 'battery', 'Battery 50%')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'battery opens Controls')
     record('menu bar shows the live battery and opens Controls')
     record('a kernel-device fixture added through udev reaches the live aggregate and AT-SPI')
@@ -355,7 +356,7 @@ def main():
              'TopPanel.qml', 'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py',
              'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
-                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
+                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_panel.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', ROOT/'ui/Luma/PowerStatusLabel.qml', ROOT/'ui/Luma/qmldir',
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if args.settings:
