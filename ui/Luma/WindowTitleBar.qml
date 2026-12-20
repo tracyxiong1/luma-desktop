@@ -18,6 +18,7 @@ Rectangle {
             if (chrome.targetWindow.active) chrome.presentedMenu = null
         }
     }
+    readonly property color inactiveSidebarSelection: appearance.scheme === "dark" ? "#32ffffff" : "#22000000"
     readonly property color captionInk: decoratedActive || appearance.highContrast
                                         ? appearance.tokens.colors.text : appearance.tokens.colors.muted
     // An offscreen header misses the event that brings it under the pointer.

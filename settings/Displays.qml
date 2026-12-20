@@ -692,7 +692,7 @@ ApplicationWindow {
         required property color tint
         required property string symbol
         readonly property bool current: window.sidebarSection === sectionKey
-        readonly property bool accented: current && (window.active || theme.highContrast)
+        readonly property bool accented: current && (chrome.decoratedActive || theme.highContrast)
         Layout.fillWidth: true
         implicitHeight: 28
         leftPadding: 7
@@ -704,7 +704,8 @@ ApplicationWindow {
         background: Rectangle {
             radius: 7
             color: entry.accented ? (entry.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent)
-                : entry.current || entry.hovered || entry.down ? theme.tokens.colors.selection : "transparent"
+                : entry.current ? chrome.inactiveSidebarSelection
+                : entry.hovered || entry.down ? theme.tokens.colors.selection : "transparent"
             border.color: entry.accented ? theme.tokens.colors.onAccent : theme.tokens.colors.focus
             border.width: window.active && entry.visualFocus ? 2 : theme.highContrast && entry.current ? 1 : 0
         }

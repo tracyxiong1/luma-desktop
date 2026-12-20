@@ -249,6 +249,16 @@ def exercise_menu(desk, args, record):
         if not box or box['y']+box['height'] > height or (not desk.remote and box['height'] >= len(rows)*28 + 12):
             return None
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        if desk.remote:
+            # At 640px the sidebar is clear of the menu. Opening View should
+            # not paint the active section like a background window.
+            window = desk.window(APP_ID)
+            row = ui()['wallpaper_navigation']
+            column = round(window['x'] + row['x'] + row['width'] - 10)
+            middle = round(window['y'] + row['y'] + row['height']/2)
+            r, _, b = frame.getpixel((column, middle))[:3]
+            if b-r < 100:
+                return None
         x, y = box['x']+156, box['y']+box['height']-20
         if all(frame.getpixel((x, y+dy))[2] - frame.getpixel((x, y+dy))[0] > 100 for dy in (-8, 0, 8)):
             frame.save(desk.run/'settings-short.png')

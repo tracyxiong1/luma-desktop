@@ -12,7 +12,7 @@ ApplicationWindow {
     // Keep selection visible behind another window without advertising keyboard focus.
     readonly property bool subdued: !chrome.decoratedActive && !theme.highContrast
     readonly property color sidebarSelection: !subdued ? theme.tokens.colors.selection
-        : theme.scheme === "dark" ? "#32ffffff" : "#22000000"
+        : chrome.inactiveSidebarSelection
     readonly property color passiveSelection: !subdued ? theme.tokens.colors.selection
         : theme.scheme === "dark" ? "#48484d" : "#dcdce0"
 
