@@ -397,6 +397,7 @@ def main():
                     values[name]=dict(point=[x,y],role=role,actual=actual,expected=expected)
                 result.setdefault('pixel_observations',[]).append(dict(label=label,scheme=scheme,high_contrast=contrast_expected,accent=accent_expected,values=values))
                 assert all(tuple(item['actual'])==tuple(item['expected'])for item in values.values()),values
+                return shot
             if not args.installed_bundle:
                 view = settings()['ui']
                 choices = view['appearance_choices']
@@ -412,8 +413,21 @@ def main():
                     result.setdefault('appearance_nodes',[]).append(dict(scheme=scheme,nodes=radios))
                     assert len(radios)==2 and all(('checked'in node['states'])==(node['name']==scheme.title()+' appearance')for node in radios),radios
                 w=app();box=settings()['ui']['light']
-                pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
+                frame = pixels(f'{index}-settings-'+scheme,dict(window=(w['x']+170,w['y']+80,'window'),
                     sidebar=(w['x']+5,w['y']+100,'sidebar'),card=(w['x']+box['x']-8,w['y']+box['y']+box['height']/2,'surface')),scheme)
+                if not args.installed_bundle and box['height'] >= 64:
+                    # Sample the window body below its miniature toolbar.
+                    scale = state()['outputs'][0]['scale']
+                    samples = {}
+                    view = settings()['ui']
+                    for key in ('light', 'dark', 'automatic'):
+                        button = view[key]
+                        cx = w['x'] + button['x'] + button['width']/2
+                        y = round((w['y'] + button['y'] + 53) * scale)
+                        samples[key] = [frame.getpixel((round((cx+dx)*scale), y))[0] for dx in (-8, 8)]
+                    assert min(samples['light']) > 230 and max(samples['dark']) < 60, samples
+                    assert samples['automatic'][0] > 230 and samples['automatic'][1] < 60, samples
+                    record('Light, Dark and split Auto previews render in '+scheme, red=samples)
                 activate_window_menu(control,run,note['id'],ev)
                 current=next(w for w in state()['windows']if w['id']==note['id'])
                 root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])

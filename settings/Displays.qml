@@ -30,6 +30,142 @@ ApplicationWindow {
     Component.onCompleted: updateNavigationLayout()
     onCompactWidthChanged: Qt.callLater(updateNavigationLayout)
     onActiveChanged: if (!active) sectionsDrawer.close()
+    component SchemeButton: RadioButton {
+        id: scheme
+        required property string mode
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        implicitHeight: window.height < 300 ? 32 : 98
+        padding: 0
+        checked: theme.mode === mode
+        onClicked: window.chooseAppearance(mode, scheme)
+        indicator: null
+        topInset: -3
+        bottomInset: -3
+        leftInset: -3
+        rightInset: -3
+        background: Rectangle {
+            radius: 10
+            color: scheme.down || (scheme.checked && !preview.visible)
+                ? theme.tokens.colors.selection : "transparent"
+            border.width: scheme.visualFocus || (scheme.checked && !preview.visible) ? 2 : 0
+            border.color: theme.tokens.colors.focus
+        }
+        contentItem: Item {
+            Item {
+                id: preview
+                visible: height > 0
+                width: Math.min(132, parent.width - 12)
+                height: parent.height < 64 ? 0 : 68
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 4
+                Image {
+                    anchors.fill: parent
+                    source: "../ui/wallpapers/blue-hour.jpg"
+                    sourceSize.width: 320
+                    fillMode: Image.PreserveAspectCrop
+                }
+                // Both halves share the same coordinates so Auto shows a
+                // single window split at its midpoint, even on narrow screens.
+                Repeater {
+                    model: scheme.mode === "auto" ? 2 : 1
+                    Item {
+                        id: slice
+                        required property int index
+                        readonly property bool dark: scheme.mode === "dark" || index === 1
+                        width: scheme.mode === "auto" ? preview.width / 2 : preview.width
+                        height: preview.height
+                        x: index * width
+                        clip: true
+                        Rectangle {
+                            x: -slice.x
+                            width: preview.width
+                            height: preview.height
+                            color: slice.dark ? "#3308152c" : "#22ffffff"
+                            Rectangle {
+                                x: Math.round(parent.width * 0.10)
+                                y: 10
+                                width: Math.round(parent.width * 0.62)
+                                height: 36
+                                radius: 5
+                                color: slice.dark ? "#ad333640" : "#cce6ebf4"
+                                border.color: "#38ffffff"
+                            }
+                            Rectangle {
+                                x: Math.round(parent.width * 0.22)
+                                y: 19
+                                width: Math.round(parent.width * 0.67)
+                                height: 39
+                                radius: 5
+                                color: slice.dark ? "#202126" : "#ffffff"
+                                border.color: slice.dark ? "#76777e" : "#cbd1da"
+                                Row {
+                                    x: 5
+                                    y: 5
+                                    spacing: 2
+                                    Repeater {
+                                        model: ["#ff5f57", "#febc2e", "#28c840"]
+                                        Rectangle { width: 3; height: 3; radius: 1.5; color: modelData }
+                                    }
+                                }
+                                Rectangle {
+                                    x: 1
+                                    y: 12
+                                    width: parent.width - 2
+                                    height: 1
+                                    color: slice.dark ? "#474851" : "#dee1e7"
+                                }
+                                Rectangle {
+                                    x: 5
+                                    y: 17
+                                    width: Math.round(parent.width * 0.26)
+                                    height: 6
+                                    radius: 2
+                                    color: theme.tokens.colors.accent
+                                }
+                                Repeater {
+                                    model: 2
+                                    Rectangle {
+                                        required property int index
+                                        x: Math.round(parent.width * 0.44)
+                                        y: 18 + 6 * index
+                                        width: Math.round(parent.width * (index ? 0.29 : 0.44))
+                                        height: 2
+                                        radius: 1
+                                        color: slice.dark ? "#666976" : "#c2c7d3"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: -4
+                    color: "transparent"
+                    radius: 12
+                    border.width: 5
+                    border.color: scheme.down ? theme.tokens.colors.selection : theme.tokens.colors.surface
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    color: "transparent"
+                    radius: 9
+                    border.width: scheme.checked ? 3 : 1
+                    border.color: scheme.checked ? theme.tokens.colors.accent : theme.tokens.colors.border
+                }
+            }
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: preview.visible ? 75 : (parent.height - height) / 2
+                text: scheme.text
+                color: theme.tokens.colors.text
+                font.weight: scheme.checked ? Font.DemiBold : Font.Normal
+                Accessible.ignored: true
+            }
+        }
+    }
+
     component PreferenceChoice: ComboBox {
         id: choice
         // indexOfValue can run before ComboBox has populated its delegate
@@ -950,54 +1086,43 @@ ApplicationWindow {
                 width: appearancePage.availableWidth
                 spacing: theme.tokens.space.panel
                 onHeightChanged: if (appearancePage.visible) Qt.callLater(window.revealFocusedControl)
-                Item { Layout.preferredHeight: theme.tokens.space.xs }
-                Label { text: "Appearance"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    wrapMode: Text.WordWrap
-                    text: "Choose the colors for your desktop."
-                    color: theme.tokens.colors.muted
-                }
                 Pane {
+                    Layout.topMargin: theme.tokens.space.panel
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     padding: theme.tokens.space.section
                     background: Rectangle { radius: theme.tokens.radius.large; color: theme.tokens.colors.surface; border.color: theme.tokens.colors.border }
                     RowLayout {
                         anchors.fill: parent
-                        spacing: theme.tokens.space.panel
-                        RadioButton {
+                        spacing: theme.tokens.space.md
+                        SchemeButton {
                             id: lightAppearance
+                            mode: "light"
                             Keys.onRightPressed: window.chooseAppearance("dark", darkAppearance)
                             Keys.onDownPressed: window.chooseAppearance("dark", darkAppearance)
                             Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Light"
                             Accessible.name: "Light appearance"
-                            checked: theme.mode === "light"
-                            onClicked: window.chooseAppearance("light", lightAppearance)
                         }
-                        RadioButton {
+                        SchemeButton {
                             id: darkAppearance
+                            mode: "dark"
                             Keys.onRightPressed: window.chooseAppearance("auto", autoAppearance)
                             Keys.onDownPressed: window.chooseAppearance("auto", autoAppearance)
                             Keys.onLeftPressed: window.chooseAppearance("light", lightAppearance)
                             Keys.onUpPressed: window.chooseAppearance("light", lightAppearance)
                             text: "Dark"
                             Accessible.name: "Dark appearance"
-                            checked: theme.mode === "dark"
-                            onClicked: window.chooseAppearance("dark", darkAppearance)
                         }
-                        RadioButton {
+                        SchemeButton {
                             id: autoAppearance
+                            mode: "auto"
                             Keys.onLeftPressed: window.chooseAppearance("dark", darkAppearance)
                             Keys.onUpPressed: window.chooseAppearance("dark", darkAppearance)
                             text: "Auto"
                             Accessible.name: "Auto appearance"
                             Accessible.description: "Switch between Light and Dark at the scheduled local times."
-                            checked: theme.mode === "auto"
-                            onClicked: window.chooseAppearance("auto", autoAppearance)
                         }
                     }
                 }

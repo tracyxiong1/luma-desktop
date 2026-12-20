@@ -399,6 +399,36 @@ def exercise(desk, args, record, orca, qt_libraries=None):
     query('theme', ['Appearance', 'Light appearance', 'Dark appearance', 'Auto appearance', 'Accent color'])
     capture(session['display'], session['xauthority'], run / 'settings-finder.png', session['host_window'])
 
+    if not args.installed_bundle and not desk.remote:
+        # Resize the nested host below the minimum selectable display mode.
+        desk.send('windowsize', '--sync', session['host_window'], 600, 450)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 480
+             and view()['window_height'] < 300, 'short Settings window')
+        query('dark mode', ['Dark appearance'])
+        desk.send('key', 'Return')
+        compact = page('appearance', 'dark')
+        assert compact['mode'] == initial['mode']
+        buttons = [compact[name] for name in ('light', 'dark', 'automatic')]
+        assert all(button['height'] == 32 for button in buttons), buttons
+        assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(buttons, buttons[1:])), buttons
+        # The accessibility snapshot can precede presentation of the new page.
+        window = desk.window(APP_ID)
+        scale = desk.state()['outputs'][0]['scale']
+        def labels_visible():
+            frame = capture(session['display'], session['xauthority'], run / 'short-appearance.png',
+                            session['host_window'])
+            current = view()
+            for name in ("light", "dark", "automatic"):
+                button = current[name]
+                x = round((window['x'] + button['x'] + button['width']/2) * scale)
+                y = round((window['y'] + button['y'] + button['height']/2) * scale)
+                low, high = frame.crop((x-25, y-9, x+25, y+9)).convert('L').getextrema()
+                if high - low < 80:
+                    return False
+            return True
+        wait(labels_visible, 'all three labels are painted after leaving search')
+        record('short windows keep all three appearance choices without changing the saved mode')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
