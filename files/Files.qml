@@ -90,6 +90,11 @@ ApplicationWindow {
             width: historyPair.width + 4
         }
         HeaderGroup {
+            visible: chrome.unified && !chrome.packed && !theme.highContrast
+            x: tabToolbar.x + (restoreSlot.visible ? restoreSlot.x : newTab.x) - 3
+            width: tabToolbar.x + windowButton.x + windowButton.width + 3 - x
+        }
+        HeaderGroup {
             x: tabToolbar.x + inlineTaskSlot.x - 3
             width: tabToolbar.x + inlineTaskSlot.x + inlineTaskSlot.width + 3 - x
         }
@@ -433,6 +438,25 @@ ApplicationWindow {
                         else p.stroke()
                     }
                     switch (symbol) {
+                    case "tabs":
+                        p.beginPath()
+                        p.roundedRect(2, 6, 12, 11, 2, 2)
+                        p.stroke()
+                        p.beginPath()
+                        p.moveTo(6, 3)
+                        p.lineTo(16, 3)
+                        p.quadraticCurveTo(18, 3, 18, 5)
+                        p.lineTo(18, 13)
+                        p.stroke()
+                        line(5, 10, 8, 13, 11, 10)
+                        break
+                    case "restoreTab":
+                        p.beginPath()
+                        p.arc(11, 11, 6.5, -Math.PI / 2, Math.PI * 0.9)
+                        p.stroke()
+                        line(11, 4.5, 4, 4.5)
+                        line(7, 1.5, 4, 4.5, 7, 7.5)
+                        break
                     case "sidebar":
                     case "sidebarClosed":
                         p.beginPath()
@@ -5365,28 +5389,30 @@ ApplicationWindow {
                     implicitHeight: 28
                 }
                 Item {
-                    visible: !chrome.packed || browser.hasClosedTabs
+                    id: restoreSlot
+                    visible: browser.hasClosedTabs
                     implicitWidth: chrome.packed ? 28 : reopenTabButton.implicitWidth
                     implicitHeight: reopenTabButton.implicitHeight
-                    ToolButton {
+                    ToolbarSymbol {
                         id: reopenTabButton
+                        glyph: "restoreTab"
                         anchors.fill: parent
                         text: "↶"
                         visible: browser.hasClosedTabs
                         enabled: root.canReopenTab
                         Accessible.name: "Reopen closed tab"
-                        ToolTip.visible: hovered
                         ToolTip.text: "Reopen Closed Tab (Ctrl+Shift+T)"
                         onClicked: root.reopenTab(true)
                     }
                 }
                 ToolbarSymbol { id: newTab; visible: !chrome.packed; glyph: "addTab"; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolbarSymbol { id: closeTab; visible: !chrome.packed; glyph: "closeTab"; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
-                ToolButton {
+                ToolbarSymbol {
                     id: tabPicker
+                    glyph: "tabs"
                     parent: root.shortBrowser ? addressToolbar : tabToolbar
                     visible: tabButtons.count > 1
-                    text: root.shortBrowser ? qsTr("Tabs") : qsTr("Tabs ▾")
+                    text: qsTr("Tabs")
                     Accessible.name: "Show folder tabs"
                     function openTabs(search) {
                         if (!root.active || !root.canChangeView || listing.Drag.active || tabs.Drag.active) return
@@ -5584,7 +5610,13 @@ ApplicationWindow {
                         text: qsTr("No matching tabs")
                     }
                 }
-                ToolbarSymbol { glyph: "window"; visible: !root.compactWidth && !chrome.packed; action: newWindowAction }
+                ToolbarSymbol {
+                    id: windowButton
+                    Layout.rightMargin: chrome.unified ? 7 : 0
+                    glyph: "window"
+                    visible: !root.compactWidth && !chrome.packed
+                    action: newWindowAction
+                }
                 Item {
                     id: inlineTaskSlot
                     visible: taskToolbar.inlineActions

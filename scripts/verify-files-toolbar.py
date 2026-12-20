@@ -261,6 +261,25 @@ def exercise(desk, home, record, screenshot):
                     return ui
             expanded = wait(two_tabs, 'two tabs and their commands fit after layout')
             assert expanded['chrome']['drag']['width'] >= 96
+            def capture_symbol(ui, name):
+                if not screenshot:
+                    return
+                window = desk.window(FILES)
+                box = ui[name]
+                x, y = (round(window[k] - window['geometry_offset'][k] + box[k] + box[size]/2)
+                        for k, size in (('x', 'width'), ('y', 'height')))
+
+                def painted():
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    icon = frame.crop((x-10, y-10, x+10, y+10))
+                    if sum(icon.convert('L').histogram()[:145]) >= 20:
+                        return frame
+
+                wait(painted, name + ' icon painted').save(desk.run/(name + '.png'))
+
+            assert expanded['closeTab']['width'] == expanded['tabPicker']['width']
+            capture_symbol(expanded, 'tabPicker')
             click(expanded['closeTab'])
             # A reparented picker reports the old navigation band's coordinates
             # until Qt has laid out the single row again.
@@ -277,6 +296,11 @@ def exercise(desk, home, record, screenshot):
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96
+            capture_symbol(restored, 'reopenTab')
+            click(restored['reopenTab'])
+            reopened = wait(two_tabs, 'pointer restores the closed tab')
+            click(reopened['closeTab'])
+            wait(restored_row, 'return to one tab after pointer restore')
             key('ctrl+2')
             wait(lambda: not view()['iconView'], 'return to list')
             record('icon size and reopen fit simultaneously after opening and closing a second tab')
