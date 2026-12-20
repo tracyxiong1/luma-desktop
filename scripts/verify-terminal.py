@@ -163,29 +163,36 @@ def exercise(desk, home, product, backend, artifact, record, *, files_folder=Fal
         wait(natural_tint, 'terminal regains blur after the preference is restored')
         record('the live terminal blurs a moving wallpaper boundary only in its header')
 
-        def layout_closed():
-            return screen().getpixel((window['x']+20, window['y']+80)) == idle.getpixel(
-                (window['x']+20, window['y']+80))
+        def diagram_pixels(image, w):
+            x, y = w['x']+8, w['y']+44
+            patch = image.crop((x+8, y+22, x+170, y+89))
+            accent = tuple(bytes.fromhex(colors['accent'][1:]))
+            return sum(n for n, rgb in patch.getcolors(patch.width*patch.height) if rgb == accent)
+
+        def wait_closed(description):
+            # The shell prompt and cursor can change while the menu is open.
+            baseline = diagram_pixels(idle, window)
+            assert baseline < 400
+            try:
+                wait(lambda: diagram_pixels(screen(), window) <= baseline, description)
+            except AssertionError:
+                screen().save(run/'terminal-layout-dismiss-failure.png')
+                raise
 
         def open_layout(w, name):
             send('mousemove', w['x']+62, w['y']+22)
             def painted():
                 image = screen()
-                x, y = w['x']+8, w['y']+44
-                patch = image.crop((x+8, y+22, x+170, y+89))
-                accent = tuple(bytes.fromhex(colors['accent'][1:]))
-                if sum(n for n, rgb in patch.getcolors(patch.width*patch.height) if rgb == accent) < 400:
-                    return None
-                return image
+                return image if diagram_pixels(image, w) >= 400 else None
             wait(painted, 'green hover shows the tile diagrams').save(run/(name+'.png'))
 
         open_layout(window, 'terminal-layout')
         send('key', 'Escape')
-        wait(layout_closed, 'Escape dismisses the layout menu over the shell')
+        wait_closed('Escape dismisses the layout menu over the shell')
         send('mousemove', window['x']+210, window['y']+100)
         open_layout(window, 'terminal-layout')
         send('mousemove', window['x']+210, window['y']+100)
-        wait(layout_closed, 'moving away dismisses the layout menu')
+        wait_closed('moving away dismisses the layout menu')
         assert dimensions('after-dismiss.txt') == initial_size
         area = desk.state()['outputs'][0]['work_area']
         def rectangle(w):
