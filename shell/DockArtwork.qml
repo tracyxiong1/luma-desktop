@@ -191,26 +191,39 @@ Item {
                 p.restore()
                 break
             case "Files":
-                tile("#75dcff","#0088ff")
+                tile("#ffffff", "#e3edfa")
+                // Float the blue profile above a continuous porcelain base.
+                p.save()
                 p.beginPath()
-                p.moveTo(37,2)
-                p.lineTo(39,2)
-                p.bezierCurveTo(56,2,62,8,62,25)
-                p.lineTo(62,39)
-                p.bezierCurveTo(62,56,56,62,39,62)
-                p.lineTo(38,62)
-                p.quadraticCurveTo(33,49,35,36)
-                p.lineTo(26,36)
-                p.quadraticCurveTo(28,18,37,2)
-                p.fillStyle=gradient("#fbffff","#bbdeff")
+                p.moveTo(36, 6)
+                p.bezierCurveTo(53, 6, 58, 10, 58, 25)
+                p.lineTo(58, 39)
+                p.bezierCurveTo(58, 53, 53, 58, 40, 58)
+                p.quadraticCurveTo(37, 58, 36, 55)
+                p.quadraticCurveTo(33, 46, 34, 36)
+                p.lineTo(27, 36)
+                p.quadraticCurveTo(24, 36, 25, 33)
+                p.quadraticCurveTo(27, 19, 33, 8)
+                p.quadraticCurveTo(34, 6, 36, 6)
+                p.closePath()
+                const profile = gradient("#4cdcff", "#0070f5", 6, 58)
+                profile.addColorStop(0.48, "#00baff")
+                p.fillStyle = profile
+                p.shadowColor = "#66326cac"
+                p.shadowBlur = 7
+                p.shadowOffsetY = 4
                 p.fill()
-                line(18,19,18,25,"#052c56",3)
-                line(46,19,46,25,"#052c56",3)
+                p.restore()
+                p.strokeStyle = gradient("#caffffff", "#440064d6", 6, 58)
+                p.lineWidth = 1
+                p.stroke()
+                line(18, 19, 18, 25, "#14243a", 3.4)
+                line(45, 19, 45, 25, "#07244a", 3.4)
                 p.beginPath()
-                p.moveTo(13,40)
-                p.quadraticCurveTo(30,55,51,40)
-                p.strokeStyle="#052c56"
-                p.lineWidth=2.7
+                p.moveTo(13, 40)
+                p.bezierCurveTo(22, 50, 40, 50, 50, 40)
+                p.strokeStyle = "#0a213d"
+                p.lineWidth = 3
                 p.stroke()
                 break
             case "Notes":

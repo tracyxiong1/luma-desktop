@@ -309,6 +309,17 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
 
             wait(shared_peak, 'Files and Terminal share magnification at the midpoint')
             snapshot(desk, base/'between-pins.png')
+            # Sample the porcelain base and blue profile away from facial
+            # strokes. Magnification should carry blue into the former rim.
+            for name, enlarged in (('desktop', False), ('between-pins', True)):
+                with Image.open(base/(name+'.png')) as image:
+                    y = round((dock['y'] + dock['height']/2)*scale)
+                    def pixel(dx):
+                        return image.getpixel((round((dock['x'] + centers[0] + dx)*scale), y))[:3]
+                    porcelain, profile, edge = pixel(-13), pixel(10), pixel(21)
+                    assert min(porcelain) > 205 and profile[2] - profile[0] > 155, (name, porcelain, profile)
+                    assert (edge[2] - edge[0] > 155 if enlarged else min(edge) > 175), (name, edge)
+            record('Files keeps its white base and the blue inset expands into the resting rim')
             record('the pointer crosses between Files and Terminal without shrinking both')
             tools = ['launcher', 'apps', 'windows', 'desktops', 'top-menus', 'trash']
             boxes = {c['key']: c['geometry'] for c in controls if c['key'] in tools}
