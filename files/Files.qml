@@ -380,14 +380,24 @@ ApplicationWindow {
         }
     }
     component HeaderGroup: Rectangle {
+        id: groupFace
         visible: chrome.unified && !theme.highContrast
         anchors.verticalCenter: parent.verticalCenter
         height: 32
         radius: height / 2
-        readonly property color face: theme.tokens.colors.surface
-        color: Qt.rgba(face.r, face.g, face.b, chrome.materialActive ? 0.43 : 0.75)
-        border.width: 1
-        border.color: "#55ffffff"
+        readonly property bool dark: theme.scheme === "dark"
+        color: dark ? "#36000000" : "#180c1931"
+        // Leave one pixel below the face for its contact shadow.
+        Rectangle {
+            anchors.fill: parent
+            anchors.bottomMargin: 1
+            radius: height / 2
+            gradient: Gradient {
+                GradientStop { position: 0; color: groupFace.dark ? "#864e515c" : "#e8ffffff" }
+                GradientStop { position: 1; color: groupFace.dark ? "#86383b44" : "#a6ffffff" }
+            }
+            border.color: parent.dark ? "#40ffffff" : "#ccffffff"
+        }
     }
     component ToolbarSymbol: ToolButton {
         id: control
