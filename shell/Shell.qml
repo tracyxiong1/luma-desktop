@@ -1917,6 +1917,7 @@ ApplicationWindow {
                     }
                     readonly property bool filesMenu: systemMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor
+                    property bool switchingCatalogPage: false
                     function selectCatalogHeader(header) {
                         if (!opened || !barMenu || editingName || pendingAction.length || !header.visible || currentHeader === header) return
                         // Never carry a held confirmation across a change of actions.
@@ -1946,29 +1947,31 @@ ApplicationWindow {
                             }
                             return
                         }
+                        // Detach the old delegates before publishing a different
+                        // page. Keep the native popup and its input grab intact.
+                        switchingCatalogPage = true
                         if (header === topPanel.systemAnchor) {
-                            desktop.directory.backToApplications()
                             desktop.directory.search(">", true)
-                        } else {
-                            if (!filesMenu) desktop.directory.search("", false)
-                            if (!desktop.directory.showFilesMenu(header === topPanel.goAnchor)) {
-                                close()
-                                return
-                            }
+                        } else if (!desktop.directory.showFilesMenu(header === topPanel.goAnchor)) {
+                            switchingCatalogPage = false
+                            close()
+                            return
                         }
                         switchedHeader = header
+                        switchingCatalogPage = false
                         topPanel.selectedMenu = header.menuIndex
                         actionError = ""
                         unavailableTarget = ""
+                        applicationList.forceLayout()
                         applicationList.focusResult(0)
-                        Qt.callLater(reposition)
+                        Qt.callLater(fitCatalogPage)
                     }
                     readonly property bool fromPanel: barMenu || topPanel.searchPopup === applicationDirectory
                     parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     readonly property int lastActionGap: systemMenu
-                        && desktop.directory.model.separateLastAction ? 9 : 0
+                        && desktop.directory.model.separatedActionIndex >= 0 ? 9 : 0
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
                     readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
                         desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
@@ -1986,7 +1989,7 @@ ApplicationWindow {
                             topPanel.height + Math.max(theme.tokens.space.xs, Math.round(gap * 0.4)))
                     }
                     height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
-                        12 + lastActionGap + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
+                        12 + lastActionGap + Math.max(1, desktop.directory.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     explicitPosition: true
                     readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
                     parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
@@ -2010,10 +2013,22 @@ ApplicationWindow {
                         fitHeight()
                     }
                     onWorkspaceHeightChanged: Qt.callLater(fitWorkspacePage)
+                    // A late Wayland configure for the previous header can
+                    // arrive after the user has already switched back.
+                    function fitCatalogPage() {
+                        if (systemMenu && opened)
+                            desktop.repositionPopup(applicationDirectory, width, height)
+                    }
                     Connections {
                         target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
-                        function onHeightChanged() { Qt.callLater(applicationDirectory.fitHeight) }
-                        function onXChanged() { Qt.callLater(topPanel.record) }
+                        function onHeightChanged() {
+                            Qt.callLater(applicationDirectory.fitHeight)
+                            Qt.callLater(applicationDirectory.fitCatalogPage)
+                        }
+                        function onXChanged() {
+                            Qt.callLater(topPanel.record)
+                            Qt.callLater(applicationDirectory.fitCatalogPage)
+                        }
                     }
                     readonly property rect catalogGeometry: {
                         const dock = desktop.dockGeometry
@@ -2678,12 +2693,15 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.fillHeight: !applicationDirectory.shortPlanLayout
                             Layout.preferredHeight: applicationDirectory.shortPlanLayout ? contentHeight : -1
-                            model: desktop.directory.model
+                            model: applicationDirectory.switchingCatalogPage ? null : desktop.directory.model
                             clip: true
                             spacing: applicationDirectory.systemMenu ? 0 : theme.tokens.space.xs
                             currentIndex: -1
                             onCurrentIndexChanged: applicationDirectory.unavailableTarget = ""
                             onCountChanged: {
+                                // Header changes explicitly focus the first result
+                                // once the entire menu has been published.
+                                if (applicationDirectory.systemMenu) return
                                 if (count === 0) {
                                     const returnToSearch = activeFocus && desktop.directory.fileMode && applicationDirectory.opened
                                     currentIndex = -1
@@ -2783,6 +2801,9 @@ ApplicationWindow {
                             }
                             delegate: ItemDelegate {
                                 id: applicationResult
+                                // Qt may keep removed rows in the content item
+                                // during a page switch. They no longer own an action.
+                                visible: index >= 0
                                 required property var catalogInfo
                                 required property int index
                                 readonly property string launchError: catalogInfo.launch_blocked ? catalogInfo.detail : ""
@@ -2819,7 +2840,7 @@ ApplicationWindow {
                                 readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
-                                readonly property int sectionGap: index === applicationList.count - 1
+                                readonly property int sectionGap: index === desktop.directory.model.separatedActionIndex
                                     ? applicationDirectory.lastActionGap : 0
                                 topInset: sectionGap
                                 containmentMask: sectionGap ? background : null
@@ -2841,8 +2862,8 @@ ApplicationWindow {
                                 topPadding: bottomPadding + sectionGap
                                 readonly property bool trashReview: applicationDirectory.filesMenu
                                     && launchDesktopAction === "ReviewEmptyTrash"
-                                enabled: systemAction.length ? desktop.ready : desktop.directory.ready
-                                    && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy))
+                                enabled: index >= 0 && (systemAction.length ? desktop.ready : desktop.directory.ready
+                                    && (!trashReview || (trashButton.hasItems && !desktop.dockTrash.busy)))
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus || (applicationSearch.activeFocus && ListView.isCurrentItem
                                     && applicationDirectory.wideSearch && !desktop.directory.fileMode)
@@ -2925,7 +2946,7 @@ ApplicationWindow {
                                 onEnabledChanged: {
                                     if (enabled) return
                                     invalidate()
-                                    if (trashReview && applicationDirectory.opened && applicationList.currentItem === applicationResult)
+                                    if (index >= 0 && trashReview && applicationDirectory.opened && applicationList.currentItem === applicationResult)
                                         applicationList.focusResult(index - 1)
                                 }
                                 Component.onDestruction: invalidate()

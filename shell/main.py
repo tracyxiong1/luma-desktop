@@ -207,22 +207,23 @@ class ApplicationModel(WindowModel):
 
 class CatalogModel(WindowModel):
     sort_by_identity = False
-    separateLastActionChanged = Signal()
+    separatedActionIndexChanged = Signal()
 
-    @Property(bool, notify=separateLastActionChanged)
-    def separateLastAction(self):
+    @Property(int, notify=separatedActionIndexChanged)
+    def separatedActionIndex(self):
         if len(self.rows) < 2:
-            return False
+            return -1
         last = self.rows[-1]
-        return (last.get('desktop_action') == 'ReviewEmptyTrash'
-                or (bool(self.rows[0].get('system_action'))
-                    and last['desktop_id'] == 'org.luma.Settings.desktop'))
+        if (last.get('desktop_action') == 'ReviewEmptyTrash'
+                or (self.rows[0].get('system_action') and last['desktop_id'] == 'org.luma.Settings.desktop')):
+            return len(self.rows) - 1
+        return -1
 
     def update(self, windows):
-        previous = self.separateLastAction
+        previous = self.separatedActionIndex
         super().update(windows)
-        if previous != self.separateLastAction:
-            self.separateLastActionChanged.emit()
+        if previous != self.separatedActionIndex:
+            self.separatedActionIndexChanged.emit()
 
     def roleNames(self):
         return {self.WindowRole: b"catalogInfo"}
@@ -320,6 +321,9 @@ class ApplicationDirectory(QObject):
 
     @Slot(bool, result=bool)
     def showFilesMenu(self, locations):
+        if self.system_menu:
+            self.system_menu = False
+            self.query = ''
         return self.showActions(FOLDER_HANDLER, 'go' if locations else 'file')
 
     @Property(str, notify=changed)
@@ -493,6 +497,9 @@ class ApplicationDirectory(QObject):
     @Slot(str)
     @Slot(str, bool)
     def search(self, query, system_menu=False):
+        if system_menu:
+            self.action_desktop_id = ''
+            self.files_menu = ''
         self.system_menu = system_menu
         self.query = query
         if self.automationMode:

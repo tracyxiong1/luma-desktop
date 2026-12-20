@@ -386,21 +386,29 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
             if not installed:
                 original = shell()['switcher_ui']['catalog_actions']['opening']
-                desk.send('key', 'Left')
-                wait(lambda: system_ready('system:desktop.show') and shortcut_ready('Super+D'),
-                     'File switches to Luma and restores the configured Show Desktop shortcut')
-                for key, name, anchor, size in [('Right', 'file', header, menu_size),
-                                                ('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
-                    desk.send('key', key)
-                    def moved():
-                        state = shell()
-                        actions = state['switcher_ui']['catalog_actions']
-                        box = desk.control.request('metrics').get('shell_popup_geometry')
-                        return (box and abs(box['x'] - anchor['x']) <= 1 and (box['width'], box['height']) == size
-                                and state['top_panel']['selected_menu'] == name and actions['opening'] == original
-                                and actions['focused'] == 'NewWindow')
-                    wait(moved, 'the same popup resizes and reanchors to '+name)
-                record('File grows to six Go locations and returns to three File actions without reopening')
+                # Reverse direction as soon as the system actions have focus,
+                # even if the previous Wayland reposition is still pending.
+                for cycle in range(20):
+                    desk.send('key', 'Left')
+                    wait(lambda: system_ready('system:desktop.show') and shortcut_ready('Super+D'),
+                         'File switches to Luma and restores the configured Show Desktop shortcut')
+                    for key, name, anchor, size in [('Right', 'file', header, menu_size),
+                                                    ('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
+                        desk.send('key', key)
+                        def moved():
+                            state = shell()
+                            actions = state['switcher_ui']['catalog_actions']
+                            box = desk.control.request('metrics').get('shell_popup_geometry')
+                            return (box and abs(box['x'] - anchor['x']) <= 1 and (box['width'], box['height']) == size
+                                    and state['top_panel']['selected_menu'] == name and actions['opening'] == original
+                                    and actions['focused'] == 'NewWindow')
+                        try:
+                            wait(moved, f'round {cycle+1}: the same popup resizes and reanchors to {name}')
+                        except AssertionError:
+                            capture(desk.session['display'], desk.session['xauthority'], run/'menu-failed.png',
+                                    desk.session['host_window'])
+                            raise
+                record('20 rounds of system, File and Go switching preserve the popup and action focus')
             def painted_files_menu():
                 image = capture(desk.session['display'], desk.session['xauthority'], None,
                                 desk.session['host_window'])
@@ -425,7 +433,12 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                 image.save(run/'desktop-file-menu.png')
                 return True
 
-            wait(painted_files_menu, 'File paints the selected row and both Trash symbols')
+            try:
+                wait(painted_files_menu, 'File paints the selected row and both Trash symbols')
+            except AssertionError:
+                capture(desk.session['display'], desk.session['xauthority'], run/'file-failed.png',
+                        desk.session['host_window'])
+                raise
             if desk.remote:
                 desk.send('mousemove', bounds['x']+90, bounds['y']+first_y, 'click', 1)
             else:
