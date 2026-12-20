@@ -251,7 +251,16 @@ Popup {
     function openKey() { if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open() }
     function openAccessible() { if (bridge.beginPopupAccessible(menu)) open() }
     function identifyDockLayout() { if (dockMenu && opened) bridge.identifyDockWorkspaceMenu(menu) }
+    function layoutWindowPage() {
+        // Popup.Window may accept input before its first render pass. Lay
+        // out the column first so the grid gets its final width before focus.
+        if (alternatePage && alternateLoader.item) {
+            pageColumn.ensurePolished()
+            alternateLoader.item.ensurePolished()
+        }
+    }
     function startWorkspace() {
+        layoutWindowPage()
         openingRevision = bridge.workspaces.revision || ""
         openingOverviewRevision = bridge.workspaces.overview_revision || ""
         openingWindow = bridge.menuInfo.window
@@ -291,6 +300,7 @@ Popup {
     function revealFocus() {
         if (!visible || !focusedItem) return
         const flick = menuScroll.contentItem
+        if (flick.height < focusedItem.height) return
         let parent = focusedItem
         while (parent && parent !== flick.contentItem) parent = parent.parent
         if (!parent) return
@@ -521,6 +531,7 @@ Popup {
         Accessible.name: menu.title
         contentWidth: availableWidth
         ColumnLayout {
+            id: pageColumn
             width: parent.width
             spacing: theme.tokens.space.none
             ColumnLayout {

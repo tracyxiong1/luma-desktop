@@ -1893,6 +1893,8 @@ ApplicationWindow {
                         originalWindow = desktop.menuInfo.window
                         alternatePage = header === topPanel.windowAnchor
                         switchedHeader = alternatePage || header === topPanel.spacesAnchor ? null : header
+                        // Set the grid's implicit height before creating the native popup.
+                        if (alternatePage) layoutWindowPage()
                     }
                     readonly property bool filesMenu: systemMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor

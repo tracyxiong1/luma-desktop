@@ -538,9 +538,15 @@ def main():
                 modes = {'Fill', 'Restore from Fill', 'Full Screen', 'Exit Full Screen', 'Minimize'}
                 assert enabled.intersection(modes)=={'Restore from Fill', 'Full Screen'}, enabled
                 restore = next(item for item in opened['actions'] if item['name']=='Restore from Fill')
+                if not restore['visible']:
+                    result['unplaced_menu'] = opened
                 assert restore['visible'] and restore['window']==str(original['id']), restore
                 if args.rapid_restore:
-                    click_box(restore['geometry'])
+                    fill = next(item['geometry'] for item in opened['actions'] if item['name'] == 'Fill')
+                    target = restore['geometry']
+                    result.setdefault('rapid_targets', []).append(dict(fill=fill, restore=target))
+                    assert fill['y'] + fill['height'] <= target['y'], (fill, target)
+                    click_box(target)
                 else:
                     # A popup may own keyboard focus before its first frame is presented.
                     def ready_menu():
