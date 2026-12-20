@@ -478,6 +478,29 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             actions = wait(lambda: menu().get('desktop_actions'), 'Files pin actions')
             assert [row['action'] for row in actions] == ['NewWindow', 'OpenTrash', 'ReviewEmptyTrash'], actions
             record('the Go location does not displace actions on the Files pin')
+            def review_state(enabled, focused):
+                items = menu().get('desktop_actions', [])
+                return (len(items) == 3 and items[-1]['enabled'] == enabled
+                        and any(row['focused'] and row['action'] == focused for row in items))
+            desk.send('key', 'End')
+            wait(lambda: review_state(False, 'OpenTrash'), 'End skips empty Trash review on the Files pin')
+            trash = Path(desk.session['session_profile'])/'data/Trash/files'
+            trash.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            trash.mkdir(mode=0o700, parents=True, exist_ok=True)
+            sample = trash/'pin-menu-test'
+            sample.write_bytes(b'isolated pin menu fixture')
+            wait(lambda: review_state(True, 'OpenTrash'), 'a new item enables review without moving focus')
+            desk.send('key', 'End')
+            wait(lambda: review_state(True, 'ReviewEmptyTrash'), 'End reaches the enabled review')
+            sample.rename(desk.run/'parked-pin-menu-test')
+            wait(lambda: review_state(False, 'OpenTrash'), 'focus leaves the disabled review')
+            desk.send('key', 'Down')
+            wait(lambda: menu()['pin_action']['focused'], 'Down skips disabled review to the pin action')
+            desk.send('key', 'Up')
+            wait(lambda: review_state(False, 'OpenTrash'), 'Up skips disabled review from the pin action')
+            desk.send('key', 'Home')
+            wait(lambda: review_state(False, 'NewWindow'), 'Home returns to New Window')
+            record('the open Files pin tracks Trash contents and skips disabled review in both directions')
         if 'popup_geometry' in action:
             # The popup is a separate Wayland surface, not a child of the Dock.
             output = desk.state()['outputs'][0]

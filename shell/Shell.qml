@@ -4322,7 +4322,7 @@ ApplicationWindow {
                                         }
                                         for (let i = 0; i < desktopActionItems.count; ++i) {
                                             const control = desktopActionItems.itemAt(i)
-                                            if (control) desktopActions.push({action: control.launchDesktopAction,
+                                            if (control) desktopActions.push({action: control.launchDesktopAction, enabled: control.enabled,
                                                 name: control.text, focused: control.activeFocus, hovered: control.hovered,
                                                 in_view: windowsMenu.itemInView(control, desktopActionFlick)
                                                     && windowsMenu.itemInView(control, windowMenuViewport),
@@ -4765,13 +4765,19 @@ ApplicationWindow {
                                         if (control) focusMenuControl(control)
                                     }
                                 }
-                                function focusDesktopAction(index) {
+                                function focusDesktopAction(index, direction = 1) {
                                     cancelPresses()
                                     const count = desktopActionItems.count
                                     const footer = footerControls()
                                     const total = count + footer.length
                                     if (!total) return
-                                    const next = (index + total) % total
+                                    let next = (index + total) % total
+                                    for (let step = 0; step < total; ++step) {
+                                        const candidate = next < count ? desktopActionItems.itemAt(next) : footer[next - count]
+                                        if (candidate?.enabled) break
+                                        if (step + 1 === total) return
+                                        next = (next + direction + total) % total
+                                    }
                                     if (actionError.length) {
                                         const previous = focusedDesktopActionIndex()
                                         if (previous >= 0 && previous !== next) actionError = ""
@@ -4838,7 +4844,7 @@ ApplicationWindow {
                                     const viewport = actions ? desktopActionFlick : windowFlick
                                     const index = actions ? focusedDesktopActionIndex() : Math.max(0, windowList.currentIndex)
                                     if (index < 0) {
-                                        if (direction < 0) focusDesktopAction(items.count - 1)
+                                        if (direction < 0) focusDesktopAction(items.count - 1, -1)
                                         return
                                     }
                                     const item = items.itemAt(index)
@@ -4848,7 +4854,7 @@ ApplicationWindow {
                                     const step = Math.max(1, Math.floor((height + list.spacing)
                                         / (item.height + list.spacing)))
                                     const next = Math.max(0, Math.min(items.count - 1, index + direction * step))
-                                    if (actions) focusDesktopAction(next)
+                                    if (actions) focusDesktopAction(next, direction > 0 ? -1 : 1)
                                     else choose(next)
                                 }
                                 function tabWindows(direction) {
@@ -4893,7 +4899,7 @@ ApplicationWindow {
                                         event.accepted = true
                                         if (!pendingAction.length) {
                                             const next = event.key === Qt.Key_Home ? 0 : count - 1
-                                            if (showingDesktopActions) focusDesktopAction(next)
+                                            if (showingDesktopActions) focusDesktopAction(next, event.key === Qt.Key_End ? -1 : 1)
                                             else choose(next)
                                         }
                                         return true
@@ -4926,7 +4932,7 @@ ApplicationWindow {
                                         const actionIndex = footerIndex < 0 ? focusedDesktopActionIndex() : -1
                                         const index = actionIndex >= 0 ? actionIndex
                                             : desktopActionItems.count + Math.max(0, footerIndex)
-                                        focusDesktopAction(index + direction)
+                                        focusDesktopAction(index + direction, direction)
                                     } else {
                                         const index = footerIndex >= 0 ? windowItems.count + footerIndex : windowList.currentIndex
                                         choose(index + direction)
@@ -5434,6 +5440,32 @@ ApplicationWindow {
                                                     width: (desktopActionList.width
                                                         - (desktopActionList.columns - 1) * desktopActionList.columnSpacing)
                                                         / desktopActionList.columns
+                                                    required property int index
+                                                    readonly property bool review: launchTarget === "org.luma.Files.desktop"
+                                                        && launchDesktopAction === "ReviewEmptyTrash"
+                                                    readonly property int sectionGap: review && index > 0 && desktopActionList.columns === 1 ? 9 : 0
+                                                    topInset: sectionGap
+                                                    topPadding: bottomPadding + sectionGap
+                                                    containmentMask: sectionGap ? background : null
+                                                    Rectangle {
+                                                        visible: parent.sectionGap > 0
+                                                        x: 8
+                                                        y: 4
+                                                        width: Math.max(0, parent.width - 16)
+                                                        height: 1
+                                                        color: theme.tokens.colors.border
+                                                        Accessible.ignored: true
+                                                    }
+                                                    enabled: desktop.directory.ready && (!review || (trashButton.hasItems && !desktop.dockTrash.busy))
+                                                    onEnabledChanged: {
+                                                        // Qt can clear activeFocus before enabledChanged.
+                                                        if (review && !enabled && windowsMenu.opened
+                                                                && desktop.windowMenuFocused(windowsMenu)
+                                                                && (activeFocus || (windowsMenu.focusedDesktopActionIndex() < 0
+                                                                    && !windowsMenu.footerControls().some(item => item.activeFocus))))
+                                                            windowsMenu.focusDesktopAction(index - 1, -1)
+                                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                                    }
                                                     text: modelData.name
                                                     Accessible.description: blockedReason
                                                     launchTarget: windowsMenu.dockActionDesktop
