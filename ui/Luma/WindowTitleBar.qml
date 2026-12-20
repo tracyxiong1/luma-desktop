@@ -114,7 +114,16 @@ Rectangle {
             Math.round(sidebarSize.height),
             materialRequested && width > 0 && height > 0)
     }
-    Component.onCompleted: Qt.callLater(updateMaterial)
+    property bool altHeld: false
+    onAltHeldChanged: {
+        if (!altHeld && fullscreenControl.hovered && !fullscreenControl.down && layoutAllowed)
+            layoutDelay.restart()
+    }
+    readonly property bool zoomModifier: altHeld && targetWindow.visibility !== Window.FullScreen
+    Component.onCompleted: {
+        appearance.observeTitleKeys(targetWindow)
+        Qt.callLater(updateMaterial)
+    }
     onWidthChanged: Qt.callLater(updateMaterial)
     onHeightChanged: Qt.callLater(updateMaterial)
     onXChanged: Qt.callLater(updateMaterial)
@@ -123,6 +132,9 @@ Rectangle {
     onMaterialRequestedChanged: Qt.callLater(updateMaterial)
     Connections {
         target: chrome.appearance
+        function onTitleAltChanged(window, held) {
+            if (window === chrome.targetWindow) chrome.altHeld = held
+        }
         function onWindowMaterialChanged() { Qt.callLater(chrome.updateMaterial) }
     }
     WindowResizeFrame {
@@ -165,7 +177,7 @@ Rectangle {
         return {x: point.x + targetWindow.contentItem.x, y: point.y + targetWindow.contentItem.y,
             width: item.width, height: item.height, enabled: item.enabled, focused: item.activeFocus,
             hovered: item.hovered, visualFocus: item.visualFocus, name: item.text, fill: String(item.fill),
-            symbol: {target: item.symbolMotion.targetValue, progress: item.symbolMotion.value,
+            symbol: {shape: item.symbol, target: item.symbolMotion.targetValue, progress: item.symbolMotion.value,
                 start: item.symbolMotion.startValue, running: item.symbolMotion.running}}
     }
     function diagnostics() {
@@ -274,8 +286,11 @@ Rectangle {
             id: fullscreenControl
             opticalOffset: -1
             x: 42; appearance: chrome.appearance; indicatorColor: appearance.tokens.colors.chromeFullscreen
-            text: (chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen — " : "Enter fullscreen — ") + chrome.caption
-            symbol: chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
+            text: (chrome.zoomModifier
+                ? (chrome.targetWindow.visibility === Window.Maximized ? qsTr("Restore size") : qsTr("Fill work area"))
+                : (chrome.targetWindow.visibility === Window.FullScreen ? qsTr("Exit fullscreen") : qsTr("Enter fullscreen")))
+                + " — " + chrome.caption
+            symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.targetWindow.active; groupHovered: controlsHover.hovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
             onHoveredChanged: {
@@ -283,10 +298,10 @@ Rectangle {
                 else layoutDelay.stop()
             }
             onPressed: layoutDelay.stop()
-            onClicked: chrome.fullscreen()
+            onClicked: chrome.zoomModifier ? chrome.zoom() : chrome.fullscreen()
         }
     }
-    readonly property bool layoutAllowed: targetWindow.active && fullscreenControl.enabled
+    readonly property bool layoutAllowed: !zoomModifier && targetWindow.active && fullscreenControl.enabled
         && !windowMenu && !modalBlocked && !popupHasFocus()
     onLayoutAllowedChanged: {
         if (!layoutAllowed) {

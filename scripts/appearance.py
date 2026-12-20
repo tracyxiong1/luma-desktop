@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from PySide6.QtCore import QObject, Property, Signal, Slot, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, Property, Signal, Slot, Qt, QTimer
 from PySide6.QtGui import QNativeInterface, QWindow, QColor, QPalette, QFont
 
 from appearance_preferences import (DESKTOP_ITEM_ORDERS, DOCK_POSITIONS, DOCK_SIZES, HOT_CORNER_ACTIONS, HOT_CORNER_MODIFIERS, HOT_CORNER_NAMES,
@@ -25,6 +25,24 @@ from window_material import WindowMaterial
 class Appearance(QObject):
     changed = Signal()
     windowMaterialChanged = Signal()
+    titleAltChanged = Signal(QObject, bool)
+
+    @Slot(QObject)
+    def observeTitleKeys(self, window):
+        if isinstance(window, QWindow):
+            window.installEventFilter(self)
+
+    def eventFilter(self, window, event):
+        kind = event.type()
+        if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            if event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
+                self.titleAltChanged.emit(window, kind == QEvent.Type.KeyPress)
+        elif kind == QEvent.Type.FocusOut:
+            self.titleAltChanged.emit(window, False)
+        elif kind == QEvent.Type.MouseButtonPress:
+            # The modifier can already be held when an inactive window is clicked.
+            self.titleAltChanged.emit(window, bool(event.modifiers() & Qt.KeyboardModifier.AltModifier))
+        return False
 
     def __init__(self, app, *, verified_fonts=None):
         super().__init__(app)

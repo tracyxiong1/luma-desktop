@@ -86,7 +86,11 @@ Button {
                     pen.moveTo(8.5, 3.5)
                     pen.lineTo(3.5, 8.5)
                     pen.stroke()
-                } else if (shape === "minimize") {
+                } else if (shape === "minimize" || shape === "zoom") {
+                    if (shape === "zoom") {
+                        pen.moveTo(6, 2.8)
+                        pen.lineTo(6, 9.2)
+                    }
                     pen.moveTo(2.8, 6)
                     pen.lineTo(9.2, 6)
                     pen.stroke()
@@ -113,7 +117,7 @@ Button {
     WindowHint {
         id: hint
         appearance: button.appearance
-        visible: button.hovered && !button.down && button.symbol !== "expand" && button.symbol !== "restore"
+        visible: button.hovered && !button.down && (button.symbol === "close" || button.symbol === "minimize")
         delay: 600
         // Hidden tooltip objects must not publish another copy of the button name.
         text: button.hovered || visible ? button.text : ""

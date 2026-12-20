@@ -282,6 +282,31 @@ def main():
             ev('mousemove', *position(chrome()['chrome']['drag']))
             wait(lambda: not actions(), 'leaving the menu cancels without selecting')
             mode(False, False, original_rect)
+            if not args.installed_bundle:
+                alt = 'alt' if remote else 'Alt_L'
+                for fill in (True, False):
+                    ev('mousemove', *position(chrome()['chrome']['fullscreen']), 'keydown', alt)
+                    try:
+                        ev('sleep', .65)
+                        green = chrome()['chrome']['fullscreen']
+                        assert green['symbol']['shape'] == 'zoom' and not actions(), green
+                        frame = capture(session['display'], session['xauthority'],
+                                        run/('alt-fill.png' if fill else 'alt-restore.png'), session['host_window'])
+                        # The green disc sits one pixel left of the floored hit target center.
+                        cx = int(note()['x'] + green['x'] + green['width']//2 - 1)
+                        cy = position(green)[1]
+                        arms = [(0, -3), (0, 2), (-3, 0), (2, 0)]
+                        corners = [(x, y) for x in (-3, 2) for y in (-3, 2)]
+                        assert all(frame.getpixel((cx+x, cy+y))[1] < 135 for x, y in arms)
+                        assert all(frame.getpixel((cx+x, cy+y))[1] > 165 for x, y in corners)
+                        ev('click', 1)
+                        mode(fill, False, None if fill else original_rect)
+                    finally:
+                        ev('keyup', alt)
+                    ev('mousemove', *position(chrome()['chrome']['drag']))
+                    wait(lambda: chrome()['chrome']['fullscreen']['symbol']['shape'] == 'expand',
+                         'Alt release restores the fullscreen icon')
+                record('Alt-click on green fills and restores Notes without opening the hover menu')
             directions = ('left', 'right', 'top', 'bottom', 'top_left', 'top_right', 'bottom_left', 'bottom_right')
             x0, y0, width, height = rect(output()['work_area'])
             for index, direction in enumerate(directions):
