@@ -683,6 +683,7 @@ Popup {
                             NotificationBadge {
                                 visible: center.width >= 360
                                 sourceLabel: row.notificationInfo.application || ""
+                                dockFiles: row.notificationInfo.dock_files === true
                                 controller: center.controller
                                 size: 22
                             }

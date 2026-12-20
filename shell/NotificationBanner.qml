@@ -111,6 +111,7 @@ Window {
                 spacing: 10
                 NotificationBadge {
                     sourceLabel: bannerWindow.notice.application || ""
+                    dockFiles: bannerWindow.notice.dock_files === true
                     controller: bannerWindow.controller
                     critical: bannerWindow.notice.critical === true
                     size: 38

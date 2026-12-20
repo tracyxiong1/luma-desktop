@@ -6,9 +6,11 @@ Rectangle {
     required property var controller
     required property int size
     property bool critical: false
+    property bool dockFiles: false
     readonly property var mark: controller.applicationBadge(sourceLabel)
     readonly property bool dark: theme.scheme === "dark"
     readonly property color base: {
+        if (dockFiles) return "transparent"
         if (critical) return theme.tokens.colors.errorStrong
         if (theme.highContrast || !mark.initials) return theme.tokens.colors.accent
         const palette = dark ? ["#9abaff", "#85d5c5", "#d0afff", "#ffba91", "#8dceec", "#ffabcd"]
@@ -23,7 +25,13 @@ Rectangle {
         GradientStop { position: 0; color: theme.highContrast ? badge.base : Qt.lighter(badge.base, 1.12) }
         GradientStop { position: 1; color: badge.base }
     }
+    Loader {
+        anchors.fill: parent
+        active: badge.dockFiles
+        sourceComponent: DockArtwork { glyph: "Files" }
+    }
     Text {
+        visible: !badge.dockFiles
         anchors.fill: parent
         anchors.margins: 2
         text: badge.mark.initials
@@ -38,7 +46,7 @@ Rectangle {
         Accessible.ignored: true
     }
     PanelSymbol {
-        visible: !badge.mark.initials
+        visible: !badge.dockFiles && !badge.mark.initials
         anchors.centerIn: parent
         glyph: "notifications"
         scale: badge.size * 0.6 / width

@@ -41,7 +41,7 @@ TRASH = 'trash'
 def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False,
              fullscreen_source=False, scroll_overflow=False, minimized_tail=False,
              card_file_feedback=False, unsupported_targets=False, capability_change=False, multiple_folders=False,
-             trash_drop=False, trash_presence=False, a11y=None, position='bottom'):
+             trash_drop=False, trash_presence=False, a11y=None, position='bottom', check_badge=False):
     run, control = desk.run, desk.control
     axis, extent = ('x', 'width') if position == 'bottom' else ('y', 'height')
 
@@ -606,6 +606,17 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
                 x, y, width, height = action['rect']
                 fx, fy, *_ = frame['rect']
                 scale = desk.state()['outputs'][0]['scale']
+                if check_badge and label == 'Undo':
+                    def files_badge():
+                        image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                        desk.session['host_window'])
+                        left, top = banner['x']+12, banner['y']+12
+                        box = tuple(round(v*scale) for v in (left, top, left+38, top+38))
+                        colors = image.crop(box).convert('RGB').get_flattened_data()
+                        blue = sum(b-r > 150 and g > 90 for r, g, b in colors)
+                        white = sum(min(pixel) >= 235 for pixel in colors)
+                        return image if min(blue, white) >= 100*scale*scale else None
+                    wait(files_badge, 'the Dock Files icon appears on its Undo banner').save(base/'files-notice.png')
                 desk.send('mousemove', round((banner['x']+x-fx+width/2)*scale),
                           round((banner['y']+y-fy+height/2)*scale), 'click', 1)
 
@@ -1337,7 +1348,7 @@ def main():
              'files/folder_drop.py','files/window_placement_client.c','protocols/luma-folder-open-v1.xml','scripts/build.sh',
              'scripts/content_open_worker.py','scripts/content_handlers.py','scripts/desktop_catalog.py','scripts/application_content.py',
              'shell/dock_trash.py', 'files/file_queue.py', 'files/trash_monitor.py', 'files/trash_entries.py',
-             'shell/NotificationBanner.qml', 'shell/notifications.py',
+             'shell/NotificationBanner.qml', 'shell/NotificationBadge.qml', 'shell/DockArtwork.qml', 'shell/notifications.py',
              'scripts/notification_service.py', 'scripts/verify-shell-accessibility.py',
              'scripts/verify-document-recovery.py', 'tests/clients/gtk_probe.py', 'dependencies/smithay/source.json',
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
@@ -1400,7 +1411,7 @@ def main():
                              card_file_feedback=args.card_file_feedback,
                              unsupported_targets=args.unsupported_targets, capability_change=args.capability_change,
                              multiple_folders=args.multiple_folders, trash_drop=args.trash_drop,
-                             trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position)
+                             trash_presence=args.trash_presence, a11y=a11y, position=args.dock_position, check_badge=not args.installed_bundle)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

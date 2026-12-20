@@ -81,10 +81,11 @@ class Notice:
     critical: bool
     retained: bool = False
     trash_batch: str | None = None
+    dock_files: bool = False
 
     def view(self):
         return dict(ticket=self.ticket, application=self.application, title=self.title, body=self.body,
-                    critical=self.critical,
+                    critical=self.critical, dock_files=self.dock_files,
                     actions=[dict(key=key, label=label) for key, label in self.actions])
 
 
@@ -208,7 +209,7 @@ class NotificationService:
         identity = self.allocate(None)
         if identity is not None:
             self.post(Notice(None, identity, secrets.token_hex(16), 'Files', title, body, time_ns() // 1_000_000,
-                             actions, 8000 if actions else 5000, False, False, False, trash_batch=batch))
+                             actions, 8000 if actions else 5000, False, False, False, trash_batch=batch, dock_files=True))
 
     def post(self, notice, *, replacing=False):
         identity = notice.identity
@@ -254,6 +255,12 @@ class NotificationService:
                 ticket = sha256(''.join(notice.ticket for notice in notices).encode('ascii')).hexdigest()
                 self.active_groups[ticket] = tuple(notices)
                 groups[application][0]['dismiss_ticket'] = ticket
+        # The display name is supplied by clients. A mixed group must not
+        # inherit the icon of a private Dock notice, even after filtering.
+        for rows in groups.values():
+            if not all(row['dock_files'] for row in rows):
+                for row in rows:
+                    row['dock_files'] = False
         history = [row for rows in groups.values() for row in rows]
         notice = self.current()
         self.publish(dict(banner=notice.view() if notice else None, history=history, quiet=self.quiet,
