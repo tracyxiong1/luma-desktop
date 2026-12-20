@@ -27,10 +27,21 @@ Button {
     Accessible.description: documentModified ? qsTr("Unsaved changes") : ""
     background: Item {
         Rectangle {
+            id: disc
             x: button.centerX - width / 2
             anchors.verticalCenter: parent.verticalCenter
             width: 12; height: 12; radius: 6
             color: button.down ? Qt.darker(button.fill, 1.22) : button.fill
+            // Concentrate the reflection at the rim so the glyph stays on solid color.
+            gradient: button.colored && !button.appearance.highContrast && !button.down
+                ? rimLight : null
+            Gradient {
+                id: rimLight
+                GradientStop { position: 0; color: Qt.tint(disc.color, "#60ffffff") }
+                GradientStop { position: 0.28; color: disc.color }
+                GradientStop { position: 0.72; color: disc.color }
+                GradientStop { position: 1; color: Qt.darker(disc.color, 1.16) }
+            }
             opacity: button.enabled ? 1 : 0.5
             border.width: 1
             border.color: Qt.darker(color, button.down || button.appearance.highContrast ? 1.6 : 1.13)

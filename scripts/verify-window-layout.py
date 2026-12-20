@@ -215,7 +215,11 @@ def main():
                                 span.append(i)
                         assert len(span) == 12 and span[-1]-span[0] == 11, (name, span)
                         centers.append(span[0]+6)
+                        # Sample inside the 1px border, clear of the antialiased arc.
+                        levels = [sum(image.getpixel((centers[-1], y+dy))) for dy in (-4, 0, 3)]
+                        assert levels[0] > levels[1] > levels[2], (name, levels)
                 assert [b-a for a, b in zip(centers, centers[1:])] == [20, 20], centers
+                record('active discs have a lighter upper and darker lower edge')
                 record('12px discs share a 20px pitch inside unchanged 21x28 targets', centers=centers)
             ev('mousemove', *position(chrome()['chrome']['drag']), 'key', 'Super_L+F2')
             def inactive_group(hover):
