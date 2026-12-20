@@ -208,6 +208,14 @@ Canvas {
         case "disclosure":
             pen.moveTo(7, 5); pen.lineTo(11, 9); pen.lineTo(7, 13)
             break
+        case "more":
+            pen.fillStyle = ink
+            for (const x of [4, 9, 14]) {
+                pen.beginPath()
+                pen.arc(x, 9, 1.35, 0, 2 * Math.PI)
+                pen.fill()
+            }
+            return
         case "search":
             pen.lineWidth = 1.65
             pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)

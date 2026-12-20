@@ -23,6 +23,7 @@ Rectangle {
     // An offscreen header misses the event that brings it under the pointer.
     // Its stationary reveal area can supply that first position in header space.
     property HoverHandler revealPointer: null
+    readonly property bool menuVisible: layoutPopup.visible || (windowMenu?.visible ?? false)
     readonly property bool controlsHovered: revealPointer
         ? revealPointer.hovered && controls.contains(Qt.point(
             revealPointer.point.position.x - controls.x, revealPointer.point.position.y - controls.y))
@@ -43,7 +44,10 @@ Rectangle {
     readonly property alias fullscreenButton: fullscreenControl
     readonly property alias resizeFrame: resizeHandles
     readonly property bool compactCaption: width < 320
-    implicitHeight: 44
+    // Reserve a second, draggable caption line when the tools crowd out the title.
+    property bool stackedCaption: false
+    readonly property int captionBand: stackedCaption ? 20 : 0
+    implicitHeight: 44 + captionBand
     readonly property color tint: appearance.tokens.colors.header
     property bool blendIntoContent: false
     readonly property bool blended: blendIntoContent && !appearance.highContrast
@@ -152,7 +156,7 @@ Rectangle {
     }
     property bool altHeld: false
     onAltHeldChanged: {
-        if (!altHeld && fullscreenControl.hovered && !fullscreenControl.down && layoutAllowed)
+        if (!altHeld && greenHovered && !fullscreenControl.down && layoutAllowed)
             layoutDelay.restart()
     }
     readonly property bool zoomModifier: altHeld && targetWindow.visibility !== Window.FullScreen
@@ -299,6 +303,7 @@ Rectangle {
         id: controls
         anchors.left: parent.left; anchors.leftMargin: 11
         anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: -chrome.captionBand / 2
         width: 63; height: 28
         HoverHandler { id: controlsHover }
         ChromeButton {
@@ -331,13 +336,20 @@ Rectangle {
             symbol: chrome.zoomModifier ? "zoom" : chrome.targetWindow.visibility === Window.FullScreen ? "restore" : "expand"
             windowActive: chrome.decoratedActive; groupHovered: chrome.controlsHovered
             enabled: chrome.canFullscreen && !chrome.modalBlocked
-            onHoveredChanged: {
-                if (hovered && chrome.layoutAllowed) layoutDelay.restart()
-                else layoutDelay.stop()
-            }
             onPressed: layoutDelay.stop()
             onClicked: chrome.zoomModifier ? chrome.zoom() : chrome.fullscreen()
         }
+    }
+    // The fixed edge sensor receives the first hover before the fullscreen
+    // controls slide into place. Use its coordinates for both ink and intent.
+    readonly property bool greenHovered: revealPointer
+        ? controlsHovered && fullscreenControl.contains(Qt.point(
+            revealPointer.point.position.x - controls.x - fullscreenControl.x,
+            revealPointer.point.position.y - controls.y - fullscreenControl.y))
+        : fullscreenControl.hovered
+    onGreenHoveredChanged: {
+        if (greenHovered && layoutAllowed) layoutDelay.restart()
+        else layoutDelay.stop()
     }
     readonly property bool layoutAllowed: !zoomModifier && targetWindow.active && fullscreenControl.enabled
         && !windowMenu && !modalBlocked && !popupHasFocus()
@@ -358,7 +370,7 @@ Rectangle {
         id: layoutDelay
         interval: 500
         onTriggered: {
-            if (chrome.layoutAllowed && fullscreenControl.hovered && !fullscreenControl.down) {
+            if (chrome.layoutAllowed && greenHovered && !fullscreenControl.down) {
                 layoutPopup.choices = chrome.targetWindow.visibility === Window.FullScreen
                     ? 0 : chrome.appearance.windowLayout(chrome.targetWindow, 0)
                 layoutPopup.open()
@@ -367,7 +379,7 @@ Rectangle {
     }
     Timer {
         interval: 220
-        running: layoutPopup.visible && !fullscreenControl.hovered && !layoutHover.hovered
+        running: layoutPopup.visible && !greenHovered && !layoutHover.hovered
         onTriggered: layoutPopup.close()
     }
     Shortcut {
@@ -657,12 +669,8 @@ Rectangle {
             }
         }
     }
-    Item {
-        id: dragZone
-        anchors.left: parent.left; anchors.leftMargin: chrome.dragStart
-        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
-        anchors.topMargin: resizeHandles.edge
-        anchors.rightMargin: chrome.width - chrome.dragEnd
+    component TitleDragArea: Item {
+        id: titleArea
         enabled: !chrome.modalBlocked
         DragHandler {
             target: null; acceptedButtons: Qt.LeftButton
@@ -674,18 +682,35 @@ Rectangle {
         TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.doubleClickTitleBar() }
         TapHandler {
             acceptedButtons: Qt.RightButton
-            onTapped: point => chrome.openWindowMenu(dragZone, point.position.x, point.position.y, false)
+            onTapped: point => chrome.openWindowMenu(titleArea, point.position.x, point.position.y, false)
         }
+    }
+    TitleDragArea {
+        id: dragZone
+        anchors.left: parent.left; anchors.leftMargin: chrome.dragStart
+        anchors.right: parent.right; anchors.top: parent.top; anchors.bottom: parent.bottom
+        anchors.topMargin: resizeHandles.edge
+        anchors.rightMargin: chrome.width - chrome.dragEnd
+        anchors.bottomMargin: chrome.captionBand
+    }
+    TitleDragArea {
+        visible: chrome.stackedCaption
+        anchors.bottom: parent.bottom
+        x: resizeHandles.edge
+        width: parent.width - 2 * x
+        height: chrome.captionBand
     }
     Label {
         id: captionLabel
-        x: chrome.sectionHeading ? chrome.sidebarSize.width + 24
+        x: chrome.stackedCaption ? 10 : chrome.sectionHeading ? chrome.sidebarSize.width + 24
             : chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
         anchors.verticalCenter: parent.verticalCenter
-        width: chrome.sectionHeading ? Math.max(0, parent.width - x - 24)
+        anchors.verticalCenterOffset: chrome.stackedCaption ? (parent.height - chrome.captionBand) / 2 - 2 : 0
+        width: chrome.stackedCaption ? parent.width - 2 * x : chrome.sectionHeading ? Math.max(0, parent.width - x - 24)
             : chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
-        text: chrome.displayCaption; textFormat: Text.PlainText; elide: Text.ElideRight
-        horizontalAlignment: chrome.sectionHeading || chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
+        text: chrome.displayCaption; textFormat: Text.PlainText
+        elide: chrome.stackedCaption ? Text.ElideMiddle : Text.ElideRight
+        horizontalAlignment: !chrome.stackedCaption && (chrome.sectionHeading || chrome.compactCaption) ? Text.AlignLeft : Text.AlignHCenter
         font.weight: Font.DemiBold
         font.pixelSize: chrome.sectionHeading ? chrome.appearance.tokens.font.subtitle : chrome.appearance.tokens.font.body
         color: chrome.captionInk

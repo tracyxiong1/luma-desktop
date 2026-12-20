@@ -118,6 +118,20 @@ def exercise(desk, result, record, directory, accent):
                   and box['width'] >= 160 and box['height'] >= 100 else None, 'the native editor stays visible')
     result['editor'] = editor
     assert geometry(resized,'captionWidth',title_bar=True) >= 70
+    if 'bundle' not in result:
+        find = geometry(resized, 'compactFind')
+        actions = geometry(resized, 'compactActions')
+        assert editor['height'] >= 140 and editor['width'] >= 180, editor
+        assert all(contained(box, 184, 44) for box in (find, actions)), (find, actions)
+        assert find['x'] + find['width'] <= actions['x'], (find, actions)
+        assert geometry(resized, 'displayCaption', title_bar=True) == saved.name
+        offset = resized['geometry_offset']
+        desk.send('mousemove', round(resized['x'] - offset['x'] + 92),
+                  round(resized['y'] - offset['y'] + 53), 'click', 3)
+        wait(lambda: geometry(resized, 'menuOpened', title_bar=True), 'right click on the file name opens window actions')
+        desk.send('key', 'Escape')
+        wait(lambda: not geometry(resized, 'menuOpened', title_bar=True), 'dismiss title actions')
+        record('the filename row opens window actions and leaves 140 pixels or more for editing')
     desk.click(resized,editor)
     desk.send('key','ctrl+End')
     edit(' remains editable')

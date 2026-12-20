@@ -346,6 +346,9 @@ def main():
             mode(False, False, original_rect)
             choose_layout(floating_actions, 1)
             mode(False, True)
+            # Reveal the immersive header below the system menu hot edge.
+            ev('mousemove', 140, 34)
+            wait(lambda: chrome()['chrome']['fullscreen']['y'] >= 0, 'fullscreen traffic lights slide into view')
             choose_layout(['Exit fullscreen'], 0)
             mode(False, False, original_rect)
             record('green control hover supports cancellation, fill, restore and a fullscreen roundtrip')
@@ -381,7 +384,10 @@ def main():
             assert not shell()['visible'] and shell()['mapped']
             def full_pixel():
                 image = capture(session['display'], session['xauthority'], run/'fullscreen.png', session['host_window'])
-                return image.getpixel((5,795)) == (245,245,247)
+                expected = tuple(bytes.fromhex(light['surface'].lstrip('#')))
+                if args.installed_bundle and 'property bool immersive:' not in (product/'shell/Probe.qml').read_text():
+                    expected = (245,245,247)
+                return image.getpixel((5,795)) == expected
             wait(full_pixel, 'fullscreen background renders through the lower edge')
             text('-full','geometry-fill-full')
             ev('key','F11');mode(True,False,fill_rect)

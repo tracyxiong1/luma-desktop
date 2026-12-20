@@ -364,15 +364,16 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         id: chrome
         revealPointer: root.immersive ? edgeHover : null
-        transform: Translate { y: root.immersive && !edgeHover.hovered ? -chrome.height : 0 }
+        transform: Translate { y: root.immersive && !edgeHover.hovered && !chrome.menuVisible ? -chrome.height : 0 }
         targetWindow: root
         appearance: theme
         documentModified: root.documentMode && noteDocument.dirty
-        readonly property bool integrated: root.documentMode && !root.compact
-        displayCaption: integrated ? "" : caption
+        readonly property bool integrated: root.documentMode
+        stackedCaption: integrated && root.compact && dragEnd - dragStart - 4 < 70
+        displayCaption: stackedCaption ? noteDocument.name : integrated ? "" : caption
         dragEnd: integrated ? tools.x - 6 : width - resizeFrame.corner
         Label {
-            visible: chrome.integrated
+            visible: chrome.integrated && !chrome.stackedCaption
             x: chrome.dragStart + 4
             width: Math.max(0, chrome.dragEnd - x)
             anchors.verticalCenter: parent.verticalCenter
@@ -387,23 +388,62 @@ ApplicationWindow {
             id: tools
             visible: chrome.integrated
             anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.rightMargin: root.compact ? 8 : 12
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: -chrome.captionBand / 2
             spacing: 7
             ToolGroup {
-                visible: root.canEditDocument
+                visible: !root.compact && root.canEditDocument
                 NoteTool { symbol: "compose"; action: newNote }
                 NoteTool { symbol: "folder"; action: openNote }
                 NoteTool { symbol: "save"; action: saveNoteAction }
                 NoteTool { id: saveAsNote; symbol: "save_as"; action: saveNoteAs }
             }
             ToolGroup {
-                visible: notesWindows !== null
+                visible: !root.compact && notesWindows !== null
                 NoteTool { id: newNoteWindow; symbol: "new_window"; action: createWindow }
             }
             ToolGroup {
-                visible: root.canEditDocument
+                visible: !root.compact && root.canEditDocument
                 NoteTool { symbol: "search"; action: findInNote }
+            }
+            ToolGroup {
+                visible: root.compact
+                NoteTool {
+                    id: compactFind
+                    width: 26
+                    visible: findInNote.enabled
+                    symbol: "search"
+                    action: findInNote
+                    Accessible.name: qsTr("Find in note")
+                }
+                NoteTool {
+                    id: actionsButton
+                    width: 26
+                    symbol: "more"
+                    text: qsTr("Note actions")
+                    onClicked: noteActions.open()
+                    Menu {
+                        id: noteActions
+                        x: actionsButton.width - width
+                        y: actionsButton.height
+                        width: Math.min(200, root.width - 2 * root.bodyInset)
+                        height: Math.min(implicitHeight, root.height - 2 * root.bodyInset)
+                        MenuItem { action: newNote; visible: newNote.enabled; height: visible ? implicitHeight : 0 }
+                        MenuItem { action: openNote; visible: openNote.enabled; height: visible ? implicitHeight : 0 }
+                        MenuItem {
+                            id: menuSave
+                            action: saveNoteAction
+                            visible: saveNoteAction.enabled
+                            height: visible ? implicitHeight : 0
+                        }
+                        MenuItem { action: saveNoteAs; visible: saveNoteAs.enabled; height: visible ? implicitHeight : 0 }
+                        MenuItem { id: menuNewWindow; action: createWindow }
+                        MenuItem { action: reopenWindows; visible: reopenWindows.enabled; height: visible ? implicitHeight : 0 }
+                        MenuItem { action: recoverDraft; visible: recoverDraft.enabled; height: visible ? implicitHeight : 0 }
+                        MenuItem { action: discardDraft; visible: discardDraft.enabled; height: visible ? implicitHeight : 0 }
+                    }
+                }
             }
         }
     }
@@ -464,45 +504,11 @@ ApplicationWindow {
             Layout.fillWidth: true
             Label {
                 Layout.fillWidth: true
-                text: root.documentMode ? noteDocument.name : "A place to think."
+                text: "A place to think."
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
                 font.pixelSize: root.compact ? theme.tokens.font.subtitle : theme.tokens.font.hero
                 color: theme.tokens.colors.text
-            }
-            ToolButton {
-                id: compactFind
-                visible: root.compact && findInNote.enabled
-                text: qsTr("Find")
-                Accessible.name: qsTr("Find in note")
-                onClicked: root.openFind()
-            }
-            ToolButton {
-                id: actionsButton
-                text: "Actions"
-                Accessible.name: "Note actions"
-                visible: root.documentMode && root.compact
-                onClicked: noteActions.open()
-                Menu {
-                    id: noteActions
-                    x: actionsButton.width - width
-                    y: actionsButton.height
-                    width: Math.min(200, root.width - 2 * root.bodyInset)
-                    height: Math.min(implicitHeight, root.height - 2 * root.bodyInset)
-                    MenuItem { action: newNote; visible: newNote.enabled; height: visible ? implicitHeight : 0 }
-                    MenuItem { action: openNote; visible: openNote.enabled; height: visible ? implicitHeight : 0 }
-                    MenuItem {
-                        id: menuSave
-                        action: saveNoteAction
-                        visible: saveNoteAction.enabled
-                        height: visible ? implicitHeight : 0
-                    }
-                    MenuItem { action: saveNoteAs; visible: saveNoteAs.enabled; height: visible ? implicitHeight : 0 }
-                    MenuItem { id: menuNewWindow; action: createWindow }
-                    MenuItem { action: reopenWindows; visible: reopenWindows.enabled; height: visible ? implicitHeight : 0 }
-                    MenuItem { action: recoverDraft; visible: recoverDraft.enabled; height: visible ? implicitHeight : 0 }
-                    MenuItem { action: discardDraft; visible: discardDraft.enabled; height: visible ? implicitHeight : 0 }
-                }
             }
         }
         Label { visible: !root.immersive && !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
@@ -601,7 +607,7 @@ ApplicationWindow {
                 Accessible.name: "Note text"
                 placeholderText: "Start writing…"
                 font: theme.editorFont
-                padding: root.immersive ? 24 : chrome.integrated ? 20 : 6
+                padding: root.immersive ? 24 : chrome.integrated && !root.compact ? 20 : 6
                 topPadding: root.immersive ? chrome.height + 8 : padding
                 background: Rectangle {
                     color: theme.tokens.colors.surface

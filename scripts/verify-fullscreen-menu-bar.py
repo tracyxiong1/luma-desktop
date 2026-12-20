@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, dual_output, record):
+def exercise(desk, dual_output, record, *, check_hover):
     notes = wait(lambda: desk.window('org.luma.Probe'), 'the Notes probe is mapped')
     note_id = notes['id']
 
@@ -202,6 +202,21 @@ def exercise(desk, dual_output, record):
         shown(False)
         desk.send('mousemove', 62, 22)
         check_chrome(True, 'green-hover.png', symbols=True)
+        if check_hover:
+            def choices():
+                return SESSION['read'](desk.run / 'qt-ime.json')['chrome']['chrome']['layoutActions']
+            row = wait(lambda: rows[0] if (rows := choices()) and len(rows) == 1
+                       and rows[0]['name'] == 'Exit fullscreen' else None,
+                       'a stationary hover on the revealed green button opens the exit menu')
+            desk.send('mousemove', round(row['x'] + row['width']/2), round(row['y'] + row['height']/2))
+            # Outlast the popup's 220 ms leave timer.
+            time.sleep(.32)
+            assert choices() == [row] and row['y'] >= 36, row
+            check_chrome(True, 'fullscreen-exit-menu.png')
+            move(96)
+            wait(lambda: not choices(), 'leaving the exit menu dismisses it')
+            check_chrome(False, 'exit-menu-retracted.png')
+            record('the fullscreen menu holds its title bar in place until the pointer leaves')
         move(22)
         check_chrome(True, 'title-hover.png')
         desk.send('mousemove', 62, 22)
@@ -267,7 +282,8 @@ def main():
                         remote.configure_output(1080, 720, 1.5)
                         wait(lambda: control.state()['state']['outputs'][0]['scale'] == 1.5,
                              'the remote primary commits its fractional scale')
-                    exercise(SESSION['Desktop'](run, session, control, remote), args.dual_output, record)
+                    exercise(SESSION['Desktop'](run, session, control, remote), args.dual_output, record,
+                             check_hover=not args.installed_bundle)
                 finally:
                     if remote:
                         remote.close(control)
