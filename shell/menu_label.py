@@ -1,0 +1,20 @@
+"""Presentation only. Menu actions always retain the compositor's window target."""
+
+
+def menu_label(window, application, launches):
+    if not window:
+        return 'Desktop'
+    if not application:
+        return window['title']
+    # The first mapped frame can precede the application's desktop ID claim.
+    # Require both the compositor's launch generation and the exact Wayland ID.
+    generation = window.get('launch_instance_generation')
+    app_id = window.get('app_id')
+    if (application.get('identity_source') == 'window' and not application.get('desktop_id')
+            and window.get('backend') == 'wayland' and app_id and generation is not None):
+        for launch in launches:
+            if (launch.get('instance_generation') == generation
+                    and launch['state'] in ('starting', 'running_no_window', 'running')
+                    and launch['desktop_id'] == app_id + '.desktop' and launch.get('name')):
+                return launch['name']
+    return application['name']

@@ -52,6 +52,7 @@ from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
+from menu_label import menu_label
 from output_observer import OutputObserver
 
 
@@ -1121,7 +1122,7 @@ class Desktop(QObject):
             window = None
         application = next((a for a in state.get('applications', []) if window and a['id']==window['application']), None)
         owner = window.get('x11_owner') if window else None
-        return dict(name=(application['name'] if application else window['title']) if window else 'Desktop',
+        return dict(name=menu_label(window, application, self._directory.launches),
                     window=str(window['id']) if window else '',
                     pid=window.get('pid') if window else None,
                     x11_owner=owner,
