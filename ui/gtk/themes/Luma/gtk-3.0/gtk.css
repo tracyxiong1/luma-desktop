@@ -5,3 +5,7 @@ window.csd:not(.maximized):not(.fullscreen) {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
 }
+/* Keep the title bar allocation while blending into the content like GTK 4. */
+window.csd headerbar.titlebar {
+  border-bottom-color: transparent;
+}
