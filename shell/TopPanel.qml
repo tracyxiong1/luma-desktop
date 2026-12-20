@@ -127,6 +127,9 @@ Window {
         compact: panel.width < 720
         running: panel.visible
     }
+    function statusPopupPosition(popupWidth) {
+        return Qt.point(Math.max(0, width - timeLabel.rightPadding - popupWidth), height)
+    }
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
         const overlapsDock = bridge.dockPosition === "bottom" && dock.visible
@@ -849,8 +852,7 @@ Window {
                         power: panel.bridge.panelPower
                         profiles: services.profiles
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
-                        parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
-                            + controlButton.width - width), panel.height)
+                        parentPosition: panel.statusPopupPosition(width)
                         onOpened: Qt.callLater(panel.record)
                         onClosed: Qt.callLater(panel.record)
                         onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
@@ -911,8 +913,7 @@ Window {
                         controller: notifications
                         bottomLimit: panel.popupBottom(parentPosition.x, width)
                         // Both entry points open the same right-aligned sheet.
-                        parentPosition: Qt.point(Math.max(0, panel.width - timeLabel.rightPadding - widthLimit),
-                                                 panel.height)
+                        parentPosition: panel.statusPopupPosition(widthLimit)
                         onClosed: notificationButton.fromClock = false
                         onDiagnosticsChanged: Qt.callLater(panel.record)
                     }

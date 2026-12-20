@@ -24,6 +24,20 @@ Canvas {
         pen.lineJoin = "round"
         pen.beginPath()
         switch (glyph) {
+        case "clipboard":
+            pen.moveTo(6, 3.5)
+            pen.lineTo(3, 3.5)
+            pen.lineTo(3, 16)
+            pen.lineTo(15, 16)
+            pen.lineTo(15, 3.5)
+            pen.lineTo(12, 3.5)
+            pen.roundedRect(6, 1.5, 6, 4, 1.5, 1.5)
+            pen.moveTo(6, 9); pen.lineTo(12, 9)
+            pen.moveTo(6, 12); pen.lineTo(10, 12)
+            break
+        case "disclosure":
+            pen.moveTo(7, 5); pen.lineTo(11, 9); pen.lineTo(7, 13)
+            break
         case "search":
             pen.lineWidth = 1.65
             pen.arc(7.5, 7.5, 5.1, 0, 2 * Math.PI)

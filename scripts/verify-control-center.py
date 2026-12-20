@@ -677,19 +677,19 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
             def fitted():
                 box = popup()
                 panel = helpers.read(desk.run/'shell-state.json')['top_panel']
-                button = panel['control_button']
+                anchor = panel[result.get('legacy_anchor', 'clock_geometry')]
                 view = panel['control_center']
                 result.setdefault('resize_observed', {})[label] = dict(popup=box, width=panel['width'],
                     focused=view.get('native_focused'), same_opening=view.get('opening') == opening)
                 if (not box or panel['width'] != width or box['width'] != min(360, width-24)
                         or not view['native_focused'] or view['opening'] != opening):
                     return None
-                expected_x = max(0, button['x'] + button['width'] - box['width'])
-                result.setdefault('live_anchors', {})[label] = dict(popup=box, expected_x=expected_x, button=button)
+                expected_x = max(0, anchor['x'] + anchor['width'] - box['width'])
+                result.setdefault('live_anchors', {})[label] = dict(popup=box, expected_x=expected_x, anchor=anchor)
                 if abs(expected_x - box['x']) <= 1 and box['y'] == panel['height'] and box['y']+box['height'] <= height:
                     return box
 
-            return wait(fitted, f'the original Control Center follows the button at {width}x{height}')
+            return wait(fitted, f'the original Control Center follows its right anchor at {width}x{height}')
 
         grown_popup = anchored('grown', 900, 660)
 
@@ -797,7 +797,7 @@ def main():
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    paths = [Path(__file__), ROOT/'ui/tokens.json', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml',
+    paths = [Path(__file__), ROOT/'ui/tokens.json', *[ROOT/'shell'/name for name in ('audio_output.py', 'ControlCenter.qml', 'TopPanel.qml', 'PanelSymbol.qml',
                  'main.py', 'PopupTrigger.qml', 'popup_authority.py', 'network_status.py', 'power_status.py',
                  'system_service_status.py', 'bluetooth_status.py', 'system_bus.py', 'power_profiles.py')],
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
@@ -821,6 +821,8 @@ def main():
         if args.installed_bundle:
             product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            if 'controlButton.x + controlButton.parent.x\n' in (product/'shell/TopPanel.qml').read_text():
+                result['legacy_anchor'] = 'control_button'
             result['control_center_sha256'] = hashlib.sha256((product/'shell/ControlCenter.qml').read_bytes()).hexdigest()
         with tempfile.TemporaryDirectory(prefix='luma-pulse-') as temporary:
             audio = PulseFixture(args.pulse_root, Path(temporary), base/'pulse.log')

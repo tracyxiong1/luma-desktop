@@ -2315,6 +2315,26 @@ Popup {
             capsule: true
             Layout.fillWidth: true
             text: qsTr("Clipboard History")
+            contentItem: Label {
+                text: clipboardButton.text
+                color: theme.tokens.colors.text
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 26
+                rightPadding: 22
+                elide: Text.ElideRight
+                PanelSymbol {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: 11 - parent.width / 2
+                    glyph: "clipboard"
+                    ink: theme.tokens.colors.text
+                }
+                PanelSymbol {
+                    anchors.centerIn: parent
+                    anchors.horizontalCenterOffset: parent.width / 2 - 10
+                    glyph: "disclosure"
+                    ink: theme.tokens.colors.muted
+                }
+            }
             onYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
             onSubmit: controls.openClipboard()
         }
