@@ -4,6 +4,7 @@ Timer {
     required property bool compact
     property var region: Qt.locale()
     property date instant: new Date()
+    readonly property string fullDate: instant.toLocaleDateString(region, Locale.LongFormat)
     readonly property string text: format(instant, region, compact)
 
     function format(now, locale, shortWidth) {

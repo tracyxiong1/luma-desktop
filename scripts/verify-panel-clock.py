@@ -24,7 +24,10 @@ def main():
         assert clock.setProperty('region', QLocale(name))
         assert clock.setProperty('instant', QDateTime(QDate(2026, 12, 20), QTime(15, 7)))
         assert ' '.join(clock.property('text').split()) == expected, clock.property('text')
+        date = QLocale(name).toString(QDate(2026, 12, 20), QLocale.LongFormat)
+        assert clock.property('fullDate') == date
         clock.setProperty('compact', True)
+        assert clock.property('fullDate') == date
         assert clock.property('text') == '15:07'
         clock.setProperty('compact', False)
         assert ' '.join(clock.property('text').split()) == expected
@@ -35,6 +38,7 @@ def main():
         date = QDate(2026, 12, 31) if hour == 23 else QDate(2027, 1, 1)
         clock.setProperty('instant', QDateTime(date, QTime(hour, minute)))
         assert ' '.join(clock.property('text').split()) == label
+        assert clock.property('fullDate') == QLocale('en_US').toString(date, QLocale.LongFormat)
         print(clock.property('text'))
 
 

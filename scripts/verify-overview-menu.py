@@ -1201,6 +1201,25 @@ def exercise_header_hints(desk, record, result):
          'the hover hint is transparent to the pointer and retires on leave')
     record('320 pixel header icons show real labels while the pointer and keyboard can still reach Notes')
 
+    if 'shell/PanelClock.qml' in result['source_sha256']:
+        assert panel().get('clock_date')
+        desk.send('mousemove', *point(panel()['clock_geometry']))
+        clock_hint = shown(panel()['clock_date'])
+        assert not clock_hint['focused'] and notes()['active']
+        assert clock_hint['x'] + clock_hint['width'] == 320
+        boxes['clock'] = clock_hint
+        region = (round(clock_hint['x']+3), round(clock_hint['y']+3), 317,
+                  round(clock_hint['y']+clock_hint['height']-3))
+        wait(lambda: screenshot('clock-date.png').crop(region).tobytes() != before.crop(region).tobytes(),
+             'the full calendar date appears at the right edge')
+        desk.send('click', 1)
+        wait(lambda: panel()['notification_center']['native_focused'] and not hint(),
+             'the clock still opens notifications and retires the date')
+        desk.send('key', 'Escape')
+        wait(lambda: not panel()['notification_center']['visible'] and notes()['active'],
+             'Escape restores the editor after a clock click')
+        record('the compact clock exposes its full date without borrowing editor focus')
+
     desk.send('mousemove', *point(panel()['notification_button']))
     shown('Notifications')
     desk.send('click', 1)
@@ -1234,6 +1253,20 @@ def exercise_header_hints(desk, record, result):
     wait(lambda: not hint(), 'wide text headers remove the previous compact hint')
     assert notes()['id'] == note['id']
     record('enlarging the output retires the hint when the original header gains a visible text label')
+    if 'clock' in boxes:
+        resize(960, 540)
+        wide = wait(lambda: p if not (p := panel())['compact'] and p['clock_geometry']['x'] > 720 else None,
+                    'the wide clock restores its date')
+        desk.send('mousemove', *point(wide['clock_geometry']))
+        value = wait(lambda: h if (h := hint()).get('text') == wide['clock_date'] else None,
+                     'the wide clock shows the localized date')
+        assert 0 <= value['x'] < value['x'] + value['width'] <= 960
+        assert notes()['active'] and not value['focused']
+        assert panel()['clock_geometry'] == wide['clock_geometry']
+        screenshot('clock-date-wide.png')
+        desk.send('mousemove', 4, 105)
+        wait(lambda: not hint(), 'leaving the wide clock retires its date')
+        record('wide clock stays in place through hover and leaves Notes focused')
 
 
 def main():
@@ -1265,6 +1298,8 @@ def main():
                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py',
                 'validation_shell_supervision.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    if not manifest:
+        sources.append(ROOT/'shell/PanelClock.qml')
     product_sources = {'shell', 'crates'}
     source_sha256 = {}
     for path in sources:

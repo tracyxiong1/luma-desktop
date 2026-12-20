@@ -50,13 +50,14 @@ Window {
     readonly property var desktopMenu: desktopMenuLoader.item
     readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton, goButton]
-    readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
+    readonly property Item hoveredHeader: timeLabel.hovered ? timeLabel
+        : menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
     readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
-        if (!visible || headerMenuOpen || menuHeaders.some(button => button.down)) return null
+        if (!visible || headerMenuOpen || timeLabel.down || menuHeaders.some(button => button.down)) return null
         if (hoveredHeader) return hoverHintReady ? hoveredHeader : null
         return active ? focusedHeader : null
     }
@@ -100,7 +101,7 @@ Window {
                 anchors.fill: parent
                 anchors.leftMargin: hint.gap; anchors.rightMargin: hint.gap
                 verticalAlignment: Text.AlignVCenter
-                text: panel.hintHeader?.Accessible.name ?? ""
+                text: panel.hintHeader === timeLabel ? clock.fullDate : panel.hintHeader?.Accessible.name ?? ""
                 textFormat: Text.PlainText
                 font.pixelSize: theme.tokens.font.small
                 color: panel.palette.toolTipText
@@ -214,14 +215,14 @@ Window {
     function record() {
         const title = appMenuButton.namedHeader ? appMenuButton.contentItem : currentApp
         const app = title.mapToItem(panel.contentItem, 0, 0)
-        const clock = timeLabel.mapToItem(panel.contentItem, 0, 0)
+        const clockPoint = timeLabel.mapToItem(panel.contentItem, 0, 0)
         bridge.recordTopPanel({width: width, height: height, name: currentApp.text,
-            window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, compact: width < 720,
+            window: bridge.menuInfo.window, truncated: title.truncated, clock: clockText, clock_date: clock.fullDate, compact: width < 720,
             header_hint: hintLoader.item?.snapshot() ?? {},
             application_geometry: {x: app.x, width: title.width},
             battery: {visible: batteryButton.visible, percentage: batteryButton.supply.percentage ?? -1,
                 x: batteryButton.x + batteryButton.parent.x, width: batteryButton.width},
-            clock_geometry: {x: clock.x, y: clock.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
+            clock_geometry: {x: clockPoint.x, y: clockPoint.y, width: timeLabel.width - timeLabel.rightPadding, height: timeLabel.height},
             startup_feedback: {visible: statusLabel.reportingStartup && statusLabel.visible,
                 text: statusLabel.reportingStartup ? statusLabel.text : "", truncated: statusLabel.truncated,
                 x: statusLabel.mapToItem(panel.contentItem, 0, 0).x, width: statusLabel.width},
@@ -930,7 +931,7 @@ Window {
             focusPolicy: Qt.NoFocus
             hoverEnabled: true
             text: panel.clockText
-            Accessible.name: qsTr("Time: %1").arg(text)
+            Accessible.name: qsTr("%1, %2").arg(clock.fullDate).arg(clock.instant.toLocaleTimeString(clock.region, Locale.ShortFormat))
             Accessible.description: qsTr("Open Notification Center")
             PopupTrigger { id: clockPress; bridge: panel.bridge }
             onPressed: clockPress.begin()
