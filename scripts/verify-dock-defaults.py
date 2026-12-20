@@ -225,7 +225,7 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                 state = shell()
                 top = state['top_panel']
                 actions = state['switcher_ui']['catalog_actions']
-                items = [row['desktop_action'] for row in state['filtered_catalog']]
+                items = [row.get('desktop_action') for row in state['filtered_catalog']]
                 expected = ['NewWindow', 'OpenFilesystem', 'OpenTrash'] if name == 'go' else [
                     'NewWindow', 'OpenTrash', 'ReviewEmptyTrash']
                 box = desk.control.request('metrics').get('shell_popup_geometry')
@@ -246,6 +246,45 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
             desk.send('key', 'Right')
             wait(lambda: switched('go'), 'Right returns to Go without launching the old command')
             record('File and Go switch under pointer and keyboard without carrying a held confirmation')
+            def workspace_page(page):
+                menu = shell()['top_panel']['menu']
+                return (menu['visible'] and menu['native_focused'] and menu['opening'] == opening
+                        and menu['page'] == page and menu['focused_action'] ==
+                        ('New Desktop' if page == 'desktops' else 'No selected window'))
+            desk.send('key', 'Right')
+            wait(lambda: workspace_page('desktops'), 'Go moves into Spaces without reopening')
+            revision = desk.state()['workspaces']['revision']
+            desk.send('keydown', 'Return')
+            try:
+                desk.send('key', 'Left')
+                wait(lambda: switched('go'), 'Left leaves Spaces and cancels held New Desktop')
+            finally:
+                desk.send('keyup', 'Return')
+            for name, page in [('desktop', 'desktops'), ('window', 'window')]:
+                button = top[name+'_button']
+                desk.send('mousemove', round((button['x']+button['width']/2)*scale), 0)
+                wait(lambda: workspace_page(page), 'the original popup follows the pointer to '+page)
+                def presented_page():
+                    box = desk.control.request('metrics').get('shell_popup_geometry')
+                    if not box or box['width'] != 360 or abs(box['x']-button['x']) > 1:
+                        return False
+                    if (box['height'] > 100) != (page == 'desktops'):
+                        return False
+                    image = base/('from-go-'+name+'.png')
+                    snapshot(desk, image)
+                    with Image.open(image) as frame:
+                        x, y = round((box['x']+280)*scale), round((box['y']+26)*scale)
+                        if page == 'desktops':
+                            accent = tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:]))
+                            # Reject a previous Home row scaled to the new surface dimensions.
+                            return (frame.getpixel((x, y))[:3] == accent
+                                    and frame.getpixel((x, y+round(31*scale)))[:3] != accent)
+                        return min(frame.getpixel((x, y))[:3]) > 130 and max(frame.getpixel((x, y+round(55*scale)))[:3]) < 140
+                wait(presented_page, 'the compositor presents the resized '+page+' page')
+            desk.send('mousemove', center, 0)
+            wait(lambda: switched('go'), 'Window returns to Go under the pointer')
+            assert desk.state()['workspaces']['revision'] == revision
+            record('Go, Spaces and Window share an opening without committing a held New Desktop')
             desk.send('key', 'Escape')
             wait(lambda: not shell().get('catalog_popup_visible'), 'Go closes before Dock input')
             record('Go paints over the first-login wallpaper and closes without opening a window')

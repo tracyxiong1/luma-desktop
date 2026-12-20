@@ -8,6 +8,7 @@ Popup {
     required property var bridge
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
+    property bool workspacePage: true
     property bool dockMenu: false
     readonly property bool trackNativePointer: dockMenu
     readonly property bool trackNativeEnter: dockMenu
@@ -93,7 +94,7 @@ Popup {
     readonly property real desktopHeight: desktopsPage.implicitHeight + topPadding + bottomPadding
     readonly property real alternateHeight: (alternateLoader.item?.implicitHeight ?? 0) + topPadding + bottomPadding
     property string alternateTitle: "Window"
-    readonly property string title: alternatePage ? alternateTitle : "Desktops"
+    property string title: alternatePage ? alternateTitle : "Desktops"
     signal navigate(int direction)
     function cancelFocusedConfirmation() {
         if (focusedItem?.confirmKey) focusedItem.cancel()
@@ -153,7 +154,7 @@ Popup {
         return target
     }
     function focusEntry() {
-        if (!visible || pendingAction.length) return
+        if (!visible || !workspacePage || pendingAction.length) return
         if (alternatePage) {
             if (alternateLoader.item) alternateLoader.item.focusEntry()
         } else if (newDesktop.enabled) newDesktop.forceActiveFocus()
@@ -193,7 +194,7 @@ Popup {
         const at = focusedItem.mapToItem(flick.contentItem, 0, 0)
         return at.y >= flick.contentY && at.y + focusedItem.height <= flick.contentY + flick.height
     }
-    function actionSnapshot(root) {
+    function workspaceSnapshot(root) {
         if (!visible) return []
         const result = []
         function visit(item) {
@@ -227,7 +228,7 @@ Popup {
     property string actionError: ""
     function closeStaleDesktops() {
         // The Window page has its own target and lifetime.
-        if (visible && !alternatePage && openingRevision.length && !currentOpening && !pendingAction.length)
+        if (visible && workspacePage && !alternatePage && openingRevision.length && !currentOpening && !pendingAction.length)
             close()
     }
     onCurrentOpeningChanged: Qt.callLater(closeStaleDesktops)
@@ -250,7 +251,7 @@ Popup {
     function openKey() { if (bridge.beginPopupInput(menu, 1, bridge.capturePopupInput(), "")) open() }
     function openAccessible() { if (bridge.beginPopupAccessible(menu)) open() }
     function identifyDockLayout() { if (dockMenu && opened) bridge.identifyDockWorkspaceMenu(menu) }
-    onOpened: {
+    function startWorkspace() {
         openingRevision = bridge.workspaces.revision || ""
         openingOverviewRevision = bridge.workspaces.overview_revision || ""
         openingWindow = bridge.menuInfo.window
@@ -261,6 +262,7 @@ Popup {
         Qt.callLater(reposition)
         if (dockMenu) Qt.callLater(identifyDockLayout)
     }
+    onOpened: if (workspacePage) startWorkspace()
     onClosed: {
         openingRevision = ""
         openingOverviewRevision = ""
@@ -512,8 +514,10 @@ Popup {
         onWorkspaceNameChanged: cancel()
         Component.onDestruction: cancel()
     }
-    contentItem: ScrollView {
+    ScrollView {
         id: menuScroll
+        anchors.fill: parent
+        visible: menu.workspacePage
         Accessible.name: menu.title
         contentWidth: availableWidth
         ColumnLayout {

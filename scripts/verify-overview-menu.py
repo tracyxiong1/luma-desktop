@@ -120,7 +120,7 @@ def exercise(desk, a11y, record):
          'real keyboard shortcut lends focus to the menu bar')
     send('key', 'Down')
     wait(opened, 'Down opens the actual Desktops popup')
-    for name in ('Show Desktop', WINDOWS):
+    for name in ('Rename Current Desktop…', 'Show Desktop', WINDOWS):
         send('key', 'Tab')
         wait(lambda: menu().get('focused_action') == name, f'keyboard focuses {name}')
     send('key', 'space')
@@ -830,9 +830,27 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
     wait(lambda: menu().get('focused_action') == 'New Desktop', 'the real creation action receives focus')
     desk.send('key', 'Return')
     wait(lambda: workspace_count() == 2 and not menu().get('visible'), 'the fixture creates a second desktop')
+    if held_confirmation and 'bundle' not in result:
+        # Qt dismisses native popups on a screen orientation change. A release
+        # after dismissal must never apply the old action.
+        open_menu('desktops')
+        wait(lambda: menu()['focused_action'] == 'New Desktop', 'New Desktop before orientation change')
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 1, 'held before rotation')
+            resize(640 if desk.remote else 400, 660)
+            wait(lambda: not menu()['visible'], 'portrait rotation dismisses the native popup')
+        finally:
+            desk.send('keyup', 'Return')
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'release after rotation')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+        resize(*narrow)
+        assert workspace_count() == 2
+        record('rotation dismisses Spaces without applying the old held Return')
 
     colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
-    focus_rgb, panel_rgb = (tuple(bytes.fromhex(colors[key].removeprefix('#'))) for key in ('focus', 'panel'))
+    panel_rgb = tuple(bytes.fromhex(colors['panel'][1:]))
     samples = result['live_resize_samples'] = {}
     for page, label in (('desktops', 'Close current Desktop'), ('window', 'Close Window')):
         if page == 'window':
@@ -846,6 +864,8 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
         desk.send('key', 'End')
         wait(lambda: menu().get('focused_action') == label, f'End focuses {label}')
 
+        focus_rgb = tuple(bytes.fromhex(colors['accent' if page == 'desktops' else 'focus'][1:]))
+
         def inspect(width, height, sample):
             view = panel()
             state = view['menu']
@@ -854,8 +874,8 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
                          and row['visible'] and row['buffer']), None)
             if not box or not dock:
                 return None
-            header = view['window_button']
-            expected_x = round(max(0, min(width - box['width'], header['x'] + header['width'] - box['width'])))
+            header = view['desktop_button' if page == 'desktops' else 'window_button']
+            expected_x = round(max(0, min(width - box['width'], header['x'])))
             rect = next((action['geometry'] for action in state['actions'] if action['name'] == label
                          and action['visible'] and action['enabled']), None)
             sample.update(popup=box, expected_x=expected_x, dock_top=dock['y'],
@@ -884,7 +904,10 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
             sample['painted_focus_edges'] = edges
             return rect if backdrop >= 4 and min(edges) > len(cols) * .75 else None
 
-        cases = [narrow, (900, 660), (1040, 660)]
+        # At 400px the right edge constrains the left-aligned popup. Widening
+        # releases that constraint without changing its 360px width.
+        pair = [(640, 560), (900, 560)] if desk.remote else [(400, 380), (900, 380)]
+        cases = [narrow, *pair, (900, 660), (1040, 660)]
         if page == 'window':
             cases.append(narrow)
         samples[page] = []
@@ -900,7 +923,12 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
                      f'the actual {held_key} press reaches {label}')
         first_wide, wider = [sample['popup'] for sample in samples[page][1:3]]
         assert first_wide['width'] == wider['width'] and first_wide['height'] == wider['height']
-        assert first_wide['x'] != wider['x'], (first_wide, wider)
+        # Remote outputs start at 640px. Window there has room to stay
+        # aligned with the same app name, while Spaces gains File and Go.
+        if not desk.remote or page == 'desktops':
+            assert first_wide['x'] != wider['x'], (first_wide, wider)
+        else:
+            assert first_wide['x'] == wider['x'], (first_wide, wider)
         if held_confirmation:
             previous_count = workspace_count()
             before = {row['id'] for row in desk.state()['windows'] if row['mapped'] and not row.get('shell_panel')}
@@ -948,7 +976,6 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
 
 def exercise_keyboard_pages(desk, record, result):
     light = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
-    focus_rgb = tuple(bytes.fromhex(light['focus'].removeprefix('#')))
 
     def panel():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
@@ -990,6 +1017,8 @@ def exercise_keyboard_pages(desk, record, result):
             view = menu()
             if view.get('opening') != opening or not view.get('native_focused'):
                 return None
+            # Spaces paints the selected row solid. Window uses a focus outline.
+            focus_rgb = tuple(bytes.fromhex(light['accent' if view['page'] == 'desktops' else 'focus'][1:]))
             label = view.get('focused_action')
             if (name is not None and label != name) or label == different:
                 return None
@@ -1251,6 +1280,13 @@ def main():
         if args.compact_menus or args.dock_recovery or args.long_desktop_labels:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         profile = base/'profile'
+        if args.live_resize or args.held_resize:
+            # This check compares the outer gutter to the exact panel token.
+            # First-login glass blends with wallpaper and is covered by dock-defaults.
+            SessionProfile(profile).close()
+            (profile/'config/luma').mkdir(mode=0o700, exist_ok=True)
+            write_private_json(profile/'config/luma/appearance.json',
+                               dict(version=1, scheme='light', translucent_popups=False))
         if args.long_desktop_labels:
             SessionProfile(profile).close()
             (profile/'config/luma').mkdir(mode=0o700)

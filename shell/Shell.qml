@@ -688,9 +688,7 @@ ApplicationWindow {
     onSwitcherStateChanged: {
         if (switcherState.active) launcherPopup?.close()
     }
-    readonly property Popup launcherPopup: topPanel.systemPopup?.visible ? topPanel.systemPopup
-        : topPanel.goPopup?.visible ? topPanel.goPopup
-        : topPanel.filePopup?.visible ? topPanel.filePopup
+    readonly property Popup launcherPopup: topPanel.activeCatalogPopup ? topPanel.activeCatalogPopup
         : topPanel.searchPopup?.visible ? topPanel.searchPopup : launcherLoader.item
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
@@ -1198,7 +1196,7 @@ ApplicationWindow {
                 native_focused: menu ? desktop.windowMenuFocused(menu) : false,
                 opening: menu ? desktop.launchMenuOpening(menu) : "",
                 focused_action: menu?.focusedAction ?? "", focused_visible: menu?.focusedVisible ?? false,
-                actions: menu ? menu.actionSnapshot(shellWindow.contentItem) : [],
+                actions: menu ? menu.workspaceSnapshot(shellWindow.contentItem) : [],
                 pending: menu?.pendingAction ?? "", error: menu?.actionError ?? "",
                 storage_error: menu?.storageError ?? ""}
         }
@@ -1816,9 +1814,10 @@ ApplicationWindow {
                     active: false
                     sourceComponent: launcherButton.launcherComponent
                 }
-                property Component launcherComponent: Popup {
+                property Component launcherComponent: WorkspaceMenu {
                     id: applicationDirectory
-                    readonly property string title: showingActions
+                    bridge: desktop
+                    title: workspacePage ? (alternatePage ? "Window" : "Desktops") : showingActions
                         ? desktop.directory.actionAppName || qsTr("Application actions")
                         : desktop.directory.contentSearch ? qsTr("Search File Contents")
                         : desktop.directory.fileMode ? qsTr("Search Files")
@@ -1832,19 +1831,60 @@ ApplicationWindow {
                         value: applicationDirectory.title
                     }
                     // Preserve the original native parent while moving the same popup between headers.
-                    readonly property Item openingHeader: topPanel.goPopup === applicationDirectory ? topPanel.goAnchor
-                        : topPanel.filePopup === applicationDirectory ? topPanel.fileAnchor
-                        : topPanel.systemPopup === applicationDirectory ? topPanel.systemAnchor : null
+                    property Item openingHeader: null
                     property Item switchedHeader: null
-                    readonly property Item currentHeader: switchedHeader ?? openingHeader
-                    readonly property bool systemMenu: !!openingHeader
-                    readonly property bool navigationEnabled: systemMenu
+                    property string originalWindow: ""
+                    readonly property bool barMenu: !!openingHeader
+                    workspacePage: barMenu && !switchedHeader
+                    readonly property Item currentHeader: workspacePage
+                        ? (alternatePage ? topPanel.windowAnchor : topPanel.spacesAnchor) : switchedHeader
+                    readonly property bool systemMenu: barMenu && !workspacePage
+                    navigationEnabled: barMenu
+                    pointerHeaders: workspacePage ? [topPanel.spacesAnchor, topPanel.windowAnchor] : []
+                    onNavigate: direction => topPanel.selectMenu(direction)
+                    onDiagnosticsChanged: if (workspacePage) Qt.callLater(topPanel.record)
+                    alternateContent: barMenu ? windowPage : null
+                    Component {
+                        id: windowPage
+                        WindowMenuContent { bridge: desktop; menu: applicationDirectory; windowTarget: applicationDirectory.originalWindow }
+                    }
+                    function prepareHeader(header) {
+                        openingHeader = header
+                        originalWindow = desktop.menuInfo.window
+                        alternatePage = header === topPanel.windowAnchor
+                        switchedHeader = alternatePage || header === topPanel.spacesAnchor ? null : header
+                    }
                     readonly property bool filesMenu: systemMenu && currentHeader !== topPanel.systemAnchor
                     readonly property bool goMenu: currentHeader === topPanel.goAnchor
                     function selectCatalogHeader(header) {
-                        if (!opened || !systemMenu || pendingAction.length || !header.visible || currentHeader === header) return
+                        if (!opened || !barMenu || editingName || pendingAction.length || !header.visible || currentHeader === header) return
                         // Never carry a held confirmation across a change of actions.
+                        cancelFocusedConfirmation()
+                        if (workspacePage) {
+                            if (header === topPanel.spacesAnchor || header === topPanel.windowAnchor) {
+                                alternatePage = header === topPanel.windowAnchor
+                                topPanel.selectedMenu = alternatePage ? 1 : 0
+                                return
+                            }
+                            switchedHeader = header
+                            alternatePage = false
+                            topPanel.selectedMenu = header.menuIndex
+                            startDirectory()
+                            return
+                        }
                         cancelAttempt()
+                        if (header === topPanel.spacesAnchor || header === topPanel.windowAnchor) {
+                            stopDirectory()
+                            alternatePage = header === topPanel.windowAnchor
+                            switchedHeader = null
+                            topPanel.selectedMenu = alternatePage ? 1 : 0
+                            if (!openingRevision.length) startWorkspace()
+                            else {
+                                closeStaleDesktops()
+                                preparePageFocus()
+                            }
+                            return
+                        }
                         if (header === topPanel.systemAnchor) {
                             desktop.directory.backToApplications()
                             desktop.directory.search(">", true)
@@ -1862,32 +1902,47 @@ ApplicationWindow {
                         applicationList.focusResult(0)
                         Qt.callLater(reposition)
                     }
-                    readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
+                    readonly property bool fromPanel: barMenu || topPanel.searchPopup === applicationDirectory
                     parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
-                    width: systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
-                    height: systemMenu ? Math.min(shellWindow.launcherPopupHeight,
+                    readonly property int workspaceHeight: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight),
+                        desktop.outputHeight - 48, topPanel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
+                    width: workspacePage ? Math.min(360, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl)) : systemMenu ? Math.min(theme.highContrast ? 276 : 240, shellWindow.launcherPopupWidth) : shellWindow.launcherPopupWidth
+                    height: workspacePage ? workspaceHeight : systemMenu ? Math.min(shellWindow.launcherPopupHeight,
                         12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
-                    readonly property bool explicitPosition: true
-                    readonly property point parentPosition: filesMenu
-                        ? Qt.point(currentHeader.x + currentHeader.parent.x, topPanel.height)
+                    explicitPosition: true
+                    readonly property real headerLeft: currentHeader ? currentHeader.x + currentHeader.parent.x : 0
+                    parentPosition: workspacePage ? Qt.point(Math.max(0, Math.min(topPanel.width - width,
+                        headerLeft)), topPanel.height) : filesMenu ? Qt.point(headerLeft, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight, true)
-                    function reposition() {
-                        if (opened) desktop.repositionPopup(applicationDirectory)
+                    function fitHeight() {
+                        if (!workspacePage || !opened || nativeMenuWindow?.height !== workspaceHeight) return
+                        const frame = contentItem.parent
+                        if (frame && frame === background.parent && frame.height !== workspaceHeight)
+                            frame.height = workspaceHeight
+                        Qt.callLater(revealFocus)
                     }
-                    onParentPositionChanged: if (opened) Qt.callLater(reposition)
-                    readonly property rect layoutGeometry: {
+                    onWorkspaceHeightChanged: if (workspacePage && opened) {
+                        desktop.repositionPopup(applicationDirectory, width, workspaceHeight)
+                        Qt.callLater(fitHeight)
+                    }
+                    Connections {
+                        target: applicationDirectory.barMenu ? applicationDirectory.nativeMenuWindow : null
+                        function onHeightChanged() { Qt.callLater(applicationDirectory.fitHeight) }
+                        function onXChanged() { Qt.callLater(topPanel.record) }
+                    }
+                    readonly property rect catalogGeometry: {
                         const dock = desktop.dockGeometry
                         if (fromPanel) return Qt.rect(parentPosition.x, parentPosition.y, width, height)
                         return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, height)
                     }
-                    onLayoutGeometryChanged: {
-                        if (!opened) return
+                    onCatalogGeometryChanged: {
+                        if (!opened || workspacePage) return
                         cancelKeyboard()
                         applicationList.currentItem?.cancelActivation()
                         catalogPinButton.cancelPin()
@@ -1906,14 +1961,12 @@ ApplicationWindow {
                     readonly property bool compactResultRows: systemMenu || shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
                     readonly property bool wideSearch: !showingActions && !compactLayout && !shortLayout && !automationMode
                     readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout || wideSearch)
-                    padding: systemMenu ? 6 : theme.tokens.space.section
-                    topPadding: systemMenu ? padding : shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
+                    padding: workspacePage ? theme.tokens.space.xl : systemMenu ? 6 : theme.tokens.space.section
+                    topPadding: barMenu ? padding : shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
                     focus: true
                     property string openingKey: ""
-                    property string pendingAction: ""
-                    property string actionError: ""
                     property string unavailableTarget: ""
                     readonly property var unavailableItem: {
                         const item = unavailableTarget && applicationList.currentItem
@@ -2103,7 +2156,6 @@ ApplicationWindow {
                                 ? reason : failureMessage()
                         }
                     }
-                    Component.onCompleted: desktop.registerPopup(applicationDirectory)
                     function identifyLauncher() {
                         if (!fromPanel && opened) desktop.identifyDockLauncher(applicationDirectory)
                     }
@@ -2121,7 +2173,8 @@ ApplicationWindow {
                         open()
                     }
                     background: PopupBackdrop { appearance: theme; desktopMenu: applicationDirectory.systemMenu }
-                    onOpened: {
+                    onOpened: if (!workspacePage) startDirectory()
+                    function startDirectory() {
                         pendingAction = ""
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
@@ -2140,15 +2193,15 @@ ApplicationWindow {
                         catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
+                        if (!workspacePage) stopDirectory()
+                        desktop.cancelLaunchMenu(applicationDirectory)
+                    }
+                    function stopDirectory() {
                         cancelAttempt()
                         catalogPinButton.cancelPin()
                         unavailableTarget = ""
                         catalogFeedbackSpeech.visible = false
-                        desktop.cancelLaunchMenu(applicationDirectory)
                         openingKey = ""
-                    }
-                    onClosed: {
-                        switchedHeader = null
                         desktop.directory.backToApplications()
                         desktop.directory.popup(false)
                     }
@@ -2170,6 +2223,7 @@ ApplicationWindow {
                         }
                     }
                     GridLayout {
+                        visible: !applicationDirectory.workspacePage
                         anchors.fill: parent
                         columns: 2
                         columnSpacing: theme.tokens.space.xs
@@ -2786,8 +2840,9 @@ ApplicationWindow {
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
-                                    if (applicationDirectory.systemMenu && !applicationDirectory.goMenu)
-                                        applicationDirectory.selectCatalogHeader(applicationDirectory.filesMenu ? topPanel.goAnchor : topPanel.fileAnchor)
+                                    if (applicationDirectory.systemMenu)
+                                        applicationDirectory.selectCatalogHeader(!applicationDirectory.filesMenu ? topPanel.fileAnchor
+                                            : applicationDirectory.goMenu || !topPanel.goAnchor.visible ? topPanel.spacesAnchor : topPanel.goAnchor)
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {

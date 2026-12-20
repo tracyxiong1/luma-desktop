@@ -9,12 +9,11 @@ Window {
     required property var bridge
     required property Component searchComponent
     readonly property Item systemAnchor: systemButton
-    readonly property var systemPopup: systemButton.popup
     readonly property Item fileAnchor: fileButton
-    readonly property var filePopup: fileButton.popup
     readonly property Item goAnchor: goButton
-    readonly property var goPopup: goButton.popup
-    readonly property var activeCatalogPopup: goPopup?.visible ? goPopup : filePopup?.visible ? filePopup : systemPopup?.visible ? systemPopup : null
+    readonly property Item spacesAnchor: desktopButton
+    readonly property Item windowAnchor: windowButton
+    readonly property var activeCatalogPopup: desktopMenu?.visible && !desktopMenu.workspacePage ? desktopMenu : null
     readonly property int goIndex: 13
     readonly property int fileIndex: 12
     readonly property int systemIndex: 11
@@ -47,11 +46,11 @@ Window {
     readonly property var controlCenter: controlLoader.item
     readonly property var appMenu: appMenuLoader.item
     readonly property var desktopMenu: desktopMenuLoader.item
-    readonly property bool desktopMenuOpen: desktopMenu?.visible ?? false
+    readonly property bool desktopMenuOpen: !!desktopMenu?.visible && desktopMenu.workspacePage
     readonly property var menuHeaders: [desktopButton, windowButton, controlButton, notificationButton, appMenuButton, searchButton, systemButton, fileButton, goButton]
     readonly property Item hoveredHeader: menuHeaders.find(button => button.showIcon && button.hovered) ?? null
     readonly property Item focusedHeader: menuHeaders.find(button => button.showIcon && button.visualFocus) ?? null
-    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || (systemPopup?.visible ?? false) || (filePopup?.visible ?? false) || (goPopup?.visible ?? false)
+    readonly property bool headerMenuOpen: desktopMenuOpen || notificationCenterOpen || (searchPopup?.visible ?? false) || !!activeCatalogPopup
         || (controlCenter?.visible ?? false) || (appMenu?.visible ?? false)
     property bool hoverHintReady: false
     readonly property Item hintHeader: {
@@ -164,6 +163,10 @@ Window {
             .filter(i => headerAt(i)?.visible && headerAt(i).enabled)
         const next = order[(order.indexOf(selectedMenu) + direction + order.length) % order.length]
         if (desktopMenuOpen) {
+            if (direction < 0 && selectedMenu === 0 && fileButton.visible && !desktopMenu.editingName) {
+                desktopMenu.selectCatalogHeader(goButton.visible ? goButton : fileButton)
+                return
+            }
             selectedMenu = next
             desktopMenu.alternatePage = selectedMenu === 1
             record()
@@ -200,10 +203,7 @@ Window {
         selectedMenu = index
         desktopMenuLoader.active = true
         const menu = desktopMenu
-        if (menu) {
-            menu.alternatePage = index === 1
-            if (!menu.visible) menu.originalWindow = bridge.menuInfo.window
-        }
+        if (menu && !menu.visible) menu.prepareHeader(headerAt(index))
         return menu
     }
     function record() {
@@ -262,7 +262,7 @@ Window {
                 window: desktopMenu?.originalWindow ?? "", visible: desktopMenuOpen,
                 native_focused: desktopMenu ? bridge.windowMenuFocused(desktopMenu) : false,
                 opening: desktopMenu ? bridge.launchMenuOpening(desktopMenu) : "",
-                actions: desktopMenu ? desktopMenu.actionSnapshot(panel.contentItem) : [],
+                actions: desktopMenu ? desktopMenu.workspaceSnapshot(panel.contentItem) : [],
                 focused_action: desktopMenu?.focusedAction ?? ""}})
     }
     onFrameSwapped: record()
@@ -279,12 +279,13 @@ Window {
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
         }
         function onPopupPointerMoved(popup, x, y, held) {
-            if (popup && popup === panel.activeCatalogPopup && !held) {
-                for (const header of [systemButton, fileButton, goButton]) {
-                    if (header.visible && header.contains(header.mapFromGlobal(x, y)))
+            if (popup && popup === desktopMenu && !held && !popup.editingName) {
+                for (const header of [systemButton, fileButton, goButton, desktopButton, windowButton]) {
+                    if (header.visible && header.contains(header.mapFromGlobal(x, y))) {
                         popup.selectCatalogHeader(header)
+                        return
+                    }
                 }
-                return
             }
             if (popup !== desktopMenu || !desktopMenuOpen || desktopMenu.pendingAction.length) return
             const point = panel.contentItem.mapFromGlobal(x, y)
@@ -371,11 +372,9 @@ Window {
     component CatalogHeader: MenuHeader {
         id: catalogHeader
         required property int menuIndex
-        readonly property var popup: catalogLoader.item
         PopupTrigger { id: catalogPress; bridge: panel.bridge }
         function ensurePopup() {
-            catalogLoader.active = true
-            return catalogLoader.item
+            return panel.prepareMenu(menuIndex)
         }
         onPressed: { panel.selectedMenu = catalogHeader.menuIndex; catalogPress.begin() }
         onClicked: {
@@ -397,7 +396,6 @@ Window {
         onVisibleChanged: if (!visible) {
             catalogPress.cancel()
             if (panel.activeCatalogPopup?.currentHeader === catalogHeader) panel.activeCatalogPopup.close()
-            else catalogHeader.popup?.close()
             if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
                 panel.focusHeader(0, Qt.TabFocusReason)
         }
@@ -409,11 +407,10 @@ Window {
         Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
         background: HeaderHighlight {
             readonly property bool selected: panel.activeCatalogPopup
-                ? panel.activeCatalogPopup.currentHeader === catalogHeader : catalogHeader.visualFocus || !!catalogHeader.popup?.visible
+                ? panel.activeCatalogPopup.currentHeader === catalogHeader : catalogHeader.visualFocus && !panel.desktopMenuOpen
             color: catalogHeader.down || selected
                 ? panel.selectedTint : catalogHeader.hovered ? panel.hoverTint : theme.tokens.colors.transparent
         }
-        Loader { id: catalogLoader; active: false; sourceComponent: panel.searchComponent }
     }
     RowLayout {
         anchors.fill: parent
@@ -615,47 +612,11 @@ Window {
             Keys.onBacktabPressed: panel.selectMenu(-1)
             onOpenFromKeyboard: panel.prepareMenu(0)?.openKey()
             Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0)?.openAccessible() }
-            background: HeaderHighlight { color: (desktopButton.down || desktopButton.visualFocus || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
+            background: HeaderHighlight { color: (desktopButton.down || (desktopButton.visualFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && !desktopMenu.alternatePage)) ? panel.selectedTint : desktopButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent }
             Loader {
                 id: desktopMenuLoader
                 active: false
-                sourceComponent: WorkspaceMenu {
-                    id: barWorkspaceMenu
-                    bridge: panel.bridge
-                    property string originalWindow: ""
-                    pointerHeaders: [desktopButton, windowButton]
-                    navigationEnabled: true
-                    onNavigate: direction => panel.selectMenu(direction)
-                    alternateContent: Component {
-                        WindowMenuContent { bridge: panel.bridge; menu: barWorkspaceMenu; windowTarget: barWorkspaceMenu.originalWindow }
-                    }
-                    parent: desktopButton
-                    explicitPosition: true
-                    readonly property Item anchorHeader: alternatePage ? windowButton : desktopButton
-                    parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
-                        anchorHeader.x + anchorHeader.parent.x)), panel.height)
-                    readonly property int heightLimit: Math.max(1, Math.min(480, Math.ceil(alternatePage ? alternateHeight : desktopHeight), panel.bridge.outputHeight - 48,
-                        panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
-                    height: heightLimit
-                    function fitHeight() {
-                        // The Wayland window can finish resizing before the popup frame.
-                        if (!opened || nativeMenuWindow?.height !== heightLimit) return
-                        const frame = contentItem.parent
-                        if (frame && frame === background.parent && frame.height !== heightLimit)
-                            frame.height = heightLimit
-                        Qt.callLater(revealFocus)
-                    }
-                    onHeightLimitChanged: {
-                        if (opened) panel.bridge.repositionPopup(barWorkspaceMenu, width, heightLimit)
-                        Qt.callLater(fitHeight)
-                    }
-                    onDiagnosticsChanged: Qt.callLater(panel.record)
-                    Connections {
-                        target: barWorkspaceMenu.nativeMenuWindow
-                        function onHeightChanged() { Qt.callLater(barWorkspaceMenu.fitHeight) }
-                        function onXChanged() { Qt.callLater(panel.record) }
-                    }
-                }
+                sourceComponent: panel.searchComponent
             }
         }
         MenuHeader {
@@ -682,7 +643,7 @@ Window {
             onOpenFromKeyboard: panel.prepareMenu(1)?.openKey()
             Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1)?.openAccessible() }
             background: HeaderHighlight {
-                color: (windowButton.down || windowButton.visualFocus || (panel.desktopMenuOpen && desktopMenu.alternatePage))
+                color: (windowButton.down || (windowButton.visualFocus && !panel.headerMenuOpen) || (panel.desktopMenuOpen && desktopMenu.alternatePage))
                     ? panel.selectedTint : windowButton.hovered ? panel.hoverTint : theme.tokens.colors.transparent
             }
         }
