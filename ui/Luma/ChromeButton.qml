@@ -26,25 +26,41 @@ Button {
     Accessible.name: text
     Accessible.description: documentModified ? qsTr("Unsaved changes") : ""
     background: Item {
-        Rectangle {
-            id: disc
+        Canvas {
             x: button.centerX - width / 2
             anchors.verticalCenter: parent.verticalCenter
-            width: 12; height: 12; radius: 6
-            color: button.down ? Qt.darker(button.fill, 1.22) : button.fill
-            // Concentrate the reflection at the rim so the glyph stays on solid color.
-            gradient: button.colored && !button.appearance.highContrast && !button.down
-                ? rimLight : null
-            Gradient {
-                id: rimLight
-                GradientStop { position: 0; color: Qt.tint(disc.color, "#60ffffff") }
-                GradientStop { position: 0.28; color: disc.color }
-                GradientStop { position: 0.72; color: disc.color }
-                GradientStop { position: 1; color: Qt.darker(disc.color, 1.16) }
-            }
+            width: 12; height: 12
+            antialiasing: true
             opacity: button.enabled ? 1 : 0.5
-            border.width: 1
-            border.color: Qt.darker(color, button.down || button.appearance.highContrast ? 1.6 : 1.13)
+            readonly property color base: button.down ? Qt.darker(button.fill, 1.22) : button.fill
+            readonly property bool strongEdge: button.down || button.appearance.highContrast
+            readonly property bool reflection: button.colored && !strongEdge && !button.groupHovered && !button.visualFocus
+            onBaseChanged: requestPaint()
+            onStrongEdgeChanged: requestPaint()
+            onReflectionChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                const p = getContext("2d")
+                p.reset()
+                // Paint the rim first so the face meets it without a gap.
+                p.beginPath()
+                p.arc(6, 6, 6, 0, Math.PI * 2)
+                p.fillStyle = Qt.darker(base, strongEdge ? 1.6 : 1.13)
+                p.fill()
+                p.beginPath()
+                p.arc(6, 6, 5, 0, Math.PI * 2)
+                if (reflection) {
+                    const light = p.createLinearGradient(0, 0, 0, 12)
+                    light.addColorStop(0, Qt.tint(base, "#60ffffff"))
+                    light.addColorStop(0.28, base)
+                    light.addColorStop(0.72, base)
+                    light.addColorStop(1, Qt.darker(base, 1.16))
+                    p.fillStyle = light
+                } else {
+                    p.fillStyle = base
+                }
+                p.fill()
+            }
         }
         Rectangle {
             x: button.centerX - width / 2
