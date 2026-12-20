@@ -546,15 +546,20 @@ def main():
                     def ready_menu():
                         metrics = control.request('metrics')
                         popup = metrics.get('shell_popup_geometry')
-                        if not popup or menu()['opening'] != opened['opening']:
-                            return False
-                        box = restore['geometry']
-                        return (popup['x'] <= box['x'] and popup['y'] <= box['y']
+                        current = menu()
+                        if not popup or current['opening'] != opened['opening'] or current['pointer_gesture']:
+                            return None
+                        # Native focus may precede layout. An implicit-size row
+                        # also passes the containment check, so re-read its bounds.
+                        box = next((item['geometry'] for item in current['actions']
+                                    if item['name'] == restore['name'] and item['window'] == restore['window']
+                                    and item['visible'] and item['enabled']), None)
+                        if (box and box['width'] > popup['width']/2 and box['height'] > 0
+                                and popup['x'] <= box['x'] and popup['y'] <= box['y']
                                 and box['x'] + box['width'] <= popup['x'] + popup['width']
-                                and box['y'] + box['height'] <= popup['y'] + popup['height']
-                                and not menu()['pointer_gesture'])
-                    wait(ready_menu, 'the original menu covers the complete restore action after header release')
-                    box = restore['geometry']
+                                and box['y'] + box['height'] <= popup['y'] + popup['height']):
+                            return box
+                    box = wait(ready_menu, 'the original menu covers the complete restore action after header release')
                     scale = output()['scale']
                     ev('mousemove', round((box['x'] + box['width']/2)*scale),
                        round((box['y'] + box['height']/2)*scale))

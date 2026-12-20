@@ -157,6 +157,10 @@ GridLayout {
                 handle = ""
                 confirmKey = 0
             }
+            // Keyboard focus can arrive before GridLayout has placed the
+            // delegates. Publish the actual targets even without pointer motion.
+            onWidthChanged: if (content.menu?.visible) content.menu.diagnosticsChanged()
+            onYChanged: if (content.menu?.visible) content.menu.diagnosticsChanged()
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && content.menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
