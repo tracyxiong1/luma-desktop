@@ -1771,15 +1771,21 @@ Popup {
         implicitWidth: 26
         implicitHeight: 26
         radius: height / 2
-        property color ink: theme.highContrast ? theme.tokens.colors.onAccent : "white"
-        color: theme.highContrast ? theme.tokens.colors.accent
-            : kind === "power" ? "#158457" : kind === "network" ? "#1675dd"
-            : kind === "bluetooth" ? "#5261bf" : kind === "display" ? "#8254bf" : "#526377"
+        property bool activeStatus: true
+        property bool warning: false
+        property color ink: !activeStatus ? (theme.highContrast ? theme.tokens.colors.surface : theme.tokens.colors.text)
+            : theme.highContrast ? theme.tokens.colors.onAccent : "white"
+        color: !activeStatus ? theme.tokens.colors.border
+            : theme.highContrast ? theme.tokens.colors.accent
+            : warning ? "#c33232" : kind === "power" ? "#158457"
+            : kind === "network" || kind === "bluetooth" ? "#1675dd"
+            : kind === "display" ? "#8254bf" : "#526377"
         Accessible.ignored: true
         Canvas {
             anchors.centerIn: parent
-            width: 18
-            height: 18
+            width: 36
+            height: width
+            scale: 0.5
             readonly property color ink: symbol.ink
             property string glyph: symbol.kind
             onGlyphChanged: requestPaint()
@@ -1787,6 +1793,7 @@ Popup {
             onPaint: {
                 const c = getContext("2d")
                 c.reset()
+                c.scale(2, 2)
                 c.strokeStyle = ink
                 c.lineWidth = 1.5
                 c.lineCap = "round"
@@ -1892,7 +1899,7 @@ Popup {
         ControlGroup {
             RowLayout {
                 Layout.fillWidth: true
-                StatusSymbol { kind: "sound" }
+                StatusSymbol { kind: "sound"; activeStatus: controls.sound.available }
                 Label {
                     text: qsTr("Sound output")
                     color: theme.tokens.colors.text
@@ -2081,7 +2088,11 @@ Popup {
             paired: controlPage.pairDisplay
             GridLayout {
                 columns: controlPage.pairDisplay ? 2 : 3
-                StatusSymbol { kind: "power" }
+                StatusSymbol {
+                    kind: "power"
+                    activeStatus: controls.supply.status === "ready"
+                    warning: controls.supply.warning >= 3
+                }
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: controlPage.pairDisplay
@@ -2147,7 +2158,10 @@ Popup {
             paired: controlPage.pairRadios
             GridLayout {
                 columns: controlPage.pairRadios ? 2 : 3
-                StatusSymbol { kind: "network" }
+                StatusSymbol {
+                    kind: "network"
+                    activeStatus: ["connected", "internet", "local", "limited", "portal"].includes(controls.connection.status)
+                }
                 Layout.fillWidth: true
                 Label {
                     Layout.fillWidth: controlPage.pairRadios
@@ -2255,7 +2269,7 @@ Popup {
             paired: controlPage.pairRadios
             GridLayout {
                 columns: controlPage.pairRadios ? 2 : 3
-                StatusSymbol { kind: "bluetooth" }
+                StatusSymbol { kind: "bluetooth"; activeStatus: controls.radio.status === "on" }
                 Layout.fillWidth: true
                 Label {
                     visible: !bluetoothButton.visible

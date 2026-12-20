@@ -121,7 +121,7 @@ class BluezFixture:
             stop(process)
 
 
-def exercise(desk, a11y, fixture, record, mode):
+def exercise(desk, a11y, fixture, record, mode, check_symbol):
     run, send = desk.run, desk.send
 
     def panel():
@@ -131,6 +131,8 @@ def exercise(desk, a11y, fixture, record, mode):
         send('key', 'Super_L+F2')
         wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'menu bar focus')
         send('key', 'Right', 'Right')
+        if panel().get('search_button', {}).get('visible'):
+            send('key', 'Right')
         wait(lambda: panel().get('control_button', {}).get('focused'), 'keyboard selects Controls')
         send('key', 'Down')
         wait(lambda: panel().get('control_center', {}).get('native_focused'), 'real Controls popup focus')
@@ -160,6 +162,19 @@ def exercise(desk, a11y, fixture, record, mode):
     if mode == 'manage':
         exercise_manage(desk, a11y, fixture, record, open_controls, close_controls)
         return
+    def verify_symbol(active):
+        if not check_symbol:
+            return
+        colors = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+        expected = tuple(bytes.fromhex('1675dd' if active else colors['border'][1:]))
+        def painted():
+            x, y, _, h = a11y.node('Bluetooth', 'heading')['rect']
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            # The 26px symbol sits immediately to the left of its heading.
+            tile = frame.crop((x-31, y+h//2-13, x-5, y+h//2+13)).convert('RGB')
+            return frame if sum(n for n, rgb in tile.getcolors(676) if rgb == expected) > 200 else None
+        wait(painted, 'Bluetooth symbol follows adapter power').save(run/('bluetooth-on.png' if active else 'bluetooth-off.png'))
+
     record('an unowned BlueZ name is distinguishable from an absent adapter')
 
     first = fixture.serve('first', {'/org/bluez': {'org.bluez.AgentManager1': {}}})
@@ -168,12 +183,14 @@ def exercise(desk, a11y, fixture, record, mode):
 
     fixture.publish('first', {A: adapter(False), B: adapter(False)})
     a11y.node('Bluetooth off', 'label')
+    verify_symbol(False)
     record('two unpowered controllers expose the Bluetooth off state')
 
     fixture.publish('first', {A: adapter(True), B: adapter(False),
                              A+'/dev_01': device(A, False, alias='Paired but disconnected'),
                              B+'/dev_02': device(B, True, alias='Off controller device')})
     a11y.node('Bluetooth on · No connected devices', 'label')
+    verify_symbol(True)
     assert not a11y.find('Paired but disconnected') and not a11y.find('Off controller device')
     record('powered status uses all controllers and disconnected or unpowered-parent devices are omitted')
 
@@ -992,7 +1009,7 @@ def main():
                         a11y = Accessibility(session, run)
                         try:
                             wait(lambda: a11y.request('locate'), 'shell AT-SPI registration')
-                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record, mode)
+                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record, mode, not args.installed_bundle)
                         finally:
                             a11y.close()
                             if remote:
