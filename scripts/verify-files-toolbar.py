@@ -69,6 +69,10 @@ def exercise(desk, home, record, screenshot, check_hints):
             assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']
         if wide.get('singleToolbar'):
             assert toolbar[-1]['x'] + toolbar[-1]['width'] <= wide['resizeFrame']['width'] - 6
+            if check_hints:
+                assert all(item['width'] >= 32 for item in toolbar), toolbar
+                assert wide['locationButton']['width'] == wide['sort']['width'] == toolbar[0]['width']
+                record('the initial list shares spare space across navigation, view and task buttons')
             assert not wide['addressVisible'] and wide['listing']['y'] <= 80
             assert abs(wide['back']['y'] - wide['locationButton']['y']) <= 2
         else:
@@ -291,6 +295,23 @@ def exercise(desk, home, record, screenshot, check_hints):
         APP['expect_tabs'](desk.run, [home], 0)
         record('the abbreviated address edits the full path and the Home trail retains its scrollable ancestors')
         if wide.get('singleToolbar'):
+            if check_hints:
+                toggle_view = view()['changeView']
+                click(toggle_view)
+                def stable_picker():
+                    ui = view()
+                    picker = ui.get('iconSizeControl')
+                    switch = ui['changeView']
+                    center = toggle_view['x'] + toggle_view['width']/2
+                    return (ui['iconView'] and picker and picker['x'] + picker['width'] <= switch['x']
+                            and switch['width'] == picker['width'] == 28
+                            and abs(switch['x'] + switch['width']/2 - center) <= 2
+                            and ui['fileActionsButton']['x'] == wide['fileActionsButton']['x'])
+                wait(stable_picker, 'size picker leaves the view switch under the pointer')
+                click(toggle_view)
+                wait(lambda: not view()['iconView'] and view()['changeView']['x'] == toggle_view['x'],
+                     'same pointer position restores list view')
+                record('the view switch works twice in place without shifting Actions')
             key('ctrl+1')
             wait(lambda: view()['iconView'], 'switch to icon view')
             action('newTab')
@@ -340,6 +361,9 @@ def exercise(desk, home, record, screenshot, check_hints):
             assert all(a['x'] + a['width'] <= b['x'] for a, b in zip(controls, controls[1:])), controls
             assert controls[-1]['x'] + controls[-1]['width'] <= restored['resizeFrame']['width'] - 6, controls
             assert restored['chrome']['drag']['width'] >= 96
+            if check_hints:
+                assert min(control['width'] for control in controls) >= 28
+                assert restored['taskHistory']['width'] < wide['taskHistory']['width']
             capture_symbol(restored, 'reopenTab')
             click(restored['reopenTab'])
             reopened = wait(two_tabs, 'pointer restores the closed tab')

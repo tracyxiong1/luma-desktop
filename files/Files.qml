@@ -145,6 +145,17 @@ ApplicationWindow {
         readonly property bool single: unified && root.width >= 940 && browser.tabs.length === 1
         property bool pathOpen: false
         readonly property bool packed: single && !pathOpen
+        // Keep the task group anchored while the size picker appears.
+        // At 940px the full row fits 14 commands and a 96px drag region.
+        readonly property int extraWidth: packed ? root.width - 940 + (browser.hasClosedTabs ? 0 : 30) : 0
+        readonly property int taskCount: browser.hasClosedTabs ? 6 : 5
+        readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))
+        // Keep the right gap fixed too, so the view switch stays under the pointer.
+        readonly property int spareWidth: extraWidth - taskCount * (taskWidth - 28)
+        readonly property int taskGap: Math.min(4, spareWidth)
+        readonly property int commandSpace: packed ? Math.min(6, Math.floor(
+            (spareWidth - taskGap + (fileWindows.iconView ? 0 : 30)) / 9)) : 0
+        readonly property int commandWidth: 28 + commandSpace
         onSingleChanged: if (single && (address.activeFocus || address.edited)) pathOpen = true
         HeaderGroup {
             visible: chrome.packed && !theme.highContrast
@@ -450,7 +461,8 @@ ApplicationWindow {
     component ToolbarSymbol: ToolButton {
         id: control
         required property string glyph
-        implicitWidth: root.shortBrowser ? 26 : chrome.packed ? 28 : 32
+        implicitWidth: root.shortBrowser ? 26 : !chrome.packed ? 32
+            : parent === taskToolbar || parent === fileActionsSlot ? chrome.taskWidth : chrome.commandWidth
         implicitHeight: root.shortBrowser ? 24 : 28
         padding: 0
         hoverEnabled: true
@@ -641,7 +653,7 @@ ApplicationWindow {
         property int labelWidth: 100
         property bool sizePicker: false
         Accessible.description: displayText
-        implicitWidth: chrome.packed ? 28 : labelWidth
+        implicitWidth: chrome.packed ? chrome.commandWidth : labelWidth
         popup.width: Math.max(labelWidth, width)
         hoverEnabled: true
         leftPadding: chrome.packed ? 0 : 9
@@ -5035,7 +5047,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: viewToolsSlot
-                    Layout.leftMargin: chrome.packed ? 10 : 0
+                    Layout.leftMargin: chrome.packed ? 10 + chrome.commandSpace : 0
                     visible: viewTools.inlineTools
                     implicitWidth: viewTools.implicitWidth
                     implicitHeight: viewTools.implicitHeight
@@ -5422,7 +5434,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: headerNavigation
-                    Layout.rightMargin: 8
+                    Layout.rightMargin: 8 + chrome.taskGap
                     visible: chrome.packed
                     implicitWidth: addressToolbar.implicitWidth
                     implicitHeight: 28
@@ -5430,7 +5442,7 @@ ApplicationWindow {
                 Item {
                     id: restoreSlot
                     visible: browser.hasClosedTabs
-                    implicitWidth: chrome.packed ? 28 : reopenTabButton.implicitWidth
+                    implicitWidth: chrome.packed ? chrome.taskWidth : reopenTabButton.implicitWidth
                     implicitHeight: reopenTabButton.implicitHeight
                     ToolbarSymbol {
                         id: reopenTabButton
