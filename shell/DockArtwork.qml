@@ -9,18 +9,22 @@ Item {
     visible: supported
     Accessible.ignored: true
     Canvas {
+        antialiasing: true
+        smooth: true
         anchors.centerIn: parent
-        // Pad the texture for the shadow without changing the artwork or hit box.
-        width: 200
+        // At the default 48px, each output pixel samples a full 2×2 block.
+        // Keep eight design units around the 64-unit tile for its shadow.
+        readonly property real rasterScale: 2 * 48 / 64
+        width: 80 * rasterScale
         height: width
-        scale: artwork.width / 160
+        scale: artwork.width / (64 * rasterScale)
         readonly property string glyph: artwork.glyph
         onGlyphChanged: requestPaint()
         onPaint: {
             const p = getContext("2d")
             p.reset()
-            p.translate(20, 20)
-            p.scale(2.5, 2.5)
+            p.scale(rasterScale, rasterScale)
+            p.translate(8, 8)
             p.lineJoin = "round"
             p.lineCap = "round"
             function gradient(a, b, top = 2, bottom = 62) {
@@ -72,8 +76,8 @@ Item {
                 p.save()
                 p.translate(0, 1.5)
                 p.shadowColor = "#66041124"
-                p.shadowOffsetY = 4
-                p.shadowBlur = 10
+                p.shadowOffsetY = 1.6 * rasterScale
+                p.shadowBlur = 4 * rasterScale
                 outline()
                 p.fillStyle = "#65061123"
                 p.fill()
@@ -210,8 +214,8 @@ Item {
                 profile.addColorStop(0.48, "#00baff")
                 p.fillStyle = profile
                 p.shadowColor = "#66326cac"
-                p.shadowBlur = 7
-                p.shadowOffsetY = 4
+                p.shadowBlur = Math.round(2.8 * rasterScale)
+                p.shadowOffsetY = 1.6 * rasterScale
                 p.fill()
                 p.restore()
                 p.strokeStyle = gradient("#caffffff", "#440064d6", 6, 58)
