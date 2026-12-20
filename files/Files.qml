@@ -157,14 +157,16 @@ ApplicationWindow {
         property bool sidebarHidden: false
         readonly property bool collapsed: unified && sidebarHidden
         // Leave room for the icon-size picker and reopening a closed tab together.
-        readonly property bool single: unified && root.width >= 940 && browser.tabs.length === 1
+        readonly property bool single: unified && browser.tabs.length === 1
         property bool pathOpen: false
         readonly property bool packed: single && !pathOpen
         readonly property bool toggleAddress: single || mediumHeader
         readonly property bool navigationOnly: mediumHeader && !pathOpen
         // Keep the task group anchored while the size picker appears.
-        // At 940px the full row fits 14 commands and a 96px drag region.
-        readonly property int extraWidth: packed ? root.width - 940 + (browser.hasClosedTabs ? 0 : 30) : 0
+        // Grouping history in the sidebar frees 62px before the 940px split.
+        // Reserve the same 96px drag region and command sizes at both thresholds.
+        readonly property int extraWidth: packed ? root.width - (splitNavigation ? 940 : 880)
+            + (browser.hasClosedTabs ? 0 : 30) : 0
         readonly property bool splitTasks: packed && taskWidth >= 32
         readonly property int taskCount: browser.hasClosedTabs ? 6 : 5
         readonly property int taskWidth: 28 + Math.min(4, Math.floor(extraWidth / taskCount))

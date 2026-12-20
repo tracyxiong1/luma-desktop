@@ -504,12 +504,45 @@ def exercise(desk, home, record, screenshot, check_hints, scheme, contrast):
             desk.send('mouseup', 1)
     else:
         if check_hints:
-            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '920', '760'],
-                           env=desk.env, check=True, timeout=5)
-            wait(lambda: (ui := view())['unifiedToolbar'] and 880 <= ui['resizeFrame']['width'] < 940
-                 and ui['sidebarButton']['x'] + ui['sidebarButton']['width'] <= ui['back']['x']
-                 and ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x'],
-                 'narrowing the same window regroups the sidebar and history in order')
+            for width in (939, 920, 880):
+                subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), '760'],
+                               env=desk.env, check=True, timeout=5)
+                def compact_header():
+                    ui = view()
+                    if (ui['resizeFrame']['width'] != width or not ui['singleToolbar'] or ui['addressVisible']
+                            or ui['listing']['y'] > 80 or ui['chrome']['drag']['width'] < 96):
+                        return None
+                    commands = [ui[key] for key in ('sidebarButton', 'back', 'forward', 'tabs', 'up',
+                                'locationButton', 'nameFilterButton', 'sort', 'descending', 'hidden',
+                                'iconSizeControl', 'changeView', 'reopenTab', 'newFolderTask',
+                                'fileActionsButton', 'undoTask', 'queueButton', 'taskHistory') if ui.get(key)]
+                    if (ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x']
+                            and all(a['x']+a['width'] <= b['x'] for a, b in zip(commands, commands[1:]))
+                            and commands[-1]['x'] + commands[-1]['width'] <= width-6):
+                        return ui
+                wait(compact_header, f'{width}px single toolbar fits beside grouped history')
+            key('ctrl+1')
+            wait(lambda: (u := compact_header()) and u.get('iconSizeControl') and u.get('reopenTab'),
+                 '880px header fits icon size and reopen together')
+            key('ctrl+2')
+            narrow = wait(lambda: u if (u := compact_header()) and not u['iconView'] else None,
+                          '880px list returns to a single row')
+            click(narrow['locationButton'])
+            wait(lambda: view()['addressVisible'] and view()['address']['focused'], '880px address editor opens')
+            key('Escape')
+            wait(lambda: compact_header() and view()['listingFocused'], '880px address editor closes')
+            if screenshot:
+                def painted_header():
+                    window = desk.window(FILES)
+                    ui = compact_header()
+                    if not ui:
+                        return None
+                    x = round(window['x'] - window['geometry_offset']['x'] + ui['listing']['x'] + 210)
+                    y = round(window['y'] - window['geometry_offset']['y'] + ui['listing']['y'] + ui['rowHeight']/2)
+                    image = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    return image if image.getpixel((x, y))[:3] == rgb('selection' if contrast else 'accent') else None
+                wait(painted_header, 'selection returns under the one-row header').save(desk.run/'compact-header.png')
             record('the compact navigation group retains the sidebar toggle before Back')
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '520', '420'],
                        env=desk.env, check=True, timeout=5)
