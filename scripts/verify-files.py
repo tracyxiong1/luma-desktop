@@ -932,6 +932,9 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 ev('type', '--clearmodifiers', 'SHARED name')
                 menu = matching('SHARED name', [first, second])
                 assert len({entry['name'] for entry in menu['tabChoices']}) == 2
+                ev('mousemove', *box_point(menu['tabChoices'][1]['geometry']))
+                capture(session['display'], session['xauthority'], run/'matching-tabs.png', session['host_window'])
+                assert files()['ui']['tabSearch']['focused']
                 assert reader_view(loaded(last)) == before
                 ev('key', 'Down')
                 wait(lambda: matching('SHARED name', [first, second])['tabChoices'][0]['geometry']['focused'],
@@ -964,6 +967,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
                 click('tabPicker')
                 menu = matching('', folders)
                 assert menu['tabChoices'][2]['checked']
+                capture(session['display'], session['xauthority'], run/'short-tabs.png', session['host_window'])
                 click_box(menu['tabSearch'])
                 wait(lambda: files()['ui']['tabSearch'].get('focused'), 'the short search field accepts pointer focus')
                 ev('type', '--clearmodifiers', 'alpha project')

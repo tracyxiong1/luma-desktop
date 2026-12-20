@@ -398,6 +398,7 @@ ApplicationWindow {
     }
     component FileActionMenu: Menu {
         id: panelMenu
+        property bool followPointer: true
         padding: 6
         background: Rectangle {
             radius: theme.tokens.radius.large
@@ -411,6 +412,7 @@ ApplicationWindow {
                     const pos = point.scenePosition
                     if (pos.x === lastPosition.x && pos.y === lastPosition.y) return
                     lastPosition = pos
+                    if (!panelMenu.followPointer) return
                     const list = panelMenu.contentItem
                     const local = list.contentItem.mapFromItem(null, pos)
                     const index = list.indexAt(local.x, local.y)
@@ -5707,17 +5709,26 @@ ApplicationWindow {
                     }
                     onClicked: openTabs(false)
 
-                    Menu {
+                    FileActionMenu {
                         id: tabMenu
+                        // Moving across results must not interrupt typing.
+                        followPointer: !tabSearch.activeFocus
                         popupType: Popup.Item
                         x: tabPicker.width - width
                         y: tabPicker.height
                         margins: 8
                         width: Math.min(416, root.width - 16)
                         topPadding: padding + tabSearch.implicitHeight + 4
-                        height: Math.min(Math.max(implicitHeight, topPadding + bottomPadding + tabSearchEmpty.height),
-                            360, root.shortBrowser ? root.contentItem.height - 8
-                            : root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
+                        readonly property real heightLimit: Math.min(360, root.contentItem.height - 8
+                            - (root.shortBrowser ? 0 : tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y))
+                        height: {
+                            const inset = topPadding + bottomPadding
+                            const row = count ? itemAt(0)?.implicitHeight : 0
+                            // Avoid a clipped first row when revealing a checked tab near the bottom.
+                            if (row && heightLimit >= inset + row)
+                                return inset + Math.min(count, Math.floor((heightLimit - inset) / row)) * row
+                            return Math.min(heightLimit, Math.max(implicitHeight, inset + tabSearchEmpty.height))
+                        }
                         property int requestedTab: 0
                         property int requestedContextTab: 0
                         property bool focusSearch: false
@@ -5789,7 +5800,10 @@ ApplicationWindow {
                                 checked: tabEntry.id === tabs.selectedIdentity
                                 // Layout changes from keyboard scrolling do not transfer focus to the mouse.
                                 hoverEnabled: false
-                                readonly property color foreground: highlighted || down ? palette.highlightedText : palette.text
+                                horizontalPadding: 8
+                                verticalPadding: root.shortBrowser ? 2 : 4
+                                readonly property bool selectedRow: highlighted || down
+                                readonly property color foreground: selectedRow ? theme.tokens.colors.onAccent : theme.tokens.colors.text
                                 Accessible.name: text
                                 Accessible.description: tabEntry.path
                                 onTriggered: if (tabMenu.opened && root.active) tabMenu.requestedTab = tabEntry.id
@@ -5816,24 +5830,42 @@ ApplicationWindow {
                                     event.accepted = true
                                     tabMenu.focusEntry(next)
                                 }
-                                HoverHandler { id: pointerHover }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton
                                     onTapped: tabMenu.openContext(menuTab.tabEntry.id)
                                 }
-                                background: Rectangle {
-                                    color: menuTab.highlighted || menuTab.down ? menuTab.palette.highlight
-                                        : pointerHover.hovered ? menuTab.palette.alternateBase : "transparent"
-                                }
-                                contentItem: Label {
-                                    text: menuTab.text
-                                    textFormat: Text.PlainText
-                                    color: menuTab.foreground
-                                    font: menuTab.font
-                                    leftPadding: menuTab.mirrored ? 0 : menuTab.indicator.width + menuTab.spacing
-                                    rightPadding: menuTab.mirrored ? menuTab.indicator.width + menuTab.spacing : 0
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideMiddle
+                                background: ActionRowFill { entry: menuTab }
+                                contentItem: RowLayout {
+                                    spacing: 7
+                                    Item { Layout.preferredHeight: root.shortBrowser ? 20 : 36; Layout.preferredWidth: menuTab.indicator.width }
+                                    Image {
+                                        source: "../ui/icons/folder.png"
+                                        Layout.preferredWidth: root.shortBrowser ? 16 : 24
+                                        Layout.preferredHeight: Layout.preferredWidth
+                                        mipmap: true
+                                        Accessible.ignored: true
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: menuTab.text
+                                            textFormat: Text.PlainText
+                                            color: menuTab.foreground
+                                            font.weight: menuTab.checked ? Font.DemiBold : Font.Normal
+                                            elide: Text.ElideMiddle
+                                        }
+                                        Label {
+                                            visible: !root.shortBrowser
+                                            Layout.fillWidth: true
+                                            text: menuTab.tabEntry.path
+                                            textFormat: Text.PlainText
+                                            color: menuTab.selectedRow ? menuTab.foreground : theme.tokens.colors.muted
+                                            font.pixelSize: theme.tokens.font.caption
+                                            elide: Text.ElideMiddle
+                                        }
+                                    }
                                 }
                                 indicator: Label {
                                     x: menuTab.mirrored ? menuTab.width - width - menuTab.rightPadding : menuTab.leftPadding
@@ -5851,6 +5883,30 @@ ApplicationWindow {
                     }
                     TextField {
                         id: tabSearch
+                        leftPadding: 30
+                        rightPadding: 10
+                        topPadding: 6
+                        bottomPadding: 6
+                        background: Rectangle {
+                            radius: theme.tokens.radius.control
+                            color: theme.tokens.colors.surface
+                            border.width: tabSearch.activeFocus ? 2 : 1
+                            border.color: tabSearch.activeFocus ? theme.tokens.colors.focus : theme.tokens.colors.border
+                            Rectangle {
+                                x: 10
+                                y: Math.round((parent.height - height) / 2) - 1
+                                width: 10; height: 10; radius: 5
+                                color: "transparent"
+                                border.color: theme.tokens.colors.muted
+                                border.width: 1.5
+                                Rectangle {
+                                    x: 8; y: 8; width: 6; height: 2; radius: 1
+                                    color: parent.border.color
+                                    transformOrigin: Item.Left
+                                    rotation: 45
+                                }
+                            }
+                        }
                         parent: tabMenu.contentItem.parent
                         x: tabMenu.contentItem.x
                         y: tabMenu.contentItem.y - height - 4
