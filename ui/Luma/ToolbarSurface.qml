@@ -10,16 +10,33 @@ Rectangle {
     readonly property bool dark: appearance.scheme === "dark"
     border.color: appearance.highContrast ? appearance.tokens.colors.border : "transparent"
     color: appearance.highContrast ? appearance.tokens.colors.surface : dark ? "#36000000" : "#180c1931"
-    // Leave one pixel below the face for its contact shadow.
+    // The lower pixel of the base remains visible as a contact shadow.
+    // Keep the edge light directional so dark groups don't get a white outline.
     Rectangle {
+        id: rim
         visible: !groupFace.appearance.highContrast
         anchors.fill: parent
         anchors.bottomMargin: 1
         radius: height / 2
+        antialiasing: true
         gradient: Gradient {
-            GradientStop { position: 0; color: groupFace.dark ? "#864e515c" : "#e8ffffff" }
-            GradientStop { position: 1; color: groupFace.dark ? "#86383b44" : "#a6ffffff" }
+            GradientStop { position: 0; color: groupFace.dark ? "#68ffffff" : "#ffffff" }
+            GradientStop { position: 0.32; color: groupFace.dark ? "#25ffffff" : "#b8ffffff" }
+            GradientStop { position: 0.78; color: groupFace.dark ? "#12ffffff" : "#58ffffff" }
+            GradientStop { position: 1; color: groupFace.dark ? "#30ffffff" : "#afffffff" }
         }
-        border.color: parent.dark ? "#40ffffff" : "#ccffffff"
+    }
+    Rectangle {
+        visible: rim.visible
+        anchors.fill: rim
+        anchors.margins: 1
+        radius: height / 2
+        antialiasing: true
+        // The translucent face lets the selected tab tint show through.
+        gradient: Gradient {
+            GradientStop { position: 0; color: groupFace.dark ? "#bc51545e" : "#f2ffffff" }
+            GradientStop { position: 0.55; color: groupFace.dark ? "#aa40424a" : "#aaffffff" }
+            GradientStop { position: 1; color: groupFace.dark ? "#a9474a53" : "#d6ffffff" }
+        }
     }
 }

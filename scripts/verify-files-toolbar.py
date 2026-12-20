@@ -165,6 +165,16 @@ def exercise(desk, home, record, screenshot, check_hints, scheme):
                     record('the glass sidebar sits inside the window frame on both sides')
             frame.save(desk.run/'files-window.png')
             if check_hints and wide.get('singleToolbar'):
+                # Sample the clear strip between the two arrow glyphs.
+                back, forward = wide['back'], wide['forward']
+                mid = round(left + (back['x'] + back['width'] + forward['x']) / 2)
+                center = round(window['y'] - window['geometry_offset']['y']
+                               + back['y'] + back['height']/2)
+                samples = [frame.getpixel((mid, center + dy))[0] for dy in (-16, 0, 14, 15, 16)]
+                top, face, lower, shadow, header = samples
+                assert top > face and top - lower >= 12, samples
+                assert shadow < header < face, samples
+                record(f'history group has a brighter top rim and a contact shadow {samples}')
                 # Move Notes below the Files toolbar to compare the same control.
                 notes = 'org.luma.Probe'
                 other = desk.open_app('Notes', notes, desktop_id='org.luma.Notes.desktop')
