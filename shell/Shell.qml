@@ -1544,10 +1544,6 @@ ApplicationWindow {
         id: preference
         required property var menu
         readonly property bool selected: enabled && (activeFocus || down)
-        onHoveredChanged: {
-            if (hovered && enabled && visible && desktop.windowMenuFocused(menu))
-                forceActiveFocus(Qt.MouseFocusReason)
-        }
         background: Rectangle {
             implicitHeight: 28
             radius: theme.tokens.radius.medium
@@ -4384,8 +4380,17 @@ ApplicationWindow {
                                         }
                                     }
                                     function onPopupPointerMoved(popup, x, y, held) {
-                                        if (popup !== windowsMenu || held || windowsMenu.pendingAction.length
-                                                || !windowFlick.visible) return
+                                        if (popup !== windowsMenu || held || windowsMenu.pendingAction.length) return
+                                        // Layout can move a footer under a stationary pointer while
+                                        // reopening. Only actual pointer motion should take keyboard focus.
+                                        for (const button of windowsMenu.footerControls()) {
+                                            if (button.enabled && button.contains(button.mapFromGlobal(x, y))
+                                                    && windowsMenu.itemInView(button, windowMenuViewport)) {
+                                                button.forceActiveFocus(Qt.MouseFocusReason)
+                                                return
+                                            }
+                                        }
+                                        if (!windowFlick.visible) return
                                         const at = windowFlick.mapFromGlobal(x, y)
                                         if (at.x < 0 || at.y < 0 || at.x >= windowFlick.width || at.y >= windowFlick.height)
                                             return
