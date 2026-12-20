@@ -1831,32 +1831,39 @@ ApplicationWindow {
                         property: "name"
                         value: applicationDirectory.title
                     }
-                    readonly property bool openedFromGo: topPanel.goPopup === applicationDirectory
-                    readonly property bool filesMenu: openedFromGo || topPanel.filePopup === applicationDirectory
-                    readonly property bool navigationEnabled: filesMenu
-                    property bool switchedHeader: false
-                    readonly property bool goMenu: openedFromGo !== switchedHeader
-                    function selectFilesHeader(go) {
-                        const header = go ? topPanel.goAnchor : topPanel.fileAnchor
-                        if (!opened || !filesMenu || pendingAction.length || !header.visible || goMenu === go) return
+                    // Preserve the original native parent while moving the same popup between headers.
+                    readonly property Item openingHeader: topPanel.goPopup === applicationDirectory ? topPanel.goAnchor
+                        : topPanel.filePopup === applicationDirectory ? topPanel.fileAnchor
+                        : topPanel.systemPopup === applicationDirectory ? topPanel.systemAnchor : null
+                    property Item switchedHeader: null
+                    readonly property Item currentHeader: switchedHeader ?? openingHeader
+                    readonly property bool systemMenu: !!openingHeader
+                    readonly property bool navigationEnabled: systemMenu
+                    readonly property bool filesMenu: systemMenu && currentHeader !== topPanel.systemAnchor
+                    readonly property bool goMenu: currentHeader === topPanel.goAnchor
+                    function selectCatalogHeader(header) {
+                        if (!opened || !systemMenu || pendingAction.length || !header.visible || currentHeader === header) return
                         // Never carry a held confirmation across a change of actions.
                         cancelAttempt()
-                        if (!desktop.directory.showFilesMenu(go)) {
-                            close()
-                            return
+                        if (header === topPanel.systemAnchor) {
+                            desktop.directory.backToApplications()
+                            desktop.directory.search(">", true)
+                        } else {
+                            if (!filesMenu) desktop.directory.search("", false)
+                            if (!desktop.directory.showFilesMenu(header === topPanel.goAnchor)) {
+                                close()
+                                return
+                            }
                         }
-                        switchedHeader = go !== openedFromGo
+                        switchedHeader = header
                         topPanel.selectedMenu = header.menuIndex
                         actionError = ""
                         unavailableTarget = ""
                         applicationList.focusResult(0)
                         Qt.callLater(reposition)
                     }
-                    readonly property Item filesAnchor: goMenu ? topPanel.goAnchor : topPanel.fileAnchor
-                    readonly property bool systemMenu: filesMenu || topPanel.systemPopup === applicationDirectory
                     readonly property bool fromPanel: systemMenu || topPanel.searchPopup === applicationDirectory
-                    // Keep the native parent stable while the anchor moves.
-                    parent: filesMenu ? (openedFromGo ? topPanel.goAnchor : topPanel.fileAnchor) : systemMenu ? topPanel.systemAnchor : fromPanel ? topPanel.searchAnchor : launcherButton
+                    parent: openingHeader ?? (fromPanel ? topPanel.searchAnchor : launcherButton)
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
                     readonly property int menuRowHeight: theme.highContrast ? 32 : 26
@@ -1865,7 +1872,7 @@ ApplicationWindow {
                         12 + Math.max(1, applicationList.count) * menuRowHeight + (actionError.length ? 40 : 0)) : shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
                     readonly property point parentPosition: filesMenu
-                        ? Qt.point(filesAnchor.x + filesAnchor.parent.x, topPanel.height)
+                        ? Qt.point(currentHeader.x + currentHeader.parent.x, topPanel.height)
                         : systemMenu ? Qt.point(10, topPanel.height) : fromPanel
                         ? Qt.point(Math.round((topPanel.width - width) / 2), topPanel.height + 12)
                         : shellWindow.popupAlongDockButton(
@@ -2141,7 +2148,7 @@ ApplicationWindow {
                         openingKey = ""
                     }
                     onClosed: {
-                        switchedHeader = false
+                        switchedHeader = null
                         desktop.directory.backToApplications()
                         desktop.directory.popup(false)
                     }
@@ -2779,12 +2786,13 @@ ApplicationWindow {
                                 Keys.onDownPressed: applicationList.focusResult(index + 1)
                                 Keys.onUpPressed: applicationList.previousResult()
                                 Keys.onRightPressed: {
-                                    if (applicationDirectory.filesMenu) applicationDirectory.selectFilesHeader(true)
+                                    if (applicationDirectory.systemMenu && !applicationDirectory.goMenu)
+                                        applicationDirectory.selectCatalogHeader(applicationDirectory.filesMenu ? topPanel.goAnchor : topPanel.fileAnchor)
                                     else if (hasActions) applicationDirectory.showActions()
                                 }
                                 Keys.onLeftPressed: {
-                                    if (applicationDirectory.goMenu) applicationDirectory.selectFilesHeader(false)
-                                    else if (applicationDirectory.filesMenu) applicationDirectory.close()
+                                    if (applicationDirectory.filesMenu)
+                                        applicationDirectory.selectCatalogHeader(applicationDirectory.goMenu ? topPanel.fileAnchor : topPanel.systemAnchor)
                                     else if (applicationDirectory.showingActions) applicationDirectory.showApplications()
                                 }
                                 Keys.onPressed: event => {

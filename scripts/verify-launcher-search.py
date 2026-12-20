@@ -162,6 +162,27 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             return [row['system_action'] for row in shell()['filtered_catalog']
                     if row.get('system_action', '').startswith('system:dnd.')]
         assert quiet_choices() == ['system:dnd.on']
+        if not installed:
+            opening = shell()['switcher_ui']['catalog_actions']['opening']
+            desk.send('keydown', 'Return')
+            try:
+                desk.send('key', 'Right')
+                wait(lambda: system_ready('org.luma.Files.desktop')
+                     and shell()['top_panel']['selected_menu'] == 'file', 'Right moves from Luma to File')
+            finally:
+                desk.send('keyup', 'Return')
+            desk.send('key', 'Left')
+            wait(lambda: system_ready('system:desktop.show') and shell()['top_panel']['selected_menu'] == 'system',
+                 'Left restores system actions after a cancelled Show Desktop')
+            for name, action in [('go', 'org.luma.Files.desktop'), ('system', 'system:desktop.show')]:
+                box = shell()['top_panel'][name+'_button']
+                desk.send('mousemove', round(box['x'] + box['width']/2), 0)
+                wait(lambda: system_ready(action) and shell()['top_panel']['selected_menu'] == name,
+                     'pointer moves to '+name)
+                assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+            wait(painted, 'system menu repaints after switching from Go')
+            assert quiet_choices() == ['system:dnd.on']
+            record('Luma shares one popup with File and Go and drops the original held confirmation')
         desk.send('mousemove', popup['x']+100, popup['y']+first_y, 'click', 1)
         wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
              'Luma menu shows the desktop')
@@ -324,7 +345,11 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             assert abs(bounds['x'] - header['x']) <= 1 and bounds['y'] == 28, bounds
             if not installed:
                 original = shell()['switcher_ui']['catalog_actions']['opening']
-                for key, name, anchor, size in [('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
+                desk.send('key', 'Left')
+                wait(lambda: system_ready('system:desktop.show') and shortcut_ready('Super+D'),
+                     'File switches to Luma and restores the configured Show Desktop shortcut')
+                for key, name, anchor, size in [('Right', 'file', header, menu_size),
+                                                ('Right', 'go', go, go_size), ('Left', 'file', header, menu_size)]:
                     desk.send('key', key)
                     def moved():
                         state = shell()

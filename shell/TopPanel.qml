@@ -14,7 +14,7 @@ Window {
     readonly property var filePopup: fileButton.popup
     readonly property Item goAnchor: goButton
     readonly property var goPopup: goButton.popup
-    readonly property var activeFilesPopup: goPopup?.visible ? goPopup : filePopup?.visible ? filePopup : null
+    readonly property var activeCatalogPopup: goPopup?.visible ? goPopup : filePopup?.visible ? filePopup : systemPopup?.visible ? systemPopup : null
     readonly property int goIndex: 13
     readonly property int fileIndex: 12
     readonly property int systemIndex: 11
@@ -279,10 +279,10 @@ Window {
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
         }
         function onPopupPointerMoved(popup, x, y, held) {
-            if (popup && popup === panel.activeFilesPopup && !held) {
-                for (const header of [fileButton, goButton]) {
+            if (popup && popup === panel.activeCatalogPopup && !held) {
+                for (const header of [systemButton, fileButton, goButton]) {
                     if (header.visible && header.contains(header.mapFromGlobal(x, y)))
-                        popup.selectFilesHeader(header === goButton)
+                        popup.selectCatalogHeader(header)
                 }
                 return
             }
@@ -396,7 +396,7 @@ Window {
         }
         onVisibleChanged: if (!visible) {
             catalogPress.cancel()
-            if (panel.activeFilesPopup?.filesAnchor === catalogHeader) panel.activeFilesPopup.close()
+            if (panel.activeCatalogPopup?.currentHeader === catalogHeader) panel.activeCatalogPopup.close()
             else catalogHeader.popup?.close()
             if (panel.selectedMenu === catalogHeader.menuIndex && panel.bridge.panelRootFocused(panel))
                 panel.focusHeader(0, Qt.TabFocusReason)
@@ -408,8 +408,8 @@ Window {
         onOpenFromKeyboard: ensurePopup()?.openKey()
         Accessible.onPressAction: { catalogPress.cancel(); ensurePopup()?.openAccessible() }
         background: HeaderHighlight {
-            readonly property bool selected: panel.activeFilesPopup && catalogHeader.menuIndex !== panel.systemIndex
-                ? panel.activeFilesPopup.filesAnchor === catalogHeader : catalogHeader.visualFocus || !!catalogHeader.popup?.visible
+            readonly property bool selected: panel.activeCatalogPopup
+                ? panel.activeCatalogPopup.currentHeader === catalogHeader : catalogHeader.visualFocus || !!catalogHeader.popup?.visible
             color: catalogHeader.down || selected
                 ? panel.selectedTint : catalogHeader.hovered ? panel.hoverTint : theme.tokens.colors.transparent
         }
