@@ -82,7 +82,8 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
         right = min(button['x'] + button['width'], area['x'] + area['width'])
         top = max(button['y'], area['y'])
         bottom = min(button['y'] + button['height'], area['y'] + area['height'])
-        if top >= bottom:
+        vertical = ui.get('dock_scroll', {}).get('vertical', False)
+        if top >= bottom and not (vertical and overflow == 'keyboard'):
             return None
         y = (top + bottom) / 2
         grip = row.get('pin_grip')
@@ -96,7 +97,7 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                               key=lambda span: span[1] - span[0])
         scale = state['outputs'][0]['scale']
         return dict(shell=shell, button=button, area=area, scale=scale, ui=ui,
-                    left=left, right=right, y=y, pin_grip=grip)
+                    left=left, right=right, y=y, pin_grip=grip, visible_height=bottom-top)
 
     assert overflow in ('drag', 'keyboard')
     view = wait(ready, 'current unambiguous Dock application button')
@@ -150,10 +151,11 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                               visible_width_before=visible_width, position_before=before, position_after=after))
         else:
             raise AssertionError('Original target not exposed by real Dock dragging')
-    elif view['right'] - view['left'] <= 16:
+    elif view['right'] - view['left'] <= 16 or view['visible_height'] <= 16:
         # Use the existing visible keyboard route for overflow, without poking
         # contentX or manufacturing a Shell receipt. Pointer dragging is a
         # separate interaction and is not claimed by this check.
+        advance = 'Down' if view['ui']['dock_scroll'].get('vertical') else 'Right'
         send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
         wait(lambda: ready()['ui'].get('root_focused'), 'actual Dock keyboard entry')
         visited = []
@@ -167,11 +169,11 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                 wait(lambda: any(w['id'] == window_id and w['active']
                                  for w in control.state()['state']['windows']),
                      'actual Dock keyboard activates original window')
-                return dict(window=window_id, input='native XTEST', method='Super+F6/Right/Space',
+                return dict(window=window_id, input='native XTEST', method=f'Super+F6/{advance}/Space',
                             visited=visited, clicks=0)
             previous = ui.get('dock_focus')
             visited.append(previous)
-            send_input('key', 'Right')
+            send_input('key', advance)
             wait(lambda: ready()['ui'].get('dock_focus') != previous, 'actual Dock focus advances')
         raise AssertionError('Original target not reachable by Dock keyboard navigation')
     shell, scale = (view[k] for k in ('shell', 'scale'))

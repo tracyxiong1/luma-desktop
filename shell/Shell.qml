@@ -86,7 +86,7 @@ ApplicationWindow {
     // Give the labelled controls the empty app viewport on a wide contrast Dock.
     readonly property bool wideLabels: theme.highContrast && regularBottom && width >= dockMetric(496)
         && !switcherState.active && !dockRepeater.count && !minimizedRepeater.count
-    readonly property bool dockArtwork: iconStrip || (verticalDock && !pairedUtilities
+    readonly property bool dockArtwork: iconStrip || (verticalDock
         && !theme.highContrast && !switcherState.active)
     // Use the short surface’s vertical inset to enlarge both stacked rows.
     readonly property bool stackedArtwork: !verticalDock && !iconStrip && !theme.highContrast && !switcherState.active
@@ -275,18 +275,24 @@ ApplicationWindow {
             color: theme.tokens.colors.transparent
             readonly property int horizontalPadding: theme.tokens.space.lg
             readonly property int verticalPadding: theme.tokens.space.sm
-            readonly property int tipHeight: shellWindow.verticalDock || width < 40 ? 0 : 6
-            readonly property real tipX: {
+            readonly property int tipSize: 6
+            readonly property int tipHeight: shellWindow.verticalDock || width < 40 ? 0 : tipSize
+            readonly property int leftTip: desktop.dockPosition === "left" ? tipSize : 0
+            readonly property int rightTip: desktop.dockPosition === "right" ? tipSize : 0
+            readonly property real tipCenter: {
                 const button = dockHint.hintAnchor
-                if (!button || !tipHeight) return width / 2
-                const center = button.mapToItem(shellWindow.contentItem, button.width / 2, 0).x
-                return Math.max(18, Math.min(width - 18, center - anchorPosition.x))
+                const length = shellWindow.verticalDock ? height : width
+                if (!button) return length / 2
+                const center = button.mapToItem(shellWindow.contentItem, button.width / 2, button.height / 2)
+                const offset = shellWindow.verticalDock ? center.y - anchorPosition.y : center.x - anchorPosition.x
+                const inset = Math.min(18, length / 2)
+                return Math.round(Math.max(inset, Math.min(length - inset, offset)))
             }
             readonly property point anchorPosition: dockHint.hintAnchor
                 ? shellWindow.dockNameHintPosition(dockHint.hintAnchor, width, height) : Qt.point(0, 0)
             visible: dockHint.requested
             width: shellWindow.dockPopupWidth(Math.min(280,
-                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
+                Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1) + leftTip + rightTip)
             height: hintText.implicitHeight + 2 * verticalPadding + tipHeight
             function snapshot() {
                 return visible ? {text: dockHint.text, source: dockHint.source,
@@ -301,6 +307,8 @@ ApplicationWindow {
             Rectangle {
                 id: hintFace
                 anchors.fill: parent
+                anchors.leftMargin: hintWindow.leftTip
+                anchors.rightMargin: hintWindow.rightTip
                 anchors.bottomMargin: hintWindow.tipHeight
                 color: shellWindow.palette.toolTipBase
                 border.color: theme.tokens.colors.border
@@ -308,15 +316,16 @@ ApplicationWindow {
                 // Clip the diamond at the inner edge of the border. Using
                 // scene graph rectangles keeps the face and text in one frame.
                 Item {
-                    visible: hintWindow.tipHeight > 0
+                    visible: shellWindow.verticalDock || hintWindow.tipHeight > 0
                     clip: true
-                    x: Math.round(hintWindow.tipX) - width / 2
-                    y: parent.height - 1
-                    width: 14
-                    height: hintWindow.tipHeight + 1
+                    width: shellWindow.verticalDock ? hintWindow.tipSize + 1 : 14
+                    height: shellWindow.verticalDock ? 14 : hintWindow.tipSize + 1
+                    x: hintWindow.leftTip ? 1 - width : hintWindow.rightTip ? parent.width - 1
+                        : hintWindow.tipCenter - width / 2
+                    y: shellWindow.verticalDock ? hintWindow.tipCenter - height / 2 : parent.height - 1
                     Rectangle {
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        y: -height / 2
+                        x: (hintWindow.leftTip ? parent.width : hintWindow.rightTip ? 0 : parent.width / 2) - width / 2
+                        y: (shellWindow.verticalDock ? parent.height / 2 : 0) - height / 2
                         width: 10
                         height: 10
                         rotation: 45
@@ -331,8 +340,8 @@ ApplicationWindow {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.leftMargin: hintWindow.horizontalPadding
-                anchors.rightMargin: hintWindow.horizontalPadding
+                anchors.leftMargin: hintWindow.horizontalPadding + hintWindow.leftTip
+                anchors.rightMargin: hintWindow.horizontalPadding + hintWindow.rightTip
                 anchors.topMargin: hintWindow.verticalPadding
                 text: dockHint.text
                 textFormat: Text.PlainText
@@ -1858,7 +1867,7 @@ ApplicationWindow {
                         id: launcherButtonArtwork
                         button: launcherButton
                         anchors.centerIn: parent
-                        width: Math.min(parent.height, parent.width, shellWindow.verticalDock ? shellWindow.dockMetric(36) : shellWindow.stripIconSize)
+                        width: Math.min(parent.height, parent.width, shellWindow.verticalDock ? shellWindow.dockMetric(shellWindow.pairedUtilities ? 46 : 36) : shellWindow.stripIconSize)
                         height: width
                         glyph: shellWindow.toolArtworkEnabled ? "launcher" : ""
                     }
@@ -3471,7 +3480,7 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockGroupHeight
-                uniformCellWidths: shellWindow.wideLabels
+                uniformCellWidths: shellWindow.wideLabels || shellWindow.pairedUtilities
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
                 columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
@@ -3525,7 +3534,7 @@ ApplicationWindow {
                 Layout.preferredWidth: shellWindow.dockUtilityWidth
                 Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockGroupHeight
-                uniformCellWidths: shellWindow.wideLabels
+                uniformCellWidths: shellWindow.wideLabels || shellWindow.pairedUtilities
                 columns: shellWindow.pairedUtilities || shellWindow.iconStrip || shellWindow.wideLabels ? 2 : 1
                 columnSpacing: shellWindow.iconStrip ? shellWindow.stripGap : shellWindow.wideLabels ? dockLayout.columnSpacing : theme.tokens.space.xxs
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
@@ -6055,7 +6064,7 @@ ApplicationWindow {
                         text: trashButton.contentsLabel || trashButton.Accessible.name
                         anchors.centerIn: parent
                         width: shellWindow.stackedArtwork ? Math.min(parent.width, parent.height)
-                            : shellWindow.dockMetric(shellWindow.verticalDock ? 38 : 53)
+                            : shellWindow.verticalDock ? Math.min(parent.height, shellWindow.dockMetric(38)) : shellWindow.dockMetric(53)
                         height: width
                         glyph: shellWindow.toolArtworkEnabled ? (trashButton.hasItems ? "full" : "trash") : ""
                     }

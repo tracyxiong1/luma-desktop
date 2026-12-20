@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint):
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize, expect_deferred_hint, check_side_tools):
     width, height = size
 
     def ui():
@@ -370,6 +370,19 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output, point
     if expect_deferred_hint:
         assert ui()['dock_name_hint_instantiated'] is True
     record('Escape clears the keyboard hint and returns to the original Notes window')
+    if width == 320 and position != 'bottom' and check_side_tools:
+        panel = dock()
+        for key in ('apps', 'windows', 'desktops', 'top-menus'):
+            tool = next(c for c in ui()['dock_controls'] if c['key'] == key)
+            box = tool['geometry']
+            center = box['y'] + box['height']/2
+            move(panel['x']+box['x']+box['width']/2, panel['y']+center)
+            shown = wait(lambda: h if (h := hint()).get('text') == tool['name'] and not h['truncated']
+                         else None, 'full side tool name for '+key)
+            sample_logical(shown)
+            assert abs(shown['y'] + shown['height']/2 - center) <= 1, (key, shown, box)
+        frame(report/'side-tools.png')
+        record('all four compact side tools show their full names on the matching row')
 
 
 def minimized_apps(desk, scale, report, record):
@@ -535,7 +548,7 @@ def main():
                     else:
                         exercise(desk, args.dock_position, size, args.scale, base, record,
                                  cycle_output=args.cycle_output, pointer_resize=args.pointer_resize,
-                                 expect_deferred_hint=args.expect_deferred_hint)
+                                 expect_deferred_hint=args.expect_deferred_hint, check_side_tools=not bundle)
                 finally:
                     if remote:
                         remote.close(control)
