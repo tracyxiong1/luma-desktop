@@ -412,7 +412,36 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                                 return False
                     return True
                 wait(painted_pin_menu, 'stopped app menu fits its commands above the Dock with visible icons')
+                popup = desk.control.request('metrics')['shell_popup_geometry']
+                rect = menu()['open_action']['popup_geometry']
+                desk.send('mousemove', round((popup['x'] + rect['x'] + rect['width']/2)*scale),
+                          round((popup['y'] + rect['y'] + rect['height']/2)*scale))
+                wait(lambda: menu()['open_action']['focused'], 'pointer selects Open')
+                desk.send('key', 'Up')
+                wait(lambda: not menu()['open_action']['focused'], 'keyboard leaves stationary pointer')
+                if entry == PINS[-1]:
+                    # With one pin remaining the only rows are Remove and Open.
+                    def single_selection():
+                        current = menu()
+                        if not current['pin_action']['focused']:
+                            return False
+                        path = base/'keyboard-over-hover.png'
+                        snapshot(desk, path)
+                        with Image.open(path) as image:
+                            def blue(action):
+                                row = current[action]['popup_geometry']
+                                x = round(popup['x'] + row['x'] + row['width'] - 16)
+                                y = round(popup['y'] + row['y'] + row['height']/2)
+                                red, _, b = image.getpixel((x, y))[:3]
+                                return b - red > 70
+                            return blue('pin_action') and not blue('open_action')
+                    wait(single_selection, 'only Remove is highlighted with the pointer still on Open')
+                    record('keyboard selection replaces the hovered Dock command without a second highlight')
+                desk.send('key', 'Down')
+                wait(lambda: menu()['open_action']['focused'], 'keyboard returns to Open')
                 point = wait(pin_center, 'settled pin action inside mapped popup')
+                desk.send('mousemove', *point)
+                wait(lambda: menu()['pin_action']['focused'], 'pointer takes focus back on Remove from Dock')
             desk.send('mousemove', *point, 'click', 1)
         else:
             desk.click(dock, action)

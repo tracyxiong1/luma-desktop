@@ -1286,7 +1286,7 @@ ApplicationWindow {
         property int launchKey: 0
         enabled: desktop.directory.ready
         hoverEnabled: true
-        highlighted: activeFocus || hovered || down
+        highlighted: activeFocus || down
         Accessible.role: Accessible.MenuItem
         Accessible.name: text
         background: Rectangle {
@@ -1347,7 +1347,11 @@ ApplicationWindow {
         }
         onClicked: finishActivation()
         onCanceled: cancelActivation()
-        onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+        onHoveredChanged: {
+            if (hovered && enabled && visible && desktop.windowMenuFocused(menu))
+                forceActiveFocus(Qt.MouseFocusReason)
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
         onActiveFocusChanged: {
             if (!activeFocus) cancelActivation()
             Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1530,7 +1534,11 @@ ApplicationWindow {
     component DockPreferenceButton: DockMenuButton {
         id: preference
         required property var menu
-        readonly property bool selected: enabled && (activeFocus || hovered || down)
+        readonly property bool selected: enabled && (activeFocus || down)
+        onHoveredChanged: {
+            if (hovered && enabled && visible && desktop.windowMenuFocused(menu))
+                forceActiveFocus(Qt.MouseFocusReason)
+        }
         background: Rectangle {
             implicitHeight: 28
             radius: theme.tokens.radius.medium
