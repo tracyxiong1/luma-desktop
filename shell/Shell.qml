@@ -4129,28 +4129,15 @@ ApplicationWindow {
                                         scale: visibleLift <= 0 ? dockIconMotion.value : Math.min(dockIconMotion.value,
                                             1 + (applicationButton.iconHeadroom - visibleLift) / Math.max(1, height))
                                         // Move only the artwork. Its caption, click target and pin grip stay put.
-                                        readonly property bool launching: applicationInfo.launch_state === "starting"
-                                        property real lift: 0
-                                        readonly property real visibleLift: theme.reduceMotion || !shellWindow.iconStrip
-                                            ? 0 : lift * (1 - 0.5 * applicationEntry.magnificationWeight)
+                                        DockLaunchMotion {
+                                            id: launchMotion
+                                            starting: applicationInfo.launch_state === "starting"
+                                            enabled: shellWindow.iconStrip && !theme.reduceMotion
+                                            peak: shellWindow.dockMetric(10)
+                                        }
+                                        readonly property real visibleLift: launchMotion.lift
+                                            * (1 - 0.5 * applicationEntry.magnificationWeight)
                                         transform: Translate { y: -dockIcon.visibleLift }
-                                        function startLift() {
-                                            if (launching && shellWindow.iconStrip && !theme.reduceMotion)
-                                                launchBounce.restart()
-                                        }
-                                        onLaunchingChanged: startLift()
-                                        Component.onCompleted: startLift()
-                                        SequentialAnimation {
-                                            id: launchBounce
-                                            NumberAnimation { target: dockIcon; property: "lift"; from: 0; to: shellWindow.dockMetric(10)
-                                                duration: 220; easing.type: Easing.OutQuad }
-                                            NumberAnimation { target: dockIcon; property: "lift"; to: 0
-                                                duration: 200; easing.type: Easing.InQuad }
-                                            NumberAnimation { target: dockIcon; property: "lift"; to: shellWindow.dockMetric(4)
-                                                duration: 135; easing.type: Easing.OutQuad }
-                                            NumberAnimation { target: dockIcon; property: "lift"; to: 0
-                                                duration: 130; easing.type: Easing.InQuad }
-                                        }
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
                                         Luma.MotionValue {

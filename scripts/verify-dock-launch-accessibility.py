@@ -556,6 +556,9 @@ def main():
                     'launch', '--bundle', version, '--']
         result['bundle'] = manifest
     result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+    motion = product/'shell/DockLaunchMotion.qml'
+    if motion.is_file():
+        result['motion_sha256'] = hashlib.sha256(motion.read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def record(name, **details):
