@@ -565,7 +565,7 @@ Popup {
                 }
                 DesktopAction {
                     id: newDesktop
-                    text: "New Desktop"; operation: "create"
+                    text: qsTr("New Desktop"); operation: "create"
                     enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length < (menu.bridge.workspaces.limit || 16)
                 }
                 DesktopAction {
@@ -619,7 +619,7 @@ Popup {
                 }
                 GroupSeparator {}
                 DesktopAction {
-                    text: menu.bridge.workspaces.desktop_shown ? "Restore Windows" : "Show Desktop"
+                    text: menu.bridge.workspaces.desktop_shown ? qsTr("Restore Windows") : qsTr("Show Desktop")
                     shortcut: menu.bridge.shortcutLabels.show_desktop
                     operation: menu.bridge.workspaces.desktop_shown ? "hide_desktop" : "show_desktop"
                 }
@@ -691,22 +691,22 @@ Popup {
                         DesktopAction {
                             id: switchEntry
                             wrapLabel: true
-                            text: workspaceInfo.name
+                            text: workspaceInfo.custom_name == null ? qsTr("Desktop %1").arg(workspaceInfo.id) : workspaceInfo.name
                             operation: "switch"; destination: workspaceTarget
-                            Accessible.name: "Switch to " + workspaceInfo.name
+                            Accessible.name: qsTr("Switch to %1").arg(switchEntry.text)
                             Accessible.description: qsTr("Press F2 to rename this desktop")
                         }
                         DesktopAction {
-                            text: "Send window here"; operation: "move"; destination: workspaceTarget
+                            text: qsTr("Send window here"); operation: "move"; destination: workspaceTarget
                             windowTarget: menu.bridge.workspaces.last_window || ""
                             enabled: menu.currentOpening && !menu.pendingAction.length && windowTarget.length > 0 && !workspaceInfo.active
-                            Accessible.name: "Send current window to " + workspaceInfo.name
+                            Accessible.name: qsTr("Send current window to %1").arg(switchEntry.text)
                         }
                     }
                 }
                 GroupSeparator {}
                 DesktopAction {
-                    text: "Close current Desktop"; operation: "close"
+                    text: qsTr("Close current Desktop"); operation: "close"
                     destination: menu.bridge.workspaces.active || ""
                     enabled: menu.currentOpening && !menu.pendingAction.length && (menu.bridge.workspaces.entries || []).length > 1
                 }

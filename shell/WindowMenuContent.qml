@@ -81,9 +81,9 @@ GridLayout {
                 {operation: "unmaximize", label: "Restore from Fill"},
                 {operation: "fullscreen", label: "Full Screen"},
                 {operation: "unfullscreen", label: "Exit Full Screen"},
-                {operation: "center", label: qsTr("Center Window")},
+                {operation: "center", label: "Center Window"},
                 {operation: "move_to_other_display", label: "Move to Other Display"}]
-                .concat(Array.from(content.bridge.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
+                .concat(Array.from(content.bridge.tileMenuActions), [{operation: "close", label: "Close Window"}])
         MenuActionButton {
             appearance: theme
             id: action
@@ -116,7 +116,7 @@ GridLayout {
                      : arranging ? !!content.targetInfo.companion
                      : !(operation.startsWith("tile_") || operation === "untile")
                        || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
-            text: modelData.label
+            text: qsTr(modelData.label)
             ToolTip.visible: diagram && hovered && !content.menu.pointerGestureActive
             ToolTip.delay: 500
             ToolTip.text: text
@@ -185,7 +185,7 @@ GridLayout {
                 || qsTr("Arrange with %1").arg(content.targetInfo.companion?.title || qsTr("Untitled window"))
                 : tileRestriction
                 || (operation === "activate" ? content.targetInfo.tile_size_summary : "")
-                || "Apply to the window selected when this menu opened"
+                || qsTr("Apply to the window selected when this menu opened")
             enabled: content.targetInfo.available && content.targetInfo.enabled_operations.includes(operation)
                      && content.menu.visible
                      && content.menu.alternatePage && !content.menu.pendingAction.length

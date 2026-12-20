@@ -324,7 +324,8 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                     return b-r > 100
             wait(desktop_painted, 'the Desktop selection is painted on the glass desktop')
             desk.send('key', 'Escape')
-            wait(lambda: not shell()['catalog_popup_visible'], 'Escape closes Desktop')
+            wait(lambda: not shell()['catalog_popup_visible']
+                 and not desk.control.request('metrics').get('shell_popup_geometry'), 'Escape closes Desktop')
             record('Desktop opens from the top edge and shares selection between pointer and keyboard')
             sample = home/'Desktop'/'Sample folder'
             sample.mkdir(parents=True)
@@ -488,11 +489,14 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
             record('File and Go switch under pointer and keyboard without carrying a held confirmation')
             def workspace_page(page):
                 menu = shell()['top_panel']['menu']
+                first = ('新建桌面', '未选中窗口') if chinese else ('New Desktop', 'No selected window')
                 return (menu['visible'] and menu['native_focused'] and menu['opening'] == opening
                         and menu['page'] == page and menu['focused_action'] ==
-                        ('New Desktop' if page == 'desktops' else 'No selected window'))
+                        (first[0] if page == 'desktops' else first[1]))
             desk.send('key', 'Right')
             wait(lambda: workspace_page('desktops'), 'Go moves into Spaces without reopening')
+            if chinese:
+                assert any(row['name'] == '切换到桌面 1' for row in shell()['top_panel']['menu']['actions'])
             revision = desk.state()['workspaces']['revision']
             desk.send('keydown', 'Return')
             try:
@@ -711,6 +715,30 @@ def exercise(desk, phase, path, base, record, system_chrome, *, home, installed=
                              for r in rows()), 'running pin owns its new window')
             assert [r['pin_id'] for r in rows()] == PINS
             record(entry+' shows its name and launches in place without a duplicate')
+            if chinese and entry == PINS[0]:
+                button = shell()['top_panel']['window_button']
+                desk.send('mousemove', round((button['x'] + button['width']/2)*scale), 0, 'click', 1)
+                def files_menu():
+                    menu = shell()['top_panel']['menu']
+                    return (menu.get('native_focused') and menu.get('window') == str(window['id'])
+                            and {'激活窗口', '最小化', '关闭窗口'} <= {row['name'] for row in menu['actions']})
+                wait(files_menu, 'Chinese window commands target Files')
+                def painted_files_menu():
+                    bounds = desk.control.request('metrics').get('shell_popup_geometry')
+                    if not bounds:
+                        return False
+                    image = base/'files-window-menu.png'
+                    snapshot(desk, image)
+                    with Image.open(image) as frame:
+                        x, y = bounds['x'], bounds['y']
+                        area = frame.crop(tuple(round(v*scale) for v in (x+10, y+8, x+100, y+80)))
+                        colors = area.convert('RGB').getcolors(area.width * area.height)
+                        return sum(n for n, (r, g, b) in colors if b-r > 100) > 500
+                wait(painted_files_menu, 'the Files window menu paints its selected row')
+                desk.send('key', 'Escape')
+                wait(lambda: not shell()['top_panel']['menu']['visible']
+                     and not desk.control.request('metrics').get('shell_popup_geometry'), 'Window closes')
+                record('Chinese window commands target the active Files window')
         if system_chrome:
             browser = 'org.luma.Chromium.desktop'
             chrome = desk.open_app('Chrome', 'google-chrome', desktop_id=browser)
