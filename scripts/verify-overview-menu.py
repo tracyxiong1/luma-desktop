@@ -864,7 +864,7 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
         desk.send('key', 'End')
         wait(lambda: menu().get('focused_action') == label, f'End focuses {label}')
 
-        focus_rgb = tuple(bytes.fromhex(colors['accent' if page == 'desktops' else 'focus'][1:]))
+        focus_rgb = tuple(bytes.fromhex(colors['focus' if page == 'window' and result['legacy_window_outline'] else 'accent'][1:]))
 
         def inspect(width, height, sample):
             view = panel()
@@ -902,7 +902,11 @@ def exercise_live_resize(desk, record, result, *, held_confirmation=False):
             edges = [max(sum(frame.getpixel((col, row)) == focus_rgb for col in cols)
                          for row in range(edge - 1, edge + 2)) for edge in (y, y + h - 1)]
             sample['painted_focus_edges'] = edges
-            return rect if backdrop >= 4 and min(edges) > len(cols) * .75 else None
+            if backdrop < 4 or min(edges) <= len(cols) * .75:
+                return None
+            if page == 'window' and width == 1040:
+                frame.save(desk.run/'wide-window-menu.png')
+            return rect
 
         # At 400px the right edge constrains the left-aligned popup. Widening
         # releases that constraint without changing its 360px width.
@@ -1017,8 +1021,8 @@ def exercise_keyboard_pages(desk, record, result):
             view = menu()
             if view.get('opening') != opening or not view.get('native_focused'):
                 return None
-            # Spaces paints the selected row solid. Window uses a focus outline.
-            focus_rgb = tuple(bytes.fromhex(light['accent' if view['page'] == 'desktops' else 'focus'][1:]))
+            # The archived Window menu used an outline before the shared selection fill.
+            focus_rgb = tuple(bytes.fromhex(light['focus' if view['page'] == 'window' and result['legacy_window_outline'] else 'accent'][1:]))
             label = view.get('focused_action')
             if (name is not None and label != name) or label == different:
                 return None
@@ -1039,6 +1043,12 @@ def exercise_keyboard_pages(desk, record, result):
             edges = [max(sum(frame.getpixel((col, row)) == focus_rgb for col in cols)
                          for row in range(edge - 1, edge + 2)) for edge in (y, y + height - 1)]
             if min(edges) > len(cols) * .75:
+                if view['page'] == 'window' and label == 'Close Window' and not result['legacy_window_outline']:
+                    # Check both the close symbol and label against the selected background.
+                    for left, right in ((7, 25), (32, 110)):
+                        ink = frame.crop((x+left, y+4, x+right, y+height-4)).convert('L')
+                        if sum(ink.histogram()[190:]) < 14:
+                            return None
                 return dict(name=label, index=index, geometry=rect, popup=popup, painted_focus_edges=edges)
 
         return wait(locate, f'focus {name or "a new menu item"} stays entirely visible')
@@ -1247,7 +1257,7 @@ def main():
     if args.installed_bundle:
         product, manifest, launch = helpers.installed_launch(*args.installed_bundle)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('WorkspaceMenu.qml', 'TopPanel.qml',
-               'Shell.qml', 'WindowMenuContent.qml', 'MenuActionButton.qml', 'main.py', 'workspace_actions.py',
+               'Shell.qml', 'WindowMenuContent.qml', 'PanelSymbol.qml', 'MenuActionButton.qml', 'main.py', 'workspace_actions.py',
                'popup_authority.py')],
                ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
@@ -1260,8 +1270,12 @@ def main():
     for path in sources:
         relative = path.relative_to(ROOT)
         live_source = product/relative if relative.parts[0] in product_sources else path
+        if manifest and relative == Path("shell/PanelSymbol.qml") and not live_source.exists():
+            continue  # Older bundles predate the shared menu symbols.
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
+                  legacy_window_outline=bool(manifest and 'PanelSymbol {' not in
+                                             (product/'shell/WindowMenuContent.qml').read_text()),
                   long_desktop_labels=args.long_desktop_labels,
                   dock_recovery=args.dock_recovery,
                   live_resize=args.live_resize, held_resize=args.held_resize,

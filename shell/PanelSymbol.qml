@@ -42,6 +42,53 @@ Canvas {
             pen.lineTo(15.5, 4)
             pen.lineTo(15.5, 11.5)
             break
+        case "activate":
+            pen.roundedRect(2, 3, 14, 12, 2, 2)
+            pen.moveTo(2, 6.5); pen.lineTo(16, 6.5)
+            break
+        case "minimize":
+            pen.arc(9, 9, 7, 0, Math.PI * 2)
+            pen.moveTo(5.5, 9); pen.lineTo(12.5, 9)
+            break
+        case "maximize":
+            pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
+            pen.fillStyle = ink
+            pen.fillRect(4, 5, 10, 8)
+            break
+        case "unmaximize":
+        case "untile":
+            pen.roundedRect(2, 6, 10, 10, 1.5, 1.5)
+            pen.moveTo(6, 4); pen.lineTo(6, 2); pen.lineTo(16, 2)
+            pen.lineTo(16, 12); pen.lineTo(14, 12)
+            break
+        case "fullscreen":
+        case "unfullscreen":
+            for (let side = 0; side < 2; ++side) {
+                pen.moveTo(3, 8)
+                if (glyph === "fullscreen") {
+                    pen.lineTo(3, 3); pen.lineTo(8, 3)
+                } else {
+                    pen.lineTo(8, 8); pen.lineTo(8, 3)
+                }
+                pen.moveTo(3, 3); pen.lineTo(8, 8)
+                pen.translate(18, 18); pen.rotate(Math.PI)
+            }
+            break
+        case "center":
+            pen.roundedRect(1.5, 2.5, 15, 13, 2, 2)
+            pen.roundedRect(5.5, 6.5, 7, 5, 1, 1)
+            break
+        case "move_to_other_display":
+            pen.roundedRect(1.5, 2.5, 15, 11, 1.5, 1.5)
+            pen.moveTo(6, 16); pen.lineTo(12, 16)
+            pen.moveTo(5.5, 8); pen.lineTo(12.5, 8)
+            pen.moveTo(10, 5.5); pen.lineTo(12.5, 8); pen.lineTo(10, 10.5)
+            break
+        case "close":
+            pen.arc(9, 9, 7, 0, Math.PI * 2)
+            pen.moveTo(6.5, 6.5); pen.lineTo(11.5, 11.5)
+            pen.moveTo(11.5, 6.5); pen.lineTo(6.5, 11.5)
+            break
         case "controls":
             pen.fillStyle = ink
             pen.roundedRect(1, 1.5, 16, 6.5, 3.25, 3.25)

@@ -99,19 +99,27 @@ GridLayout {
             ToolTip.visible: diagram && hovered && !content.menu.pointerGestureActive
             ToolTip.delay: 500
             ToolTip.text: text
-            readonly property color ink: !enabled ? colors.disabled : down ? colors.onAccent : colors.text
+            readonly property bool selected: enabled && (activeFocus || down)
+            readonly property color ink: !enabled ? colors.disabled : selected ? theme.menuSelection.ink : colors.text
             background: Rectangle {
                 radius: 6
-                color: action.down ? action.colors.accentPressed : action.hovered && action.enabled
-                    ? action.colors.selection : action.diagram ? action.colors.surface : "transparent"
+                color: action.selected ? theme.menuSelection.fill
+                    : action.diagram ? action.colors.surface : "transparent"
                 border.width: action.diagram && theme.highContrast ? 1 : 0
                 border.color: action.colors.border
             }
             contentItem: Item {
+                PanelSymbol {
+                    visible: !action.diagram
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 10 - width / 2
+                    glyph: action.operation
+                    ink: action.ink
+                }
                 Label {
                     anchors.fill: parent
                     visible: !action.diagram
-                    leftPadding: 4
+                    leftPadding: 26
                     text: action.text
                     color: action.ink
                     verticalAlignment: Text.AlignVCenter
@@ -123,7 +131,7 @@ GridLayout {
                     visible: action.diagram
                     layoutKey: action.operation
                     ink: action.ink
-                    fill: action.enabled && !action.down ? action.colors.accent : action.ink
+                    fill: action.enabled && !action.selected ? action.colors.accent : action.ink
                 }
             }
             Rectangle {
@@ -133,7 +141,7 @@ GridLayout {
                 color: theme.tokens.colors.transparent
                 border.width: 2
                 border.color: theme.tokens.colors.focus
-                visible: action.activeFocus
+                visible: action.activeFocus && theme.highContrast
             }
             Accessible.name: text
             Accessible.description: arranging ? (content.targetInfo.arrangement_restrictions || {})[operation]
