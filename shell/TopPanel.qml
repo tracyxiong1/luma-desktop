@@ -390,11 +390,11 @@ Window {
             anchors.topMargin: 2
             anchors.bottomMargin: 2
             anchors.rightMargin: parent.trailingInset
-            radius: theme.tokens.radius.medium
+            radius: theme.highContrast ? theme.tokens.radius.medium : theme.tokens.radius.control
             color: parent.color
             border.width: (theme.highContrast || panel.glass) && color.a > 0 ? 1 : 0
             border.color: !panel.glass ? panel.foreground
-                : parent.color === panel.selectedTint ? "#55ffffff" : "#29ffffff"
+                : parent.color === panel.selectedTint ? "#36ffffff" : "#29ffffff"
         }
     }
     component MenuHeader: ToolButton {

@@ -3306,7 +3306,10 @@ ApplicationWindow {
                                 }
                                 readonly property bool menuHighlight: applicationDirectory.systemMenu && activeFocus
                                 background: Rectangle {
-                                    radius: applicationDirectory.systemMenu ? theme.tokens.radius.small : 10
+                                    // Match the menu corner with a concentric inset highlight.
+                                    radius: applicationDirectory.systemMenu && !theme.highContrast
+                                        ? theme.tokens.radius.panel - applicationDirectory.padding
+                                        : applicationDirectory.systemMenu ? theme.tokens.radius.small : theme.tokens.radius.control
                                     color: applicationDirectory.systemMenu ? (applicationResult.menuHighlight
                                         ? theme.menuSelection.fill : "transparent") : applicationResult.highlighted ? theme.tokens.colors.selection
                                         : applicationResult.hovered ? theme.tokens.colors.surface : "transparent"

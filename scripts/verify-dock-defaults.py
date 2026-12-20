@@ -262,6 +262,13 @@ def exercise(desk, phase, path, base, record, system_chrome, *, installed=False)
                     selected = frame.getpixel((x+208, y+19))[:3]
                     if selected != tuple(bytes.fromhex(palette['accent'][1:])):
                         return False
+                    # At a six-pixel inset the 16px panel leaves a 10px
+                    # selection arc. Check both corners away from the glyphs.
+                    for edge, direction in ((x+6, 1), (x+bounds['width']-7, -1)):
+                        if frame.getpixel((edge+3*direction, y+7))[:3] == selected:
+                            return False
+                        if frame.getpixel((edge+5*direction, y+11))[:3] != selected:
+                            return False
                     for left, right in ((13, 29), (36, 75)):
                         selected_ink = frame.crop((x+left, y+11, x+right, y+27)).convert('L')
                         if sum(selected_ink.histogram()[200:]) < 12:
