@@ -2,6 +2,8 @@
 from collections import Counter
 import json
 import os
+import unicodedata
+import zlib
 
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalSocket
@@ -101,6 +103,15 @@ class Notifications(QObject):
             self.quietChanged.emit()
         if history_changed:
             self.historyChanged.emit()
+
+    @Slot(str, result='QVariantMap')
+    def applicationBadge(self, application):
+        # Sender names are labels, never trusted paths or application identities.
+        name = unicodedata.normalize('NFC', application.strip())
+        words = [word for word in name.split() if word[0].isalnum()]
+        letters = words[:1] + (words[-1:] if len(words) > 1 else [])
+        initials = ''.join(word[0].upper()[0] for word in letters)
+        return dict(initials=initials, colorIndex=zlib.crc32(name.encode()) % 6)
 
     def update_history(self):
         counts = Counter(row['application'] for row in self.notice_rows)

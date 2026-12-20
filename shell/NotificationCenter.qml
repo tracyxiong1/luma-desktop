@@ -680,6 +680,12 @@ Popup {
                             Layout.topMargin: theme.tokens.space.sm
                             visible: row.notificationInfo.heading
                             spacing: theme.tokens.space.sm
+                            NotificationBadge {
+                                visible: center.width >= 360
+                                sourceLabel: row.notificationInfo.application || ""
+                                controller: center.controller
+                                size: 22
+                            }
                             Label {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0

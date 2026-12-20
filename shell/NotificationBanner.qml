@@ -109,24 +109,11 @@ Window {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 10
-                Rectangle {
-                    Layout.preferredWidth: 38
-                    Layout.preferredHeight: 38
-                    radius: 11
-                    id: badge
-                    readonly property color base: bannerWindow.notice.critical === true
-                        ? theme.tokens.colors.errorStrong : theme.tokens.colors.accent
-                    color: base
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: theme.highContrast ? badge.base : Qt.lighter(badge.base, 1.13) }
-                        GradientStop { position: 1; color: badge.base }
-                    }
-                    PanelSymbol {
-                        anchors.centerIn: parent
-                        glyph: "notifications"
-                        scale: 0.64
-                        ink: theme.tokens.colors.onAccent
-                    }
+                NotificationBadge {
+                    sourceLabel: bannerWindow.notice.application || ""
+                    controller: bannerWindow.controller
+                    critical: bannerWindow.notice.critical === true
+                    size: 38
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
