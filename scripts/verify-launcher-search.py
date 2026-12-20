@@ -114,6 +114,18 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
                     and ui['catalog_actions']['result_desktop_id'] == action)
         desk.click(bar, star)
         wait(lambda: system_ready('system:desktop.show'), 'Luma menu focuses Show Desktop')
+        def shortcut_ready(label):
+            title = shell()['switcher_ui']['catalog_actions']['result_title']
+            return (title and title['shortcut'] == label and not title['truncated']
+                    and title['action']['visible'] and title['action']['width'] > 30)
+
+        def bind_desktop(key):
+            shortcuts = desk.state()['shortcuts']
+            desk.control.request('set_shortcuts', revision=shortcuts['revision'],
+                                 bindings=dict(shortcuts['bindings'], show_desktop=key))
+            wait(lambda: desk.state()['shortcuts']['bindings']['show_desktop'] == key,
+                 'the private session accepts the new desktop binding')
+
         def painted():
             box = desk.control.request('metrics').get('shell_popup_geometry')
             if not box:
@@ -127,6 +139,13 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
             sample = frame.getpixel((box['x']+220, box['y']+second_y))[:3]
             if (min(sample) > 140 if installed else sample == panel_rgb):
                 if not installed:
+                    if not shortcut_ready('Super+D'):
+                        return None
+                    right, center = box['x']+menu_width-15, box['y']+first_y
+                    hint = frame.crop((right-46, center-8, right, center+8)).convert('L')
+                    low, high = hint.getextrema()
+                    if high-low < 75:
+                        return None
                     # The final row is Settings. Require ink on both sides of
                     # the gear so a cropped or blank Canvas cannot pass.
                     x, y = box['x'] + 21, box['y'] + box['height'] - first_y
@@ -146,6 +165,8 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         desk.send('mousemove', popup['x']+100, popup['y']+first_y, 'click', 1)
         wait(lambda: desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
              'Luma menu shows the desktop')
+        if not installed:
+            bind_desktop('j')
         desk.send('key', 'Super_L+F2')
         wait(lambda: shell()['top_panel']['desktop_focused'], 'menu bar keyboard entry')
         if shell()['top_panel'].get('go_button', {}).get('visible'):
@@ -158,9 +179,15 @@ def exercise(desk, record, menu_bar=False, installed=False, contrast=False, dark
         wait(lambda: shell()['top_panel']['selected_menu'] == 'system', 'arrow keys reach Luma')
         desk.send('key', 'Down')
         wait(lambda: system_ready('system:desktop.restore'), 'Luma menu offers Restore Windows')
+        if not installed:
+            wait(lambda: shortcut_ready('Super+J'), 'Restore Windows displays the customized binding')
+            capture(desk.session['display'], desk.session['xauthority'], run/'system-restore.png', desk.session['host_window'])
         desk.send('key', 'Return')
         wait(lambda: not desk.state()['workspaces']['desktop_shown'] and not shell()['catalog_popup_visible'],
              'Luma menu restores windows')
+        if not installed:
+            bind_desktop('d')
+            record('Show Desktop and Restore Windows display the configured shortcut')
         record('the Luma menu shows and restores the desktop by pointer and keyboard')
         for action in ('system:dnd.on', 'system:dnd.off'):
             desk.click(bar, star)

@@ -2001,7 +2001,7 @@ class Desktop(QObject):
         bindings = (self.last_snapshot['state'].get('shortcuts', {}).get('bindings', {})
                     if self.last_snapshot else {})
         return {action: 'Super+' + bindings.get(action, default).upper()
-                for action, default in (('lock_session', 'l'), ('stop_sharing', 'F7'))}
+                for action, default in (('show_desktop', 'd'), ('lock_session', 'l'), ('stop_sharing', 'F7'))}
 
     @Slot(str)
     def stopScreenSharing(self, generation):

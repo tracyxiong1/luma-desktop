@@ -2643,9 +2643,18 @@ ApplicationWindow {
                                 }
                                 readonly property string detailText: catalogInfo.detail || (launchDesktopAction || systemAction
                                     ? "" : catalogInfo.comment || appSummary)
+                                readonly property string menuShortcut: {
+                                    if (!applicationDirectory.systemMenu) return ""
+                                    switch (systemAction) {
+                                    case "system:desktop.show":
+                                    case "system:desktop.restore": return desktop.shortcutLabels.show_desktop
+                                    case "system:session.lock": return desktop.shortcutLabels.lock_session
+                                    default: return ""
+                                    }
+                                }
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
-                                readonly property bool actionOnDetailLine: applicationDirectory.width < 240
+                                readonly property bool actionOnDetailLine: !applicationDirectory.systemMenu && applicationDirectory.width < 240
                                     && !applicationDirectory.veryShortLayout
                                 width: ListView.view.width
                                 height: applicationDirectory.systemMenu ? applicationDirectory.menuRowHeight : applicationDirectory.compactResultRows ? implicitHeight
@@ -2667,14 +2676,14 @@ ApplicationWindow {
                                     ? qsTr("Home") : applicationDirectory.goMenu && launchDesktopAction === "OpenTrash"
                                     ? qsTr("Trash") : catalogInfo.name
                                 Accessible.name: fileResult && detailText ? displayName + ", in " + detailText : displayName
-                                Accessible.description: fileResult ? "Open With" : actionDescription
+                                Accessible.description: fileResult ? "Open With" : actionDescription + (menuShortcut ? " " + menuShortcut : "")
                                 Accessible.focusable: enabled
                                 Accessible.focused: activeFocus
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
                                 function titleSnapshot() {
-                                    return {lines: resultTitle.lineCount, truncated: resultTitle.truncated,
+                                    return {lines: resultTitle.lineCount, truncated: resultTitle.truncated, shortcut: menuShortcut,
                                         geometry: shellWindow.buttonGeometry(resultTitle, applicationDirectory.opened),
                                         detail: shellWindow.buttonGeometry(resultDetail, applicationDirectory.opened),
                                         action: shellWindow.buttonGeometry(resultAction, applicationDirectory.opened)}
@@ -2882,14 +2891,17 @@ ApplicationWindow {
                                     }
                                     Label {
                                         id: resultAction
-                                        text: applicationResult.actionText
-                                        visible: !applicationDirectory.systemMenu && (!applicationDirectory.wideSearch || text !== "Open"
+                                        text: applicationResult.menuShortcut || applicationResult.actionText
+                                        visible: applicationDirectory.systemMenu ? applicationResult.menuShortcut.length > 0
+                                            : (!applicationDirectory.wideSearch || text !== "Open"
                                             || applicationResult.highlighted || applicationResult.hovered)
                                         Layout.row: applicationResult.actionOnDetailLine ? 1 : 0
                                         Layout.column: 2
-                                        Layout.rowSpan: applicationResult.actionOnDetailLine ? 1 : 2
-                                        color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                                        font.pixelSize: theme.tokens.font.body
+                                        Layout.rowSpan: applicationDirectory.systemMenu || applicationResult.actionOnDetailLine ? 1 : 2
+                                        color: applicationResult.menuHighlight ? theme.menuSelection.ink
+                                            : !applicationResult.enabled ? theme.tokens.colors.disabled
+                                            : applicationDirectory.systemMenu ? theme.tokens.colors.muted : theme.tokens.colors.text
+                                        font.pixelSize: applicationDirectory.systemMenu ? theme.tokens.font.small : theme.tokens.font.body
                                         Accessible.ignored: true
                                     }
                                 }
