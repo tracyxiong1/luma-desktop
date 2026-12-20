@@ -60,7 +60,13 @@ def exercise(desk, home, record, screenshot, check_hints):
 
     if wide.get('unifiedToolbar') and 'addressLabel' in wide:
         assert wide['back']['x'] + wide['back']['width'] <= wide['forward']['x']
-        assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']
+        if check_hints and wide['resizeFrame']['width'] >= 940:
+            toggle = wide['sidebarButton']
+            assert toggle['x'] + toggle['width'] < wide['listing']['x'] < wide['back']['x']
+            assert wide['forward']['x'] + wide['forward']['width'] < wide['tabs']['x']
+            record('history controls sit above the listing between the sidebar and folder title')
+        else:
+            assert wide['forward']['x'] + wide['forward']['width'] <= wide['listing']['x']
         if wide.get('singleToolbar'):
             assert toolbar[-1]['x'] + toolbar[-1]['width'] <= wide['resizeFrame']['width'] - 6
             assert not wide['addressVisible'] and wide['listing']['y'] <= 80
@@ -157,14 +163,19 @@ def exercise(desk, home, record, screenshot, check_hints):
                 x, y = (round(window[k] - window['geometry_offset'][k] + target[k] + target[size]/2)
                         for k, size in [('x', 'width'), ('y', 'height')])
 
+                # The hint sample overlaps the column header, which
+                # already uses the tooltip panel color. Compare to the idle frame.
+                area = (x-25, y+20, x+85, y+43)
+                baseline = frame.crop(area).convert('RGB').tobytes()
+
                 def hint_frame(visible):
                     frame = capture(desk.session['display'], desk.session['xauthority'], None,
                                     desk.session['host_window'])
-                    strip = frame.crop((x-25, y+20, x+85, y+43)).convert('RGB')
+                    strip = frame.crop(area).convert('RGB')
                     count = sum(n for n, rgb in strip.getcolors(strip.width * strip.height) if rgb == panel)
                     if not visible:
-                        return count < 150
-                    if count > 700 and sum(strip.convert('L').histogram()[:120]) > 30:
+                        return strip.tobytes() == baseline
+                    if strip.tobytes() != baseline and count > 700 and sum(strip.convert('L').histogram()[:120]) > 30:
                         return frame
 
                 desk.send('mousemove', x, y)
@@ -357,6 +368,14 @@ def exercise(desk, home, record, screenshot, check_hints):
         finally:
             desk.send('mouseup', 1)
     else:
+        if check_hints:
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '920', '760'],
+                           env=desk.env, check=True, timeout=5)
+            wait(lambda: (ui := view())['unifiedToolbar'] and 880 <= ui['resizeFrame']['width'] < 940
+                 and ui['sidebarButton']['x'] + ui['sidebarButton']['width'] <= ui['back']['x']
+                 and ui['forward']['x'] + ui['forward']['width'] <= ui['listing']['x'],
+                 'narrowing the same window regroups the sidebar and history in order')
+            record('the compact navigation group retains the sidebar toggle before Back')
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '520', '420'],
                        env=desk.env, check=True, timeout=5)
     wait(lambda: (ui := view())['compactWidth'] and not ui['shortBrowser'] and not desk.window(FILES)['layout_pending'],

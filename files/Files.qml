@@ -115,9 +115,15 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         id: chrome
         // Paint beneath the reparented controls without adding input targets.
+        readonly property bool splitNavigation: unified && root.width >= 940
         HeaderGroup {
-            x: historyPair.x - 2
-            width: historyPair.width + 4
+            visible: chrome.splitNavigation && !theme.highContrast
+            x: sidebarButton.x - 2
+            width: sidebarButton.width + 4
+        }
+        HeaderGroup {
+            x: (chrome.splitNavigation ? historyPair.x : sidebarButton.x) - 2
+            width: historyPair.x + historyPair.width + 2 - x
         }
         HeaderGroup {
             visible: chrome.unified && !chrome.packed && !theme.highContrast
@@ -149,6 +155,18 @@ ApplicationWindow {
             visible: chrome.packed && !theme.highContrast
             x: tabToolbar.x + headerNavigation.x + viewToolsSlot.x - 3
             width: viewToolsSlot.width + 6
+        }
+        ToolbarSymbol {
+            id: sidebarButton
+            visible: chrome.unified
+            x: chrome.splitNavigation ? chrome.leadingWidth - 42 : historyPair.x - width
+            anchors.verticalCenter: parent.verticalCenter
+            width: 28
+            glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
+            text: toggleSidebar.text
+            enabled: toggleSidebar.enabled
+            hintText: text + " (Ctrl+Alt+S)"
+            onClicked: toggleSidebar.trigger()
         }
         displayCaption: unified ? "" : browser.tabs[browser.activeTab]?.title || root.title
         Binding on dragStart { when: chrome.unified; value: tabToolbar.x + titleSpace.x }
@@ -4925,20 +4943,11 @@ ApplicationWindow {
                     Row {
                         id: historyPair
                         parent: chrome.unified ? chrome : historySlot
-                        x: chrome.unified ? chrome.leadingWidth - width - 8 : 0
+                        x: chrome.splitNavigation ? chrome.leadingWidth + 8
+                            : chrome.unified ? chrome.leadingWidth - width - 8 : 0
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: chrome.unified ? 0 : 4
                         visible: !root.shortBrowser
-                        ToolbarSymbol {
-                            id: sidebarButton
-                            visible: chrome.unified
-                            width: 28
-                            glyph: chrome.collapsed ? "sidebarClosed" : "sidebar"
-                            text: toggleSidebar.text
-                            enabled: toggleSidebar.enabled
-                            hintText: text + " (Ctrl+Alt+S)"
-                            onClicked: toggleSidebar.trigger()
-                        }
                         HistoryButton { id: back; backwards: true; width: chrome.unified ? 28 : implicitWidth }
                         HistoryButton { id: forward; backwards: false; width: chrome.unified ? 28 : implicitWidth }
                     }
@@ -5046,7 +5055,8 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.topMargin: chrome.unified ? 4 : 0
                 anchors.bottomMargin: anchors.topMargin
-                anchors.leftMargin: chrome.unified ? chrome.leadingWidth + 8 : 8
+                anchors.leftMargin: chrome.splitNavigation ? historyPair.x + historyPair.width + 6
+                    : chrome.unified ? chrome.leadingWidth + 8 : 8
                 anchors.rightMargin: 8
                 Flickable {
                     id: tabs
@@ -5412,7 +5422,7 @@ ApplicationWindow {
                 }
                 Item {
                     id: headerNavigation
-                    Layout.rightMargin: 10
+                    Layout.rightMargin: 8
                     visible: chrome.packed
                     implicitWidth: addressToolbar.implicitWidth
                     implicitHeight: 28
